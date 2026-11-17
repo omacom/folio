@@ -2959,12 +2959,19 @@ void FileOps::format(const QString &id, const QString &label, const QString &typ
         Lane::Drive);
 }
 
-bool FileOps::onRemovable(const QString &path) const {
-    if (!path.startsWith('/'))
+bool FileOps::onRemovable(const QStringList &paths) const {
+    if (paths.isEmpty())
         return false;
-    const auto disks = Disks::instance()->list();
-    return std::any_of(disks.begin(), disks.end(), [&](const Disk &disk) {
-        return Disks::plugged(disk) && !disk.hintSystem && !Disks::holdsSystem(disk) && Disks::holds(disk, path);
+    const QList<Disk> disks = Disks::instance()->list();
+    return std::all_of(paths.begin(), paths.end(), [&](const QString &path) {
+        if (!path.startsWith('/'))
+            return false;
+        // What goes is the item in its folder, so it's that folder's
+        // filesystem, wherever links on the way lead, and not what a link
+        // points at. A path under a drive's mount can be another drive
+        // altogether (mounted inside it, or reached through a link).
+        const QString folder = QFileInfo(QFileInfo(path).absolutePath()).canonicalFilePath();
+        return !folder.isEmpty() && Disks::pluggedAt(disks, QStorageInfo(folder).rootPath());
     });
 }
 

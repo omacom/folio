@@ -91,7 +91,7 @@ FolioMenu {
         if (!forItem && !forFiles)
             return
         canBurn = forItem && forFiles && !trashView && !forSelection && fileOps.canBurn(target.path)
-        removable = forItem && forFiles && !trashView && fileOps.onRemovable(folder)
+        removable = forItem && forFiles && !trashView && fileOps.onRemovable(paths)
         burnTargets = canBurn ? fileOps.burnTargets(target.path) : []
         canRun = forItem && forFiles && !trashView && fileOps.canSetExecutable(paths)
         runs = canRun && fileOps.executable(paths)
