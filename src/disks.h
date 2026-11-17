@@ -104,6 +104,9 @@ public:
     virtual QString open(const Disk &disk, int *fd) = 0;
     // Lets the disk go for good, so it's safe to pull out.
     virtual QString eject(const Disk &disk) = 0;
+    // Where the filesystem holding `folder` (a canonical path) is mounted,
+    // from the system's mount table.
+    virtual QString mountOf(const QString &folder);
 
     // Outcome of formatting a disk or burning an image onto one: `error`
     // stopped the work, `afterError` is a follow-up step that failed after the
