@@ -2959,6 +2959,15 @@ void FileOps::format(const QString &id, const QString &label, const QString &typ
         Lane::Drive);
 }
 
+bool FileOps::onRemovable(const QString &path) const {
+    if (!path.startsWith('/'))
+        return false;
+    const auto disks = Disks::instance()->list();
+    return std::any_of(disks.begin(), disks.end(), [&](const Disk &disk) {
+        return Disks::plugged(disk) && !disk.hintSystem && !Disks::holdsSystem(disk) && Disks::holds(disk, path);
+    });
+}
+
 bool FileOps::canBurn(const QString &path) const {
     const QFileInfo info(path);
     if (!info.isFile())

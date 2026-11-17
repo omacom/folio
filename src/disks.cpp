@@ -483,6 +483,10 @@ bool Disks::holdsSystem(const Disk &disk) {
     return disk.inUse || std::any_of(disk.mounts.begin(), disk.mounts.end(), isSystemMount);
 }
 
+bool Disks::plugged(const Disk &disk) {
+    return disk.removable || disk.bus == "usb" || disk.bus == "sdio" || disk.canPowerOff;
+}
+
 QString Disks::name(const Disk &disk) {
     // Card readers and cheap sticks report a placeholder for their maker.
     static const QStringList generic{"usb", "generic", "ata", "mass", "mass storage", "linux"};
@@ -511,8 +515,7 @@ QString Disks::title(const Disk &disk) {
 Disks::Fit Disks::fit(const Disk &disk, qint64 imageSize) {
     if (holdsSystem(disk) || disk.hintSystem || disk.readOnly || disk.optical || disk.size <= 0)
         return Unfit;
-    const bool plugged = disk.removable || disk.bus == "usb" || disk.bus == "sdio" || disk.canPowerOff;
-    if (!plugged)
+    if (!plugged(disk))
         return Unfit;
     return disk.size < imageSize ? TooSmall : Fits;
 }
@@ -529,7 +532,7 @@ bool Disks::holds(const Disk &disk, const QString &path) {
     const QString absolute = info.absoluteFilePath(), canonical = info.canonicalFilePath();
     return std::any_of(disk.mounts.begin(), disk.mounts.end(), [&](const QString &root) {
         const QString under = root.endsWith('/') ? root : root + '/';
-        return absolute.startsWith(under) || canonical.startsWith(under);
+        return absolute.startsWith(under) || canonical.startsWith(under) || absolute == root || canonical == root;
     });
 }
 
