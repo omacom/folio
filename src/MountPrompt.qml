@@ -7,11 +7,13 @@ import QtCore
 // aren't set up, or its question about a server it can't vouch for (a key
 // seen for the first time, a certificate that can't be verified), put to
 // the user in the window. The wording comes from GVfs, already translated.
+// Or a host's shared folders (smb://nas), to pick the one to open.
 FolioDialog {
     id: prompt
 
     readonly property var mounter: backend.mounter
-    readonly property bool question: mounter.choices.length > 0
+    readonly property bool picking: mounter.picking
+    readonly property bool question: mounter.choices.length > 0 && !picking
     property bool remember: false
 
     Settings {
@@ -19,7 +21,7 @@ FolioDialog {
         property alias rememberPassword: prompt.remember
     }
 
-    title: question ? qsTr("Check the server") : qsTr("Sign in")
+    title: picking ? qsTr("Shared folders") : question ? qsTr("Check the server") : qsTr("Sign in")
     cardWidth: 600
     spacing: 18
     visible: mounter.asking
@@ -31,7 +33,7 @@ FolioDialog {
     // goes to them and nothing is answered by a stray Enter.
     function reset() {
         password.text = ""
-        if (visible && question) {
+        if (visible && (question || picking)) {
             forceActiveFocus()
         } else if (visible) {
             user.text = mounter.user
@@ -67,20 +69,20 @@ FolioDialog {
 
     PlainField {
         id: user
-        visible: !prompt.question
+        visible: !prompt.question && !prompt.picking
         Layout.fillWidth: true
         placeholderText: qsTr("User")
     }
     PlainField {
         id: domain
-        visible: !prompt.question && prompt.mounter.needsDomain
+        visible: !prompt.question && !prompt.picking && prompt.mounter.needsDomain
         Layout.fillWidth: true
         placeholderText: qsTr("Domain or workgroup")
         onAccepted: password.forceActiveFocus()
     }
     PlainField {
         id: password
-        visible: !prompt.question
+        visible: !prompt.question && !prompt.picking
         Layout.fillWidth: true
         placeholderText: qsTr("Password")
         echoMode: TextInput.Password
@@ -94,11 +96,30 @@ FolioDialog {
         text: qsTr("Remember the password in the keyring")
     }
 
+    // A host can share many folders, so they wrap rather than run off the
+    // card, which scrolls when they don't all fit.
+    Flow {
+        id: shares
+        visible: prompt.picking
+        Layout.fillWidth: true
+        spacing: 10
+        Repeater {
+            model: prompt.picking ? prompt.mounter.choices : []
+            PlainButton {
+                required property string modelData
+                required property int index
+                width: Math.min(implicitWidth, shares.width)
+                text: modelData
+                onClicked: prompt.mounter.choose(index)
+            }
+        }
+    }
+
     actions: [
         // A question's own answers, none of them the default: going ahead
         // with a server that couldn't be checked takes a deliberate click.
         Repeater {
-            model: prompt.mounter.choices
+            model: prompt.question ? prompt.mounter.choices : []
             PlainButton {
                 required property string modelData
                 required property int index
@@ -120,7 +141,7 @@ FolioDialog {
             onClicked: prompt.mounter.connectAsGuest()
         },
         PlainButton {
-            visible: !prompt.question
+            visible: !prompt.question && !prompt.picking
             width: Math.min(implicitWidth, prompt.actionsWidth)
             text: qsTr("Connect")
             primary: true

@@ -2678,6 +2678,7 @@ private slots:
                     property bool canRemember: true
                     property bool guestAllowed: true
                     property var choices: []
+                    property bool picking: false
                     function cancel() {}
                     function providePassword() {}
                     function connectAsGuest() {}
