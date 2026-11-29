@@ -280,6 +280,8 @@ FocusScope {
 
     Connections {
         target: backend
+        // Letters typed in one folder don't carry over to the next.
+        function onPathChanged() { typedPause.stop(); pane.typed = "" }
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
             const row = backend.folder.indexOfPath(path)

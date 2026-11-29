@@ -1707,6 +1707,7 @@ private slots:
         write(home.filePath("files/sort.txt"), "x");
         write(home.filePath("files/tea.txt"), "x");
         write(home.filePath("files/toast.txt"), "x");
+        write(home.filePath("files/tools/apple.txt"), "x");
         write(home.filePath("files/tools/zeta.txt"), "x");
         Backend backend(home.path());
         Theme theme(home.filePath("theme"));
@@ -1787,6 +1788,17 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(cursor(), QString("toast.txt"));
         QCOMPARE(backend.path(), home.filePath("files"));
+
+        // A folder entered starts a new prefix, however soon the next letter.
+        QTest::qWait(1100);
+        QTest::keyClick(window, Qt::Key_T);
+        QTRY_COMPARE(cursor(), QString("tools"));
+        backend.navigate(home.filePath("files/tools"));
+        QTRY_COMPARE(cursor(), QString("apple.txt"));
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_COMPARE(cursor(), QString("zeta.txt"));
+        backend.navigate(home.filePath("files"));
+        QTRY_COMPARE(cursor(), QString("tools"));
 
         // The ? overlay shows the keys that apply: Ctrl+Q closes the window,
         // and S isn't offered for the sort order.
