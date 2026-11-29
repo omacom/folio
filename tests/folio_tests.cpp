@@ -1441,6 +1441,27 @@ private slots:
         QTRY_COMPARE(width("parentWidth"), 149);
         QCOMPARE(width("currentWidth"), 449);
         QCOMPARE(width("previewWidth"), 600);
+
+        // In a narrower window, the shares kept from a wide one leave the
+        // preview its room, and are back when the window is wide again.
+        drag(599, 1190);
+        QTRY_COMPARE(width("previewWidth"), width("narrowest"));
+        const int wide = width("currentWidth");
+        const int resizes = width("resizes");
+        window->resize(529, 480);
+        QTRY_COMPARE(width("parentWidth") + width("currentWidth") + width("previewWidth"), 529 - 2);
+        QCOMPARE(width("parentWidth"), width("narrowest"));
+        QCOMPARE(width("previewWidth"), width("narrowest"));
+        window->resize(1200, 480);
+        QTRY_COMPARE(width("currentWidth"), wide);
+        QCOMPARE(width("parentWidth"), 149);
+
+        // Too narrow for three of the narrowest, they share it evenly.
+        window->resize(302, 480);
+        QTRY_COMPARE(width("parentWidth"), 100);
+        QCOMPARE(width("currentWidth"), 100);
+        QCOMPARE(width("previewWidth"), 100);
+        QCOMPARE(width("resizes"), resizes);
     }
 
     // The list's tree: a folder opened in place lists its items under it a

@@ -24,25 +24,29 @@ Item {
     property real parentShare: 1 / 8
     property real currentShare: 3 / 8
     signal resized(real parentShare, real currentShare)
-    // No fixed column gets narrower than this, by dragging or not.
+    // No fixed column gets narrower than this, by dragging or not, unless
+    // three of them don't fit: `least` is then a third of the room.
     readonly property int narrowest: Math.round(120 * theme.textScale)
-    // The fixed columns' widths, less a separator each.
-    readonly property int parentWidth: Math.max(narrowest, Math.round(flick.width * parentShare) - 1)
-    readonly property int currentWidth: Math.max(narrowest, Math.round(flick.width * currentShare) - 1)
-    readonly property int previewWidth: Math.max(0, flick.width - parentWidth - currentWidth - 2)
+    readonly property int room: Math.max(0, flick.width - 2)
+    readonly property int least: Math.min(narrowest, Math.floor(room / 3))
+    // The fixed columns' widths, less a separator each. The shares may have
+    // been set in a wider window, so each leaves the next ones their least.
+    readonly property int parentWidth: Math.max(least, Math.min(Math.round(flick.width * parentShare) - 1, room - 2 * least))
+    readonly property int currentWidth: Math.max(least, Math.min(Math.round(flick.width * currentShare) - 1, room - parentWidth - least))
+    readonly property int previewWidth: room - parentWidth - currentWidth
     // Moves a line between the fixed columns by dx from where the drag
     // started: the first trades width between the parent and the folder,
     // the second between the folder and the preview. None goes past
-    // `narrowest`.
+    // `least`.
     function moveLine(line, dx, parentFrom, currentFrom) {
         let parentTo = parentFrom, currentTo = currentFrom
         if (line === 0) {
-            const d = Math.max(narrowest - parentFrom, Math.min(dx, currentFrom - narrowest))
+            const d = Math.max(least - parentFrom, Math.min(dx, currentFrom - least))
             parentTo += d
             currentTo -= d
         } else {
-            const preview = flick.width - 2 - parentFrom - currentFrom
-            currentTo += Math.max(narrowest - currentFrom, Math.min(dx, preview - narrowest))
+            const preview = room - parentFrom - currentFrom
+            currentTo += Math.max(least - currentFrom, Math.min(dx, preview - least))
         }
         shareWidth((parentTo + 1) / flick.width, (currentTo + 1) / flick.width)
     }
