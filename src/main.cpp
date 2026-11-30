@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <memory>
 
-#include "backend.h"
 #include "chooser.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
@@ -182,23 +181,9 @@ int main(int argc, char *argv[]) {
 
     Windows *windows = ensureSession();
     QString select;
-    QStringList args = app.arguments();
-    const bool extracting = args.value(1) == "extract";
-    if (extracting) {
-        if (args.size() != 3) {
-            fprintf(stderr, "usage: folio extract FILE\n");
-            return 1;
-        }
-        args.removeAt(1);
-    }
-    const QString start = startPath(args, &select);
-    Backend *backend = windows->open(start, select);
-    if (!backend)
+    const QString start = startPath(app.arguments(), &select);
+    if (!windows->open(start, select))
         return 1;
-    if (extracting && (select.isEmpty() || !backend->extractArchive(QDir(start).filePath(select)))) {
-        fprintf(stderr, "folio extract needs a local archive outside the trash.\n");
-        return 1;
-    }
     FileManager1::registerOn(windows);
 
     return app.exec();

@@ -93,7 +93,7 @@ endif()
 # package does, so a packager needs no list of files of their own. Tests stay
 # out of it.
 install(TARGETS folio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES share/folio.desktop share/folio-chooser.desktop share/folio-extract.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/folio.desktop share/folio-chooser.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 # Other apps' Open and Save dialogs: `folio chooser` is an xdg-desktop-portal
 # FileChooser backend, which D-Bus starts on demand.
 install(FILES share/folio.portal DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal/portals)

@@ -83,7 +83,6 @@ public:
 
     Q_INVOKABLE void navigate(const QString &path);
     Q_INVOKABLE void open(const QString &path);
-    bool extractArchive(const QString &path);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
     Q_INVOKABLE void forward();
