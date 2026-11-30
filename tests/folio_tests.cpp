@@ -4269,12 +4269,7 @@ private slots:
         if (QStandardPaths::findExecutable("bsdtar").isEmpty())
             QSKIP("Extracting needs bsdtar.");
         QTemporaryDir dir;
-        write(dir.filePath("secret.txt"), "secret");
-        QProcess tar;
-        tar.start("bsdtar", {"--options", "zip:encryption=aes256", "--passphrase", "x", "-acf",
-                             dir.filePath("locked.zip"), "-C", dir.path(), "secret.txt"});
-        QVERIFY(tar.waitForFinished() && tar.exitCode() == 0);
-        QFile::remove(dir.filePath("secret.txt"));
+        makeLockedZip(dir.filePath("locked.zip"));
         write(dir.filePath("broken.zip"), QByteArray(300, 'x'));
         FileOps ops;
         QSignalSpy failed(&ops, &FileOps::failed);
@@ -4294,6 +4289,35 @@ private slots:
                  QString("Couldn't extract broken.zip: it's damaged, or isn't an archive Folio can read."));
         QTRY_COMPARE(contents(dir.filePath("secret.txt")), QByteArray("secret"));
         QTRY_VERIFY(ops.busy().isEmpty());
+    }
+
+    void closePaneDuringEncryptedExtraction_data()
+    {
+        QTest::addColumn<bool>("waitForPrompt");
+        QTest::newRow("close-before-prompt-delivery") << false;
+        QTest::newRow("close-with-prompt-pending") << true;
+    }
+
+    void closePaneDuringEncryptedExtraction()
+    {
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Extracting needs bsdtar.");
+        QFETCH(bool, waitForPrompt);
+        QTemporaryDir dir;
+        const QString archive = dir.filePath("locked.zip");
+        makeLockedZip(archive);
+        QPointer<FileOps> ops = new FileOps;
+        QSignalSpy prompts(ops.data(), &FileOps::passwordPromptChanged);
+        ops->extract({archive});
+        // In the early-close case, stay on the UI thread until the pane is
+        // closed so the queued password request cannot have been delivered.
+        if (waitForPrompt)
+            QTRY_COMPARE(ops->passwordPrompt(), QString("Password for locked.zip"));
+        ops->deleteWhenDone();
+        QTRY_VERIFY(!ops);
+        if (!waitForPrompt)
+            QCOMPARE(prompts.count(), 0);
+        QCOMPARE(everything(dir.path()), QStringList({"locked.zip"}));
     }
 
     void extractCancelLeavesNothing()
@@ -10842,6 +10866,16 @@ private slots:
     }
 
 private:
+    static void makeLockedZip(const QString &archive)
+    {
+        QTemporaryDir source;
+        write(source.filePath("secret.txt"), "secret");
+        QProcess tar;
+        tar.start("bsdtar", {"--options", "zip:encryption=aes256", "--passphrase", "x", "-acf",
+                             archive, "-C", source.path(), "secret.txt"});
+        QVERIFY(tar.waitForFinished() && tar.exitCode() == 0);
+    }
+
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)
     {
