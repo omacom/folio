@@ -24,7 +24,8 @@ Item {
     // for it, rather than answering the app from under it.
     readonly property bool waiting: confirm.visible || (!!pane && pane.asking) || (!!host && host.helpVisible)
     // The selection, or the item under the cursor, as it changes.
-    readonly property var picked: pane ? (pane.paneBackend.folder.selectedCount, pane.selectedPaths()) : []
+    readonly property var picked: pane && (pane.paneBackend.folder.selectedCount > 0 || chooser.mode !== "directory")
+                                  ? pane.selectedPaths() : []
 
     function answer(items) {
         const backend = pane.paneBackend
