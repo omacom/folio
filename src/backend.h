@@ -13,6 +13,8 @@
 #include "plugins.h"
 #include "previewer.h"
 
+class FileOps;
+
 // Where the window is and how it got there: the current folder, its
 // breadcrumbs, back/forward history, and the actions that leave the folder
 // (opening files and plugins' items, mounting other machines, running
@@ -49,6 +51,8 @@ public:
     void setPlugins(Plugins *plugins);
     // Drives are called what the sidebar calls them.
     void setPlaces(Places *places);
+    // Opening an archive extracts it beside itself, as this window's work.
+    void setFileOps(FileOps *fileOps) { m_fileOps = fileOps; }
 
     FolderModel *folder() { return &m_folder; }
     // The order each folder was last put in, kept in Folio's settings: a
@@ -217,6 +221,7 @@ private:
     bool m_choosing = false;
     Plugins *m_plugins = nullptr;
     Places *m_places = nullptr;
+    FileOps *m_fileOps = nullptr;
     Mounter m_mounter;
     // What's being connected to, as the window names it, and whether it's
     // a bare server, which lands in the matching home folder.

@@ -32,6 +32,7 @@ Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, Q
     if (m_places)
         pane.backend->setPlaces(m_places);
     pane.fileOps = new FileOps(this);
+    pane.backend->setFileOps(pane.fileOps);
     pane.context->setContextProperty("backend", pane.backend);
     pane.context->setContextProperty("fileOps", pane.fileOps);
     if (chooser) {

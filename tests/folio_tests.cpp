@@ -4100,6 +4100,26 @@ private slots:
         QVERIFY(!ops.canExtract({}));
     }
 
+    void openingAnArchiveExtractsIt()
+    {
+        // Double-clicking (or Return on) an archive unpacks it beside
+        // itself, as Extract does, instead of handing it to an app.
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Extracting needs bsdtar.");
+        QTemporaryDir dir, source;
+        write(source.filePath("a.txt"), "a");
+        write(source.filePath("b.txt"), "b");
+        pack(dir.filePath("notes.zip"), source.path(), {"a.txt", "b.txt"});
+        Backend backend(dir.path());
+        FileOps ops;
+        backend.setFileOps(&ops);
+        QSignalSpy done(&ops, &FileOps::done);
+        backend.open(dir.filePath("notes.zip"));
+        QVERIFY(done.wait(5000));
+        QCOMPARE(contents(dir.filePath("notes/a.txt")), QByteArray("a"));
+        QCOMPARE(everything(dir.path()), QStringList({"notes", "notes.zip"}));
+    }
+
     void extractAsksWhenTheNameIsTaken()
     {
         // The name that would appear is asked about like a paste's, Keep

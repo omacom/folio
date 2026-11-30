@@ -335,6 +335,12 @@ void Backend::open(const QString &path) {
         emit chosen(path);
         return;
     }
+    // An archive is unpacked beside itself, as Extract does, rather than
+    // opened in an archive app; not one in the trash, which is restored first.
+    if (m_fileOps && m_fileOps->canExtract({path}) && !path.startsWith(trashPath() + "/")) {
+        m_fileOps->extract({path});
+        return;
+    }
     // The desktop's default app for the type, or for the nearest type it
     // belongs to.
     if (const QString problem = FileOps::openInDefaultApp(path); !problem.isEmpty())
