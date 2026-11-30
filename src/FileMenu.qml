@@ -34,8 +34,8 @@ FolioMenu {
     readonly property bool forFolder: forItem && target.isDir === true
     readonly property var apps: forItem && forFiles ? fileOps.appsFor(target.path) : []
     // Opening an archive extracts it (as Backend::open does), so Open says
-    // Extract; a file chooser picks it instead.
-    readonly property bool extractsOnOpen: forItem && !forFolder && !chooser && fileOps.canExtract([target.path])
+    // Extract; a file chooser picks it instead, and a plugin opens its own.
+    readonly property bool extractsOnOpen: forItem && forFiles && !forFolder && !chooser && fileOps.canExtract([target.path])
                                            && !fileOps.inTrash(target.path)
     // Open With only when there's something besides what Open already does:
     // for an archive, even its one app.
