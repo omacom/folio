@@ -4266,15 +4266,11 @@ private slots:
 
     void extractSaysWhenItCant()
     {
-        // A password, or a damaged archive, is said as such.
         if (QStandardPaths::findExecutable("bsdtar").isEmpty())
             QSKIP("Extracting needs bsdtar.");
         QTemporaryDir dir;
         write(dir.filePath("secret.txt"), "secret");
         QProcess tar;
-        // AES, whose password check is two bytes: ZipCrypto's one byte let
-        // Folio's stand-in password through once in 256 runs, and the
-        // archive read as damaged.
         tar.start("bsdtar", {"--options", "zip:encryption=aes256", "--passphrase", "x", "-acf",
                              dir.filePath("locked.zip"), "-C", dir.path(), "secret.txt"});
         QVERIFY(tar.waitForFinished() && tar.exitCode() == 0);
@@ -4282,13 +4278,22 @@ private slots:
         write(dir.filePath("broken.zip"), QByteArray(300, 'x'));
         FileOps ops;
         QSignalSpy failed(&ops, &FileOps::failed);
-        ops.extract({dir.filePath("locked.zip"), dir.filePath("broken.zip")});
-        QVERIFY(failed.wait(5000));
-        QCOMPARE(failed.first().first().toString(),
-                 QString("Couldn't extract locked.zip: it's protected by a password. "
-                         "Couldn't extract broken.zip: it's damaged, or isn't an archive Folio can read."));
+        ops.extract({dir.filePath("locked.zip")});
+        QTRY_COMPARE(ops.passwordPrompt(), QString("Password for locked.zip"));
+        ops.cancel();
         QTRY_VERIFY(ops.busy().isEmpty());
         QCOMPARE(everything(dir.path()), QStringList({"broken.zip", "locked.zip"}));
+
+        ops.extract({dir.filePath("locked.zip"), dir.filePath("broken.zip")});
+        QTRY_COMPARE(ops.passwordPrompt(), QString("Password for locked.zip"));
+        ops.answerPassword("wrong");
+        QTRY_COMPARE(ops.passwordPrompt(), QString("Try another password for locked.zip"));
+        ops.answerPassword("x");
+        QVERIFY(failed.wait(5000));
+        QCOMPARE(failed.first().first().toString(),
+                 QString("Couldn't extract broken.zip: it's damaged, or isn't an archive Folio can read."));
+        QTRY_COMPARE(contents(dir.filePath("secret.txt")), QByteArray("secret"));
+        QTRY_VERIFY(ops.busy().isEmpty());
     }
 
     void extractCancelLeavesNothing()

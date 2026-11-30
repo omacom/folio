@@ -24,7 +24,9 @@
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -78,6 +80,9 @@ FileOps::~FileOps() {
 }
 
 void FileOps::deleteWhenDone() {
+    m_paneClosed = true;
+    if (m_passwordReply)
+        cancel();
     // Checked once each piece of work has finished, and what it went on
     // to (an extraction placing what it unpacked) has started.
     connect(this, &FileOps::busyChanged, this, &FileOps::deleteIfDone, Qt::QueuedConnection);
@@ -849,6 +854,7 @@ bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Wor
 void FileOps::cancel() {
     if (m_job)
         m_job->cancelled = true;
+    answerPassword({});
     if (m_process) {
         m_killed = true;
         m_process->kill();
@@ -1149,13 +1155,39 @@ static QString whyNot(const QString &name, const QString &said) {
     return FileOps::tr("Couldn't extract %1: it's damaged, or isn't an archive Folio can read.").arg(name);
 }
 
+// The extractor waits on its worker thread. Closing its pane or stopping the job
+// also answers an outstanding request, so neither the worker nor bsdtar is stranded.
+QByteArray FileOps::requestPassword(const QString &name, bool retry) {
+    auto reply = std::make_shared<std::promise<QByteArray>>();
+    auto answer = reply->get_future();
+    QMetaObject::invokeMethod(this, [this, name, retry, reply] {
+        if (m_paneClosed || m_job->cancelled) {
+            m_job->cancelled = true;
+            reply->set_value({});
+            return;
+        }
+        m_passwordReply = reply;
+        m_passwordPrompt = retry ? tr("Try another password for %1").arg(name) : tr("Password for %1").arg(name);
+        emit passwordPromptChanged();
+    }, Qt::QueuedConnection);
+    return answer.get();
+}
+
+void FileOps::answerPassword(const QString &password) {
+    if (m_passwordReply) {
+        auto reply = std::move(m_passwordReply);
+        m_passwordPrompt.clear();
+        emit passwordPromptChanged();
+        reply->set_value(password.toUtf8());
+    }
+}
+
 // Unpacks `archive` into a folder named after it in `into`. bsdtar runs as a
 // program of its own, so an archive made to crash it can't take Folio along,
 // and a cancel can stop it. Returns what goes beside the archive: the one
 // item it held, or the folder holding its several. Empty when stopped, or
 // with `error` saying why it couldn't.
-static QString unpack(const QString &archive, const QString &into, FileOps::Job &job, bool countEntries,
-                      QString *error) {
+QString FileOps::unpack(const QString &archive, const QString &into, Job &job, bool countEntries, QString *error) {
     const QString name = QFileInfo(archive).fileName();
     const int dot = FileOps::extensionStart(name, false);
     // "...tar" would leave "..", the folder beside the archive.
@@ -1166,14 +1198,29 @@ static QString unpack(const QString &archive, const QString &into, FileOps::Job 
     QDir().mkdir(folder);
     QProcess bsdtar;
     bsdtar.setProcessChannelMode(QProcess::MergedChannels);
-    // bsdtar refuses absolute paths, "..", and writing through a link, unless
-    // told otherwise (-P), which it never is here. Owners and the setuid,
-    // setgid and sticky bits aren't restored, as for any user but root; that
-    // holds even when Folio runs as root. A password is given, so an
-    // encrypted archive is refused as one, rather than having bsdtar ask on
-    // a terminal there isn't, forever. Mac archives' __MACOSX folder holds
-    // nothing but Finder's notes, and would make one item look like two.
-    bsdtar.start("bsdtar", {"-x", "-v", "--no-same-owner", "--no-same-permissions", "--passphrase", "folio",
+    // bsdtar asks on /dev/tty. Give it a private terminal, separate from the
+    // filenames on stderr. Only password requests arrive here, even when a
+    // filename contains prompt text. The password never enters argv or the environment.
+    const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    const auto closeMaster = qScopeGuard([&] { if (master >= 0) ::close(master); });
+    int slave = -1;
+    const auto closeSlave = qScopeGuard([&] { if (slave >= 0) ::close(slave); });
+    termios mode{};
+    if (master < 0 || ::grantpt(master) || ::unlockpt(master) ||
+        (slave = ::ioctl(master, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0 || ::tcgetattr(slave, &mode)) {
+        *error = QString::fromLocal8Bit(strerror(errno));
+        return {};
+    }
+    ::cfmakeraw(&mode);
+    if (::tcsetattr(slave, TCSANOW, &mode)) {
+        *error = QString::fromLocal8Bit(strerror(errno));
+        return {};
+    }
+    bsdtar.setChildProcessModifier([&] {
+        if (::setsid() < 0 || ::ioctl(slave, TIOCSCTTY, 0) < 0)
+            bsdtar.failChildProcessModifier("archive password terminal", errno);
+    });
+    bsdtar.start("bsdtar", {"-x", "-v", "--no-same-owner", "--no-same-permissions",
                             "--exclude", "__MACOSX", "-f", archive, "-C", folder});
     if (!bsdtar.waitForStarted()) {
         *error = FileOps::tr("Extracting needs bsdtar, from the libarchive package.");
@@ -1194,8 +1241,27 @@ static QString unpack(const QString &archive, const QString &into, FileOps::Job 
                 ++job.done;
         }
     };
+    bool asked = false;
+    pollfd prompt{master, POLLIN, 0};
     while (!bsdtar.waitForFinished(100) && bsdtar.state() != QProcess::NotRunning) {
         read();
+        if (!job.cancelled && ::poll(&prompt, 1, 0) > 0 && (prompt.revents & POLLIN)) {
+            char message[256];
+            const ssize_t n = ::read(master, message, sizeof(message));
+            if (n > 0 && QByteArrayView(message, n).contains(':')) {
+                QByteArray password = requestPassword(name, asked);
+                asked = true;
+                if (!job.cancelled) {
+                    password += '\n';
+                    if (::write(master, password.constData(), password.size()) != password.size()) {
+                        *error = tr("Couldn't send the password to the extractor.");
+                        bsdtar.kill();
+                        bsdtar.waitForFinished();
+                        return {};
+                    }
+                }
+            }
+        }
         if (job.cancelled) {
             bsdtar.kill();
             bsdtar.waitForFinished();
@@ -1243,7 +1309,7 @@ void FileOps::extract(const QStringList &archives) {
                                 tr("Extracting %Ln archives…", "", count));
             return job.done > 0 ? tr("Extracting %1: %Ln items…", "", job.done).arg(name) : tr("Extracting %1…").arg(name);
         },
-        [archives, into](Job &job) {
+        [this, archives, into](Job &job) {
             // Several archives count themselves; one counts what's in it.
             Outcome result;
             const bool one = archives.size() == 1;

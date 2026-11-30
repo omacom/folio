@@ -61,6 +61,7 @@ FocusScope {
                                 || (!!confirmLoader.item && confirmLoader.item.visible)
                                 || (!!clashLoader.item && clashLoader.item.visible)
                                 || (!!formatLoader.item && formatLoader.item.visible)
+                                || fileOps.passwordPrompt.length > 0
                                 || backend.mounter.asking
     function showFileMenu(item, folder, anchor, at) {
         fileMenuLoader.active = true
@@ -584,6 +585,14 @@ FocusScope {
         active: backend.mounter.asking
         visible: active
         source: "MountPrompt.qml"
+        onActiveChanged: if (!active) pane.focusView()
+    }
+
+    Loader {
+        anchors.fill: parent
+        active: fileOps.passwordPrompt.length > 0
+        visible: active
+        source: "ArchivePassword.qml"
         onActiveChanged: if (!active) pane.focusView()
     }
 

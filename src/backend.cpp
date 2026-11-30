@@ -321,6 +321,13 @@ void Backend::moveWorkingDirectory() {
         QDir::setCurrent(p);
 }
 
+bool Backend::extractArchive(const QString &path) {
+    if (!m_fileOps || !m_fileOps->canExtract({path}) || m_fileOps->inTrash(path))
+        return false;
+    m_fileOps->extract({path});
+    return true;
+}
+
 void Backend::open(const QString &path) {
     if (path.startsWith("plugin:") && !FolderModel::isView(path)) {
         openItem(path);
@@ -338,10 +345,8 @@ void Backend::open(const QString &path) {
     // An archive is unpacked beside itself, as Extract does, rather than
     // opened in an archive app; not one in any drive's trash, which is
     // restored first.
-    if (m_fileOps && m_fileOps->canExtract({path}) && !m_fileOps->inTrash(path)) {
-        m_fileOps->extract({path});
+    if (extractArchive(path))
         return;
-    }
     // The desktop's default app for the type, or for the nearest type it
     // belongs to.
     if (const QString problem = FileOps::openInDefaultApp(path); !problem.isEmpty())

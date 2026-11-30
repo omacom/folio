@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Extract with Files
+Exec=folio extract %f
+Icon=folio
+NoDisplay=true
+Terminal=false
+MimeType=application/zip;
