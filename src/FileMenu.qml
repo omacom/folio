@@ -33,8 +33,13 @@ FolioMenu {
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
     readonly property var apps: forItem && forFiles ? fileOps.appsFor(target.path) : []
-    // Open With only when there's something besides what Open already does.
-    readonly property bool canOpenWith: apps.length > 1
+    // Opening an archive extracts it (as Backend::open does), so Open says
+    // Extract; a file chooser picks it instead.
+    readonly property bool extractsOnOpen: forItem && !forFolder && !chooser && fileOps.canExtract([target.path])
+                                           && !fileOps.inTrash(target.path)
+    // Open With only when there's something besides what Open already does:
+    // for an archive, even its one app.
+    readonly property bool canOpenWith: apps.length > (extractsOnOpen ? 0 : 1)
     // A file's type only: a folder's default app is the desktop's file
     // manager, not something to change from one folder's menu.
     // A selected item in the folder being shown stands for the whole
@@ -117,7 +122,8 @@ FolioMenu {
         // Names the app it opens in: "Open with Plain".
         readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.target.mime || "") : ""
         //: %1 is the name of the app the file opens in, like "Plain".
-        text: fileMenu.forFolder ? qsTr("Open Folder") : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
+        text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.extractsOnOpen ? qsTr("Extract")
+              : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
     }
@@ -205,8 +211,9 @@ FolioMenu {
         text: qsTr("Compress")
         onTriggered: fileOps.compress(fileMenu.paths)
     }
+    // Open says Extract already for one archive; this is for several.
     FolioMenuItem {
-        shown: fileMenu.archives
+        shown: fileMenu.archives && !(fileMenu.extractsOnOpen && !fileMenu.forSelection)
         text: qsTr("Extract")
         onTriggered: fileOps.extract(fileMenu.paths)
     }

@@ -336,8 +336,9 @@ void Backend::open(const QString &path) {
         return;
     }
     // An archive is unpacked beside itself, as Extract does, rather than
-    // opened in an archive app; not one in the trash, which is restored first.
-    if (m_fileOps && m_fileOps->canExtract({path}) && !path.startsWith(trashPath() + "/")) {
+    // opened in an archive app; not one in any drive's trash, which is
+    // restored first.
+    if (m_fileOps && m_fileOps->canExtract({path}) && !m_fileOps->inTrash(path)) {
         m_fileOps->extract({path});
         return;
     }
