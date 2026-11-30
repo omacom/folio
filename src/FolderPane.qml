@@ -574,9 +574,10 @@ FocusScope {
 
             // Ctrl+scroll over the grid or the list steps its size, as Ctrl+=
             // and Ctrl+- do. It's the view's own, so it's asked before the
-            // view scrolls.
+            // view scrolls. The Loader holds it until the view is there: a
+            // handler without a parent is the garbage collector's to delete.
             WheelHandler {
-                parent: view.item
+                parent: view.item || view
                 enabled: pane.viewMode !== "columns" && !pane.modalOpen
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 acceptedModifiers: Qt.ControlModifier

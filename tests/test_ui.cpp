@@ -1865,6 +1865,8 @@ private slots:
                 function raise() {}
                 function requestActivate() {}
                 FolderPane { id: pane; anchors.fill: parent; focus: true }
+                // Collects garbage while the pane's view is still loading.
+                Loader { sourceComponent: Item { Component.onCompleted: gc() } }
                 Component.onCompleted: activePane = pane
                 readonly property var paneItem: pane
             }
