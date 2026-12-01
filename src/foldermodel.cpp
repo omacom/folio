@@ -384,13 +384,10 @@ struct SpecialGlobs {
                 const QByteArray raw = file.readLine().trimmed();
                 if (raw.isEmpty() || raw.startsWith('#'))
                     continue;
-                const qsizetype c1 = raw.indexOf(':');
-                const qsizetype c2 = c1 >= 0 ? raw.indexOf(':', c1 + 1) : -1;
-                if (c2 < 0)
+                const QList<QByteArray> fields = raw.split(':');
+                if (fields.size() < 3)
                     continue;
-                const qsizetype c3 = raw.indexOf(':', c2 + 1);
-                const QString pattern = QString::fromUtf8(
-                    c3 >= 0 ? raw.mid(c2 + 1, c3 - c2 - 1) : raw.mid(c2 + 1));
+                const QString pattern = QString::fromUtf8(fields.at(2));
                 if (pattern.isEmpty())
                     continue;
                 // Simple *.ext pattern (single dot, no extra wildcards).
