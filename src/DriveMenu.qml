@@ -14,14 +14,12 @@ FolioMenu {
     signal openRequested(string path)
     signal formatRequested(var disk)
 
-    // Opens at the pointer, or (from the keyboard) beside the row.
-    function show(row, near) {
+    // Opens at the pointer (`at`, in the window), or (from the keyboard)
+    // beside the row.
+    function show(row, near, at) {
         drive = row
         disk = fileOps.driveAt(row.path)
-        if (near)
-            popup(near, Math.min(near.width / 2, 120), near.height / 2)
-        else
-            popup()
+        openAt(near, at)
         // The first entry is highlighted already, as in the folders' menu.
         currentIndex = 0
     }

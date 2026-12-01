@@ -210,7 +210,7 @@ FocusScope {
                             width: column.width
                             chevron: true
                             trail: name === ancestor.next
-                            onClicked: isDir ? backend.navigate(path) : backend.showItem(path)
+                            onClicked: { here.forceActiveFocus(); isDir ? backend.navigate(path) : backend.showItem(path) }
                             onActivated: backend.open(path)
                         }
                     }
@@ -303,7 +303,7 @@ FocusScope {
                 delegate: FileRow {
                     width: inside.width
                     chevron: true
-                    onClicked: backend.showItem(path)
+                    onClicked: { here.forceActiveFocus(); backend.showItem(path) }
                     onActivated: backend.open(path)
                 }
 

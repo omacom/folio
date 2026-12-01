@@ -62,25 +62,57 @@ std::optional<QStringList> commandOf(const QJsonValue &value) {
 // no one else.
 bool trusted(const QString &path) {
     const QFileInfo info(path);
-    return (info.ownerId() == ::getuid() || info.ownerId() == 0)
+    return info.exists() && (info.ownerId() == ::getuid() || info.ownerId() == 0)
            && !(info.permissions() & (QFileDevice::WriteGroup | QFileDevice::WriteOther));
+}
+
+// Whether `path` is strictly inside `root` and every entry from `path` up
+// to `root` (inclusive) is trusted.
+bool trustedUnder(const QString &path, const QString &root) {
+    const QString cleanRoot = QDir::cleanPath(root);
+    const QString cleanPath = QDir::cleanPath(path);
+    if (cleanRoot.isEmpty() || cleanPath.isEmpty())
+        return false;
+    const QString prefix = cleanRoot.endsWith('/') ? cleanRoot : cleanRoot + '/';
+    if (!cleanPath.startsWith(prefix))
+        return false;
+    for (QString p = cleanPath;; p = QFileInfo(p).path()) {
+        if (!trusted(p))
+            return false;
+        if (p == cleanRoot)
+            return true;
+    }
 }
 
 // Sets a process up to run a plugin's command: in its folder, with its
 // environment and nothing on standard input. ./x and bin/x are the
-// plugin's own programs, and false when one of those (or a folder on the
-// way to it) isn't trusted; a bare name comes from PATH.
+// plugin's own programs, confined to its folder (after resolving symlinks)
+// and false when one of those (or a folder on the way to it) isn't trusted;
+// an absolute path must resolve to a trusted file under trusted ancestors;
+// a bare name comes from PATH.
 bool prepare(QProcess &process, const Plugins::Manifest &plugin, const QStringList &command,
              const QProcessEnvironment &environment) {
     QString program = command.value(0);
-    if (program.contains('/') && !QDir::isAbsolutePath(program)) {
-        program = QDir::cleanPath(QDir(plugin.dir).filePath(program));
-        for (QString p = program; p != plugin.dir; p = QFileInfo(p).path())
-            if (!p.startsWith(plugin.dir + "/") || (QFileInfo::exists(p) && !trusted(p))) {
-                complain(plugin.id, program + " isn't run: it's outside the plugin's folder, or others may change it");
-                return false;
-            }
+    if (program.isEmpty())
+        return false;
+    if (program.contains('/')) {
+        const bool absolute = QDir::isAbsolutePath(program);
+        const QString clean = QDir::cleanPath(absolute ? program : QDir(plugin.dir).filePath(program));
+        const QString base = absolute ? QStringLiteral("/") : plugin.dir;
+        const QString root = absolute ? QStringLiteral("/") : QFileInfo(plugin.dir).canonicalFilePath();
+        const QString resolved = QFileInfo(clean).canonicalFilePath();
+        if (resolved.isEmpty() || !QFileInfo(resolved).isFile()) {
+            complain(plugin.id, clean + " isn't run: no such file");
+            return false;
+        }
+        if (root.isEmpty() || !trustedUnder(clean, base) || !trustedUnder(resolved, root)) {
+            complain(plugin.id, clean + (absolute ? " isn't run: others may change it"
+                                                  : " isn't run: it's outside the plugin's folder, or others may change it"));
+            return false;
+        }
+        program = clean;
     }
+    // Bare names without '/' are resolved by QProcess via PATH.
     process.setProgram(program);
     process.setArguments(command.mid(1));
     process.setWorkingDirectory(plugin.dir);
@@ -366,6 +398,8 @@ std::optional<Plugins::Output> Plugins::parseOutput(const QByteArray &json) {
 Plugins::Run Plugins::execute(const Manifest &plugin, const QStringList &command, const QProcessEnvironment &environment,
                               int timeout, const std::atomic<bool> *stop) {
     Run run;
+    if (stop && *stop)
+        return run;
     QProcess process;
     if (!prepare(process, plugin, command, environment))
         return run;
@@ -408,7 +442,10 @@ Plugins::Run Plugins::execute(const Manifest &plugin, const QStringList &command
     // loop of this thread's own: waiting for the process to finish would
     // read everything a flood prints before the limit could be checked.
     QEventLoop loop;
-    auto end = [&] { ::kill(-pid_t(group), SIGKILL); };
+    auto end = [&] {
+        if (group > 0)
+            ::kill(-pid_t(group), SIGKILL);
+    };
     // Past the limit, what's left is read and dropped.
     auto readOut = [&] {
         run.out += process.readAllStandardOutput().left(std::max<qsizetype>(0, maxOutput + 1 - run.out.size()));
@@ -430,6 +467,8 @@ Plugins::Run Plugins::execute(const Manifest &plugin, const QStringList &command
             end();
     });
     check.start(50);
+    if (stop && *stop)
+        end();
     if (process.state() != QProcess::NotRunning)
         loop.exec();
     // Whatever it left running in the background goes with it.
@@ -609,9 +648,15 @@ void Plugins::poll(const QString &plugin) {
 QString Plugins::icon(const Manifest &plugin, const QString &name) const {
     if (!name.endsWith(".svg"))
         return name.isEmpty() ? QStringLiteral("file") : name;
-    // Only a file inside the plugin's own folder.
-    const QString path = QDir::cleanPath(QDir(plugin.dir).filePath(name));
-    return path.startsWith(plugin.dir + "/") && QFileInfo::exists(path) ? path : QStringLiteral("file");
+    // Only a trusted file inside the plugin's own folder (resolving symlinks
+    // on the cleaned path so nothing inside the folder can point outside it).
+    const QString clean = QDir::cleanPath(QDir(plugin.dir).filePath(name));
+    const QString root = QFileInfo(plugin.dir).canonicalFilePath();
+    const QString resolved = QFileInfo(clean).canonicalFilePath();
+    if (root.isEmpty() || resolved.isEmpty() || !QFileInfo(resolved).isFile()
+        || !trustedUnder(clean, plugin.dir) || !trustedUnder(resolved, root))
+        return QStringLiteral("file");
+    return clean;
 }
 
 QVariantMap Plugins::itemMap(const Manifest &plugin, const Item &item) const {
@@ -748,9 +793,14 @@ QString Plugins::perform(const QString &plugin, const QString &action, const QSt
                          const Done &done) {
     const Manifest *m = manifest(plugin);
     const Action *picked = nullptr;
-    for (const Action &a : m ? m->actions : QList<Action>())
-        if (a.id == action)
-            picked = &a;
+    if (m) {
+        for (const Action &a : m->actions) {
+            if (a.id == action) {
+                picked = &a;
+                break;
+            }
+        }
+    }
     const auto chosen = item(pathOf(plugin, target));
     if (!picked || paths.isEmpty() || (picked->toItems && !chosen)) {
         finish(done, {});

@@ -17,12 +17,13 @@ Item {
     readonly property var host: ApplicationWindow.window
     readonly property bool naming: chooser.mode === "save"
     // Keys go to the name or the Replace prompt, not the window's shortcuts.
-    readonly property bool typing: nameField.activeFocus || confirm.visible
+    readonly property bool asking: confirm.visible
+    readonly property bool typing: nameField.activeFocus || asking
     // Whether the window's Tab has stopped here.
     readonly property bool hasKeyboard: nameField.activeFocus || cancelButton.activeFocus || answerButton.activeFocus
     // Something else in the window is asking a question: the bar waits
     // for it, rather than answering the app from under it.
-    readonly property bool waiting: confirm.visible || (!!pane && pane.asking) || (!!host && host.helpVisible)
+    readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
     // The selection, or the item under the cursor, as it changes.
     readonly property var picked: pane ? (pane.paneBackend.folder.selectedCount, pane.selectedPaths()) : []
 
