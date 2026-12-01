@@ -1,9 +1,10 @@
 import QtQuick
 import QtQuick.Layouts
 
-// Renaming (F2): the name with everything but its extension selected, so
-// typing replaces the name and keeps the type. Enter renames, Escape leaves
-// it alone; a clash with an existing name is said here, never overwritten.
+// Renaming (F2), and naming a newly created folder: the name with everything
+// but its extension selected, so typing replaces the name and keeps the type.
+// Enter renames, Escape leaves it alone (or removes a newly created folder);
+// a clash with an existing name is said here, never overwritten.
 FolioDialog {
     id: dialog
 
@@ -12,7 +13,7 @@ FolioDialog {
 
     title: qsTr("Rename")
     visible: item !== null
-    onScrimClicked: close()
+    onScrimClicked: cancel()
 
     function open(target) {
         problem = ""
@@ -26,6 +27,14 @@ FolioDialog {
         field.select(0, dot > 0 ? dot : name.length)
     }
     function close() { item = null }
+    function cancel() {
+        if (item && item.created) {
+            problem = fileOps.discardNewFolder(item.path)
+            if (problem.length > 0)
+                return
+        }
+        close()
+    }
     function submit() {
         problem = fileOps.rename(item.path, field.text)
         if (problem.length > 0)
@@ -35,7 +44,7 @@ FolioDialog {
 
     // On the dialog, not the field, so Escape still cancels after Tab has
     // moved the keyboard to a button.
-    Keys.onEscapePressed: dialog.close()
+    Keys.onEscapePressed: dialog.cancel()
 
     PlainField {
         id: field
@@ -58,7 +67,7 @@ FolioDialog {
         spacing: 10
         PlainButton {
             text: qsTr("Cancel")
-            onClicked: dialog.close()
+            onClicked: dialog.cancel()
         }
         PlainButton {
             text: qsTr("Rename")

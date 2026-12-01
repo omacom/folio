@@ -25,12 +25,61 @@
 #include "translator.h"
 #include "windows.h"
 
+static constexpr const char *kPreviewSynopsis =
+    "folio preview [--hidden] [--sort name|kind|modified|oldest|size] [--follow] FILE";
+
+static void printPreviewUsage(FILE *out) {
+    fprintf(out, "usage: %s\n", kPreviewSynopsis);
+}
+
+static void printUsage(FILE *out) {
+    fprintf(out,
+            "usage: folio [PATH|URI]\n"
+            "       %s\n"
+            "       folio chooser\n"
+            "\n"
+            "Options:\n"
+            "  -h, --help    Show this help and exit\n",
+            kPreviewSynopsis);
+}
+
+static bool isOption(const QString &arg) {
+    return arg.size() > 1 && arg.startsWith('-');
+}
+
+static bool isHelp(const char *arg) {
+    return qstrcmp(arg, "-h") == 0 || qstrcmp(arg, "--help") == 0;
+}
+
+static bool isHelp(const QString &arg) {
+    return arg == "-h" || arg == "--help";
+}
+
+// Recognize -h/--help before constructing QGuiApplication so help works even
+// without a display server, while respecting `--` and option values.
+static int checkHeadlessHelp(int argc, char *argv[]) {
+    if (argc <= 1)
+        return -1;
+    const bool isPreview = qstrcmp(argv[1], "preview") == 0;
+    const bool isChooser = qstrcmp(argv[1], "chooser") == 0;
+    for (int i = (isPreview || isChooser) ? 2 : 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--") == 0)
+            return -1;
+        if (isHelp(argv[i])) {
+            isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
+            return 0;
+        }
+        if (isPreview && qstrcmp(argv[i], "--sort") == 0)
+            ++i;
+    }
+    return -1;
+}
+
 // Accepts a path, a file:// URI (how launchers and xdg-open pass folders),
 // or nothing for home. A file opens its folder with the file selected.
-static QString startPath(const QStringList &args, QString *select) {
-    if (args.size() < 2)
+static QString startPath(const QString &arg, QString *select) {
+    if (arg.isEmpty())
         return QDir::homePath();
-    const QString arg = args.at(1);
     const QUrl url(arg);
     const QString path = url.isLocalFile() ? url.toLocalFile() : QFileInfo(arg).absoluteFilePath();
     const QFileInfo info(path);
@@ -59,6 +108,57 @@ static void setUp(QGuiApplication &app) {
 // the large look at one file, stepping through its folder. Its own process,
 // so a file that crashes a decoder only closes this window.
 static int preview(QGuiApplication &app) {
+    QStringList args = app.arguments().mid(2);
+    bool showHidden = false;
+    bool follow = false;
+    bool endOfOptions = false;
+    QString sort = "name";
+    QString path;
+    while (!args.isEmpty()) {
+        const QString arg = args.takeFirst();
+        if (!endOfOptions) {
+            if (arg == "--") {
+                endOfOptions = true;
+                continue;
+            }
+            if (isHelp(arg)) {
+                printPreviewUsage(stdout);
+                return 0;
+            }
+            if (arg == "--hidden") {
+                showHidden = true;
+                continue;
+            }
+            if (arg == "--follow") {
+                follow = true;
+                continue;
+            }
+            if (arg == "--sort") {
+                if (args.isEmpty()) {
+                    fprintf(stderr, "folio: option requires an argument: --sort\n");
+                    printPreviewUsage(stderr);
+                    return 1;
+                }
+                sort = args.takeFirst();
+                continue;
+            }
+            if (isOption(arg)) {
+                fprintf(stderr, "folio: unknown option: %s\n", qPrintable(arg));
+                printPreviewUsage(stderr);
+                return 1;
+            }
+        }
+        path = QUrl(arg).isLocalFile() ? QUrl(arg).toLocalFile() : arg;
+    }
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        if (!path.isEmpty())
+            fprintf(stderr, "folio: no such file: %s\n", qPrintable(path));
+        printPreviewUsage(stderr);
+        return 1;
+    }
+
+    setUp(app);
+
     // Qt's FFmpeg backend first tries every kind of video hardware it knows
     // (VDPAU, CUDA, VA-API, Vulkan), which takes seconds before the first
     // frame. A preview is a quick look, so it decodes in software and starts
@@ -67,26 +167,6 @@ static int preview(QGuiApplication &app) {
     for (const char *name : {"QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"})
         if (!qEnvironmentVariableIsSet(name))
             qputenv(name, "none");
-    QStringList args = app.arguments().mid(2);
-    bool showHidden = false;
-    bool follow = false;
-    QString sort = "name";
-    QString path;
-    while (!args.isEmpty()) {
-        const QString arg = args.takeFirst();
-        if (arg == "--hidden")
-            showHidden = true;
-        else if (arg == "--follow")
-            follow = true;
-        else if (arg == "--sort" && !args.isEmpty())
-            sort = args.takeFirst();
-        else
-            path = QUrl(arg).isLocalFile() ? QUrl(arg).toLocalFile() : arg;
-    }
-    if (path.isEmpty() || !QFileInfo::exists(path)) {
-        fprintf(stderr, "usage: folio preview [--hidden] [--sort name|kind|modified|oldest|size] [--follow] FILE\n");
-        return 1;
-    }
 
     // Its own app id, so window rules can float it the way Omarchy floats
     // Sushi's previewer.
@@ -146,6 +226,11 @@ struct Session {
 };
 
 int main(int argc, char *argv[]) {
+    // Handle help before constructing QGuiApplication so `-h` / `--help` work
+    // even without a display server (e.g. over SSH).
+    if (const int helpExit = checkHeadlessHelp(argc, argv); helpExit >= 0)
+        return helpExit;
+
     // `folio chooser`: other apps' Open and Save dialogs. xdg-desktop-portal
     // waits for it as the portal starts, so it mustn't wait on the portal,
     // as Omarchy's platform theme does; Folio sets its own look anyway.
@@ -153,9 +238,37 @@ int main(int argc, char *argv[]) {
     if (chooser)
         qputenv("QT_QPA_PLATFORMTHEME", "generic");
     QGuiApplication app(argc, argv);
-    setUp(app);
-    if (app.arguments().value(1) == "preview")
+
+    // Inspect arguments after QGuiApplication has stripped Qt's own flags
+    // (`-platform`, `-reverse`, etc.).
+    const QStringList args = app.arguments().mid(1);
+    if (!chooser && !args.isEmpty() && args.first() == "preview")
         return preview(app);
+
+    QString target;
+    bool endOfOptions = false;
+    for (int i = chooser ? 1 : 0; i < args.size(); ++i) {
+        const QString &arg = args.at(i);
+        if (!endOfOptions) {
+            if (arg == "--") {
+                endOfOptions = true;
+                continue;
+            }
+            if (isHelp(arg)) {
+                printUsage(stdout);
+                return 0;
+            }
+            if (isOption(arg)) {
+                fprintf(stderr, "folio: unknown option: %s\n", qPrintable(arg));
+                printUsage(stderr);
+                return 1;
+            }
+        }
+        if (!chooser && target.isEmpty())
+            target = arg;
+    }
+
+    setUp(app);
 
     // Matches the window to folio.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. A chooser's windows have
@@ -181,7 +294,7 @@ int main(int argc, char *argv[]) {
 
     Windows *windows = ensureSession();
     QString select;
-    const QString start = startPath(app.arguments(), &select);
+    const QString start = startPath(target, &select);
     if (!windows->open(start, select))
         return 1;
     FileManager1::registerOn(windows);

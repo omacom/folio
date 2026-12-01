@@ -106,7 +106,8 @@ bool FolderModel::sameListing(const QVector<Entry> &a, const QVector<Entry> &b) 
         // Name, subtitle, icon and details too: a plugin's item keeps its
         // path (its id) when they change.
         if (a[i].path != b[i].path || a[i].size != b[i].size || a[i].modified != b[i].modified
-            || a[i].isDir != b[i].isDir || a[i].name != b[i].name || a[i].extension != b[i].extension
+            || a[i].isDir != b[i].isDir || a[i].kind != b[i].kind || a[i].mime != b[i].mime
+            || a[i].name != b[i].name || a[i].extension != b[i].extension
             || a[i].icon != b[i].icon || a[i].details != b[i].details || a[i].depth != b[i].depth)
             return false;
     return true;
@@ -264,6 +265,7 @@ void FolderModel::setPath(const QString &path) {
         ++m_generation;
         *m_latest = m_generation;
         setLoading(false);
+        setError({});
         clearEntries();
         return;
     }
@@ -479,13 +481,22 @@ std::pair<QString, QString> mimeAndKindForName(const QString &name, const QMimeD
     return {mime, FolderModel::kindForMime(mime, ext)};
 }
 
+bool statEntry(int dfd, const char *name, struct stat *st, int *linkError) {
+    *linkError = 0;
+    if (::fstatat(dfd, name, st, 0) == 0)
+        return true;
+    *linkError = errno;
+    return ::fstatat(dfd, name, st, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
 FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, const struct stat *st,
-                                 const QMimeDatabase &mimes) {
+                                 const QMimeDatabase &mimes, int linkError = 0) {
     FolderModel::Entry e;
     e.name = name;
     e.path = fullPath;
+    const bool brokenLink = st && S_ISLNK(st->st_mode);
     e.isDir = st && S_ISDIR(st->st_mode);
-    e.size = (!st || e.isDir) ? 0 : qint64(st->st_size);
+    e.size = brokenLink ? -1 : (!st || e.isDir) ? 0 : qint64(st->st_size);
     if (st)
         e.modified = QDateTime::fromMSecsSinceEpoch(qint64(st->st_mtim.tv_sec) * 1000LL
                                                     + qint64(st->st_mtim.tv_nsec) / 1000000LL,
@@ -493,6 +504,11 @@ FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, c
     if (e.isDir) {
         e.mime = QStringLiteral("inode/directory");
         e.kind = QStringLiteral("folder");
+    } else if (brokenLink) {
+        e.mime = QStringLiteral("inode/symlink");
+        e.kind = linkError == ELOOP ? QStringLiteral("loop")
+               : (linkError == EACCES || linkError == EPERM) ? QStringLiteral("unreadable")
+               : QStringLiteral("broken");
     } else {
         const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
         const QString ext = dot >= 0 ? name.mid(dot + 1) : QString();
@@ -779,10 +795,10 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
             return {};
         }
         struct stat st;
-        const bool ok = ::fstatat(dfd, raw, &st, 0) == 0
-                        || ::fstatat(dfd, raw, &st, AT_SYMLINK_NOFOLLOW) == 0;
+        int linkError = 0;
+        const bool ok = statEntry(dfd, raw, &st, &linkError);
         const QString name = QFile::decodeName(raw);
-        entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes));
+        entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError));
     }
     ::closedir(dir);
     sortEntries(entries, sort, locale);
@@ -818,9 +834,17 @@ QString FolderModel::typeByContent(const QString &path, const QString &mime) {
 }
 
 FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatabase &mimes) {
+    const QString path = info.absoluteFilePath();
+    if (info.isSymLink() && !info.exists()) {
+        const QByteArray encoded = QFile::encodeName(path);
+        struct stat st{};
+        int linkError = 0;
+        const bool ok = statEntry(AT_FDCWD, encoded.constData(), &st, &linkError);
+        return entryFromStat(info.fileName(), path, ok ? &st : nullptr, mimes, linkError);
+    }
     Entry e;
     e.name = info.fileName();
-    e.path = info.absoluteFilePath();
+    e.path = path;
     e.isDir = info.isDir();
     e.size = e.isDir ? 0 : info.size();
     e.modified = info.lastModified();
@@ -928,13 +952,12 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
             // Check name match before stating, when we know it's not a dir (or no ext: filter).
             bool statLoaded = false;
             bool lstatLoaded = false;
+            int linkError = 0;
             struct stat st{};
             struct stat lst{};
             const auto loadStat = [&] {
-                if (!statLoaded) {
-                    statLoaded = ::fstatat(dfd, raw, &st, 0) == 0
-                                 || ::fstatat(dfd, raw, &st, AT_SYMLINK_NOFOLLOW) == 0;
-                }
+                if (!statLoaded)
+                    statLoaded = statEntry(dfd, raw, &st, &linkError);
                 return statLoaded;
             };
             const auto loadLstat = [&] {
@@ -956,7 +979,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                 if (candidate) {
                     const QString fullPath = dirPrefix + name;
                     const bool ok = loadStat();
-                    Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes);
+                    Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
                     e.name = fullPath.startsWith(rootPrefix) ? fullPath.mid(rootPrefix.size()) : fullPath;
                     // Only what fits a file chooser's filter uses up the limit.
                     if (compiledFilter.matches(e))
@@ -1293,6 +1316,8 @@ void FolderModel::reload() {
         emit loaded();
         if (error.isEmpty())
             remember();
+        else
+            recentListings().remove(cacheKey());
         countFolders(generation);
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, showHidden, sort, query, items, filter, expanded, latest, generation, locale] {

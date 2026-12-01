@@ -21,6 +21,8 @@ function localeFor(name) {
 // Each unit is whole with its number, so a language can place and space it
 // its own way ("1,5 Mo"). Only the chosen unit is translated.
 function size(bytes) {
+    if (bytes < 0)
+        return ""
     let i = 0
     let value = bytes
     while (value >= 1000 && i < 4) { value /= 1000; ++i }
@@ -68,11 +70,18 @@ function count(n) {
 
 // What an item is and how big, under its name in the details and the
 // preview; for a plugin's item, its subtitle.
-function summary(item, type) {
+function summary(item, type, kind) {
     if (!item || !item.path)
         return ""
-    if (item.kind === "item")
+    const k = kind || item.kind
+    if (k === "item")
         return item.extension
+    if (k === "broken")
+        return qsTr("Broken link")
+    if (k === "loop")
+        return qsTr("Link loop")
+    if (k === "unreadable")
+        return qsTr("Unreadable link")
     if (item.isDir)
         return item.itemCount === 0 ? qsTr("Folder · No items") : item.itemCount > 0 ? qsTr("Folder · %Ln items", "", item.itemCount) : qsTr("Folder")
     return qsTr("%1 · %2").arg(type || item.mime).arg(size(item.size))
@@ -82,6 +91,8 @@ function summary(item, type) {
 // shown by their URL, so a picture saved over would otherwise come back
 // with its old pixels.
 function thumb(path, mime, px, modified) {
+    if (mime === "inode/symlink")
+        return ""
     const changed = modified ? modified.getTime() : 0
     return "image://thumb/" + px + "/" + changed + "/" + encodeURIComponent(mime) + "/" + encodeURIComponent(path)
 }

@@ -17,6 +17,7 @@
 #include <QStorageInfo>
 #include <QUrl>
 #include <QtConcurrent>
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -295,6 +296,8 @@ bool Backend::go(const QString &path, bool record) {
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
+    // Moving on clears any stale problem banner from the folder left behind.
+    setMessage({});
     if (record) {
         if (m_index >= 0 && m_history.value(m_index) == clean)
             return true;
@@ -329,6 +332,10 @@ void Backend::open(const QString &path) {
     const QFileInfo info(path);
     if (FolderModel::isView(path) || info.isDir()) {
         navigate(path);
+        return;
+    }
+    if (const QString problem = FileOps::linkProblem(path); !problem.isEmpty()) {
+        setMessage(problem);
         return;
     }
     if (m_choosing) {
@@ -524,14 +531,15 @@ void Backend::perform(const QString &plugin, const QString &action, const QStrin
 void Backend::finish(int run, const Plugins::Result &result) {
     if (m_runs.removeIf([run](const auto &r) { return r.first == run; }) > 0)
         emit busyChanged();
-    if (!result.error.isEmpty())
-        setMessage(result.error);
     if (!result.copy.isEmpty())
         QGuiApplication::clipboard()->setText(result.copy);
     if (!result.notice.isEmpty())
         showNotice(result.notice);
     if (!result.path.isEmpty())
         navigate(Plugins::expand(result.path));
+    // Set after navigate(), since navigating clears the error banner.
+    if (!result.error.isEmpty())
+        setMessage(result.error);
 }
 
 void Backend::showNotice(const QString &notice) {
@@ -576,16 +584,17 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     const QDateTime modified = item.value("modified").toDateTime();
     const qint64 size = item.value("size").toLongLong();
     const quint64 generation = ++*m_describing;
+    const bool knownInvalidLink = kind == "broken" || kind == "loop" || kind == "unreadable";
     const QString cacheKey = path.startsWith('/') && modified.isValid()
-                                 ? path + '\n' + mime + '\n' + (inTrash ? QLatin1Char('1') : QLatin1Char('0')) + '\n'
-                                       + QString::number(modified.toMSecsSinceEpoch()) + '\n' + QString::number(size)
+                                 ? path + '\n' + kind + '\n' + mime + '\n' + (inTrash ? QLatin1Char('1') : QLatin1Char('0'))
+                                       + '\n' + QString::number(modified.toMSecsSinceEpoch()) + '\n' + QString::number(size)
                                  : QString();
     const QVariantMap *cached = !cacheKey.isEmpty() ? m_detailsCache.object(cacheKey) : nullptr;
     // The same item again (its folder re-read) keeps what it shows until
     // the new reading is in, rather than flickering. A recently described
     // item shows its cached metadata immediately while refreshing quietly.
     QVariantMap details;
-    if (const QString described = path + '\n' + mime; described != m_described) {
+    if (const QString described = path + '\n' + kind + '\n' + mime; described != m_described) {
         m_described = described;
         m_pluginRows.clear();
         if (cached) {
@@ -599,9 +608,9 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     } else if (!path.startsWith('/')) {
         setDescribing(false);
     }
-    // Plugins say things about real files and folders, not trashed ones or
-    // a plugin's own items.
-    m_pluginItem = path.startsWith('/') && !inTrash ? item : QVariantMap();
+    // Plugins say things about real files and folders, not trashed ones,
+    // invalid links or a plugin's own items.
+    m_pluginItem = path.startsWith('/') && !inTrash && !knownInvalidLink ? item : QVariantMap();
     showPluginRows(askPlugins());
     // Every real file and folder has a creation time to read; a plugin's
     // item has none.
@@ -662,29 +671,56 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         return pool;
     }();
     const bool unnamed = mime == "application/octet-stream";
-    watcher->setFuture(QtConcurrent::run(reading, [path, kind, mime, unnamed, inTrash, latest = m_describing, generation] {
+    watcher->setFuture(QtConcurrent::run(reading, [path, kind, mime, unnamed, knownInvalidLink, inTrash, latest = m_describing, generation] {
         QVariantMap read;
         if (*latest != generation)
             return read;
         const QByteArray encoded = QFile::encodeName(path);
         struct statx stx{};
+        bool haveStat = false;
+        bool invalidLink = false;
+        QString resolvedKind = kind;
         if (::statx(AT_FDCWD, encoded.constData(), 0, STATX_MODE | (inTrash ? 0u : STATX_BTIME), &stx) == 0) {
+            haveStat = true;
             if (stx.stx_mask & STATX_MODE)
                 read.insert("permissions", permissionsText(stx.stx_mode));
-            if (!inTrash && (stx.stx_mask & STATX_BTIME))
-                read.insert("created", QDateTime::fromMSecsSinceEpoch(stx.stx_btime.tv_sec * 1000LL
-                                                                      + stx.stx_btime.tv_nsec / 1000000LL));
+            if (knownInvalidLink) {
+                const FolderModel::Entry fresh = FolderModel::entryFor(QFileInfo(path), QMimeDatabase());
+                resolvedKind = fresh.kind;
+                read.insert("path", path);
+                read.insert("kind", fresh.kind);
+                read.insert("mime", fresh.mime);
+            }
+        } else {
+            const int err = errno;
+            if (::statx(AT_FDCWD, encoded.constData(), AT_SYMLINK_NOFOLLOW,
+                        STATX_TYPE | (inTrash ? 0u : STATX_BTIME), &stx) == 0
+                && S_ISLNK(stx.stx_mode)) {
+                haveStat = true;
+                invalidLink = true;
+                read.insert("path", path);
+                read.insert("mime", QStringLiteral("inode/symlink"));
+                read.insert("kind", err == ELOOP ? QStringLiteral("loop")
+                                  : (err == EACCES || err == EPERM) ? QStringLiteral("unreadable")
+                                  : QStringLiteral("broken"));
+                read.insert("linkTarget", QFileInfo(path).readSymLink());
+            }
         }
+        if (haveStat && !inTrash && (stx.stx_mask & STATX_BTIME))
+            read.insert("created", QDateTime::fromMSecsSinceEpoch(stx.stx_btime.tv_sec * 1000LL
+                                                                  + stx.stx_btime.tv_nsec / 1000000LL));
         if (inTrash) {
             read.insert("origin", FileOps::originalPath(path));
             read.insert("deleted", FileOps::deletedAt(path));
         }
+        if (invalidLink)
+            return read;
         // The type read is this file's alone: the pane believes it only for the path it was read from.
         if (unnamed) {
             read.insert("path", path);
             read.insert("mime", FolderModel::typeByContent(path, mime));
         }
-        if (kind == "image") {
+        if (resolvedKind == "image") {
             QImageReader reader(path);
             reader.setAutoTransform(true);
             // A decoder that throws (LibRaw, #164) leaves the size unknown,
@@ -701,7 +737,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 read.insert("width", size.width());
                 read.insert("height", size.height());
             }
-        } else if (Previewer::readsAsText(kind, mime)) {
+        } else if (Previewer::readsAsText(resolvedKind, mime)) {
             // Enough of the top of the file to recognize it, never the whole
             // thing: a log can be gigabytes.
             read.insert("text", Previewer::readText(path, 6000).section('\n', 0, 40));
@@ -872,7 +908,7 @@ void Backend::togglePreview(const QString &path) {
     QStringList args{"preview", "--follow", "--sort", m_folder.sortMode()};
     if (m_folder.showHidden())
         args << "--hidden";
-    args << path;
+    args << "--" << path;
     m_previewed = path;
     m_preview.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     m_closingPreview = false;
@@ -897,6 +933,7 @@ void Backend::showItem(const QString &path) {
     m_leftBehind = false;
     const QString parent = info.absolutePath();
     if (parent == this->path()) {
+        setMessage({});
         if (!m_folder.loading() && m_folder.indexOf(m_pendingSelection) >= 0) {
             emit selectRequested(m_pendingSelection);
             m_pendingSelection.clear();
