@@ -10,7 +10,7 @@ AbstractButton {
     readonly property bool filled: primary || destructive
     readonly property color fill: destructive ? theme.red : theme.accent
 
-    implicitWidth: Math.max(Math.round(88 * theme.textScale), Math.ceil(implicitContentWidth) + 32)
+    implicitWidth: Math.max(88, Math.ceil(implicitContentWidth) + 32)
     implicitHeight: Math.max(Math.round(36 * theme.textScale), Math.ceil(implicitContentHeight) + 12)
     hoverEnabled: true
     Accessible.name: text

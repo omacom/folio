@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 // The frame Rename, Confirm and the mount prompt share: a scrim over the
@@ -28,6 +29,17 @@ FocusScope {
             next = next.nextItemInFocusChain(forward)
         } while (!holds(next))
         next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        reveal(next)
+    }
+    function reveal(item) {
+        if (!item || flick.contentHeight <= flick.height)
+            return
+        const top = item.mapToItem(flick.contentItem, 0, 0).y
+        const bottom = top + item.height
+        if (top < flick.contentY + 12)
+            flick.contentY = Math.max(0, top - 12)
+        else if (bottom > flick.contentY + flick.height - 12)
+            flick.contentY = Math.min(flick.contentHeight - flick.height, bottom - flick.height + 12)
     }
     function holds(item) {
         for (let i = item; i; i = i.parent)
@@ -40,31 +52,46 @@ FocusScope {
     MouseArea { anchors.fill: parent; onClicked: dialog.scrimClicked() }
 
     Rectangle {
+        id: card
+        objectName: "dialogCard"
         anchors.centerIn: parent
-        width: Math.min(parent.width - 64, Math.round(dialog.cardWidth * theme.textScale))
-        height: column.implicitHeight + 56
+        width: Math.min(Math.max(0, parent.width - 64), Math.round(dialog.cardWidth * theme.textScale))
+        height: Math.min(Math.max(120, parent.height - 32), Math.ceil(column.implicitHeight) + 56)
         color: theme.background
         border.width: 1
         border.color: dialog.edge
         radius: theme.radius
         MouseArea { anchors.fill: parent }
 
-        ColumnLayout {
-            id: column
+        Flickable {
+            id: flick
             anchors.fill: parent
-            anchors.margins: 28
-            spacing: 16
+            anchors.margins: 1
+            clip: true
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: Math.ceil(column.implicitHeight) + 54
+            ScrollBar.vertical: FolioScrollBar { }
 
-            // A title can name a file, and a long name wraps rather than
-            // running off the card.
-            FolioText {
-                Layout.fillWidth: true
-                text: dialog.title
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: theme.brightForeground
-                size: 16
-                font.weight: Font.DemiBold
+            ColumnLayout {
+                id: column
+                x: 27
+                y: 27
+                width: flick.width - 54
+                spacing: 16
+
+                // A title can name a file, and a long name wraps rather than
+                // running off the card.
+                FolioText {
+                    Layout.fillWidth: true
+                    text: dialog.title
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: theme.brightForeground
+                    size: 16
+                    font.weight: Font.DemiBold
+                }
             }
         }
     }

@@ -15155,14 +15155,21 @@ private slots:
                 }
             }
             QVERIFY(rowLayout);
+            QTRY_VERIFY2(
+                [&] {
+                    for (QQuickItem *col : rowLayout->childItems()) {
+                        if (!col->isVisible())
+                            continue;
+                        const QPointF right = col->mapToItem(fileRow, QPointF(col->width(), col->height()));
+                        if (right.x() > fileRow->width() + 0.5 || right.y() > fileRow->height() + 0.5)
+                            return false;
+                    }
+                    return true;
+                }(),
+                qPrintable(QString("FileRow child overflows at width=%1 depth=%2").arg(w).arg(fileRow->property("depth").toInt())));
             for (QQuickItem *col : rowLayout->childItems()) {
                 if (!col->isVisible())
                     continue;
-                const QPointF right = col->mapToItem(fileRow, QPointF(col->width(), col->height()));
-                QVERIFY2(right.x() <= fileRow->width() + 0.5,
-                         qPrintable(QString("FileRow child overflows at width=%1: right=%2").arg(w).arg(right.x())));
-                QVERIFY2(right.y() <= fileRow->height() + 0.5,
-                         qPrintable(QString("FileRow child overflows vertically: bottom=%1 height=%2").arg(right.y()).arg(fileRow->height())));
                 if (col->inherits("QQuickText")) {
                     QVERIFY2(fileRow->height() >= col->implicitHeight(),
                              qPrintable(QString("FileRow clips text: row=%1 text=%2").arg(fileRow->height()).arg(col->implicitHeight())));
@@ -15174,6 +15181,37 @@ private slots:
         verifyFileRowFits(570, true, false);
         verifyFileRowFits(719, true, false);
         verifyFileRowFits(720, true, true);
+
+        // Deeply indented tree rows at 1.5x hide date until the indented minimum fits.
+        fileRow->setProperty("depth", 8);
+        QCoreApplication::processEvents();
+        verifyFileRowFits(720, true, false);
+        verifyFileRowFits(735, true, true);
+
+        // At textScale == 0.75 (base-size = 9), fixed chrome + tree indentation +
+        // 120 px minimum name width still prevent clipping at depth 0 and depth 4.
+        write(tmp, "[font]\nbase-size = 9\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 0.75, 2000);
+        QCoreApplication::processEvents();
+        fileRow->setProperty("depth", 0);
+        QCoreApplication::processEvents();
+        verifyFileRowFits(285, true, false);
+        verifyFileRowFits(360, true, false);
+        verifyFileRowFits(363, true, true);
+        fileRow->setProperty("depth", 4);
+        QCoreApplication::processEvents();
+        verifyFileRowFits(285, false, false);
+        verifyFileRowFits(339, true, false);
+        verifyFileRowFits(360, true, false);
+        verifyFileRowFits(434, true, false);
+        verifyFileRowFits(435, true, true);
+
+        // Restore 1.5x for ChooserBar checks below.
+        write(tmp, "[font]\nbase-size = 18\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.5, 2000);
+        QCoreApplication::processEvents();
 
         // ChooserBar expands to match the top bar and holds its field and buttons without clipping.
         QVERIFY2(chooserBar->property("barHeight").toInt() >= 90,
@@ -15457,13 +15495,14 @@ private slots:
         QVERIFY(forAll->height() >= checkBox->height());
         QVERIFY(forAll->height() >= checkLabel->implicitHeight());
         // Label stays inside the dialog card horizontally (no right-edge overflow).
-        QQuickItem *card = forAll->parentItem()->parentItem();
+        QQuickItem *card = clashDialog->findChild<QQuickItem *>("dialogCard");
         QVERIFY(card);
         const QPointF labelRight = checkLabel->mapToItem(card, QPointF(checkLabel->width(), 0));
         QVERIFY2(labelRight.x() <= card->width() + 0.5,
                  qPrintable(QString("checkbox label overflows dialog card: right=%1 card=%2").arg(labelRight.x()).arg(card->width())));
 
-        // MountPrompt checkbox at 1.5x (same check on rememberBox).
+        // MountPrompt checkbox at 1.5x (same check on rememberBox), plus narrow
+        // pane wrapping and short chooser viewport clamping/scrolling.
         QQmlContext mountCtx(engine.rootContext());
         QQmlComponent mockMounterComp(&engine);
         mockMounterComp.setData(R"qml(
@@ -15487,6 +15526,8 @@ private slots:
         )qml", QUrl("qrc:/FolioUI/MockMounter.qml"));
         std::unique_ptr<QObject> mockMountBackend(mockMounterComp.create());
         QVERIFY(mockMountBackend);
+        QObject *mockMounter = mockMountBackend->property("mounter").value<QObject *>();
+        QVERIFY(mockMounter);
         mountCtx.setContextProperty("backend", mockMountBackend.get());
         QQmlComponent mountWinComp(&engine);
         mountWinComp.setData(R"qml(
@@ -15535,10 +15576,43 @@ private slots:
         QVERIFY(rememberRect->height() >= rememberGlyph->implicitHeight());
         QVERIFY(rememberBox->height() >= rememberRect->height());
         QVERIFY(rememberBox->height() >= rememberLabel->implicitHeight());
-        QQuickItem *mountCard = rememberBox->parentItem()->parentItem();
+        QQuickItem *mountCard = mountPrompt->findChild<QQuickItem *>("dialogCard");
         QVERIFY(mountCard);
         const QPointF remRight = rememberLabel->mapToItem(mountCard, QPointF(rememberLabel->width(), 0));
         QVERIFY(remRight.x() <= mountCard->width() + 0.5);
+
+        // Narrow pane (434 px, matching a 720 px window minus 1.5x sidebar):
+        // all three MountPrompt buttons wrap cleanly and stay inside the card.
+        mountWin->resize(434, 640);
+        QTRY_COMPARE(mountPrompt->width(), 434.0);
+        QCoreApplication::processEvents();
+        for (const QString &btnText : {QStringLiteral("Cancel"), QStringLiteral("Connect as Guest"), QStringLiteral("Connect")}) {
+            QQuickItem *btn = findButton(mountPrompt, btnText);
+            QVERIFY2(btn, qPrintable("Missing MountPrompt button: " + btnText));
+            const QPointF tl = btn->mapToItem(mountCard, QPointF(0, 0));
+            const QPointF br = btn->mapToItem(mountCard, QPointF(btn->width(), btn->height()));
+            QVERIFY2(tl.x() >= -0.5 && br.x() <= mountCard->width() + 0.5,
+                     qPrintable(QString("MountPrompt button '%1' overflows card horizontally: [%2, %3] vs %4")
+                                    .arg(btnText).arg(tl.x()).arg(br.x()).arg(mountCard->width())));
+        }
+
+        // Short chooser pane (370 px, matching a 460 px window minus 90 px ChooserBar)
+        // with domain field enabled: FolioDialog clamps its card height inside the
+        // viewport and scrolls its body cleanly without clipping off-screen.
+        mockMounter->setProperty("needsDomain", true);
+        mountWin->resize(434, 370);
+        QTRY_COMPARE(mountPrompt->height(), 370.0);
+        QCoreApplication::processEvents();
+        QVERIFY2(mountCard->y() >= 0.0 && mountCard->y() + mountCard->height() <= mountPrompt->height() + 0.5,
+                 qPrintable(QString("FolioDialog card overflows short viewport: y=%1 h=%2 pane=%3")
+                                .arg(mountCard->y()).arg(mountCard->height()).arg(mountPrompt->height())));
+        QQuickItem *dialogFlick = findVisibleItem(mountCard, [](QQuickItem *it) {
+            return it->inherits("QQuickFlickable");
+        });
+        QVERIFY(dialogFlick);
+        QVERIFY(dialogFlick->clip());
+        QVERIFY(dialogFlick->property("contentHeight").toReal() > dialogFlick->height());
+        QVERIFY(dialogFlick->property("interactive").toBool());
 
         // 3. PreviewWindow header bar at 1.5x holds its 2-line title/summary and IconButtons without clipping.
         Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});

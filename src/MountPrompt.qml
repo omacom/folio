@@ -125,8 +125,24 @@ FolioDialog {
         }
     }
 
-    RowLayout {
+    Flow {
+        id: actions
+        Layout.fillWidth: true
+        // Right-aligned while every visible button fits on one line; wraps onto
+        // a second line in narrow panes rather than spilling past the card edge.
+        readonly property real singleLineWidth: {
+            let total = 0, shown = 0
+            for (let i = 0; i < children.length; ++i) {
+                const child = children[i]
+                if (child.visible && child.implicitWidth > 0) {
+                    total += child.implicitWidth
+                    shown++
+                }
+            }
+            return shown > 0 ? total + (shown - 1) * spacing : 0
+        }
         Layout.alignment: Qt.AlignRight
+        Layout.maximumWidth: Math.ceil(singleLineWidth)
         spacing: 10
 
         // A question's own answers, none of them the default: going ahead
