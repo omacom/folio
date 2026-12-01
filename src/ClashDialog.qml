@@ -82,6 +82,7 @@ FolioDialog {
     }
 
     Flow {
+        id: actions
         Layout.fillWidth: true
         readonly property real singleLineWidth: {
             let total = 0, shown = 0
@@ -99,12 +100,14 @@ FolioDialog {
         spacing: 10
         PlainButton {
             id: replace
+            width: Math.min(implicitWidth, actions.width)
             text: dialog.merge ? qsTr("Merge") : qsTr("Replace")
             onClicked: dialog.answer("replace")
             KeyNavigation.right: skip
         }
         PlainButton {
             id: skip
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Skip")
             onClicked: dialog.answer("skip")
             KeyNavigation.left: replace
@@ -112,6 +115,7 @@ FolioDialog {
         }
         PlainButton {
             id: keepBoth
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Keep Both")
             primary: true
             onClicked: dialog.answer("both")

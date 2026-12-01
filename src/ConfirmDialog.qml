@@ -49,16 +49,32 @@ FolioDialog {
         color: theme.foreground
         wrapMode: Text.Wrap
     }
-    RowLayout {
+    Flow {
+        id: actions
+        Layout.fillWidth: true
+        readonly property real singleLineWidth: {
+            let total = 0, shown = 0
+            for (let i = 0; i < children.length; ++i) {
+                const child = children[i]
+                if (child.visible && child.implicitWidth > 0) {
+                    total += child.implicitWidth
+                    shown++
+                }
+            }
+            return shown > 0 ? total + (shown - 1) * spacing : 0
+        }
         Layout.alignment: Qt.AlignRight
+        Layout.maximumWidth: Math.ceil(singleLineWidth)
         spacing: 10
         PlainButton {
             id: cancelButton
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Cancel")
             onClicked: dialog.close()
         }
         PlainButton {
             id: confirmButton
+            width: Math.min(implicitWidth, actions.width)
             text: dialog.action
             primary: !dialog.erasing
             destructive: dialog.erasing

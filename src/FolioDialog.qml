@@ -32,7 +32,7 @@ FocusScope {
         reveal(next)
     }
     function reveal(item) {
-        if (!item || flick.contentHeight <= flick.height)
+        if (!item || !inContent(item) || flick.contentHeight <= flick.height)
             return
         const top = item.mapToItem(flick.contentItem, 0, 0).y
         const bottom = top + item.height
@@ -41,11 +41,42 @@ FocusScope {
         else if (bottom > flick.contentY + flick.height - 12)
             flick.contentY = Math.min(flick.contentHeight - flick.height, bottom - flick.height + 12)
     }
+    function scheduleReveal() {
+        Qt.callLater(() => {
+            const focused = dialog.Window.activeFocusItem
+            if (dialog.visible && dialog.inContent(focused))
+                dialog.reveal(focused)
+        })
+    }
+    function inContent(item) {
+        for (let i = item; i; i = i.parent)
+            if (i === column)
+                return true
+        return false
+    }
     function holds(item) {
         for (let i = item; i; i = i.parent)
             if (i === dialog)
                 return true
         return false
+    }
+
+    // Reused dialogs always start at the top, then reveal whichever control
+    // took focus if the card scrolls.
+    onVisibleChanged: {
+        if (visible) {
+            flick.contentY = 0
+            scheduleReveal()
+        }
+    }
+    // Programmatic focus changes (reset(), Return moving to Cancel, etc.)
+    // reveal the newly focused control just as Tab does.
+    Connections {
+        target: dialog.Window.window
+        function onActiveFocusItemChanged() {
+            if (dialog.visible)
+                dialog.scheduleReveal()
+        }
     }
 
     Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.55) }
@@ -72,13 +103,20 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             contentWidth: width
             contentHeight: Math.ceil(column.implicitHeight) + 54
+            function clampScroll() {
+                const maxY = Math.max(0, contentHeight - height)
+                if (contentY > maxY)
+                    contentY = maxY
+            }
+            onContentHeightChanged: clampScroll()
+            onHeightChanged: clampScroll()
             ScrollBar.vertical: FolioScrollBar { }
 
             ColumnLayout {
                 id: column
                 x: 27
                 y: 27
-                width: flick.width - 54
+                width: Math.max(0, flick.width - 54)
                 spacing: 16
 
                 // A title can name a file, and a long name wraps rather than

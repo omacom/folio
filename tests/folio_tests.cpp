@@ -15614,6 +15614,142 @@ private slots:
         QVERIFY(dialogFlick->property("contentHeight").toReal() > dialogFlick->height());
         QVERIFY(dialogFlick->property("interactive").toBool());
 
+        // Programmatic focus on a control scrolled below the fold reveals it inside dialogFlick.
+        dialogFlick->setProperty("contentY", 0.0);
+        QQuickItem *connectBtn = findButton(mountPrompt, QStringLiteral("Connect"));
+        QVERIFY(connectBtn);
+        connectBtn->forceActiveFocus();
+        QTRY_VERIFY2(dialogFlick->property("contentY").toReal() > 0.0,
+                     "Programmatic focus on Connect button should scroll FolioDialog Flickable");
+        QTRY_VERIFY2([&] {
+            const QPointF tl = connectBtn->mapToItem(dialogFlick, QPointF(0, 0));
+            return tl.y() >= -0.5 && tl.y() + connectBtn->height() <= dialogFlick->height() + 0.5;
+        }(), "Programmatically focused Connect button should be revealed within dialogFlick");
+
+        // Narrow split pane (216 px wide at 1.5x): even a wide button like
+        // "Connect as Guest" caps its width to the action row and wraps cleanly.
+        mountWin->resize(216, 370);
+        QTRY_COMPARE(mountPrompt->width(), 216.0);
+        QCoreApplication::processEvents();
+        QQuickItem *guestBtn = findButton(mountPrompt, QStringLiteral("Connect as Guest"));
+        QVERIFY(guestBtn);
+        QQuickItem *guestLabel = textOf(guestBtn);
+        QVERIFY(guestLabel);
+        QTRY_VERIFY2([&] {
+            const QPointF tl = guestBtn->mapToItem(mountCard, QPointF(0, 0));
+            const QPointF br = guestBtn->mapToItem(mountCard, QPointF(guestBtn->width(), guestBtn->height()));
+            return tl.x() >= -0.5 && br.x() <= mountCard->width() + 0.5
+                   && guestBtn->height() >= guestLabel->implicitHeight();
+        }(), "Connect as Guest button should cap width and wrap cleanly in a 216 px split pane");
+
+        // ConfirmDialog, RenameDialog, and FormatDialog in a narrow 216 px split
+        // pane at 1.5x wrap their buttons inside dialogCard, and a reused
+        // ConfirmDialog resets scroll position when reopened.
+        QQmlComponent narrowDialogsComp(&engine);
+        narrowDialogsComp.setData(R"qml(
+            import QtQuick
+            Window {
+                id: win
+                width: 216; height: 370; visible: true
+                ConfirmDialog { id: confirmDlg; objectName: "confirmDlg"; anchors.fill: parent }
+                RenameDialog { id: renameDlg; objectName: "renameDlg"; anchors.fill: parent }
+                FormatDialog { id: formatDlg; objectName: "formatDlg"; anchors.fill: parent }
+            }
+        )qml", QUrl("qrc:/FolioUI/TextScaleNarrowDialogsTest.qml"));
+        // Add formatChoices/extensionStart mocks on mockFileOps via a child context.
+        QQmlContext narrowCtx(engine.rootContext());
+        QQmlComponent narrowFileOpsComp(&engine);
+        narrowFileOpsComp.setData(R"qml(
+            import QtQuick
+            QtObject {
+                function extensionStart(name) { return name.lastIndexOf(".") }
+                function formatChoices() {
+                    return [
+                        { type: "exfat", name: "exFAT", detail: "Works everywhere", labelLimit: 11 },
+                        { type: "ext4", name: "ext4", detail: "Linux", labelLimit: 16 }
+                    ]
+                }
+                function rename() { return "" }
+                function discardNewFolder() { return "" }
+                function format() {}
+            }
+        )qml", QUrl("qrc:/FolioUI/NarrowFileOpsMock.qml"));
+        std::unique_ptr<QObject> narrowFileOps(narrowFileOpsComp.create());
+        QVERIFY(narrowFileOps);
+        narrowCtx.setContextProperty("fileOps", narrowFileOps.get());
+        QVERIFY2(narrowDialogsComp.isReady(), qPrintable(narrowDialogsComp.errorString()));
+        std::unique_ptr<QObject> narrowRoot(narrowDialogsComp.create(&narrowCtx));
+        QVERIFY2(narrowRoot, qPrintable(narrowDialogsComp.errorString()));
+        auto *narrowWin = qobject_cast<QQuickWindow *>(narrowRoot.get());
+        QVERIFY(narrowWin);
+        QVERIFY(QTest::qWaitForWindowExposed(narrowWin));
+
+        auto verifyDialogButtonsFit = [&](QQuickItem *dlg, const QStringList &btnNames) {
+            QQuickItem *dlgCard = dlg->findChild<QQuickItem *>("dialogCard");
+            QVERIFY(dlgCard);
+            for (const QString &name : btnNames) {
+                QQuickItem *btn = findButton(dlg, name);
+                QVERIFY2(btn, qPrintable("Missing button: " + name));
+                QQuickItem *lbl = textOf(btn);
+                QVERIFY(lbl);
+                QTRY_VERIFY2([&] {
+                    const QPointF tl = btn->mapToItem(dlgCard, QPointF(0, 0));
+                    const QPointF br = btn->mapToItem(dlgCard, QPointF(btn->width(), btn->height()));
+                    return tl.x() >= -0.5 && br.x() <= dlgCard->width() + 0.5
+                           && btn->height() >= lbl->implicitHeight();
+                }(), qPrintable(QString("Button '%1' overflows narrow 216 px dialog card").arg(name)));
+            }
+        };
+
+        auto *confirmDlg = narrowWin->findChild<QQuickItem *>("confirmDlg");
+        auto *renameDlg = narrowWin->findChild<QQuickItem *>("renameDlg");
+        auto *formatDlg = narrowWin->findChild<QQuickItem *>("formatDlg");
+        QVERIFY(confirmDlg && renameDlg && formatDlg);
+
+        // ConfirmDialog with a long message + scroll reset on reuse.
+        const QString longBody = QStringLiteral("Deleting this archive permanently removes every file inside it. ").repeated(6);
+        QMetaObject::invokeMethod(confirmDlg, "ask",
+                                  Q_ARG(QVariant, QStringLiteral("Delete for good?")),
+                                  Q_ARG(QVariant, longBody),
+                                  Q_ARG(QVariant, QStringLiteral("Empty Trash")),
+                                  Q_ARG(QVariant, QVariant()),
+                                  Q_ARG(QVariant, false));
+        QCoreApplication::processEvents();
+        verifyDialogButtonsFit(confirmDlg, {QStringLiteral("Cancel"), QStringLiteral("Empty Trash")});
+        QQuickItem *confirmCard = confirmDlg->findChild<QQuickItem *>("dialogCard");
+        QQuickItem *confirmFlick = findVisibleItem(confirmCard, [](QQuickItem *it) {
+            return it->inherits("QQuickFlickable");
+        });
+        QVERIFY(confirmFlick);
+        QTRY_VERIFY(confirmFlick->property("contentHeight").toReal() > confirmFlick->height());
+        confirmFlick->setProperty("contentY", 60.0);
+        QCOMPARE(confirmFlick->property("contentY").toReal(), 60.0);
+        QMetaObject::invokeMethod(confirmDlg, "close");
+        QCoreApplication::processEvents();
+        // Reopen with a short prompt: contentY must reset to 0 after layout settles.
+        QMetaObject::invokeMethod(confirmDlg, "ask",
+                                  Q_ARG(QVariant, QStringLiteral("Delete?")),
+                                  Q_ARG(QVariant, QStringLiteral("Short body.")),
+                                  Q_ARG(QVariant, QStringLiteral("Delete")),
+                                  Q_ARG(QVariant, QVariant()),
+                                  Q_ARG(QVariant, false));
+        QTRY_COMPARE(confirmFlick->property("contentY").toReal(), 0.0);
+        QMetaObject::invokeMethod(confirmDlg, "close");
+
+        // RenameDialog in 216 px split pane.
+        const QVariantMap renameTarget{{"path", "/tmp/report.txt"}, {"isDir", false}};
+        QMetaObject::invokeMethod(renameDlg, "open", Q_ARG(QVariant, renameTarget));
+        QCoreApplication::processEvents();
+        verifyDialogButtonsFit(renameDlg, {QStringLiteral("Cancel"), QStringLiteral("Rename")});
+        QMetaObject::invokeMethod(renameDlg, "close");
+
+        // FormatDialog in 216 px split pane.
+        const QVariantMap formatTarget{{"id", "usb0"}, {"label", "MYDRIVE"}, {"title", "USB Flash Drive (64 GB)"}};
+        QMetaObject::invokeMethod(formatDlg, "open", Q_ARG(QVariant, formatTarget));
+        QCoreApplication::processEvents();
+        verifyDialogButtonsFit(formatDlg, {QStringLiteral("Cancel"), QStringLiteral("Format")});
+        QMetaObject::invokeMethod(formatDlg, "close");
+
         // 3. PreviewWindow header bar at 1.5x holds its 2-line title/summary and IconButtons without clipping.
         Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
         Previewer previewer;

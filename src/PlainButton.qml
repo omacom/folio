@@ -10,7 +10,9 @@ AbstractButton {
     readonly property bool filled: primary || destructive
     readonly property color fill: destructive ? theme.red : theme.accent
 
-    implicitWidth: Math.max(88, Math.ceil(implicitContentWidth) + 32)
+    leftPadding: 16
+    rightPadding: 16
+    implicitWidth: Math.max(88, Math.ceil(implicitContentWidth) + leftPadding + rightPadding)
     implicitHeight: Math.max(Math.round(36 * theme.textScale), Math.ceil(implicitContentHeight) + 12)
     hoverEnabled: true
     Accessible.name: text
@@ -51,5 +53,6 @@ AbstractButton {
         font.weight: button.filled ? Font.DemiBold : Font.Normal
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
     }
 }

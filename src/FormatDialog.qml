@@ -44,9 +44,10 @@ FolioDialog {
     Keys.onEscapePressed: dialog.close()
 
     RowLayout {
+        id: driveRow
         Layout.fillWidth: true
         spacing: 14
-        Glyph { name: "drive"; color: theme.foreground }
+        Glyph { id: driveGlyph; name: "drive"; color: theme.foreground }
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 2
@@ -82,6 +83,7 @@ FolioDialog {
         PlainButton {
             id: fsButton
             visible: dialog.choices.length > 1
+            Layout.maximumWidth: Math.max(0, driveRow.width - driveGlyph.implicitWidth - 2 * driveRow.spacing)
             text: (dialog.picked.name || "") + "  ▾"
             FolioToolTip {
                 visible: fsButton.hovered && (dialog.picked.detail || "").length > 0
@@ -120,15 +122,31 @@ FolioDialog {
         color: theme.red
         wrapMode: Text.Wrap
     }
-    RowLayout {
+    Flow {
+        id: actions
+        Layout.fillWidth: true
+        readonly property real singleLineWidth: {
+            let total = 0, shown = 0
+            for (let i = 0; i < children.length; ++i) {
+                const child = children[i]
+                if (child.visible && child.implicitWidth > 0) {
+                    total += child.implicitWidth
+                    shown++
+                }
+            }
+            return shown > 0 ? total + (shown - 1) * spacing : 0
+        }
         Layout.alignment: Qt.AlignRight
+        Layout.maximumWidth: Math.ceil(singleLineWidth)
         spacing: 10
         PlainButton {
             id: cancelButton
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Cancel")
             onClicked: dialog.close()
         }
         PlainButton {
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Format")
             destructive: true
             onClicked: dialog.format()

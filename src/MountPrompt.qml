@@ -152,22 +152,26 @@ FolioDialog {
             PlainButton {
                 required property string modelData
                 required property int index
+                width: Math.min(implicitWidth, actions.width)
                 text: modelData
                 onClicked: prompt.mounter.choose(index)
             }
         }
         PlainButton {
             visible: !prompt.question
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Cancel")
             onClicked: prompt.mounter.cancel()
         }
         PlainButton {
             visible: !prompt.question && prompt.mounter.guestAllowed
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Connect as Guest")
             onClicked: prompt.mounter.connectAsGuest()
         }
         PlainButton {
             visible: !prompt.question
+            width: Math.min(implicitWidth, actions.width)
             text: qsTr("Connect")
             primary: true
             onClicked: prompt.submit()
