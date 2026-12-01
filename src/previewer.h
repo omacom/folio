@@ -37,6 +37,7 @@ class Previewer : public QObject {
     // and ↓ scroll it or step past it) isn't known.
     Q_PROPERTY(bool readingText READ readingText NOTIFY changed)
     Q_PROPERTY(QString type READ type NOTIFY changed)
+    Q_PROPERTY(QString home READ home CONSTANT)
 
 public:
     explicit Previewer(QObject *parent = nullptr);
@@ -68,6 +69,11 @@ public:
     QString text() const { return m_text; }
     bool readingText() const { return m_readingText; }
     QString type() const;
+    QString home() const;
+
+    // Whether `path` names an entry the preview window can open (including
+    // dangling symlinks and symlink loops, which show their link status).
+    static bool canPreview(const QString &path);
 
     Q_INVOKABLE void next();
     Q_INVOKABLE void previous();
@@ -119,6 +125,8 @@ private:
     QString m_text;
     // The type read from what the shown file holds when its name gave none, for this showing only: a file written since is read again.
     QString m_readType;
+    // Where an invalid symlink points, shown in the preview window.
+    QString m_linkTarget;
     bool m_readingText = false;
     bool m_showHidden = false;
     QString m_sort = "name";

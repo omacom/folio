@@ -12926,6 +12926,287 @@ private slots:
         }
     }
 
+    void danglingSymlinksHandledInFileOpsAndNavigation()
+    {
+        QTemporaryDir dir;
+        const QString danglingFolder = dir.filePath("Untitled Folder");
+        const QString loopA = dir.filePath("loop-a");
+        const QString loopB = dir.filePath("loop-b");
+        const QString note = dir.filePath("note.txt");
+        const QString sub = dir.filePath("sub");
+        QVERIFY(QFile::link("/nonexistent/folder-target", danglingFolder));
+        QVERIFY(QFile::link("loop-b", loopA));
+        QVERIFY(QFile::link("loop-a", loopB));
+        write(note, "hello");
+        QVERIFY(QDir(dir.path()).mkdir("sub"));
+
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QSignalSpy done(&ops, &FileOps::done);
+
+        // newFolder treats a dangling symlink at "Untitled Folder" as taken and makes "Untitled Folder 2".
+        ops.newFolder(dir.path());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.last().at(1).toString(), QString("Untitled Folder 2"));
+        QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2")).isDir());
+        QVERIFY(QFileInfo(danglingFolder).isSymLink());
+        QCOMPARE(QFileInfo(danglingFolder).readSymLink(), QString("/nonexistent/folder-target"));
+
+        // rename reports an existing dangling symlink or loop as already existing without overwriting it.
+        QCOMPARE(ops.rename(note, "Untitled Folder"), QString("Untitled Folder already exists here."));
+        QVERIFY(QFileInfo::exists(note));
+        QVERIFY(QFileInfo(danglingFolder).isSymLink());
+        QCOMPARE(QFileInfo(danglingFolder).readSymLink(), QString("/nonexistent/folder-target"));
+
+        QCOMPARE(ops.rename(sub, "Untitled Folder"), QString("Untitled Folder already exists here."));
+        QVERIFY(QFileInfo(sub).isDir());
+        QVERIFY(QFileInfo(danglingFolder).isSymLink());
+
+        QCOMPARE(ops.rename(note, "loop-a"), QString("loop-a already exists here."));
+        QVERIFY(QFileInfo::exists(note));
+        QVERIFY(QFileInfo(loopA).isSymLink());
+        QCOMPARE(QFileInfo(loopA).readSymLink(), QString("loop-b"));
+
+        // compress skips an existing dangling symlink at the default archive name without clobbering it.
+        const QString danglingZip = dir.filePath("note.txt.zip");
+        QVERIFY(QFile::link("/nonexistent/archive.zip", danglingZip));
+        done.clear();
+        failed.clear();
+        ops.compress({note});
+        QTRY_VERIFY2(done.count() == 1 || failed.count() > 0, "compress timed out");
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.last().at(1).toString(), QString("note.txt (copy).zip"));
+        QVERIFY(QFileInfo::exists(dir.filePath("note.txt (copy).zip")));
+        QVERIFY(QFileInfo(danglingZip).isSymLink());
+        QCOMPARE(QFileInfo(danglingZip).readSymLink(), QString("/nonexistent/archive.zip"));
+
+        // Backend::goTyped recognizes dangling symlinks and symlink loops as entries to select.
+        Backend backend(sub);
+        QTRY_VERIFY(!backend.folder()->loading());
+        QVERIFY(backend.goTyped(danglingFolder));
+        QCOMPARE(backend.path(), dir.path());
+        QCOMPARE(backend.takeSelection(), QString("Untitled Folder"));
+        QVERIFY(backend.message().isEmpty());
+
+        QTRY_VERIFY(!backend.folder()->loading());
+        QSignalSpy selectRequested(&backend, &Backend::selectRequested);
+        QVERIFY(backend.goTyped(loopA));
+        QCOMPARE(selectRequested.count(), 1);
+        QCOMPARE(selectRequested.last().at(0).toString(), QString("loop-a"));
+        QVERIFY(backend.message().isEmpty());
+
+        // Windows::startPath opens the symlink's folder with the dangling symlink or loop selected.
+        QString select;
+        QCOMPARE(Windows::startPath(danglingFolder, &select), dir.path());
+        QCOMPARE(select, QString("Untitled Folder"));
+
+        select.clear();
+        QCOMPARE(Windows::startPath(QUrl::fromLocalFile(loopA).toString(), &select), dir.path());
+        QCOMPARE(select, QString("loop-a"));
+    }
+
+    void fileMenuAndPreviewWindowHandleInvalidLinks()
+    {
+        QTemporaryDir dir;
+        const QString realTxt = dir.filePath("real.txt");
+        const QString brokenTxt = dir.filePath("broken.txt");
+        const QString loopA = dir.filePath("loop-a");
+        const QString loopB = dir.filePath("loop-b");
+        write(realTxt, "hello");
+        QVERIFY(QFile::link("/nonexistent/missing.txt", brokenTxt));
+        QVERIFY(QFile::link("loop-b", loopA));
+        QVERIFY(QFile::link("loop-a", loopB));
+
+        const QMimeDatabase mimes;
+        const FolderModel::Entry realEntry = FolderModel::entryFor(QFileInfo(realTxt), mimes);
+        const FolderModel::Entry brokenEntry = FolderModel::entryFor(QFileInfo(brokenTxt), mimes);
+        const FolderModel::Entry loopEntry = FolderModel::entryFor(QFileInfo(loopA), mimes);
+
+        // FileMenu hides Open for invalid links while keeping Preview available
+        // (matching Space in FolderPane) so users can inspect broken link targets in List/Grid views.
+        {
+            Backend backend(dir.path());
+            Theme theme(dir.filePath("theme"));
+            FileOps fileOps;
+            Places places(dir.path());
+            Plugins plugins("en", {}, dir.filePath("folio.conf"));
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty("backend", &backend);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("fileOps", &fileOps);
+            engine.rootContext()->setContextProperty("places", &places);
+            engine.rootContext()->setContextProperty("plugins", &plugins);
+            engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+            engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+            QQmlComponent component(&engine);
+            component.setData("import QtQuick\n"
+                              "Window {\n"
+                              "    width: 800; height: 600; visible: true\n"
+                              "    FileMenu { id: menu }\n"
+                              "    function entries(target, folder) {\n"
+                              "        menu.show(target, folder)\n"
+                              "        const shown = []\n"
+                              "        for (let i = 0; i < menu.count; ++i) {\n"
+                              "            const entry = menu.itemAt(i)\n"
+                              "            if (entry && entry.visible) shown.push(entry.text || (entry.subMenu ? entry.subMenu.title : '-'))\n"
+                              "        }\n"
+                              "        menu.close()\n"
+                              "        return shown\n"
+                              "    }\n"
+                              "}\n",
+                              QUrl::fromLocalFile(sourceFolder() + "/FileMenuInvalidLinkTest.qml"));
+            std::unique_ptr<QObject> window(component.create());
+            QVERIFY2(window, qPrintable(component.errorString()));
+
+            const auto entries = [&](const FolderModel::Entry &entry) {
+                QVariant shown;
+                QMetaObject::invokeMethod(window.get(), "entries", Q_RETURN_ARG(QVariant, shown),
+                                          Q_ARG(QVariant, FolderModel::toMap(entry)), Q_ARG(QVariant, dir.path()));
+                return shown.toStringList();
+            };
+
+            const QStringList realMenu = entries(realEntry);
+            QVERIFY2(realMenu.contains("Preview"), qPrintable(realMenu.join(", ")));
+
+            for (const FolderModel::Entry &invalid : {brokenEntry, loopEntry}) {
+                const QStringList shown = entries(invalid);
+                QVERIFY2(shown.contains("Preview"), qPrintable(shown.join(", ")));
+                QVERIFY2(!shown.contains("Open"), qPrintable(shown.join(", ")));
+                QVERIFY2(!shown.isEmpty() && shown.first() != "-", qPrintable(shown.join(", ")));
+            }
+        }
+
+        // Previewer & PreviewWindow show invalid links cleanly without "Press ⏎ to open it." or opening on Return.
+        const QString homeBrokenTxt = dir.filePath("home-broken.txt");
+        QVERIFY(QFile::link(QDir::homePath() + "/nonexistent-folio-target.txt", homeBrokenTxt));
+
+        int openCalls = 0;
+        Previewer previewer([&](const QString &) -> QString {
+            ++openCalls;
+            return {};
+        });
+        QSignalSpy opened(&previewer, &Previewer::opened);
+        previewer.start(brokenTxt, false, "name");
+        QCOMPARE(previewer.item().value("kind").toString(), QString("broken"));
+        QVERIFY(previewer.item().value("invalidLink").toBool());
+        QCOMPARE(previewer.item().value("linkTarget").toString(), QString("/nonexistent/missing.txt"));
+        previewer.open();
+        QCOMPARE(openCalls, 0);
+        QCOMPARE(opened.count(), 0);
+
+        Theme theme(dir.filePath("theme"));
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        engine.rootContext()->setContextProperty("previewer", &previewer);
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine, QUrl("qrc:/FolioUI/PreviewWindow.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        auto collectVisibleText = [](QObject *root) {
+            QStringList texts;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (!item || !item->isVisible())
+                    return;
+                const QVariant text = item->property("text");
+                if (text.isValid() && !text.toString().isEmpty())
+                    texts << text.toString();
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            if (auto *win = qobject_cast<QQuickWindow *>(root))
+                walk(win->contentItem());
+            return texts.join('\n');
+        };
+
+        auto *openButton = window->findChild<QObject *>("openButton");
+        auto *openShortcut = window->findChild<QObject *>("openShortcut");
+        QVERIFY(openButton);
+        QVERIFY(openShortcut);
+
+        // Broken symlink: shows "Broken link" and target, no dead open prompt, Open button & Return shortcut disabled.
+        QTRY_VERIFY(window->property("invalidLink").toBool());
+        QVERIFY(!openButton->property("enabled").toBool());
+        QVERIFY(!openShortcut->property("enabled").toBool());
+        QTRY_VERIFY2(collectVisibleText(window.get()).contains("/nonexistent/missing.txt"),
+                     qPrintable(collectVisibleText(window.get())));
+        const QString brokenText = collectVisibleText(window.get());
+        QVERIFY2(brokenText.contains("Broken link"), qPrintable(brokenText));
+        QVERIFY2(brokenText.contains("Target"), qPrintable(brokenText));
+        QVERIFY2(!brokenText.contains("Press ⏎ to open it."), qPrintable(brokenText));
+
+        // Symlink loop: shows "Link loop" and target, Open disabled, open() still refuses to launch.
+        previewer.show(loopA);
+        QTRY_COMPARE(previewer.item().value("kind").toString(), QString("loop"));
+        QVERIFY(window->property("invalidLink").toBool());
+        QVERIFY(!openButton->property("enabled").toBool());
+        QVERIFY(!openShortcut->property("enabled").toBool());
+        QTRY_VERIFY2(collectVisibleText(window.get()).contains("loop-b"),
+                     qPrintable(collectVisibleText(window.get())));
+        const QString loopText = collectVisibleText(window.get());
+        QVERIFY2(loopText.contains("Link loop"), qPrintable(loopText));
+        QVERIFY2(loopText.contains("Target"), qPrintable(loopText));
+        QVERIFY2(!loopText.contains("Press ⏎ to open it."), qPrintable(loopText));
+        previewer.open();
+        QCOMPARE(openCalls, 0);
+
+        // Broken symlink targeting inside $HOME formats with "~" like PreviewPane.
+        previewer.show(homeBrokenTxt);
+        QTRY_VERIFY2(collectVisibleText(window.get()).contains("~/nonexistent-folio-target.txt"),
+                     qPrintable(collectVisibleText(window.get())));
+
+        // Normal file: Open button & Return shortcut re-enabled, and Previewer::open() launches it.
+        previewer.show(realTxt);
+        QTRY_VERIFY(!window->property("invalidLink").toBool());
+        QVERIFY(!previewer.item().value("invalidLink").toBool());
+        QVERIFY(openButton->property("enabled").toBool());
+        QVERIFY(openShortcut->property("enabled").toBool());
+        window.reset();
+        previewer.open();
+        QCOMPARE(openCalls, 1);
+        QCOMPARE(opened.count(), 1);
+    }
+
+    void cliPreviewAcceptsBrokenSymlinksAndLoops()
+    {
+        const QString folio = QCoreApplication::applicationDirPath() + "/folio";
+        QVERIFY2(QFileInfo::exists(folio), qPrintable("missing binary: " + folio));
+
+        QTemporaryDir dir;
+        const QString realTxt = dir.filePath("real.txt");
+        const QString brokenTxt = dir.filePath("broken.txt");
+        const QString loopA = dir.filePath("loop-a");
+        const QString loopB = dir.filePath("loop-b");
+        const QString missingPath = dir.filePath("really-missing");
+        write(realTxt, "hello");
+        QVERIFY(QFile::link("/nonexistent/missing.txt", brokenTxt));
+        QVERIFY(QFile::link("loop-b", loopA));
+        QVERIFY(QFile::link("loop-a", loopB));
+
+        // Previewer::canPreview (used by `folio preview`) accepts regular files,
+        // broken symlinks, and symlink loops, while rejecting empty/missing paths.
+        QVERIFY(Previewer::canPreview(realTxt));
+        QVERIFY(Previewer::canPreview(brokenTxt));
+        QVERIFY(Previewer::canPreview(loopA));
+        QVERIFY(!Previewer::canPreview({}));
+        QVERIFY(!Previewer::canPreview(missingPath));
+
+        // A genuinely missing path still exits 1 with "no such file".
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.insert("QT_QPA_PLATFORMTHEME", "generic");
+        QProcess missing;
+        missing.setProcessEnvironment(env);
+        missing.start(folio, {"preview", "--", missingPath});
+        QVERIFY(missing.waitForFinished(5000));
+        QCOMPARE(missing.exitCode(), 1);
+        const QByteArray err = missing.readAllStandardError();
+        QVERIFY2(err.contains("no such file"), err.constData());
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)

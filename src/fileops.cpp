@@ -1057,9 +1057,16 @@ void FileOps::compress(const QStringList &selected) {
             // name first, it takes the next.
             QFile made(temporary->filePath(archive));
             QString name = archiveName(paths, folder);
-            while (!made.rename(QDir(folder).filePath(name))) {
-                if (!QFileInfo::exists(QDir(folder).filePath(name))) {
-                    emit failed(tr("Couldn't compress: %1").arg(made.errorString()));
+            for (;;) {
+                const QString target = QDir(folder).filePath(name);
+                if (renameNoReplace(made.fileName(), target))
+                    break;
+                const int why = errno;
+                if (why == EXDEV && !taken(target) && made.rename(target))
+                    break;
+                if (why != EEXIST && !taken(target)) {
+                    emit failed(tr("Couldn't compress: %1").arg(why == EXDEV ? made.errorString()
+                                                                            : QString::fromLocal8Bit(strerror(why))));
                     return;
                 }
                 name = archiveName(paths, folder);
@@ -1436,7 +1443,7 @@ QString FileOps::trashOne(const QString &path, QString *error) {
             const QString name = n == 1 ? item.fileName() : item.fileName() + '.' + QString::number(n);
             QFile info(trash + "/info/" + name + ".trashinfo");
             if (!info.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-                if (info.exists())
+                if (taken(info.fileName()))
                     continue;
                 *error = info.errorString();
                 return {};
@@ -1579,12 +1586,12 @@ QString FileOps::restoreOne(const QString &trashedPath, QString *error, Job *job
         // What arrived is now the only copy of it, so where it went is said,
         // stopped when asked or not.
         const QString name = QFileInfo(trashedPath).fileName();
-        if (QFileInfo::exists(destination))
+        if (taken(destination))
             *error = error->isEmpty() ? tr("Stopped partway: part of %1 is restored, to %2.").arg(name, destination)
                                       : tr("Restored only part of %1, to %2: %3").arg(name, destination, *error);
         return {};
     }
-    if (QFileInfo::exists(trashedPath) || QFileInfo(trashedPath).isSymLink()) {
+    if (taken(trashedPath)) {
         *error = tr("Restored %1, but couldn't remove it from the trash.").arg(QFileInfo(trashedPath).fileName());
         return {};
     }
@@ -1738,11 +1745,14 @@ QString FileOps::rename(const QString &path, const QString &name) {
     if (!canStart(Lane::Files))
         return tr("Try again once the work under way is done.");
     const QString destination = QDir(info.absolutePath()).filePath(clean);
-    // QFile::rename never overwrites, and lets a name change only its case
-    // on drives that ignore case, where the new name already "exists".
+    // Refuse an existing entry up front so fallback rename paths can't
+    // overwrite a dangling symlink, while still allowing case-only renames
+    // on case-insensitive drives (where both paths name the same item).
+    if (taken(destination) && !sameItem(path, destination))
+        return tr("%1 already exists here.").arg(clean);
     if (!QFile::rename(path, destination))
-        return QFileInfo::exists(destination) ? tr("%1 already exists here.").arg(clean)
-                                              : tr("Couldn't rename %1.").arg(info.fileName());
+        return taken(destination) ? tr("%1 already exists here.").arg(clean)
+                                  : tr("Couldn't rename %1.").arg(info.fileName());
     remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
     emit renamed(path, destination);
     emit done(info.absolutePath(), clean);
@@ -1761,7 +1771,7 @@ void FileOps::newFolder(const QString &folder) {
     // Not "New Folder", the menu's command: many languages word a command
     // as a verb and a name as a noun.
     QString name = tr("Untitled Folder");
-    for (int n = 2; QFileInfo::exists(QDir(folder).filePath(name)); ++n)
+    for (int n = 2; taken(QDir(folder).filePath(name)); ++n)
         name = tr("Untitled Folder %1").arg(n);
     if (!QDir(folder).mkdir(name)) {
         emit failed(tr("Couldn't create a folder here."));

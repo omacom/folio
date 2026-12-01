@@ -2,6 +2,7 @@
 
 #include "fileops.h"
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -267,6 +268,22 @@ void Previewer::relist() {
     }));
 }
 
+static bool isInvalidLink(const FolderModel::Entry &entry) {
+    return entry.mime == "inode/symlink" || entry.kind == "broken"
+           || entry.kind == "loop" || entry.kind == "unreadable";
+}
+
+bool Previewer::canPreview(const QString &path) {
+    if (path.isEmpty())
+        return false;
+    const QFileInfo info(path);
+    return info.exists() || info.isSymLink();
+}
+
+QString Previewer::home() const {
+    return QDir::homePath();
+}
+
 QVariantMap Previewer::item() const {
     if (m_index < 0 || m_index >= m_entries.size())
         return {};
@@ -275,6 +292,9 @@ QVariantMap Previewer::item() const {
     const FolderModel::Entry &e = m_entries.at(m_index);
     QVariantMap map = FolderModel::toMap(e);
     map.insert("peek", e.peek);
+    map.insert("invalidLink", isInvalidLink(e));
+    if (!m_linkTarget.isEmpty())
+        map.insert("linkTarget", m_linkTarget);
     if (!m_readType.isEmpty()) {
         map.insert("mime", m_readType);
         const QString readKind = FolderModel::kindForMime(m_readType, e.isDir ? QString() : e.extension);
@@ -356,14 +376,14 @@ void Previewer::report(const QString &line) {
 }
 
 void Previewer::open() {
-    if (m_index >= 0) {
-        // The same lookup as opening from the folder: the type's default
-        // app, or its parent type's.
-        if (const QString problem = m_opener(m_entries.at(m_index).path); !problem.isEmpty())
-            qWarning("%s", qPrintable(problem));
-        else
-            emit opened();
-    }
+    if (m_index < 0 || m_index >= m_entries.size() || isInvalidLink(m_entries.at(m_index)))
+        return;
+    // The same lookup as opening from the folder: the type's default
+    // app, or its parent type's.
+    if (const QString problem = m_opener(m_entries.at(m_index).path); !problem.isEmpty())
+        qWarning("%s", qPrintable(problem));
+    else
+        emit opened();
 }
 
 void Previewer::setIndex(int index, bool report) {
@@ -372,6 +392,7 @@ void Previewer::setIndex(int index, bool report) {
     m_viewer = viewerFor(e.mime, e.isDir);
     m_text.clear();
     m_readType.clear();
+    m_linkTarget = isInvalidLink(e) ? QFileInfo(e.path).readSymLink() : QString();
     m_readingText = false;
 
     // A folder's count and first pictures, a text's opening part and an

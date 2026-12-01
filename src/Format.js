@@ -159,3 +159,8 @@ function readsAsText(kind, mime) {
 function keys(text) {
     return text.replace(/(\S)\+(?=\S)/g, "$1 + ")
 }
+
+// Replaces a leading home folder with "~", matching PreviewPane.
+function homeless(path, home) {
+    return home && path && path.startsWith(home + "/") ? "~" + path.slice(home.length) : (path || "")
+}

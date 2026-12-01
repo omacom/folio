@@ -75,23 +75,6 @@ static int checkHeadlessHelp(int argc, char *argv[]) {
     return -1;
 }
 
-// Accepts a path, a file:// URI (how launchers and xdg-open pass folders),
-// or nothing for home. A file opens its folder with the file selected.
-static QString startPath(const QString &arg, QString *select) {
-    if (arg.isEmpty())
-        return QDir::homePath();
-    const QUrl url(arg);
-    const QString path = url.isLocalFile() ? url.toLocalFile() : QFileInfo(arg).absoluteFilePath();
-    const QFileInfo info(path);
-    if (info.isDir())
-        return info.absoluteFilePath();
-    if (info.exists()) {
-        *select = info.fileName();
-        return info.absolutePath();
-    }
-    return QDir::homePath();
-}
-
 static void setUp(QGuiApplication &app) {
     app.setApplicationName("folio");
     // Settings (the chosen view) go to ~/.config/folio/folio.conf.
@@ -150,7 +133,7 @@ static int preview(QGuiApplication &app) {
         }
         path = QUrl(arg).isLocalFile() ? QUrl(arg).toLocalFile() : arg;
     }
-    if (path.isEmpty() || !QFileInfo::exists(path)) {
+    if (!Previewer::canPreview(path)) {
         if (!path.isEmpty())
             fprintf(stderr, "folio: no such file: %s\n", qPrintable(path));
         printPreviewUsage(stderr);
@@ -294,7 +277,7 @@ int main(int argc, char *argv[]) {
 
     Windows *windows = ensureSession();
     QString select;
-    const QString start = startPath(target, &select);
+    const QString start = Windows::startPath(target, &select);
     if (!windows->open(start, select))
         return 1;
     FileManager1::registerOn(windows);

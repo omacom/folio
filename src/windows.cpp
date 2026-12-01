@@ -1,8 +1,11 @@
 #include "windows.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickWindow>
+#include <QUrl>
 
 #include "backend.h"
 #include "fileops.h"
@@ -10,6 +13,22 @@
 
 static void initQmlCache() {
     Q_INIT_RESOURCE(qmlcache_folio_core);
+}
+
+QString Windows::startPath(const QString &arg, QString *select) {
+    if (arg.isEmpty())
+        return QDir::homePath();
+    const QUrl url(arg);
+    const QString path = url.isLocalFile() ? url.toLocalFile() : QFileInfo(arg).absoluteFilePath();
+    const QFileInfo info(path);
+    if (info.isDir())
+        return info.absoluteFilePath();
+    if (info.exists() || info.isSymLink()) {
+        if (select)
+            *select = info.fileName();
+        return info.absolutePath();
+    }
+    return QDir::homePath();
 }
 
 Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *parent)

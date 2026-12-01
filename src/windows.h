@@ -22,6 +22,11 @@ class Windows : public QObject {
 public:
     explicit Windows(QQmlEngine *engine, Plugins *plugins, Places *places = nullptr, QObject *parent = nullptr);
 
+    // Accepts a path, a file:// URI (how launchers and xdg-open pass folders),
+    // or nothing for home. A file (or dangling symlink) opens its folder with
+    // the entry selected.
+    static QString startPath(const QString &arg, QString *select);
+
     // Opens a window on a folder, or on a file's folder with it selected;
     // with a `chooser`, a file chooser's window, answering it (and attached as
     // transient-for `parentWindow` when given). Null if the interface failed

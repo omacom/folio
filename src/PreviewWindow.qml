@@ -36,6 +36,7 @@ ApplicationWindow {
 
     readonly property bool rtl: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property var item: previewer.item
+    readonly property bool invalidLink: !!item && !!item.invalidLink
     readonly property string viewer: previewer.viewer
     readonly property bool external: viewer === "video" || viewer === "audio" || viewer === "pdf"
     // Whatever is showing; zooming, scrolling and playback keys go to it when
@@ -58,7 +59,7 @@ ApplicationWindow {
     // The folder's files run right to left when mirrored, so Left is next.
     Shortcut { sequence: "Left"; context: Qt.ApplicationShortcut; onActivated: win.rtl ? previewer.next() : previewer.previous() }
     Shortcut { sequence: "Right"; context: Qt.ApplicationShortcut; onActivated: win.rtl ? previewer.previous() : previewer.next() }
-    Shortcut { sequences: ["Return", "Enter"]; context: Qt.ApplicationShortcut; onActivated: previewer.open() }
+    Shortcut { objectName: "openShortcut"; sequences: ["Return", "Enter"]; enabled: !win.invalidLink; context: Qt.ApplicationShortcut; onActivated: previewer.open() }
     // ↑ and ↓ scroll what's taller than the window (a long text, a zoomed
     // picture, a PDF); anything that fits moves to the item above or below,
     // as the arrows do in the folder.
@@ -151,7 +152,7 @@ ApplicationWindow {
                         enabled: previewer.index + 1 < previewer.count
                         onClicked: previewer.next()
                     }
-                    IconButton { glyph: "open"; text: qsTr("Open (⏎)"); onClicked: previewer.open() }
+                    IconButton { objectName: "openButton"; glyph: "open"; text: qsTr("Open (⏎)"); enabled: !win.invalidLink; onClicked: previewer.open() }
                     IconButton { glyph: "close"; text: qsTr("Close"); onClicked: Qt.quit() }
                 }
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
@@ -449,13 +450,14 @@ ApplicationWindow {
         id: otherView
 
         Item {
+            id: otherRoot
             Image {
                 id: thumb
                 anchors.fill: parent
                 anchors.margins: 32
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
-                source: win.item.path ? Format.thumb(win.item.path, win.item.mime, 1024, win.item.modified) : ""
+                source: win.item.path && !win.invalidLink ? Format.thumb(win.item.path, win.item.mime, 1024, win.item.modified) : ""
                 visible: status === Image.Ready
             }
             ColumnLayout {
@@ -472,13 +474,33 @@ ApplicationWindow {
                 }
                 FolioText {
                     Layout.alignment: Qt.AlignHCenter
-                    text: win.item.extension || ""
+                    text: win.invalidLink ? Format.summary(win.item, previewer.type) : (win.item.extension || "")
+                    visible: text.length > 0
                     textFormat: Text.PlainText
                     color: theme.accent
                     font.weight: Font.DemiBold
                 }
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.maximumWidth: Math.max(0, Math.min(otherRoot.width - 96, 640))
+                    visible: win.invalidLink && (win.item.linkTarget || "").length > 0
+                    spacing: 8
+                    //: Where a symbolic link points.
+                    FolioText {
+                        text: qsTr("Target")
+                        color: theme.secondaryForeground
+                    }
+                    FolioText {
+                        Layout.fillWidth: true
+                        text: Format.homeless(win.item.linkTarget, previewer.home)
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        color: theme.foreground
+                    }
+                }
                 FolioText {
                     Layout.alignment: Qt.AlignHCenter
+                    visible: !win.invalidLink
                     text: thumb.status === Image.Loading ? qsTr("Making a preview…") : qsTr("No preview for this type. Press ⏎ to open it.")
                     color: theme.secondaryForeground
                 }

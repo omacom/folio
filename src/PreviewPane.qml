@@ -40,7 +40,7 @@ Rectangle {
     readonly property bool hasKeyboard: opensWith.activeFocus
     function focusKeyboard() { opensWith.forceActiveFocus(Qt.TabFocusReason) }
     signal finished()
-    function homeless(path) { return path.startsWith(places.home + "/") ? "~" + path.slice(places.home.length) : path }
+    function homeless(path) { return Format.homeless(path, places.home) }
     // A picture's size or a text's opening lines once they've been read off
     // the UI thread.
     readonly property var info: backend.details
