@@ -15626,6 +15626,22 @@ private slots:
             return tl.y() >= -0.5 && tl.y() + connectBtn->height() <= dialogFlick->height() + 0.5;
         }(), "Programmatically focused Connect button should be revealed within dialogFlick");
 
+        // Resizing an open dialog shorter while a bottom button already has focus
+        // keeps that focused button visible without moving focus.
+        mountWin->resize(434, 680);
+        QTRY_COMPARE(mountPrompt->height(), 680.0);
+        QTRY_COMPARE(dialogFlick->property("contentY").toReal(), 0.0);
+        QVERIFY(connectBtn->hasActiveFocus());
+        mountWin->resize(434, 340);
+        QTRY_COMPARE(mountPrompt->height(), 340.0);
+        QVERIFY(connectBtn->hasActiveFocus());
+        QTRY_VERIFY2(dialogFlick->property("contentY").toReal() > 0.0,
+                     "Shrinking dialog while Connect has focus should scroll it into view");
+        QTRY_VERIFY2([&] {
+            const QPointF tl = connectBtn->mapToItem(dialogFlick, QPointF(0, 0));
+            return tl.y() >= -0.5 && tl.y() + connectBtn->height() <= dialogFlick->height() + 0.5;
+        }(), "Focused Connect button should stay visible inside dialogFlick after shrinking window");
+
         // Narrow split pane (216 px wide at 1.5x): even a wide button like
         // "Connect as Guest" caps its width to the action row and wraps cleanly.
         mountWin->resize(216, 370);

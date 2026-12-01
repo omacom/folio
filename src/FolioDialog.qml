@@ -41,12 +41,13 @@ FocusScope {
         else if (bottom > flick.contentY + flick.height - 12)
             flick.contentY = Math.min(flick.contentHeight - flick.height, bottom - flick.height + 12)
     }
+    function revealFocused() {
+        const focused = dialog.Window.activeFocusItem
+        if (dialog.visible && dialog.inContent(focused))
+            dialog.reveal(focused)
+    }
     function scheduleReveal() {
-        Qt.callLater(() => {
-            const focused = dialog.Window.activeFocusItem
-            if (dialog.visible && dialog.inContent(focused))
-                dialog.reveal(focused)
-        })
+        Qt.callLater(revealFocused)
     }
     function inContent(item) {
         for (let i = item; i; i = i.parent)
@@ -108,8 +109,16 @@ FocusScope {
                 if (contentY > maxY)
                     contentY = maxY
             }
-            onContentHeightChanged: clampScroll()
-            onHeightChanged: clampScroll()
+            onContentHeightChanged: {
+                clampScroll()
+                if (dialog.visible)
+                    dialog.scheduleReveal()
+            }
+            onHeightChanged: {
+                clampScroll()
+                if (dialog.visible)
+                    dialog.scheduleReveal()
+            }
             ScrollBar.vertical: FolioScrollBar { }
 
             ColumnLayout {
