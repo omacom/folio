@@ -15400,13 +15400,16 @@ private slots:
 
         // 1. Non-archive shows "Open with Plain".
         select(notePath, "text", "text/plain");
-        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
+        QTRY_COMPARE(backend.details().value("path").toString(), notePath);
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Plain"));
 
-        // 2. Regular archive shows "Extract" (computed off-thread by Backend::describe() with
-        //    zero UI-thread canExtract()/inTrash() calls), and clicking extracts it.
+        // 2. Regular archive never advertises "Open with Archive Manager" while pending
+        //    (shows neutral "Open"), then settles on "Extract" once Backend::describe() finishes
+        //    with zero UI-thread canExtract()/inTrash() calls, and clicking extracts it.
         select(archivePath, "archive", "application/zip");
-        QTRY_COMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open"));
+        QTRY_COMPARE(backend.details().value("path").toString(), archivePath);
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QCOMPARE(host->property("inTrashCalls").toInt(), 0);
         QVERIFY(QMetaObject::invokeMethod(openButton, "clicked"));
@@ -15421,21 +15424,21 @@ private slots:
         QCOMPARE(::mkfifo(QFile::encodeName(fifoPath).constData(), 0600), 0);
         QVERIFY(!fileOps.canExtract({fifoPath}));
         select(fifoPath, "archive", "application/zip");
-        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
+        QTRY_COMPARE(backend.details().value("path").toString(), fifoPath);
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
 
         const QString isoPath = dir.filePath("disc.iso");
         write(isoPath, "iso");
         QVERIFY(!fileOps.canExtract({isoPath}));
         select(isoPath, "disk", "application/x-cd-image");
-        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
+        QTRY_COMPARE(backend.details().value("path").toString(), isoPath);
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Disk Image Mounter"));
 
         const QString gzPath = dir.filePath("notes.txt.gz");
         write(gzPath, "gz");
         QVERIFY(!fileOps.canExtract({gzPath}));
         select(gzPath, "archive", "application/gzip");
-        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
+        QTRY_COMPARE(backend.details().value("path").toString(), gzPath);
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Gzip Viewer"));
 
         select(dir.filePath("folder.zip"), "folder", "inode/directory", true);
@@ -15449,12 +15452,13 @@ private slots:
         QVERIFY(QFile::copy(archivePath, trashedZip));
         QVERIFY(FileOps::inTrash(trashedZip));
         select(trashedZip, "archive", "application/zip");
-        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
+        QTRY_COMPARE(backend.details().value("path").toString(), trashedZip);
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
 
         // 5. Archive in a trashed pane also settles on "Open with Archive Manager" (not "Extract").
         host->setProperty("paneInTrash", true);
         select(archivePath, "archive", "application/zip");
+        QTRY_COMPARE(backend.details().value("path").toString(), archivePath);
         QTRY_COMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QCOMPARE(host->property("inTrashCalls").toInt(), 0);

@@ -520,14 +520,19 @@ Rectangle {
             // button says Extract rather than naming an archive app. Decided off
             // the UI thread by Backend::describe() so selection changes never
             // stat the filesystem or probe mounts on the UI thread.
-            readonly property bool extractsOnOpen: pane.hasItem && !pane.isDir && !pane.pluginItem && !pane.invalidLink
+            readonly property bool archiveCandidate: pane.hasItem && !pane.isDir && !pane.pluginItem && !pane.invalidLink
                 && !pane.trashed && !pane.noting && !(typeof chooser !== "undefined" && !!chooser)
-                && pane.info.path === pane.item.path && pane.info.extractable === true
+            readonly property bool describedCurrent: pane.hasItem && pane.info.path === pane.item.path
+            readonly property bool extractsOnOpen: archiveCandidate && describedCurrent && pane.info.extractable === true
+            // While an uncached archive is still being described off-thread,
+            // fall back to neutral "Open" instead of briefly advertising "Open with <app>".
+            readonly property bool archivePending: archiveCandidate && !describedCurrent
+                && pane.kind === "archive" && pane.item.path.startsWith("/")
             // Names the app the file opens in: "Open with Plain", read again
             // when Opens with picks another.
             readonly property string app: {
                 opensWith.picked
-                return pane.hasItem && !pane.isDir && !pane.invalidLink && !extractsOnOpen && pane.folderPane
+                return pane.hasItem && !pane.isDir && !pane.invalidLink && !extractsOnOpen && !archivePending && pane.folderPane
                     ? pane.folderPane.paneFileOps.defaultAppName(pane.type) : ""
             }
             text: pane.trashed || pane.noting ? qsTr("Restore")
