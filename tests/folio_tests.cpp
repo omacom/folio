@@ -15144,6 +15144,47 @@ private slots:
             QVERIFY(QFileInfo(locked.filePath("Untitled Folder")).isDir());
             QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
         }
+
+        // 8. When two panes created folders at the same path (after an
+        // external move), cancelling resolves the matching entry and keeps
+        // searching past a newer mismatched entry without settling the wrong
+        // pane's pending record.
+        FileOps::forgetHistory();
+        QTemporaryDir samePath;
+        QVERIFY(samePath.isValid());
+        write(samePath.filePath("p1.txt"), "x");
+        QCOMPARE(opsA.rename(samePath.filePath("p1.txt"), "p2.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(samePath.filePath("p1.txt")) && opsA.busy().isEmpty());
+
+        opsA.newFolder(samePath.path());
+        QVERIFY(QFile::rename(samePath.filePath("Untitled Folder"), samePath.filePath("saved")));
+        opsB.newFolder(samePath.path());
+        QVERIFY(QDir().rmdir(samePath.filePath("Untitled Folder")));
+        QVERIFY(QFile::rename(samePath.filePath("saved"), samePath.filePath("Untitled Folder")));
+
+        // opsA owns the older inode currently at "Untitled Folder"; cancelling
+        // removes it and drops opsA's entry without settling opsB's record.
+        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        QVERIFY(!QFileInfo::exists(samePath.filePath("Untitled Folder")));
+        // Cancelling opsB now finds its entry gone (ENOENT), drops it, and
+        // restores savedRedo since both pending folders were cancelled.
+        QCOMPARE(opsB.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        opsA.redo();
+        QTRY_VERIFY(QFileInfo::exists(samePath.filePath("p2.txt")) && opsA.busy().isEmpty());
+
+        // Even with no owned pending record (e.g. another op cleared
+        // s_pending), scanning past a newer mismatched entry still finds and
+        // removes the older entry whose inode matches.
+        FileOps::forgetHistory();
+        opsA.newFolder(samePath.path());
+        QVERIFY(QFile::rename(samePath.filePath("Untitled Folder"), samePath.filePath("saved")));
+        opsB.newFolder(samePath.path());
+        QVERIFY(QDir().rmdir(samePath.filePath("Untitled Folder")));
+        QVERIFY(QFile::rename(samePath.filePath("saved"), samePath.filePath("Untitled Folder")));
+        QCOMPARE(opsA.rename(samePath.filePath("p2.txt"), "p3.txt"), QString()); // clears s_pending
+        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        QVERIFY(!QFileInfo::exists(samePath.filePath("Untitled Folder")));
     }
 
     void backendDestructionCancelsQueuedPluginDescribe()
@@ -15254,18 +15295,45 @@ private slots:
         QCOMPARE(plugins.details(file, when), QVariantList({QVariantList{"Mark", "v2"}}));
 
         // Changing a plugin's details command on reload drops its stale cache
-        // and serves the new command's answer.
-        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe2"]}})",
-                    {{"describe2", "#!/bin/sh\necho '[[\"Mark\", \"v3\"]]'\n"}});
+        // and serves the new command's answer. Also verify that an obsolete
+        // queued worker whose wanted() still returns true does not launch the
+        // old command once reload bumps the plugin's details generation.
+        const QString marker = files.filePath("old-ran");
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe_old"]}})",
+                    {{"describe_old", "#!/bin/sh\necho ran > \"" + marker.toUtf8() + "\"\necho '[[\"Mark\", \"old\"]]'\n"}});
         changed.clear();
         plugins.setLanguage("da");
         QVERIFY(changed.wait(5000));
         QVERIFY(plugins.details(file, when).isEmpty());
 
+        auto entered2 = std::make_shared<QSemaphore>();
+        auto release2 = std::make_shared<QSemaphore>();
+        auto unblock2 = qScopeGuard([release2] { release2->release(); });
+        QVERIFY(plugins.describe(
+            file, "text/plain", when,
+            [entered2, release2] {
+                entered2->release();
+                release2->acquire();
+                return true; // Same file is still selected, but generation changed.
+            },
+            [&] { ++staleDone; }));
+        QVERIFY(entered2->tryAcquire(1, 5000));
+
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe2"]}})",
+                    {{"describe2", "#!/bin/sh\necho '[[\"Mark\", \"v3\"]]'\n"}});
+        changed.clear();
+        plugins.setLanguage("en");
+        QVERIFY(changed.wait(5000));
+        QVERIFY(plugins.details(file, when).isEmpty());
+        release2->release();
+
         QVERIFY(plugins.describe(
             file, "text/plain", when, [] { return true; }, [&] { ++doneCount; }));
         QTRY_COMPARE(doneCount, 2);
         QCOMPARE(plugins.details(file, when), QVariantList({QVariantList{"Mark", "v3"}}));
+        QCoreApplication::processEvents();
+        QVERIFY(!QFileInfo::exists(marker));
+        QCOMPARE(staleDone, 0);
     }
 
 private:

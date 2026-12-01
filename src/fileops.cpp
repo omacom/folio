@@ -1764,7 +1764,7 @@ QString FileOps::rename(const QString &path, const QString &name) {
     const QFileInfo info(path);
     if (clean.isEmpty() || clean == info.fileName()) {
         const QString cleanPath = QDir::cleanPath(path);
-        settlePending([&](const PendingFolder &p) { return p.path == cleanPath; });
+        settlePending([&](const PendingFolder &p) { return p.owner == this && p.path == cleanPath; });
         return {};
     }
     if (clean.contains('/'))
@@ -1828,11 +1828,17 @@ QString FileOps::discardNewFolder(const QString &path) {
     if (!canStart(Lane::Files))
         return tr("Try again once the work under way is done.");
     const QString clean = QDir::cleanPath(path);
+    quint64 ownedId = 0;
+    for (qsizetype p = s_pending.size() - 1; p >= 0; --p) {
+        if (s_pending.at(p).owner == this && s_pending.at(p).path == clean) {
+            ownedId = s_pending.at(p).historyId;
+            break;
+        }
+    }
     const auto dropPendingAndRestore = [&](quint64 historyId) {
-        const auto match = [&](const PendingFolder &p) {
-            return historyId != 0 ? p.historyId == historyId : p.path == clean;
-        };
-        if (s_pending.removeIf(match) == 0)
+        if (historyId == 0)
+            return;
+        if (s_pending.removeIf([&](const PendingFolder &p) { return p.historyId == historyId; }) == 0)
             return;
         if (!s_evictedUndo.isEmpty() && s_undo.size() < historyLength)
             s_undo.prepend(s_evictedUndo.takeLast());
@@ -1840,19 +1846,14 @@ QString FileOps::discardNewFolder(const QString &path) {
             s_redo = std::move(s_savedRedo);
         trimEvicted();
     };
-    for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
+    const auto settleById = [&](quint64 historyId) {
+        if (historyId != 0)
+            settlePending([&](const PendingFolder &p) { return p.historyId == historyId; });
+    };
+    const auto handleEntry = [&](qsizetype i) {
         const Change &change = s_undo.at(i);
-        if (change.kind != MakingFolder)
-            continue;
         const Step &step = change.steps.first();
-        if (QDir::cleanPath(step.path) != clean)
-            continue;
         const quint64 historyId = change.id;
-        const auto settleEntry = [&] {
-            settlePending([&](const PendingFolder &p) {
-                return historyId != 0 ? p.historyId == historyId : p.path == clean;
-            });
-        };
         if (!sameAsLeft(step, clean)) {
             struct stat st{};
             const bool gone = ::lstat(QFile::encodeName(clean).constData(), &st) != 0
@@ -1862,20 +1863,52 @@ QString FileOps::discardNewFolder(const QString &path) {
                 dropPendingAndRestore(historyId);
                 tellEveryone();
             } else {
-                settleEntry();
+                settleById(historyId);
             }
-            return {};
+            return;
         }
         if (!QDir().rmdir(clean)) {
-            settleEntry();
-            return {};
+            settleById(historyId);
+            return;
         }
         s_undo.removeAt(i);
         dropPendingAndRestore(historyId);
         tellEveryone();
+    };
+    if (ownedId != 0) {
+        for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
+            if (s_undo.at(i).kind == MakingFolder && s_undo.at(i).id == ownedId) {
+                handleEntry(i);
+                return {};
+            }
+        }
+        settleById(ownedId);
         return {};
     }
-    settlePending([&](const PendingFolder &p) { return p.path == clean; });
+    qsizetype fallback = -1;
+    for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
+        const Change &change = s_undo.at(i);
+        if (change.kind != MakingFolder)
+            continue;
+        const Step &step = change.steps.first();
+        if (QDir::cleanPath(step.path) != clean)
+            continue;
+        if (sameAsLeft(step, clean)) {
+            handleEntry(i);
+            return {};
+        }
+        if (fallback < 0)
+            fallback = i;
+    }
+    if (fallback >= 0) {
+        struct stat st{};
+        if (::lstat(QFile::encodeName(clean).constData(), &st) != 0 && (errno == ENOENT || errno == ENOTDIR)) {
+            const quint64 historyId = s_undo.at(fallback).id;
+            s_undo.removeAt(fallback);
+            dropPendingAndRestore(historyId);
+            tellEveryone();
+        }
+    }
     return {};
 }
 
