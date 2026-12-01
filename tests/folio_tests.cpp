@@ -12931,19 +12931,30 @@ private slots:
         QTemporaryDir dir;
         FileOps ops;
 
-        // Extensionless files containing real ZIP / ISO-9660 headers must not be
-        // sniffed synchronously on the UI thread by canExtract() or canBurn().
+        // Extensionless files whose magic headers content-sniff as archive or
+        // burnable disk-image types must not be sniffed synchronously on the
+        // UI thread by canExtract() or canBurn().
+        const QMimeDatabase mimes;
         const QString hiddenZip = dir.filePath("hidden-zip");
         QByteArray zipHeader("PK\x03\x04", 4);
         zipHeader.append(QByteArray(64, '\0'));
         write(hiddenZip, zipHeader);
+        QCOMPARE(mimes.mimeTypeForFile(hiddenZip, QMimeDatabase::MatchContent).name(), QString("application/zip"));
         QVERIFY(!ops.canExtract({hiddenZip}));
 
         const QString hiddenIso = dir.filePath("hidden-iso");
-        QByteArray isoHeader(32769 + 16, '\0');
-        isoHeader.replace(32769, 6, "\x01""CD001");
-        write(hiddenIso, isoHeader);
+        QByteArray isoAppImageHeader(64, '\0');
+        isoAppImageHeader.replace(0, 11, QByteArray("\x7f""ELF\x00\x00\x00\x00""AI\x01", 11));
+        write(hiddenIso, isoAppImageHeader);
+        QVERIFY(mimes.mimeTypeForFile(hiddenIso, QMimeDatabase::MatchContent).inherits("application/x-cd-image"));
         QVERIFY(!ops.canBurn(hiddenIso));
+
+        const QString hiddenImg = dir.filePath("hidden-img");
+        QByteArray squashfsHeader("hsqs", 4);
+        squashfsHeader.append(QByteArray(64, '\0'));
+        write(hiddenImg, squashfsHeader);
+        QVERIFY(mimes.mimeTypeForFile(hiddenImg, QMimeDatabase::MatchContent).inherits("application/x-raw-disk-image"));
+        QVERIFY(!ops.canBurn(hiddenImg));
 
         // Unreadable (chmod 000) regular files still evaluate by extension
         // without opening or reading file bytes.
