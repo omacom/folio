@@ -25,7 +25,7 @@ Previewer::~Previewer() {
     *m_reading = 0;
 }
 
-QString Previewer::viewerFor(const QString &mime, bool isDir) {
+QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &extension) {
     if (isDir)
         return "folder";
     if (mime == "application/pdf")
@@ -54,7 +54,7 @@ QString Previewer::viewerFor(const QString &mime, bool isDir) {
         return "archive";
     if (mime == "text/markdown")
         return "markdown";
-    if (readsAsText(FolderModel::kindForMime(mime), mime))
+    if (readsAsText(FolderModel::kindForMime(mime, extension), mime))
         return "text";
     return "other";
 }
@@ -94,7 +94,7 @@ static QString unescaped(QByteArrayView line) {
     return QString::fromUtf8(name);
 }
 
-QString Previewer::archiveNames(const QString &path, int shown) {
+QString Previewer::archiveNames(const QString &path, int shown, bool *ok) {
     QProcess bsdtar;
     // UTF-8 names print as they are, whatever Folio's language.
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -137,7 +137,10 @@ QString Previewer::archiveNames(const QString &path, int shown) {
     const bool listed = full || (done && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0);
     bsdtar.kill();
     bsdtar.waitForFinished(1000);
-    return listed && !names.isEmpty() ? names.join('\n') : tr("Couldn't list this archive.");
+    const bool succeeded = listed && !names.isEmpty();
+    if (ok)
+        *ok = succeeded;
+    return succeeded ? names.join('\n') : tr("Couldn't list this archive.");
 }
 
 QString Previewer::readText(const QString &path, qint64 limit) {
@@ -369,7 +372,7 @@ void Previewer::open() {
 void Previewer::setIndex(int index, bool report) {
     m_index = index;
     const FolderModel::Entry e = m_entries.at(index);
-    m_viewer = viewerFor(e.mime, e.isDir);
+    m_viewer = viewerFor(e.mime, e.isDir, e.extension);
     m_text.clear();
     m_readType.clear();
     m_readingText = false;
@@ -396,7 +399,7 @@ void Previewer::setIndex(int index, bool report) {
             else
                 m_entries[m_index] = entry;
             m_text = read;
-            m_viewer = viewerFor(entry.mime, entry.isDir);
+            m_viewer = viewerFor(entry.mime, entry.isDir, entry.extension);
             m_readingText = false;
             // A ".txt" that turns out to be binary is shown as a plain file.
             if ((m_viewer == "text" || m_viewer == "markdown") && m_text.isEmpty() && entry.size > 0)
@@ -411,7 +414,7 @@ void Previewer::setIndex(int index, bool report) {
             if (count)
                 FolderModel::summarize(entry, showHidden);
             entry.mime = FolderModel::typeByContent(entry.path, entry.mime);
-            const QString viewer = viewerFor(entry.mime, entry.isDir);
+            const QString viewer = viewerFor(entry.mime, entry.isDir, entry.extension);
             const QString read = viewer == "archive" ? archiveNames(entry.path)
                                : viewer == "text" || viewer == "markdown" ? readText(entry.path) : QString();
             return qMakePair(entry, viewer == "markdown" ? markdownOpening(read) : read);

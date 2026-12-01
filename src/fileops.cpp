@@ -1140,12 +1140,14 @@ bool FileOps::canExtract(const QStringList &paths) const {
     // listsArchive accepts for previewing, but canExtract does not unpack),
     // and listsArchive rejects lone compressed streams like notes.txt.gz.
     // A folder is inode/directory, never an archive, whatever its name.
+    // Extension-only matching keeps context menus and double-click
+    // Backend::open() calls from reading file bytes synchronously on the UI thread.
     const QMimeDatabase mimes;
     for (const QString &path : paths) {
         const QFileInfo info(path);
         if (!info.isFile())
             return false;
-        const QString mime = mimes.mimeTypeForFile(info).name();
+        const QString mime = mimes.mimeTypeForFile(info, QMimeDatabase::MatchExtension).name();
         if (FolderModel::kindForMime(mime) != "archive" || !Previewer::listsArchive(mime))
             return false;
     }
@@ -2576,8 +2578,9 @@ bool FileOps::canBurn(const QString &path) const {
     if (!info.isFile())
         return false;
     // Older MIME databases don't make an .iso a kind of raw disk image, so
-    // each is asked for by name.
-    const QMimeType type = QMimeDatabase().mimeTypeForFile(info);
+    // each is asked for by name. Extension-only matching keeps context menus
+    // from reading file bytes synchronously on the UI thread.
+    const QMimeType type = QMimeDatabase().mimeTypeForFile(info, QMimeDatabase::MatchExtension);
     return type.inherits("application/x-cd-image") || type.inherits("application/x-raw-disk-image");
 }
 
