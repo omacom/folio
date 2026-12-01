@@ -12926,6 +12926,266 @@ private slots:
         }
     }
 
+    void canExtractAndCanBurnAvoidContentSniffing()
+    {
+        QTemporaryDir dir;
+        FileOps ops;
+
+        // Extensionless files containing real ZIP / ISO-9660 headers must not be
+        // sniffed synchronously on the UI thread by canExtract() or canBurn().
+        const QString hiddenZip = dir.filePath("hidden-zip");
+        QByteArray zipHeader("PK\x03\x04", 4);
+        zipHeader.append(QByteArray(64, '\0'));
+        write(hiddenZip, zipHeader);
+        QVERIFY(!ops.canExtract({hiddenZip}));
+
+        const QString hiddenIso = dir.filePath("hidden-iso");
+        QByteArray isoHeader(32769 + 16, '\0');
+        isoHeader.replace(32769, 6, "\x01""CD001");
+        write(hiddenIso, isoHeader);
+        QVERIFY(!ops.canBurn(hiddenIso));
+
+        // Unreadable (chmod 000) regular files still evaluate by extension
+        // without opening or reading file bytes.
+        const QString lockedZip = dir.filePath("locked.zip");
+        const QString lockedTarZst = dir.filePath("locked.tar.zst");
+        const QString lockedTxtGz = dir.filePath("locked.txt.gz");
+        const QString lockedIso = dir.filePath("locked.iso");
+        const QString lockedImg = dir.filePath("locked.img");
+        for (const QString &path : {lockedZip, lockedTarZst, lockedTxtGz, lockedIso, lockedImg})
+            write(path, "x");
+        if (::geteuid() != 0) {
+            for (const QString &path : {lockedZip, lockedTarZst, lockedTxtGz, lockedIso, lockedImg})
+                QCOMPARE(::chmod(QFile::encodeName(path).constData(), 0000), 0);
+        }
+        const auto restorePerms = qScopeGuard([&] {
+            for (const QString &path : {lockedZip, lockedTarZst, lockedTxtGz, lockedIso, lockedImg})
+                ::chmod(QFile::encodeName(path).constData(), 0600);
+        });
+        QVERIFY(ops.canExtract({lockedZip}));
+        QVERIFY(ops.canExtract({lockedTarZst}));
+        QVERIFY(ops.canExtract({lockedZip, lockedTarZst}));
+        QVERIFY(!ops.canExtract({lockedTxtGz}));
+        QVERIFY(!ops.canExtract({lockedIso}));
+        QVERIFY(ops.canBurn(lockedIso));
+        QVERIFY(ops.canBurn(lockedImg));
+
+        // Non-regular files (directories, broken symlinks, FIFOs) never match,
+        // even when named with archive or disc image extensions.
+        const QString dirZip = dir.filePath("folder.zip");
+        const QString dirIso = dir.filePath("folder.iso");
+        QVERIFY(QDir().mkdir(dirZip));
+        QVERIFY(QDir().mkdir(dirIso));
+        QVERIFY(!ops.canExtract({dirZip}));
+        QVERIFY(!ops.canBurn(dirIso));
+
+        const QString brokenZip = dir.filePath("broken.zip");
+        const QString brokenIso = dir.filePath("broken.iso");
+        QVERIFY(QFile::link("/nonexistent/archive.zip", brokenZip));
+        QVERIFY(QFile::link("/nonexistent/image.iso", brokenIso));
+        QVERIFY(!ops.canExtract({brokenZip}));
+        QVERIFY(!ops.canBurn(brokenIso));
+
+        const QString fifoZip = dir.filePath("pipe.zip");
+        const QString fifoIso = dir.filePath("pipe.iso");
+        QCOMPARE(::mkfifo(QFile::encodeName(fifoZip).constData(), 0600), 0);
+        QCOMPARE(::mkfifo(QFile::encodeName(fifoIso).constData(), 0600), 0);
+        QVERIFY(!ops.canExtract({fifoZip}));
+        QVERIFY(!ops.canBurn(fifoIso));
+    }
+
+    void fileMenuPassesResolvedMimeToAppsForAndDefaultAppName()
+    {
+        QTemporaryDir home;
+        Theme theme(home.filePath("theme"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 800; height: 600; visible: true
+                property var appsForCalls: []
+                property var defaultAppCalls: []
+                property var backend: QtObject {
+                    property string path: "/tmp"
+                    property var details: ({})
+                    property var folder: QtObject {
+                        property int selectedCount: 0
+                        property bool showHidden: false
+                        function isSelected() { return false }
+                        function selectedPaths() { return [] }
+                        function indexOfPath() { return -1 }
+                    }
+                    function open() {}
+                    function togglePreview() {}
+                    function perform() {}
+                }
+                property var fileOps: QtObject {
+                    property string undoName: ""
+                    property bool canPaste: false
+                    function inTrash() { return false }
+                    function shiftHeld() { return false }
+                    function canExtract() { return false }
+                    function canBurn() { return false }
+                    function burnTargets() { return [] }
+                    function canSetExecutable() { return false }
+                    function executable() { return false }
+                    function appsFor(path, mime) {
+                        win.appsForCalls.push({ path: path, mime: mime === undefined ? "<undefined>" : mime })
+                        if (mime === "text/x-shellscript")
+                            return [{ name: "Code", id: "code", isDefault: true }, { name: "Plain", id: "plain", isDefault: false }]
+                        if (mime === "text/plain")
+                            return [{ name: "Plain", id: "plain", isDefault: true }, { name: "Notes", id: "notes", isDefault: false }]
+                        return []
+                    }
+                    function defaultAppName(mime) {
+                        win.defaultAppCalls.push(mime === undefined ? "<undefined>" : mime)
+                        if (mime === "text/x-shellscript") return "Code"
+                        if (mime === "text/plain") return "Plain"
+                        return ""
+                    }
+                }
+                property var plugins: QtObject {
+                    function actionsFor() { return [] }
+                }
+                property var places: QtObject {
+                    function isPinned() { return false }
+                    function hiddenFromHome() { return false }
+                }
+                FileMenu { id: menu }
+                function inspect(target, folder, details) {
+                    win.appsForCalls = []
+                    win.defaultAppCalls = []
+                    win.backend.details = details
+                    menu.show(target, folder)
+                    let openText = ""
+                    let hasOpenWith = false
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (!entry || !entry.visible) continue
+                        if (entry.subMenu && entry.subMenu.title === "Open With")
+                            hasOpenWith = true
+                        else if (!openText && entry.text && entry.text.startsWith("Open"))
+                            openText = entry.text
+                    }
+                    const result = {
+                        appsForCalls: win.appsForCalls,
+                        defaultAppCalls: win.defaultAppCalls,
+                        openText: openText,
+                        hasOpenWith: hasOpenWith,
+                        targetMime: menu.targetMime
+                    }
+                    menu.close()
+                    return result
+                }
+                function updateDetailsWhileClosed(details) {
+                    const beforeApps = win.appsForCalls.length
+                    const beforeDefault = win.defaultAppCalls.length
+                    win.backend.details = details
+                    return {
+                        appsForCount: win.appsForCalls.length - beforeApps,
+                        defaultAppCount: win.defaultAppCalls.length - beforeDefault
+                    }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuMimeTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        const auto inspect = [&](const QVariantMap &target, const QString &folder, const QVariantMap &details) {
+            QVariant out;
+            QMetaObject::invokeMethod(window.get(), "inspect", Q_RETURN_ARG(QVariant, out),
+                                      Q_ARG(QVariant, target), Q_ARG(QVariant, folder), Q_ARG(QVariant, details));
+            return out.toMap();
+        };
+
+        // 1. Target with listing MIME (no matching backend.details): passes target.mime
+        //    to both appsFor() and defaultAppName(), never omitting knownMime.
+        {
+            const QVariantMap res = inspect(
+                {{"path", "/tmp/notes.txt"}, {"name", "notes.txt"}, {"isDir", false}, {"mime", "text/plain"}},
+                "/tmp", {});
+            const QVariantList appsCalls = res.value("appsForCalls").toList();
+            const QVariantList defaultCalls = res.value("defaultAppCalls").toList();
+            QVERIFY(!appsCalls.isEmpty());
+            QVERIFY(!defaultCalls.isEmpty());
+            QCOMPARE(appsCalls.last().toMap().value("path").toString(), QString("/tmp/notes.txt"));
+            QCOMPARE(appsCalls.last().toMap().value("mime").toString(), QString("text/plain"));
+            QCOMPARE(defaultCalls.last().toString(), QString("text/plain"));
+            QCOMPARE(res.value("openText").toString(), QString("Open With Plain"));
+            QVERIFY(res.value("hasOpenWith").toBool());
+        }
+
+        // 2. When backend.details has a sniffed MIME for the same target, both
+        //    Open and Open With receive that resolved MIME and agree.
+        {
+            const QVariantMap res = inspect(
+                {{"path", "/tmp/script"}, {"name", "script"}, {"isDir", false}, {"mime", "application/octet-stream"}},
+                "/tmp", {{"path", "/tmp/script"}, {"mime", "text/x-shellscript"}});
+            const QVariantList appsCalls = res.value("appsForCalls").toList();
+            const QVariantList defaultCalls = res.value("defaultAppCalls").toList();
+            QVERIFY(!appsCalls.isEmpty());
+            QVERIFY(!defaultCalls.isEmpty());
+            QCOMPARE(appsCalls.last().toMap().value("mime").toString(), QString("text/x-shellscript"));
+            QCOMPARE(defaultCalls.last().toString(), QString("text/x-shellscript"));
+            QCOMPARE(res.value("openText").toString(), QString("Open With Code"));
+            QVERIFY(res.value("hasOpenWith").toBool());
+        }
+
+        // 3. Stale backend.details for a different path never overrides target.mime.
+        {
+            const QVariantMap res = inspect(
+                {{"path", "/tmp/notes.txt"}, {"name", "notes.txt"}, {"isDir", false}, {"mime", "text/plain"}},
+                "/tmp", {{"path", "/tmp/other.sh"}, {"mime", "text/x-shellscript"}});
+            const QVariantList appsCalls = res.value("appsForCalls").toList();
+            const QVariantList defaultCalls = res.value("defaultAppCalls").toList();
+            QCOMPARE(appsCalls.last().toMap().value("mime").toString(), QString("text/plain"));
+            QCOMPARE(defaultCalls.last().toString(), QString("text/plain"));
+            QCOMPARE(res.value("openText").toString(), QString("Open With Plain"));
+        }
+
+        // 4. A folder target without an explicit mime still passes inode/directory.
+        {
+            const QVariantMap res = inspect(
+                {{"path", "/tmp/docs"}, {"name", "docs"}, {"isDir", true}},
+                "/tmp", {});
+            const QVariantList appsCalls = res.value("appsForCalls").toList();
+            QCOMPARE(appsCalls.size(), 1);
+            QCOMPARE(appsCalls.first().toMap().value("mime").toString(), QString("inode/directory"));
+            QCOMPARE(res.value("openText").toString(), QString("Open Folder"));
+        }
+
+        // 5. A file target with missing/empty mime defaults to application/octet-stream
+        //    so appsFor() never falls back to synchronous content sniffing.
+        {
+            const QVariantMap res = inspect(
+                {{"path", "/tmp/unknown"}, {"name", "unknown"}, {"isDir", false}},
+                "/tmp", {});
+            const QVariantList appsCalls = res.value("appsForCalls").toList();
+            const QVariantList defaultCalls = res.value("defaultAppCalls").toList();
+            QCOMPARE(appsCalls.size(), 1);
+            QCOMPARE(appsCalls.first().toMap().value("mime").toString(), QString("application/octet-stream"));
+            QCOMPARE(defaultCalls.last().toString(), QString("application/octet-stream"));
+        }
+
+        // 6. Updating backend.details while the menu is closed does not re-evaluate
+        //    appsFor() or defaultAppName().
+        {
+            const QVariantMap laterDetails{{"path", "/tmp/unknown"}, {"mime", "text/plain"}};
+            QVariant out;
+            QMetaObject::invokeMethod(window.get(), "updateDetailsWhileClosed", Q_RETURN_ARG(QVariant, out),
+                                      Q_ARG(QVariant, laterDetails));
+            const QVariantMap res = out.toMap();
+            QCOMPARE(res.value("appsForCount").toInt(), 0);
+            QCOMPARE(res.value("defaultAppCount").toInt(), 0);
+        }
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)

@@ -32,7 +32,12 @@ FolioMenu {
     // onFolder beside the folder property never updated.
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
-    readonly property var apps: forItem && forFiles ? fileOps.appsFor(target.path) : []
+    // The item's type and its apps, resolved as the menu opens rather than on
+    // a live binding to backend.details (so a closed menu never re-runs when
+    // later selections change backend.details, and never falls back to
+    // synchronous content sniffing on the UI thread).
+    property string targetMime: ""
+    property var apps: []
     // Opening an archive extracts it (as Backend::open does), so Open says
     // Extract; a file chooser picks it instead, and a plugin opens its own.
     readonly property bool extractsOnOpen: forItem && forFiles && !forFolder && !chooser && fileOps.canExtract([target.path])
@@ -63,6 +68,10 @@ FolioMenu {
     function show(clicked, where, near, at) {
         target = clicked
         folder = where
+        targetMime = !forItem ? ""
+                   : (backend.details.path === target.path && backend.details.mime)
+                     || target.mime || (forFolder ? "inode/directory" : "application/octet-stream")
+        apps = forItem && forFiles ? fileOps.appsFor(target.path, targetMime) : []
         forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
@@ -124,9 +133,9 @@ FolioMenu {
         onTriggered: fileMenu.emptyTrashRequested()
     }
     FolioMenuItem {
-        shown: fileMenu.forItem && fileMenu.target.mime !== "inode/symlink"
+        shown: fileMenu.forItem && fileMenu.targetMime !== "inode/symlink"
         // Names the app it opens in: "Open with Plain".
-        readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.target.mime || "") : ""
+        readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.targetMime) : ""
         //: %1 is the name of the app the file opens in, like "Plain".
         text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.extractsOnOpen ? qsTr("Extract")
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
