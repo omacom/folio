@@ -11141,21 +11141,26 @@ private slots:
                                 .arg(opensWithBtn->implicitWidth()).arg(opensWithLabel->implicitWidth())));
         QTRY_VERIFY2(!nameLabel->property("truncated").toBool(),
                      qPrintable(QString("name w=%1 imp=%2").arg(nameLabel->width()).arg(nameLabel->implicitWidth())));
-        QTRY_VERIFY2(!openBtnLabel->property("truncated").toBool(),
-                     qPrintable(QString("openBtn w=%1 imp=%2").arg(openBtnLabel->width()).arg(openBtnLabel->implicitWidth())));
         const QPointF bottomRight = openBtn->mapToItem(detailsItem(), QPointF(openBtn->width(), openBtn->height()));
         QVERIFY2(bottomRight.y() <= detailsItem()->height(),
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2")
                                 .arg(bottomRight.y()).arg(detailsItem()->height())));
         // Container fallback fonts (e.g. bare archlinux CI) can have much wider
         // glyphs than Omarchy's monospace font; widen details to accommodate
-        // the button's implicitWidth before asserting zero elision on Opens with.
-        const int wideEnough = expectedStep + qMax(expectedMinDetails, qCeil(opensWithBtn->implicitWidth() * 2.5));
+        // the installed font's label widths before asserting zero elision.
+        const int neededDetails = qMax(expectedMinDetails,
+                                       qMax(qCeil(opensWithBtn->implicitWidth() * 2.5),
+                                            qCeil(openBtnLabel->implicitWidth()) + 120));
+        const int wideEnough = expectedStep + neededDetails;
         if (window->width() < wideEnough)
             window->resize(wideEnough, 540);
         QTRY_VERIFY2(!opensWithLabel->property("truncated").toBool(),
                      qPrintable(QString("opensWith w=%1 imp=%2 detailsW=%3")
                                     .arg(opensWithLabel->width()).arg(opensWithLabel->implicitWidth())
+                                    .arg(detailsItem()->width())));
+        QTRY_VERIFY2(!openBtnLabel->property("truncated").toBool(),
+                     qPrintable(QString("openBtn w=%1 imp=%2 detailsW=%3")
+                                    .arg(openBtnLabel->width()).arg(openBtnLabel->implicitWidth())
                                     .arg(detailsItem()->width())));
     }
 
