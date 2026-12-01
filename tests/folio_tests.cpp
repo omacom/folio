@@ -15188,19 +15188,24 @@ private slots:
             QCOMPARE(entry->property("checked").toBool(), i == 0);
         }
 
-        // Second click on sortButton closes SortMenu.
+        // First open positions SortMenu cleanly above sortButton (never overlapping it).
+        auto *firstBg = sortMenu->property("background").value<QQuickItem *>();
+        QVERIFY(firstBg);
+        QVERIFY2(firstBg->mapToScene(QPointF(0, firstBg->height())).y() <= sortBtn->mapToScene(QPointF(0, 0)).y() + 1,
+                 qPrintable(QString("First-open SortMenu bottom %1 overlapped sortButton top %2")
+                                .arg(firstBg->mapToScene(QPointF(0, firstBg->height())).y())
+                                .arg(sortBtn->mapToScene(QPointF(0, 0)).y())));
+
+        // Second click on sortButton closes SortMenu without changing sortMode.
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QVERIFY(!sortBtn->property("active").toBool());
+        QCOMPARE(f.backend->folder()->sortMode(), QStringLiteral("name"));
 
         const auto chooseFromMenu = [&](int index, const QString &expectedMode,
                                         const QString &expectedGlyph, const QString &expectedTip) {
             clickItem(f.window, sortBtn);
-            QTRY_VERIFY(sortMenu->property("visible").toBool());
-            QQuickItem *entry = menuItemAt(sortMenu, index);
-            QVERIFY(entry);
-            QTRY_VERIFY(entry->isVisible() && entry->width() > 0 && entry->height() > 0);
-            clickItem(f.window, entry);
+            clickMenuItem(f.window, sortMenu, index);
             QTRY_VERIFY(!sortMenu->property("visible").toBool());
             QTRY_COMPARE(f.backend->folder()->sortMode(), expectedMode);
             QCOMPARE(sortBtn->property("glyph").toString(), expectedGlyph);
@@ -15329,8 +15334,7 @@ private slots:
         QTRY_VERIFY(sortLoader->property("active").toBool());
         QObject *sortMenu = sortLoader->property("item").value<QObject *>();
         QVERIFY(sortMenu);
-        QTRY_VERIFY(sortMenu->property("visible").toBool());
-        clickItem(f.window, menuItemAt(sortMenu, 4)); // Size
+        clickMenuItem(f.window, sortMenu, 4); // Size
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_COMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("size"));
         QCOMPARE(f.rightBackend->folder()->sortMode(), QStringLiteral("name"));
@@ -15355,7 +15359,7 @@ private slots:
         QVERIFY(rightNameItem && rightSizeItem);
         QVERIFY(rightNameItem->property("checked").toBool());
         QVERIFY(!rightSizeItem->property("checked").toBool());
-        clickItem(f.window, menuItemAt(sortMenu, 2)); // Newest
+        clickMenuItem(f.window, sortMenu, 2); // Newest
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_COMPARE(f.rightBackend->folder()->sortMode(), QStringLiteral("modified"));
         QCOMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("size"));
@@ -15366,11 +15370,16 @@ private slots:
         QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("list"));
         QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-size"));
 
-        // 3. Closing the split (Ctrl+W) rebinds cleanly to leftPane.
+        // 3. Closing the active right split pane (Ctrl+W) rebinds ViewButtons cleanly to leftPane.
+        QMetaObject::invokeMethod(f.rightPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("grid"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-newest"));
         QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
         QTRY_VERIFY(!f.window->property("split").toBool());
         QCOMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
         QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("list"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-size"));
 
         // 4. Cross-PR flow: Search bar (/) + ViewButtons view switch + SortMenu sort order.
         QMetaObject::invokeMethod(f.leftPane, "focusView");
@@ -15393,8 +15402,7 @@ private slots:
         QCOMPARE(f.leftBackend->folder()->count(), 2);
 
         clickItem(f.window, sortBtn);
-        QTRY_VERIFY(sortMenu->property("visible").toBool());
-        clickItem(f.window, menuItemAt(sortMenu, 0)); // Name
+        clickMenuItem(f.window, sortMenu, 0); // Name
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_COMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("name"));
         QCOMPARE(f.leftBackend->folder()->query(), QStringLiteral("doc"));
@@ -15518,7 +15526,7 @@ private slots:
         QVERIFY(picturesItem->property("checked").toBool());
         QVERIFY(!textItem->property("checked").toBool());
 
-        clickItem(win, textItem); // Text
+        clickMenuItem(win, filterMenu, 1); // Text
         QTRY_VERIFY(!filterMenu->property("visible").toBool());
         QCOMPARE(filterBtn->property("text").toString(), QStringLiteral("Text"));
         QTRY_VERIFY(backend->folder()->count() == 1
@@ -15536,7 +15544,7 @@ private slots:
         QTest::keyClick(win, Qt::Key_F, Qt::ControlModifier);
         QTRY_VERIFY(!pane->property("editingPath").toBool());
         QTRY_VERIFY(filterMenu->property("visible").toBool());
-        clickItem(win, menuItemAt(filterMenu, 2)); // All files
+        clickMenuItem(win, filterMenu, 2); // All files
         QTRY_VERIFY(!filterMenu->property("visible").toBool());
         QTRY_COMPARE(backend->folder()->count(), 3);
 
@@ -15654,6 +15662,31 @@ private:
             center = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
             return center.x() >= 0 && center.x() <= window->width()
                    && center.y() >= 0 && center.y() <= window->height();
+        }()));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+    }
+
+    static void clickMenuItem(QQuickWindow *window, QObject *menu, int index)
+    {
+        QVERIFY(window && menu);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QQuickItem *entry = menuItemAt(menu, index);
+        QVERIFY(entry);
+        auto *bg = menu->property("background").value<QQuickItem *>();
+        QVERIFY(bg);
+        QPointF center;
+        QTRY_VERIFY(([&] {
+            if (!entry->isVisible() || entry->width() <= 0 || entry->height() <= 0)
+                return false;
+            if (index > 0 && entry->y() <= 0)
+                return false;
+            center = entry->mapToScene(QPointF(entry->width() / 2, entry->height() / 2));
+            const QRectF bgRect(bg->mapToScene(QPointF(0, 0)), QSizeF(bg->width(), bg->height()));
+            if (!bgRect.contains(center) || center.x() < 0 || center.x() > window->width()
+                || center.y() < 0 || center.y() > window->height())
+                return false;
+            QTest::mouseMove(window, center.toPoint());
+            return entry->property("hovered").toBool();
         }()));
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
     }
