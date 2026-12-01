@@ -9,6 +9,7 @@
 #include <atomic>
 #include <ctime>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 
@@ -23,6 +24,7 @@ class QProcess;
 // replaced goes to the trash. What's done can be undone, and redone.
 class FileOps : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QString passwordPrompt READ passwordPrompt NOTIFY passwordPromptChanged)
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
     Q_PROPERTY(int cutCount READ cutCount NOTIFY clipboardChanged)
@@ -33,6 +35,8 @@ public:
     explicit FileOps(QObject *parent = nullptr);
     ~FileOps() override;
 
+    QString passwordPrompt() const { return m_passwordPrompt; }
+    Q_INVOKABLE void answerPassword(const QString &password);
     QString busy() const { return m_busy; }
     bool canPaste() const;
     // How many items the clipboard holds cut, and whether `path` is one or inside one, which the views draw dimmer.
@@ -293,6 +297,7 @@ public:
                                 QList<Step> *steps = nullptr);
 
 signals:
+    void passwordPromptChanged();
     void busyChanged();
     void clipboardChanged();
     void failed(const QString &message);
@@ -362,6 +367,11 @@ private:
     QProcess *runTool(const QString &program, const QStringList &args, const QString &busy, const QString &missing,
                       const QString &stopped, const std::function<void(QProcess *, int)> &finished);
 
+    QString unpack(const QString &archive, const QString &into, Job &job, bool countEntries, QString *error);
+    QByteArray requestPassword(const QString &name, bool retry);
+    QString m_passwordPrompt;
+    std::shared_ptr<std::promise<QByteArray>> m_passwordReply;
+    bool m_paneClosed = false;
     QString m_busy;
     // The clipboard's cut items, read once each time it changes.
     QSet<QString> m_cut;

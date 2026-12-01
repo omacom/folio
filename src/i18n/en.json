@@ -140,6 +140,7 @@
   "Couldn't rename %1.": "Couldn't rename %1.",
   "Couldn't save the hidden folders to %1.": "Couldn't save the hidden folders to %1.",
   "Couldn't save the pin to %1.": "Couldn't save the pin to %1.",
+  "Couldn't send the password to the extractor.": "Couldn't send the password to the extractor.",
   "Couldn't start a terminal: xdg-terminal-exec isn't installed.": "Couldn't start a terminal: xdg-terminal-exec isn't installed.",
   "Couldn't unmount %1: %2": "Couldn't unmount %1: %2",
   "Created": "Created",
@@ -292,6 +293,7 @@
   "Original location": "Original location",
   "Page %1 of %2": "Page %1 of %2",
   "Password": "Password",
+  "Password for %1": "Password for %1",
   "Paste": "Paste",
   "Paste Into Folder": "Paste Into Folder",
   "Pause (K)": "Pause (K)",
@@ -427,6 +429,7 @@
   "This folder no longer exists.": "This folder no longer exists.",
   "Trash": "Trash",
   "Try again once the work under way is done.": "Try again once the work under way is done.",
+  "Try another password for %1": "Try another password for %1",
   "Type a path or a server's address": "Type a path or a server's address",
   "Undid compressing into %1.": "Undid compressing into %1.",
   "Undid copying %Ln items.": {
