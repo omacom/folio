@@ -60,6 +60,7 @@
 #include "mounter.h"
 #include "places.h"
 #include "plugins.h"
+#include "notifications.h"
 #include "previewer.h"
 #include "theme.h"
 #include "thumbnails.h"
@@ -571,6 +572,8 @@ class FolioTests : public QObject {
     Q_OBJECT
     // Where the tests' folders keep their orders, away from the real ones.
     QTemporaryDir settings;
+    // The notifications burning would have shown, newest last.
+    QList<Notifications::Note> notes;
 
 private slots:
     void initTestCase()
@@ -581,6 +584,13 @@ private slots:
         // No test ever reaches the real udisks, which would change real disks.
         fakeDisks({});
         Backend::setSettingsFile(settings.filePath("folio.conf"));
+        // Nor the desktop's notifications: what would be shown is kept.
+        Notifications::setSender([this](const Notifications::Note &note) { notes << note; });
+    }
+
+    void init()
+    {
+        notes.clear();
     }
 
     void dragPicturesKeepTheLatestImage()
@@ -7110,6 +7120,11 @@ private slots:
         QVERIFY(device.readAll() == bytes);
         const QString sdb = sanDisk().block;
         QCOMPARE(fake->calls, (QStringList{"unmount " + sdb + "1", "open " + sdb, "eject " + sdb}));
+        // Folio isn't the app in use here, so the desktop is told too.
+        QCOMPARE(notes.size(), 1);
+        QCOMPARE(notes.first().summary, QString("Burned ubuntu.iso"));
+        QCOMPARE(notes.first().body, QString("SanDisk Ultra is ejected and safe to remove."));
+        QVERIFY(!notes.first().urgent);
     }
 
     void burningCanBeCancelledLeavingPartOfTheImage()
@@ -7153,6 +7168,8 @@ private slots:
         QTRY_COMPARE(notice.count(), 1);
         reader.join();
         QCOMPARE(notice.at(0).at(0).toString(), QString("Stopped burning. SanDisk Ultra now holds only part of ubuntu.iso."));
+        // Stopped here, so there's nothing to tell the desktop.
+        QVERIFY(notes.isEmpty());
         // It stopped after the chunk it was writing, short of the whole.
         QCOMPARE(received.size(), 8 << 20);
         QVERIFY(received == bytes.left(received.size()));
@@ -7202,6 +7219,11 @@ private slots:
         QCOMPARE(fake->calls, (QStringList{"unmount " + sdb + "1", "open " + sdb}));
         QVERIFY(!QFile::exists(fake->device));
         QCOMPARE(notice.count(), 0);
+        // A failure stays on the desktop until it's seen.
+        QCOMPARE(notes.size(), 1);
+        QCOMPARE(notes.first().summary, QString("Couldn't burn ubuntu.iso to SanDisk Ultra"));
+        QCOMPARE(notes.first().body, QString("Permission was refused."));
+        QVERIFY(notes.first().urgent);
     }
 
     void burningSaysWhenTheDriveGoes()

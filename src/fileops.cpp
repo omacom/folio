@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "notifications.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -2577,6 +2578,17 @@ void FileOps::burn(const QString &image, const QString &id) {
         },
         [this, file, drive](const Outcome &result, const Job &job) {
             emit drivesChanged();
+            // Said on the desktop too when it ends while Folio's away, but not
+            // when stopped, which was done here.
+            const auto notify = [this](const QString &summary, const QString &body, bool urgent) {
+                Notifications::instance()->send({summary, body, urgent}, this, [this] { emit activateRequested(); });
+            };
+            if (!result.error.isEmpty() && !job.cancelled)
+                notify(tr("Couldn't burn %1 to %2").arg(file, drive), result.error, true);
+            else if (!job.cancelled && !result.failures.isEmpty())
+                notify(tr("Burned %1").arg(file), tr("Couldn't eject %1. %2").arg(drive, result.failures.first()), false);
+            else if (!job.cancelled)
+                notify(tr("Burned %1").arg(file), tr("%1 is ejected and safe to remove.").arg(drive), false);
             if (!result.error.isEmpty())
                 emit failed(tr("Couldn't burn %1 to %2. %3").arg(file, drive, result.error));
             else if (job.cancelled && job.bytes == 0)

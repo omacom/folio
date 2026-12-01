@@ -292,6 +292,8 @@ signals:
     // Files whose permissions setExecutable changed.
     void modesChanged(const QStringList &paths);
     void notice(const QString &notice);
+    // A notification about this work was clicked: its window comes forward.
+    void activateRequested();
     void clashChanged();
     void historyChanged();
     // A drive mounted at `root` is about to be changed: whatever shows a
