@@ -17,6 +17,21 @@ FocusScope {
     readonly property var paneFileOps: fileOps
     property bool closable: false
     signal closeRequested()
+    // Each sort order, for the sidebar's button and its menu, and for S and
+    // Shift+S.
+    readonly property var sortOrders: [
+        { mode: "name", label: qsTr("Name"), glyph: "sort-name", tip: qsTr("Sorted by name") },
+        { mode: "kind", label: qsTr("Kind"), glyph: "sort-kind", tip: qsTr("Sorted by kind") },
+        { mode: "modified", label: qsTr("Newest"), glyph: "sort-newest", tip: qsTr("Newest first") },
+        { mode: "oldest", label: qsTr("Oldest"), glyph: "sort-oldest", tip: qsTr("Oldest first") },
+        { mode: "size", label: qsTr("Size"), glyph: "sort-size", tip: qsTr("Biggest first") }
+    ]
+    readonly property var currentSort: sortOrders.find(o => o.mode === backend.folder.sortMode) || sortOrders[0]
+    // S and Shift+S, through the sort orders.
+    function stepSort(by) {
+        const i = sortOrders.findIndex(o => o.mode === backend.folder.sortMode)
+        backend.chooseSort(sortOrders[(i + by + sortOrders.length) % sortOrders.length].mode)
+    }
     // How far this pane's path bar reaches left, over the sidebar, so the
     // first pane's path starts at the window's edge.
     property int barLeft: 0
@@ -233,8 +248,8 @@ FocusScope {
     Shortcut { sequence: "Alt+Home"; enabled: pane.active; onActivated: backend.navigate(places.home) }
     Shortcut { sequence: "Ctrl+H"; enabled: pane.active; onActivated: backend.folder.showHidden = !backend.folder.showHidden }
     // S steps through the sort orders, Shift+S back.
-    Shortcut { sequence: "S"; enabled: pane.keys; onActivated: pathBar.stepSort(1) }
-    Shortcut { sequence: "Shift+S"; enabled: pane.keys; onActivated: pathBar.stepSort(-1) }
+    Shortcut { sequence: "S"; enabled: pane.keys; onActivated: pane.stepSort(1) }
+    Shortcut { sequence: "Shift+S"; enabled: pane.keys; onActivated: pane.stepSort(-1) }
     Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.active; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
 
     // A drive being ejected can't be in use: a pane showing a folder on it
@@ -549,14 +564,8 @@ FocusScope {
         x: LayoutMirroring.enabled ? 0 : -pane.barLeft
         width: pane.barLeft + pane.width
         onEditDone: pane.focusView()
-        viewMode: pane.viewMode
         closable: pane.closable
-        onCycleView: pane.cycleView()
         onCloseRequested: pane.closeRequested()
-        // On the rightmost pane's bar. A file chooser is a dialog, not the
-        // place to learn Files' keys.
-        showsHelp: !chooser && !!pane.host && (pane.closable || !pane.host.split)
-        onHelpRequested: if (pane.host) pane.host.helpVisible = !pane.host.helpVisible
     }
 
     // With two panes, a line along the top marks the one keys go to.

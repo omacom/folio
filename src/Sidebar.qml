@@ -32,7 +32,8 @@ Rectangle {
         target.navigate(path)
     }
     property int cursor: 0
-    // The pane the sidebar acts on: the one used last.
+    // The pane the sidebar acts on, the one used last, and its backend.
+    property var pane
     property var target: backend
 
     // Something is being dragged over the sidebar (anywhere on it, rows
@@ -301,10 +302,37 @@ Rectangle {
         keys: ["text/uri-list"]
     }
 
+    // Once there's a pane for them to act on.
+    Loader {
+        id: viewButtons
+        active: !!sidebar.pane
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 12
+        sourceComponent: ViewButtons { pane: sidebar.pane }
+    }
+
+    // Rows scrolling off the bottom fade out above the buttons.
+    Rectangle {
+        id: fade
+        z: 1
+        anchors.left: flick.left
+        anchors.right: flick.right
+        anchors.bottom: flick.bottom
+        height: 28
+        gradient: Gradient {
+            GradientStop { position: 0; color: Qt.alpha(sidebar.color, 0) }
+            GradientStop { position: 1; color: sidebar.color }
+        }
+    }
+
     Flickable {
         id: flick
         anchors.fill: parent
-        contentHeight: column.implicitHeight + 20
+        // A long sidebar scrolls to just above the buttons at its foot,
+        // with room under the last row for the fade there.
+        anchors.bottomMargin: Math.round(26 * theme.textScale) + 24
+        contentHeight: column.implicitHeight + 20 + fade.height
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 

@@ -176,6 +176,7 @@ ApplicationWindow {
 
             Sidebar {
                 id: sidebar
+                pane: win.activePane
                 target: win.activePane ? win.activePane.paneBackend : backend
                 onFinished: win.activePane.focusView()
                 onPlaceChosen: (path) => win.activePane.startAt(path)
