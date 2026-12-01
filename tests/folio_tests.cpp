@@ -10677,24 +10677,39 @@ private slots:
         // A reload while a read is still running may come after hyprctl
         // answered, so the answer can be old: it's read once more.
         QTemporaryDir dir, state;
-        const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl"),
-                      reading = state.filePath("reading");
-        write(command, "#!/bin/sh\nr=$(cat '" + response.toUtf8() + "')\ntouch '" + reading.toUtf8() + "'\nsleep 0.3\necho \"$r\"\n");
+        const QString response = state.filePath("response.json"), command = state.filePath("hyprctl"),
+                      reading = state.filePath("reading"), release = state.filePath("release");
+        write(command, "#!/bin/sh\n"
+                       "r=$(cat '" + response.toUtf8() + "')\n"
+                       "touch '" + reading.toUtf8() + "'\n"
+                       "i=0\n"
+                       "while [ ! -f '" + release.toUtf8() + "' ] && [ $i -lt 500 ]; do\n"
+                       "  sleep 0.01\n"
+                       "  i=$((i + 1))\n"
+                       "done\n"
+                       "echo \"$r\"\n");
         QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         write(response, "{\"int\":1}");
+        write(release, "1");
         QLocalServer hyprland;
-        QVERIFY(hyprland.listen(dir.filePath("events.sock")));
+        QVERIFY(hyprland.listen(state.filePath("events.sock")));
 
         Theme theme(dir.path(), nullptr, command, hyprland.fullServerName());
         QTRY_VERIFY(hyprland.hasPendingConnections());
         QLocalSocket *events = hyprland.nextPendingConnection();
         QTRY_COMPARE(theme.radius(), 1);
+
         QFile::remove(reading);
+        QFile::remove(release);
+        const auto unblock = qScopeGuard([&] { write(release, "1"); });
         emit qGuiApp->applicationStateChanged(Qt::ApplicationActive);
         QTRY_VERIFY(QFileInfo::exists(reading));
         write(response, "{\"int\":5}");
         events->write("configreloaded>>\n");
         events->flush();
+        QTRY_COMPARE(events->bytesToWrite(), qint64(0));
+        QCoreApplication::processEvents();
+        write(release, "1");
         QTRY_COMPARE(theme.radius(), 5);
     }
 
@@ -11545,8 +11560,11 @@ private slots:
         QTest::keyClick(window, Qt::Key_Tab);
         QTest::keyClick(window, Qt::Key_F2);
         QTRY_COMPARE(window->activeFocusItem()->property("text").toString(), QString("x.txt"));
+        QPointer<QQuickWindow> safeWin(window);
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
-        QTRY_VERIFY(!window->property("activePane").value<QObject *>()->property("asking").toBool());
+        QTRY_VERIFY(!safeWin
+                    || !safeWin->property("activePane").value<QObject *>()->property("asking").toBool());
+        QVERIFY(safeWin);
         QVERIFY(replies.isEmpty());
         window->close();
         QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
@@ -15248,16 +15266,21 @@ private slots:
 
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
-        auto *menuContent = sortMenu->property("contentItem").value<QQuickItem *>();
-        QVERIFY(menuContent);
+        auto *menuBg = sortMenu->property("background").value<QQuickItem *>();
+        QVERIFY(menuBg);
         const QPointF btnTopLeft = sortBtn->mapToScene(QPointF(0, 0));
-        const QPointF menuTopLeft = menuContent->mapToScene(QPointF(0, 0));
-        QVERIFY2(menuTopLeft.y() + menuContent->height() <= btnTopLeft.y() + 2,
+        const qreal btnRight = btnTopLeft.x() + sortBtn->width();
+        const QPointF menuTopLeft = menuBg->mapToScene(QPointF(0, 0));
+        const qreal menuRight = menuTopLeft.x() + menuBg->width();
+        QVERIFY2(menuTopLeft.y() + menuBg->height() <= btnTopLeft.y() + 2,
                  qPrintable(QString("RTL SortMenu bottom %1 not above button top %2")
-                                .arg(menuTopLeft.y() + menuContent->height()).arg(btnTopLeft.y())));
-        QVERIFY2(menuTopLeft.x() >= 0 && menuTopLeft.x() + menuContent->width() <= f.window->width() + 2,
+                                .arg(menuTopLeft.y() + menuBg->height()).arg(btnTopLeft.y())));
+        QVERIFY2(qAbs(menuRight - btnRight) <= 4.0,
+                 qPrintable(QString("RTL SortMenu right %1 not aligned with button right %2")
+                                .arg(menuRight).arg(btnRight)));
+        QVERIFY2(menuTopLeft.x() >= 0 && menuRight <= f.window->width() + 2,
                  qPrintable(QString("RTL SortMenu [%1, %2] outside window width %3")
-                                .arg(menuTopLeft.x()).arg(menuTopLeft.x() + menuContent->width()).arg(f.window->width())));
+                                .arg(menuTopLeft.x()).arg(menuRight).arg(f.window->width())));
         QTest::keyClick(f.window, Qt::Key_Escape);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
     }
@@ -15265,8 +15288,8 @@ private slots:
     void viewButtonsSplitPaneAndSearchInteraction()
     {
         QTemporaryDir home, dir;
-        write(dir.filePath("doc_small.txt"), QByteArray(10, 's'));
-        write(dir.filePath("doc_big.txt"), QByteArray(400, 'b'));
+        write(dir.filePath("doc_a_small.txt"), QByteArray(10, 's'));
+        write(dir.filePath("doc_z_big.txt"), QByteArray(400, 'b'));
         write(dir.filePath("other.txt"), QByteArray(50, 'o'));
 
         SplitFixture f(home.path(), dir.path(), QStringLiteral("columns"), QSize(1280, 680), 3, 400);
@@ -15343,9 +15366,12 @@ private slots:
             QTest::keyClick(f.window, ch);
         QTest::keyClick(f.window, Qt::Key_Return);
         QTRY_COMPARE(f.leftBackend->folder()->query(), QStringLiteral("doc"));
-        QTRY_COMPARE(f.leftBackend->folder()->count(), 2);
+        QTRY_VERIFY(f.leftBackend->folder()->count() == 2
+                    && f.leftBackend->folder()->get(0).value("name").toString() == QStringLiteral("doc_z_big.txt")
+                    && f.leftBackend->folder()->get(1).value("name").toString() == QStringLiteral("doc_a_small.txt"));
 
-        // Switching view mode and sort order via ViewButtons preserves active search results.
+        // Switching view mode and sort order via ViewButtons preserves active search results
+        // and flips their order from Size (doc_z_big, doc_a_small) to Name (doc_a_small, doc_z_big).
         clickItem(f.window, viewBtn);
         QTRY_COMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("grid"));
         QCOMPARE(f.leftBackend->folder()->query(), QStringLiteral("doc"));
@@ -15357,9 +15383,9 @@ private slots:
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_COMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("name"));
         QCOMPARE(f.leftBackend->folder()->query(), QStringLiteral("doc"));
-        QTRY_COMPARE(f.leftBackend->folder()->count(), 2);
-        QCOMPARE(f.leftBackend->folder()->get(0).value("name").toString(), QStringLiteral("doc_big.txt"));
-        QCOMPARE(f.leftBackend->folder()->get(1).value("name").toString(), QStringLiteral("doc_small.txt"));
+        QTRY_VERIFY(f.leftBackend->folder()->count() == 2
+                    && f.leftBackend->folder()->get(0).value("name").toString() == QStringLiteral("doc_a_small.txt")
+                    && f.leftBackend->folder()->get(1).value("name").toString() == QStringLiteral("doc_z_big.txt"));
 
         // Escape clears the search while preserving the chosen view mode and sort order.
         QMetaObject::invokeMethod(f.leftPane, "focusView");
@@ -15477,8 +15503,8 @@ private slots:
         clickItem(win, menuItemAt(filterMenu, 1)); // Text
         QTRY_VERIFY(!filterMenu->property("visible").toBool());
         QCOMPARE(filterBtn->property("text").toString(), QStringLiteral("Text"));
-        QTRY_COMPARE(backend->folder()->count(), 1);
-        QCOMPARE(backend->folder()->get(0).value("name").toString(), QStringLiteral("note.txt"));
+        QTRY_VERIFY(backend->folder()->count() == 1
+                    && backend->folder()->get(0).value("name").toString() == QStringLiteral("note.txt"));
 
         // Second click on filterButton toggles filterMenu closed.
         clickItem(win, filterBtn);
@@ -15528,6 +15554,18 @@ private slots:
         QQuickItem *singleFilterBtn = findChildProp(singleButtons, "glyph", QStringLiteral("filter"));
         QVERIFY(singleFilterBtn);
         QVERIFY(!singleFilterBtn->isVisible());
+        QObject *singleFilterMenu = nullptr;
+        for (QObject *child : singleFilterBtn->findChildren<QObject *>()) {
+            if (child->property("closePolicy").isValid() && child->property("count").isValid()) {
+                singleFilterMenu = child;
+                break;
+            }
+        }
+        QVERIFY(singleFilterMenu);
+        QVERIFY(!singleFilterMenu->property("visible").toBool());
+        QTest::keyClick(singleWin, Qt::Key_F, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!singleFilterMenu->property("visible").toBool());
 
         QPointer<QQuickWindow> closingSingle(singleWin);
         singleWin->close();
