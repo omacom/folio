@@ -85,8 +85,9 @@ Rectangle {
         const y = item.mapToItem(column, 0, 0).y
         if (y < flick.contentY)
             flick.contentY = Math.max(0, y - 20)
-        else if (y + item.height > flick.contentY + flick.height)
-            flick.contentY = y + item.height - flick.height + 20
+        // Going down, the row stops clear of the fade at the foot.
+        else if (column.y + y + item.height > flick.contentY + flick.height - fade.height)
+            flick.contentY = column.y + y + item.height - flick.height + fade.height
     }
 
     Keys.onUpPressed: cursor = Math.max(0, cursor - 1)
