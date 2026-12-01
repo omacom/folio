@@ -12926,7 +12926,241 @@ private slots:
         }
     }
 
+    void lazyMountPromptInitializesAndFocuses()
+    {
+        QTemporaryDir dir, config;
+        const QByteArray wasConfig = qgetenv("XDG_CONFIG_HOME");
+        const QString wasOrg = QCoreApplication::organizationName();
+        const QString wasDomain = QCoreApplication::organizationDomain();
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-test"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-test.local"));
+        const auto restore = qScopeGuard([wasConfig, wasOrg, wasDomain] {
+            QCoreApplication::setOrganizationName(wasOrg);
+            QCoreApplication::setOrganizationDomain(wasDomain);
+            if (wasConfig.isNull())
+                qunsetenv("XDG_CONFIG_HOME");
+            else
+                qputenv("XDG_CONFIG_HOME", wasConfig);
+        });
+        {
+            QSettings s;
+            s.setValue("connect/rememberPassword", true);
+            s.sync();
+        }
+
+        Backend backend(dir.path());
+        Theme theme;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+
+        Mounter *mounter = backend.mounter();
+        mounter->m_operation = g_mount_operation_new();
+        GMountOperation *op = mounter->m_operation;
+        g_object_ref(op);
+        const auto releaseOp = qScopeGuard([&] { g_object_unref(op); });
+
+        auto askPassword = [&](const QString &user, const QString &domain) {
+            mounter->m_prompt = QStringLiteral("Sign in");
+            mounter->m_user = user;
+            mounter->m_needsDomain = !domain.isEmpty();
+            mounter->m_domain = domain;
+            mounter->m_guestAllowed = false;
+            mounter->m_canRemember = true;
+            mounter->m_choices.clear();
+            mounter->setAsking(true);
+        };
+
+        auto checkOpen = [&](const LazyDialogHost &host, const QString &user, const QString &domain) {
+            QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
+            QCoreApplication::processEvents();
+            auto *dialog = host.loader->property("item").value<QQuickItem *>();
+            auto *userField = findChildProp(dialog, "placeholderText", QStringLiteral("User"));
+            auto *domainField = findChildProp(dialog, "placeholderText", QStringLiteral("Domain or workgroup"));
+            auto *passwordField = findChildProp(dialog, "placeholderText", QStringLiteral("Password"));
+            auto *rememberBox = findChildProp(dialog, "text", QStringLiteral("Remember the password in the keyring"), true);
+            QVERIFY(userField && domainField && passwordField && rememberBox);
+            QCOMPARE(userField->property("text").toString(), user);
+            QCOMPARE(domainField->property("text").toString(), domain);
+            QCOMPARE(passwordField->property("text").toString(), QString());
+            QVERIFY(rememberBox->property("checked").toBool());
+            QVERIFY(passwordField->hasActiveFocus());
+        };
+
+        // 1) FolderPane.qml pattern: Loader { active: backend.mounter.asking; visible: active }.
+        {
+            auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/MountPrompt.qml"),
+                                             QStringLiteral("backend.mounter.asking"), true);
+            QVERIFY(host.window && host.fallback->hasActiveFocus());
+
+            askPassword(QStringLiteral("alice"), QStringLiteral("CORP"));
+            checkOpen(host, QStringLiteral("alice"), QStringLiteral("CORP"));
+            for (const char ch : QByteArrayLiteral("s3cr3t"))
+                QTest::keyClick(host.window, ch);
+            QTest::keyClick(host.window, Qt::Key_Return);
+            QTRY_VERIFY(!mounter->asking());
+            QCOMPARE(QString::fromUtf8(g_mount_operation_get_username(op)), QStringLiteral("alice"));
+            QCOMPARE(QString::fromUtf8(g_mount_operation_get_domain(op)), QStringLiteral("CORP"));
+            QCOMPARE(QString::fromUtf8(g_mount_operation_get_password(op)), QStringLiteral("s3cr3t"));
+            QCOMPARE(g_mount_operation_get_password_save(op), G_PASSWORD_SAVE_PERMANENTLY);
+            QTRY_VERIFY(host.fallback->hasActiveFocus());
+
+            // Subsequent open starts fresh and cancels on Escape.
+            askPassword(QStringLiteral("bob"), QStringLiteral("STUDIO"));
+            checkOpen(host, QStringLiteral("bob"), QStringLiteral("STUDIO"));
+            QTest::keyClick(host.window, Qt::Key_Escape);
+            QTRY_VERIFY(!mounter->asking());
+            QTRY_VERIFY(host.fallback->hasActiveFocus());
+
+            // Server question takes focus without pre-selecting an answer.
+            mounter->m_prompt = QStringLiteral("Verify host key?");
+            mounter->m_choices = {QStringLiteral("Log In Anyway"), QStringLiteral("Cancel")};
+            mounter->setAsking(true);
+            QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
+            QCoreApplication::processEvents();
+            QVERIFY(host.loader->property("item").value<QQuickItem *>()->hasActiveFocus());
+            QTest::keyClick(host.window, Qt::Key_Return);
+            QCoreApplication::processEvents();
+            QVERIFY(mounter->asking());
+            QTest::keyClick(host.window, Qt::Key_Escape);
+            QTRY_VERIFY(!mounter->asking());
+            host.window->close();
+        }
+
+        // 2) Already-visible Loader (no visible: active): Component.onCompleted still initializes.
+        {
+            auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/MountPrompt.qml"),
+                                             QStringLiteral("backend.mounter.asking"), false);
+            QVERIFY(host.window && host.fallback->hasActiveFocus());
+            askPassword(QStringLiteral("carol"), QStringLiteral("LAB"));
+            checkOpen(host, QStringLiteral("carol"), QStringLiteral("LAB"));
+            QTest::keyClick(host.window, Qt::Key_Escape);
+            QTRY_VERIFY(!mounter->asking());
+            host.window->close();
+        }
+    }
+
+    void lazyClashDialogFocusesAndHandlesKeyboard()
+    {
+        QTemporaryDir from, to;
+        write(from.filePath("a.txt"), "new-a");
+        write(from.filePath("b.txt"), "new-b");
+        write(to.filePath("a.txt"), "old-a");
+        write(to.filePath("b.txt"), "old-b");
+
+        FileOps fileOps;
+        Theme theme;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("theme", &theme);
+
+        auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/ClashDialog.qml"),
+                                         QStringLiteral("!!fileOps.clash.name"), true);
+        QVERIFY(host.window && host.fallback->hasActiveFocus());
+
+        auto triggerClash = [&] {
+            fileOps.copy({from.filePath("a.txt"), from.filePath("b.txt")});
+            fileOps.paste(to.path());
+            QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
+            QCoreApplication::processEvents();
+        };
+
+        auto focusedText = [&] {
+            return host.window->activeFocusItem() ? host.window->activeFocusItem()->property("text").toString() : QString();
+        };
+
+        // First open: Keep Both is focused immediately and Escape cancels without clicking.
+        triggerClash();
+        auto *dialog = host.loader->property("item").value<QQuickItem *>();
+        QVERIFY(dialog->hasActiveFocus());
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+        QTest::keyClick(host.window, Qt::Key_Escape);
+        QTRY_VERIFY(fileOps.clash().isEmpty());
+        QTRY_VERIFY(host.fallback->hasActiveFocus());
+
+        // Subsequent open: Tab / Shift+Tab stay inside the dialog and Return answers each clash.
+        triggerClash();
+        dialog = host.loader->property("item").value<QQuickItem *>();
+        QVERIFY(dialog->hasActiveFocus());
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+
+        QTest::keyClick(host.window, Qt::Key_Tab);
+        QCoreApplication::processEvents();
+        QVERIFY(dialog->hasActiveFocus());
+        QVERIFY(focusedText() != QStringLiteral("Keep Both"));
+
+        QTest::keyClick(host.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+
+        QTest::keyClick(host.window, Qt::Key_Return);
+        QTRY_COMPARE(fileOps.clash().value("name").toString(), QStringLiteral("b.txt"));
+        QCoreApplication::processEvents();
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+
+        QSignalSpy done(&fileOps, &FileOps::done);
+        QTest::keyClick(host.window, Qt::Key_Return);
+        QTRY_VERIFY(fileOps.clash().isEmpty());
+        QTRY_VERIFY(done.count() >= 1);
+        QTRY_VERIFY(host.fallback->hasActiveFocus());
+        QVERIFY(QFileInfo::exists(to.filePath("a (copy).txt")));
+        QVERIFY(QFileInfo::exists(to.filePath("b (copy).txt")));
+        host.window->close();
+    }
+
 private:
+    struct LazyDialogHost {
+        std::unique_ptr<QObject> root;
+        QQuickWindow *window = nullptr;
+        QQuickItem *loader = nullptr;
+        QQuickItem *fallback = nullptr;
+    };
+
+    static LazyDialogHost createLazyDialogHost(QQmlEngine &engine, const QString &source,
+                                               const QString &activeExpr, bool bindVisible)
+    {
+        LazyDialogHost host;
+        QQmlComponent component(&engine);
+        const QString qml = QStringLiteral(R"(
+            import QtQuick
+            Window {
+                width: 720; height: 520; visible: true
+                Item { id: fallback; objectName: "fallback"; anchors.fill: parent; focus: true }
+                Loader {
+                    objectName: "loader"
+                    anchors.fill: parent
+                    active: %1
+                    %2
+                    source: "%3"
+                    onActiveChanged: if (!active) fallback.forceActiveFocus()
+                }
+            }
+        )").arg(activeExpr, bindVisible ? QStringLiteral("visible: active") : QString(), source);
+        component.setData(qml.toUtf8(), QUrl("qrc:/FolioUI/LazyDialogHost.qml"));
+        if (!component.isReady())
+            return host;
+        host.root.reset(component.create());
+        host.window = qobject_cast<QQuickWindow *>(host.root.get());
+        if (!host.window)
+            return host;
+        host.window->show();
+        if (!QTest::qWaitForWindowExposed(host.window))
+            return {};
+        QCoreApplication::processEvents();
+        host.loader = host.window->findChild<QQuickItem *>("loader");
+        host.fallback = host.window->findChild<QQuickItem *>("fallback");
+        return host;
+    }
+
+    static QQuickItem *findChildProp(QQuickItem *parent, const char *prop, const QString &value, bool checkableOnly = false)
+    {
+        for (QQuickItem *child : parent->findChildren<QQuickItem *>()) {
+            if (child->property(prop).toString() == value && (!checkableOnly || child->property("checkable").toBool()))
+                return child;
+        }
+        return nullptr;
+    }
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)
     {

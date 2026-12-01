@@ -29,7 +29,7 @@ FolioDialog {
     // one machine is never offered to the next, nor kept once it's closed.
     // A question takes the keyboard with none of its answers picked, so Tab
     // goes to them and nothing is answered by a stray Enter.
-    onVisibleChanged: {
+    function reset() {
         password.text = ""
         if (visible && question) {
             forceActiveFocus()
@@ -40,6 +40,10 @@ FolioDialog {
             password.forceActiveFocus()
         }
     }
+
+    onVisibleChanged: reset()
+    // Defensive: initialize even if loaded already visible (no false -> true transition).
+    Component.onCompleted: if (visible) reset()
 
     function submit() {
         if (prompt.mounter.canRemember)
