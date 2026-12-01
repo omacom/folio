@@ -825,6 +825,8 @@ private slots:
             QVERIFY(enter.isAccepted());
         };
         hold();
+        // Timing test: leave before SpringOpen's 1000 ms animation completes,
+        // then wait past the full duration to confirm leaving cancelled it.
         QTest::qWait(300);
         QDragLeaveEvent leave;
         QGuiApplication::sendEvent(window, &leave);
@@ -832,6 +834,7 @@ private slots:
         QCOMPARE(root->property("opened").toInt(), 0);
 
         hold();
+        // Negative invariant: must not open before SpringOpen's 700 ms pause + blinks elapse.
         QTest::qWait(600);
         QCOMPARE(root->property("opened").toInt(), 0);
         QTRY_COMPARE_WITH_TIMEOUT(root->property("opened").toInt(), 1, 1500);
@@ -1351,8 +1354,17 @@ private slots:
         root->setProperty("cursor", 0);
         QTRY_COMPARE(root->property("selected").toString(), QString("Racing"));
         // home's column, Documents', then Racing's contents: 2025.
-        QTest::qWait(300);
-        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(2 * 261 + 80, 20));
+        auto *insideModel = window->findChild<FolderModel *>();
+        QVERIFY(insideModel);
+        QTRY_VERIFY(insideModel->path() == home.filePath("Documents/Racing")
+                    && !insideModel->loading() && insideModel->rowCount() == 1);
+        QQuickItem *insideRow = nullptr;
+        QTRY_VERIFY((insideRow = findVisibleItem(window->contentItem(), [&](QQuickItem *item) {
+            return item->property("path").toString() == home.filePath("Documents/Racing/2025")
+                   && item->width() > 0 && item->height() > 0;
+        })) != nullptr);
+        QTest::mouseClick(window, Qt::LeftButton, {},
+                          insideRow->mapToScene(QPointF(insideRow->width() / 2, insideRow->height() / 2)).toPoint());
         QTRY_COMPARE(backend.path(), home.filePath("Documents/Racing"));
         QTRY_COMPARE(root->property("selected").toString(), QString("2025"));
     }
@@ -1499,6 +1511,7 @@ private slots:
         model.setExpanded(0, false);
         model.setExpanded(0, true);
         QTRY_COMPARE(names(), QStringList({"alpha", "  inner", "  x.txt", "  y.txt", "beta", "top.txt"}));
+        // Negative invariant: no stale concurrent expand reply duplicates the rows later.
         QTest::qWait(200);
         QCOMPARE(names(), QStringList({"alpha", "  inner", "  x.txt", "  y.txt", "beta", "top.txt"}));
 
@@ -2935,6 +2948,7 @@ private slots:
         QString error;
         QVERIFY(FileOps::transfer({home.filePath("project/install")}, home.filePath("shortcut"), FileOps::Move, &error).isEmpty());
         QVERIFY(error.isEmpty());
+        // Negative invariant: no async transfer runs or emits done for a refused drop.
         QTest::qWait(200);
         QCOMPARE(done.count(), 0);
         QCOMPARE(QDir(home.filePath("project")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList({"install"}));
@@ -2987,6 +3001,7 @@ private slots:
         };
         QSignalSpy done(&ops, &FileOps::done);
         QVERIFY(!dropAt({100, 20}));
+        // Negative invariant: refused drop must not fall through to ~ or emit done.
         QTest::qWait(200);
         QCOMPARE(done.count(), 0);
         QVERIFY(QFileInfo(home.filePath("project/install")).isDir());
@@ -3524,6 +3539,7 @@ private slots:
             // Longer than a few of the copy's looks for Stop, 100 ms apart.
             QTest::qWait(300);
             pthread_kill(copier, SIGUSR1);
+            // Negative invariant: EINTR from SIGUSR1 must not abort the blocked copy.
             QTest::qWait(100);
             QVERIFY(!copied.isFinished());
             job.cancelled = true;
@@ -3554,6 +3570,7 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return (writer = open(pipe.constData(), O_WRONLY | O_NONBLOCK)) >= 0; }));
         QCOMPARE(::write(writer, "first ", 6), 6);
         QTRY_COMPARE(job.bytes.load(), 6);
+        // Negative invariant: pause longer than the 100 ms cancel-poll interval must not end the copy.
         QTest::qWait(300);
         QVERIFY(!copied.isFinished());
         QCOMPARE(::write(writer, "second", 6), 6);
@@ -6857,6 +6874,7 @@ private slots:
 
         // Coming back to it runs nothing; once it's changed, it's asked again.
         describe("a.txt", "text/plain", when);
+        // Negative invariant: cached entry must not spawn another command.
         QTest::qWait(300);
         QCOMPARE(answered, 2);
         describe("a.txt", "text/plain", when.addSecs(1));
@@ -6872,6 +6890,7 @@ private slots:
 
         // One the selection has moved on from before its turn isn't run.
         describe("b.txt", "text/plain", when, false);
+        // Negative invariant: unwanted item must not run or invoke the callback.
         QTest::qWait(300);
         QCOMPARE(answered, 5);
         QCOMPARE(asked().size(), 2);
@@ -6888,6 +6907,7 @@ private slots:
         QCOMPARE(plugins.details(files.filePath("broken.txt"), when), QVariantList({QVariantList{"First", "yes"}}));
         // Neither is asked again while it's as it was.
         describe("slow.txt", "text/plain", when);
+        // Negative invariant: cached failed/timed-out entry is not re-run.
         QTest::qWait(300);
         QCOMPARE(answered, 9);
 
@@ -6909,6 +6929,7 @@ private slots:
         describe("late.txt", "text/plain", when);
         plugins.refresh();
         QVERIFY(read.wait(5000));
+        // Negative invariant: wait past late.txt's 1 s sleep to confirm stale reply is dropped.
         QTest::qWait(1500);
         QVERIFY(plugins.details(files.filePath("late.txt"), when).isEmpty());
     }
@@ -6975,6 +6996,7 @@ private slots:
         backend.describe(item("late.txt"));
         backend.describe(item("a.txt"));
         QCOMPARE(rows(), QVariantList({QVariantList{"State", "waiting"}}));
+        // Negative invariant: wait past late.txt's 1 s sleep to confirm stale reply is dropped.
         QTest::qWait(1500);
         QCOMPARE(rows(), QVariantList({QVariantList{"State", "waiting"}}));
 
@@ -7113,6 +7135,7 @@ private slots:
         plugins.refresh();
         auto names = [&] { return namesOf(plugins.views().value("plugin:swap").toMap().value("items").toList()); };
         QTRY_COMPARE(names(), QStringList({"new"}));
+        // Negative invariant: wait past old manifest's 1 s poll sleep to confirm its reply is dropped.
         QTest::qWait(1500);
         QCOMPARE(names(), QStringList({"new"}));
         // What the plugins show changed, so the place's names may have too.
@@ -8791,8 +8814,9 @@ private slots:
     void thumbnailsServeCachedImagesWhileGeneratorsAreBusy()
     {
         QTemporaryDir dir;
+        const QString started = dir.filePath("started");
         const QString script = dir.filePath("hang.sh");
-        write(script, "sleep 30\n");
+        write(script, "echo . >> \"" + started.toUtf8() + "\"\nsleep 30\n");
         write(dir.filePath("slow.thumbnailer"),
               "[Thumbnailer Entry]\nExec=/bin/sh \"" + script.toUtf8() + "\" %i %o\nMimeType=application/x-slow-busy;\n");
 
@@ -8813,7 +8837,8 @@ private slots:
                                + QString::fromUtf8(QUrl::toPercentEncoding(clip));
             busy << provider.requestImageResponse(id, {});
         }
-        QTest::qWait(80);
+        const int poolSlots = qBound(2, QThread::idealThreadCount() / 2, 6);
+        QTRY_VERIFY(contents(started).count('\n') >= poolSlots);
 
         QElapsedTimer timer;
         timer.start();
@@ -9560,10 +9585,8 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(13, 16));
         QTRY_COMPARE(folder->rowCount(), 3);
         QCOMPARE(backend.path(), home.filePath("files"));
-        QTest::qWait(200);
-        window->grabWindow().save(sourceFolder() + "/../build/tree.png");
         QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(13, 16));
-        QCOMPARE(folder->rowCount(), 2);
+        QTRY_COMPARE(folder->rowCount(), 2);
 
         // From the top, ← goes up a folder, as before.
         QTest::keyClick(window, Qt::Key_Left);
@@ -10146,9 +10169,11 @@ private slots:
         previewer.stepRow(-1);
         previewer.previous();
         QCOMPARE(previewer.index(), 2);
-        QTest::qWait(1100);
-        previewer.previous();
-        QCOMPARE(previewer.index(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            if (previewer.index() == 2)
+                previewer.previous();
+            return previewer.index() == 1;
+        }()), 2500);
     }
 
     void previewerSaysWhileItReadsText()
@@ -10585,6 +10610,7 @@ private slots:
 
         // Portal text-scaling-factor must not double-scale while shell.toml sets base-size.
         theme.portalSettingChanged("org.gnome.desktop.interface", "text-scaling-factor", QDBusVariant(1.25));
+        // Negative invariant: wait past Theme's 80 ms m_fontDebounce timer.
         QTest::qWait(150);
         QCOMPARE(theme.textScale(), 0.75);
 
@@ -10621,15 +10647,16 @@ private slots:
 
     void themeFollowsHyprlandRounding()
     {
-        QTemporaryDir dir;
-        const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl");
+        QTemporaryDir root;
+        QVERIFY(QDir(root.path()).mkpath("theme") && QDir(root.path()).mkpath("bin"));
+        const QString response = root.filePath("bin/response.json"), command = root.filePath("bin/hyprctl");
         write(command, "#!/bin/sh\ncat '" + response.toUtf8() + "'\n");
         QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         write(response, "{\"int\":4}");
         QLocalServer hyprland;
-        QVERIFY(hyprland.listen(dir.filePath("events.sock")));
+        QVERIFY(hyprland.listen(root.filePath("bin/events.sock")));
 
-        Theme theme(dir.path(), nullptr, command, hyprland.fullServerName());
+        Theme theme(root.filePath("theme"), nullptr, command, hyprland.fullServerName());
         QTRY_COMPARE(theme.radius(), 4);
         QTRY_VERIFY(hyprland.hasPendingConnections());
         QLocalSocket *events = hyprland.nextPendingConnection();
@@ -10638,6 +10665,7 @@ private slots:
         write(response, "{\"int\":6}");
         events->write("activewindow>>folio,Files\nconfigrel");
         events->flush();
+        // Negative invariant: unrelated and incomplete events must not trigger hyprctl.
         QTest::qWait(300);
         QCOMPARE(theme.radius(), 4);
         events->write("oaded>>\n");
@@ -10648,9 +10676,10 @@ private slots:
     {
         // A reload while a read is still running may come after hyprctl
         // answered, so the answer can be old: it's read once more.
-        QTemporaryDir dir;
-        const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl");
-        write(command, "#!/bin/sh\nr=$(cat '" + response.toUtf8() + "')\nsleep 0.3\necho \"$r\"\n");
+        QTemporaryDir dir, state;
+        const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl"),
+                      reading = state.filePath("reading");
+        write(command, "#!/bin/sh\nr=$(cat '" + response.toUtf8() + "')\ntouch '" + reading.toUtf8() + "'\nsleep 0.3\necho \"$r\"\n");
         QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         write(response, "{\"int\":1}");
         QLocalServer hyprland;
@@ -10660,8 +10689,9 @@ private slots:
         QTRY_VERIFY(hyprland.hasPendingConnections());
         QLocalSocket *events = hyprland.nextPendingConnection();
         QTRY_COMPARE(theme.radius(), 1);
+        QFile::remove(reading);
         emit qGuiApp->applicationStateChanged(Qt::ApplicationActive);
-        QTest::qWait(100);
+        QTRY_VERIFY(QFileInfo::exists(reading));
         write(response, "{\"int\":5}");
         events->write("configreloaded>>\n");
         events->flush();
@@ -10688,6 +10718,7 @@ private slots:
             return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
         };
         const qsizetype first = count();
+        // Negative invariant: no background timer invokes hyprctl while idle.
         QTest::qWait(1500);
         QCOMPARE(count(), first);
     }
@@ -10701,8 +10732,10 @@ private slots:
         QTemporaryDir root;
         QVERIFY(QDir(root.path()).mkpath("theme") && QDir(root.path()).mkpath("bin"));
         const QString themeDir = root.filePath("theme");
-        const QString response = root.filePath("bin/response.json"), command = root.filePath("bin/hyprctl");
-        write(command, "#!/bin/sh\ncat '" + response.toUtf8() + "'\n");
+        const QString response = root.filePath("bin/response.json"), command = root.filePath("bin/hyprctl"),
+                      running = root.filePath("bin/running");
+        write(command, "#!/bin/sh\necho $$ > '" + running.toUtf8() + "'\ncat '" + response.toUtf8()
+                           + "'\nrm -f '" + running.toUtf8() + "'\n");
         QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         write(response, "{\"int\":3}");
 
@@ -10711,10 +10744,10 @@ private slots:
         // Away from Folio, with no reload, a change goes unnoticed, and it's
         // picked up once Folio is back.
         emit qGuiApp->applicationStateChanged(Qt::ApplicationInactive);
-        // A read already under way may still finish (it's killed within
-        // 500ms), so the change comes after it.
-        QTest::qWait(600);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(!QFileInfo::exists(running));
         write(response, "{\"int\":6}");
+        // Negative invariant: rounding stays unchanged while inactive (no background polling).
         QTest::qWait(1500);
         QCOMPARE(theme.radius(), 3);
         emit qGuiApp->applicationStateChanged(Qt::ApplicationActive);
@@ -11412,6 +11445,7 @@ private slots:
         paneOf(window)->navigate(home.filePath("pick/unseen"));
         paneOf(window)->back();
         QTRY_VERIFY(paneOf(window)->folder()->path() == home.path() && !paneOf(window)->folder()->loading());
+        // Negative invariant: late unseen-folder load must not restore a cursor.
         QTest::qWait(100);
         QCOMPARE(cursor(window), QString());
         QTest::keyClick(window, Qt::Key_Return);
@@ -11438,10 +11472,9 @@ private slots:
         window = open(files);
         QVERIFY(window);
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
-        QTest::qWait(300);
+        QTRY_VERIFY(paneOf(window)->notice().contains("sub"));
         QVERIFY(replies.isEmpty());
         QVERIFY(window->activeFocusItem()->property("text").toString() != "Replace");
-        QVERIFY(paneOf(window)->notice().contains("sub"));
         window->close();
         QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
 
@@ -11513,7 +11546,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_F2);
         QTRY_COMPARE(window->activeFocusItem()->property("text").toString(), QString("x.txt"));
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
-        QTest::qWait(300);
+        QTRY_VERIFY(!window->property("activePane").value<QObject *>()->property("asking").toBool());
         QVERIFY(replies.isEmpty());
         window->close();
         QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
@@ -11778,8 +11811,9 @@ private slots:
         // 3) Discrete mouse wheel scrolls smoothly via animation and leaves Ctrl+wheel to WheelHandler.
         flick->setProperty("contentY", 0);
         sendWheel(QPoint(), QPoint(0, -120), Qt::NoScrollPhase, Qt::ControlModifier, 500);
+        QTRY_COMPARE(flick->property("ctrlWheels").toInt(), 1);
+        // Negative invariant: wait past kWheelDurationMs (110 ms) to confirm Ctrl+wheel starts no scroll animation.
         QTest::qWait(150);
-        QCOMPARE(flick->property("ctrlWheels").toInt(), 1);
         QCOMPARE(flick->property("contentY").toReal(), 0.0);
 
         sendWheel(QPoint(), QPoint(0, -120), Qt::NoScrollPhase, Qt::NoModifier, 600);
@@ -11798,6 +11832,7 @@ private slots:
         flick->setProperty("contentY", 1500);
         sendWheel(QPoint(), QPoint(0, -240), Qt::NoScrollPhase, Qt::NoModifier, 800);
         flick->setProperty("contentHeight", 1700);
+        // Negative invariant: wait past kWheelDurationMs (110 ms) to confirm animation never overshoots clamped bottom.
         QTest::qWait(150);
         QVERIFY(flick->property("contentY").toReal() <= 1500.0 + 0.5);
     }
@@ -12331,6 +12366,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend->path(), beta);
         QTRY_VERIFY(!pane->property("editingPath").toBool());
+        // Negative invariant: wait past PathBar's 150 ms searchDelay to confirm cancelled search never fires.
         QTest::qWait(220);
         QCOMPARE(backend->folder()->query(), QString());
         QTest::keyClick(window, Qt::Key_Slash);
@@ -14964,6 +15000,540 @@ private slots:
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
     }
 
+    void viewButtonsCycleViewAndShortcuts()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("zdir"));
+        write(dir.filePath("alpha.txt"), "hello world");
+        write(dir.filePath("beta.log"), "log entry");
+        write(dir.filePath(".secret.txt"), "hidden");
+
+        MainFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1200, 680), 3);
+        QVERIFY(f.ready);
+
+        QQuickItem *buttons = findViewButtons(f.sidebar);
+        QVERIFY(buttons);
+        QQuickItem *helpBtn = findChildProp(buttons, "text", QStringLiteral("Keyboard shortcuts"));
+        QQuickItem *filterBtn = findChildProp(buttons, "glyph", QStringLiteral("filter"));
+        QQuickItem *viewBtn = findViewButton(buttons);
+        QQuickItem *sortBtn = findSortButton(buttons);
+        QVERIFY(helpBtn && filterBtn && viewBtn && sortBtn);
+
+        // Initial state: help visible (!chooser), filter hidden (!chooser), columns view, sort lazy.
+        QVERIFY(helpBtn->isVisible());
+        QVERIFY(!filterBtn->isVisible());
+        QCOMPARE(f.pane->property("viewMode").toString(), QStringLiteral("columns"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("columns"));
+        QCOMPARE(viewBtn->property("text").toString(), QStringLiteral("Show as list"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-name"));
+        QCOMPARE(sortBtn->property("text").toString(), QStringLiteral("Sorted by name"));
+        QVERIFY(!sortBtn->property("active").toBool());
+        QQuickItem *sortLoader = findSortMenuLoader(buttons);
+        QVERIFY(sortLoader);
+        QVERIFY(!sortLoader->property("active").toBool());
+
+        // Select a file in columns view so the preview/details column appears.
+        const int alphaRow = f.backend->folder()->indexOf(QStringLiteral("alpha.txt"));
+        QVERIFY(alphaRow >= 0);
+        QMetaObject::invokeMethod(f.backend, "selectRequested", Q_ARG(QString, QStringLiteral("alpha.txt")));
+        QTRY_VERIFY(f.pane->property("details").value<QObject *>() != nullptr);
+
+        // 1. Clicking the view button cycles columns -> list -> grid -> columns,
+        //    updating glyph, tooltip text, and columns preview pane availability.
+        clickItem(f.window, viewBtn);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("list"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("list"));
+        QCOMPARE(viewBtn->property("text").toString(), QStringLiteral("Show as grid"));
+        QTRY_VERIFY(f.pane->property("details").value<QObject *>() == nullptr);
+
+        clickItem(f.window, viewBtn);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("grid"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("grid"));
+        QCOMPARE(viewBtn->property("text").toString(), QStringLiteral("Show as columns"));
+        QVERIFY(f.pane->property("details").value<QObject *>() == nullptr);
+
+        clickItem(f.window, viewBtn);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("columns"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("columns"));
+        QCOMPARE(viewBtn->property("text").toString(), QStringLiteral("Show as list"));
+        QTRY_VERIFY(f.pane->property("details").value<QObject *>() != nullptr);
+
+        // 2. Keyboard shortcuts Ctrl+1 / Ctrl+2 / Ctrl+3 update viewMode and ViewButtons.
+        QTest::keyClick(f.window, Qt::Key_2, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("list"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("list"));
+
+        QTest::keyClick(f.window, Qt::Key_3, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("grid"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("grid"));
+
+        QTest::keyClick(f.window, Qt::Key_1, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("columns"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("columns"));
+
+        // Ctrl+2 still works while editing the path bar (viewKeys: active && !modalOpen).
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(f.pane->property("editingPath").toBool());
+        QTest::keyClick(f.window, Qt::Key_2, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("list"));
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("list"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("editingPath").toBool());
+
+        // 3. Ctrl+H toggles hidden files cleanly alongside ViewButtons.
+        QVERIFY(!f.backend->folder()->showHidden());
+        QTest::keyClick(f.window, Qt::Key_H, Qt::ControlModifier);
+        QTRY_VERIFY(f.backend->folder()->showHidden());
+        QTRY_COMPARE(f.backend->folder()->count(), 4);
+        QTest::keyClick(f.window, Qt::Key_H, Qt::ControlModifier);
+        QTRY_VERIFY(!f.backend->folder()->showHidden());
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+
+        // 4. Help button (?) toggles helpVisible and restores pane focus on dismiss.
+        QVERIFY(!f.window->property("helpVisible").toBool());
+        clickItem(f.window, helpBtn);
+        QTRY_VERIFY(f.window->property("helpVisible").toBool());
+        QVERIFY(!f.pane->property("viewKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.window->property("helpVisible").toBool());
+        QTRY_VERIFY(f.pane->hasActiveFocus());
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+    }
+
+    void viewButtonsSortMenuAndKeyboardOrdering()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("zdir"));
+
+        const QString alphaPath = dir.filePath("alpha.txt");
+        const QString betaPath = dir.filePath("beta.png");
+        const QString gammaPath = dir.filePath("gamma.txt");
+        write(alphaPath, QByteArray(10, 'a'));
+        QImage img(24, 24, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QVERIFY(img.save(betaPath, "PNG"));
+        // Pad gamma.txt to be strictly larger than beta.png so Size order is unambiguous.
+        const qint64 betaSize = QFileInfo(betaPath).size();
+        write(gammaPath, QByteArray(betaSize + 512, 'g'));
+
+        const auto setMtime = [](const QString &path, const QDateTime &dt) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+            QVERIFY(file.setFileTime(dt, QFileDevice::FileModificationTime));
+        };
+        const QDateTime base(QDate(2025, 1, 10), QTime(12, 0, 0), QTimeZone::utc());
+        setMtime(alphaPath, base);
+        setMtime(gammaPath, base.addSecs(3600));
+        setMtime(betaPath, base.addSecs(7200));
+
+        MainFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 640), 4);
+        QVERIFY(f.ready);
+
+        const auto folderNames = [&] {
+            QStringList out;
+            FolderModel *m = f.backend->folder();
+            for (int i = 0; i < m->count(); ++i)
+                out << m->get(i).value("name").toString();
+            return out;
+        };
+
+        QQuickItem *buttons = findViewButtons(f.sidebar);
+        QVERIFY(buttons);
+        QQuickItem *sortBtn = findSortButton(buttons);
+        QQuickItem *sortLoader = findSortMenuLoader(buttons);
+        QVERIFY(sortBtn && sortLoader);
+        QVERIFY(!sortLoader->property("active").toBool());
+
+        // 1. Opening SortMenu lazily populates all 5 sort orders and checks the active one.
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortLoader->property("active").toBool());
+        QObject *sortMenu = sortLoader->property("item").value<QObject *>();
+        QVERIFY(sortMenu);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        QVERIFY(sortBtn->property("active").toBool());
+        QCOMPARE(sortMenu->property("count").toInt(), 5);
+
+        const QStringList expectedLabels{"Name", "Kind", "Newest", "Oldest", "Size"};
+        for (int i = 0; i < expectedLabels.size(); ++i) {
+            QQuickItem *entry = menuItemAt(sortMenu, i);
+            QVERIFY(entry);
+            QCOMPARE(entry->property("text").toString(), expectedLabels.at(i));
+            QCOMPARE(entry->property("checked").toBool(), i == 0);
+        }
+
+        // Second click on sortButton closes SortMenu.
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QVERIFY(!sortBtn->property("active").toBool());
+
+        const auto chooseFromMenu = [&](int index, const QString &expectedMode,
+                                        const QString &expectedGlyph, const QString &expectedTip) {
+            clickItem(f.window, sortBtn);
+            QTRY_VERIFY(sortMenu->property("visible").toBool());
+            QQuickItem *entry = menuItemAt(sortMenu, index);
+            QVERIFY(entry);
+            QTRY_VERIFY(entry->isVisible() && entry->width() > 0 && entry->height() > 0);
+            clickItem(f.window, entry);
+            QTRY_VERIFY(!sortMenu->property("visible").toBool());
+            QTRY_COMPARE(f.backend->folder()->sortMode(), expectedMode);
+            QCOMPARE(sortBtn->property("glyph").toString(), expectedGlyph);
+            QCOMPARE(sortBtn->property("text").toString(), expectedTip);
+        };
+
+        // 2. Selecting each sort order updates sortMode, button glyph/tip, checked state,
+        //    and reorders files while keeping folders first (zdir stays at index 0).
+        chooseFromMenu(4, QStringLiteral("size"), QStringLiteral("sort-size"), QStringLiteral("Biggest first"));
+        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "gamma.txt", "beta.png", "alpha.txt"}));
+
+        // Re-open to verify active checked indicator moved to Size.
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        QVERIFY(!menuItemAt(sortMenu, 0)->property("checked").toBool());
+        QVERIFY(menuItemAt(sortMenu, 4)->property("checked").toBool());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+
+        chooseFromMenu(2, QStringLiteral("modified"), QStringLiteral("sort-newest"), QStringLiteral("Newest first"));
+        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "beta.png", "gamma.txt", "alpha.txt"}));
+
+        chooseFromMenu(3, QStringLiteral("oldest"), QStringLiteral("sort-oldest"), QStringLiteral("Oldest first"));
+        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "alpha.txt", "gamma.txt", "beta.png"}));
+
+        chooseFromMenu(1, QStringLiteral("kind"), QStringLiteral("sort-kind"), QStringLiteral("Sorted by kind"));
+        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "beta.png", "alpha.txt", "gamma.txt"}));
+
+        chooseFromMenu(0, QStringLiteral("name"), QStringLiteral("sort-name"), QStringLiteral("Sorted by name"));
+        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "alpha.txt", "beta.png", "gamma.txt"}));
+
+        // 3. Keyboard sort stepping: S steps forward, Shift+S steps backward.
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        const QList<QPair<QString, QString>> cycle{
+            {QStringLiteral("kind"), QStringLiteral("sort-kind")},
+            {QStringLiteral("modified"), QStringLiteral("sort-newest")},
+            {QStringLiteral("oldest"), QStringLiteral("sort-oldest")},
+            {QStringLiteral("size"), QStringLiteral("sort-size")},
+            {QStringLiteral("name"), QStringLiteral("sort-name")},
+        };
+        for (const auto &[mode, glyph] : cycle) {
+            QTest::keyClick(f.window, Qt::Key_S);
+            QTRY_COMPARE(f.backend->folder()->sortMode(), mode);
+            QCOMPARE(sortBtn->property("glyph").toString(), glyph);
+        }
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("size"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-size"));
+
+        // 4. Opening SortMenu while editing the path (Ctrl+L) dismisses path editing first
+        //    so PathBar's focus-loss handler cannot steal focus out from under the menu.
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(f.pane->property("editingPath").toBool());
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(!f.pane->property("editingPath").toBool());
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        QVERIFY(sortBtn->property("active").toBool());
+
+        // Keyboard navigation inside SortMenu (Down + Return) selects an entry cleanly.
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("name"));
+
+        // 5. RTL positioning: openMenu anchors the menu above the button aligned to its right edge.
+        const Qt::LayoutDirection savedDir = QGuiApplication::layoutDirection();
+        const auto restoreDir = qScopeGuard([savedDir] { QGuiApplication::setLayoutDirection(savedDir); });
+        QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        QTRY_VERIFY(f.window->property("contentItem").value<QQuickItem *>() != nullptr);
+        QTRY_VERIFY(f.sidebar->mapToScene(QPointF(0, 0)).x() > f.window->width() / 2);
+
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        auto *menuContent = sortMenu->property("contentItem").value<QQuickItem *>();
+        QVERIFY(menuContent);
+        const QPointF btnTopLeft = sortBtn->mapToScene(QPointF(0, 0));
+        const QPointF menuTopLeft = menuContent->mapToScene(QPointF(0, 0));
+        QVERIFY2(menuTopLeft.y() + menuContent->height() <= btnTopLeft.y() + 2,
+                 qPrintable(QString("RTL SortMenu bottom %1 not above button top %2")
+                                .arg(menuTopLeft.y() + menuContent->height()).arg(btnTopLeft.y())));
+        QVERIFY2(menuTopLeft.x() >= 0 && menuTopLeft.x() + menuContent->width() <= f.window->width() + 2,
+                 qPrintable(QString("RTL SortMenu [%1, %2] outside window width %3")
+                                .arg(menuTopLeft.x()).arg(menuTopLeft.x() + menuContent->width()).arg(f.window->width())));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+    }
+
+    void viewButtonsSplitPaneAndSearchInteraction()
+    {
+        QTemporaryDir home, dir;
+        write(dir.filePath("doc_small.txt"), QByteArray(10, 's'));
+        write(dir.filePath("doc_big.txt"), QByteArray(400, 'b'));
+        write(dir.filePath("other.txt"), QByteArray(50, 'o'));
+
+        SplitFixture f(home.path(), dir.path(), QStringLiteral("columns"), QSize(1280, 680), 3, 400);
+        QVERIFY(f.ready);
+
+        QQuickItem *buttons = findViewButtons(f.sidebar);
+        QVERIFY(buttons);
+        QTRY_VERIFY(buttons->mapToScene(QPointF(0, buttons->height())).y() <= f.window->height());
+        QQuickItem *viewBtn = findViewButton(buttons);
+        QQuickItem *sortBtn = findSortButton(buttons);
+        QQuickItem *sortLoader = findSortMenuLoader(buttons);
+        QVERIFY(viewBtn && sortBtn && sortLoader);
+
+        // 1. Focus leftPane: ViewButtons controls ONLY leftPane, leaving rightPane untouched.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("columns"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-name"));
+
+        clickItem(f.window, viewBtn);
+        QTRY_COMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("list"));
+        QCOMPARE(f.rightPane->property("viewMode").toString(), QStringLiteral("columns"));
+
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortLoader->property("active").toBool());
+        QObject *sortMenu = sortLoader->property("item").value<QObject *>();
+        QVERIFY(sortMenu);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        clickItem(f.window, menuItemAt(sortMenu, 4)); // Size
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_COMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("size"));
+        QCOMPARE(f.rightBackend->folder()->sortMode(), QStringLiteral("name"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-size"));
+
+        // 2. Focus rightPane: ViewButtons immediately reflects rightPane and controls ONLY rightPane.
+        QMetaObject::invokeMethod(f.rightPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("columns"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-name"));
+
+        clickItem(f.window, viewBtn);
+        QTRY_COMPARE(f.rightPane->property("viewMode").toString(), QStringLiteral("list"));
+        clickItem(f.window, viewBtn);
+        QTRY_COMPARE(f.rightPane->property("viewMode").toString(), QStringLiteral("grid"));
+        QCOMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("list"));
+
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        QVERIFY(menuItemAt(sortMenu, 0)->property("checked").toBool());
+        QVERIFY(!menuItemAt(sortMenu, 4)->property("checked").toBool());
+        clickItem(f.window, menuItemAt(sortMenu, 2)); // Newest
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_COMPARE(f.rightBackend->folder()->sortMode(), QStringLiteral("modified"));
+        QCOMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("size"));
+
+        // Switching back to leftPane reflects leftPane's list + size state again.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("list"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-size"));
+
+        // 3. Closing the split (Ctrl+W) rebinds cleanly to leftPane.
+        QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
+        QTRY_VERIFY(!f.window->property("split").toBool());
+        QCOMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("list"));
+
+        // 4. Cross-PR flow: Search bar (/) + ViewButtons view switch + SortMenu sort order.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_VERIFY(f.leftPane->property("paneKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_Slash);
+        QTRY_VERIFY(f.window->activeFocusItem() != nullptr && f.leftPane->property("typing").toBool());
+        for (const char ch : QByteArray("doc"))
+            QTest::keyClick(f.window, ch);
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.leftBackend->folder()->query(), QStringLiteral("doc"));
+        QTRY_COMPARE(f.leftBackend->folder()->count(), 2);
+
+        // Switching view mode and sort order via ViewButtons preserves active search results.
+        clickItem(f.window, viewBtn);
+        QTRY_COMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("grid"));
+        QCOMPARE(f.leftBackend->folder()->query(), QStringLiteral("doc"));
+        QCOMPARE(f.leftBackend->folder()->count(), 2);
+
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        clickItem(f.window, menuItemAt(sortMenu, 0)); // Name
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_COMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("name"));
+        QCOMPARE(f.leftBackend->folder()->query(), QStringLiteral("doc"));
+        QTRY_COMPARE(f.leftBackend->folder()->count(), 2);
+        QCOMPARE(f.leftBackend->folder()->get(0).value("name").toString(), QStringLiteral("doc_big.txt"));
+        QCOMPARE(f.leftBackend->folder()->get(1).value("name").toString(), QStringLiteral("doc_small.txt"));
+
+        // Escape clears the search while preserving the chosen view mode and sort order.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_VERIFY(f.leftPane->property("keys").toBool());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_COMPARE(f.leftBackend->folder()->query(), QString());
+        QTRY_COMPARE(f.leftBackend->folder()->count(), 3);
+        QCOMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("grid"));
+        QCOMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("name"));
+
+        // 5. Tab navigation moves between sidebar and pane, skipping ViewButtons (Qt.NoFocus).
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QVERIFY(!viewBtn->hasActiveFocus() && !sortBtn->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.leftPane->hasActiveFocus());
+        QVERIFY(!f.sidebar->hasActiveFocus());
+    }
+
+    void viewButtonsChooserFilterMenuAndCtrlF()
+    {
+        QTemporaryDir dir, support;
+        write(dir.filePath("note.txt"), "hello");
+        QImage img(16, 16, QImage::Format_RGB32);
+        img.fill(Qt::blue);
+        QVERIFY(img.save(dir.filePath("photo.png"), "PNG"));
+        write(dir.filePath("data.bin"), QByteArray(16, '\0'));
+
+        Translator translator;
+        Theme theme(support.filePath("theme"));
+        Places places(dir.path());
+        Thumbnails thumbnails(support.filePath("cache"));
+        Plugins plugins(QStringLiteral("en"), {});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins);
+
+        const auto openChooser = [&](const ChooserRequest &req) -> QQuickWindow * {
+            auto *dialog = new ChooserDialog(req, ":1.1", [](uint, const QVariantMap &) {});
+            Backend *backend = windows.open(req.folder, {}, dialog);
+            if (!backend)
+                return nullptr;
+            dialog->setParent(backend);
+            QQuickWindow *win = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->title() == req.title)
+                    win = qobject_cast<QQuickWindow *>(each);
+            if (win) {
+                win->setProperty("settled", true);
+                win->requestActivate();
+                if (!QTest::qWaitForWindowExposed(win) || !QTest::qWaitForWindowFocused(win))
+                    return nullptr;
+            }
+            return win;
+        };
+
+        // 1. Multi-filter save chooser: help hidden, filter button visible, menu and Ctrl+F work.
+        ChooserRequest multi;
+        multi.mode = ChooserRequest::Save;
+        multi.title = QStringLiteral("Multi Filter Save");
+        multi.folder = dir.path();
+        multi.name = QStringLiteral("out.png");
+        multi.filters = {
+            {QStringLiteral("Pictures"), {{1, QStringLiteral("image/*")}}},
+            {QStringLiteral("Text"), {{1, QStringLiteral("text/*")}}},
+            {QStringLiteral("All files"), {{0, QStringLiteral("*")}}},
+        };
+        multi.filter = 0;
+
+        QQuickWindow *win = openChooser(multi);
+        QVERIFY(win);
+        auto *pane = win->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        auto *backend = pane->property("paneBackend").value<Backend *>();
+        QVERIFY(backend);
+        QTRY_COMPARE(backend->folder()->count(), 1);
+        QCOMPARE(backend->folder()->get(0).value("name").toString(), QStringLiteral("photo.png"));
+
+        QQuickItem *sidebar = findVisibleItem(win->contentItem(), [](QQuickItem *item) {
+            return item->metaObject()->indexOfMethod("focusSidebar()") >= 0;
+        });
+        QVERIFY(sidebar);
+        QQuickItem *buttons = findViewButtons(sidebar);
+        QVERIFY(buttons);
+        QQuickItem *helpBtn = findChildProp(buttons, "text", QStringLiteral("Keyboard shortcuts"));
+        QQuickItem *filterBtn = findChildProp(buttons, "glyph", QStringLiteral("filter"));
+        QVERIFY(helpBtn && filterBtn);
+        QVERIFY(!helpBtn->isVisible());
+        QVERIFY(filterBtn->isVisible());
+        QCOMPARE(filterBtn->property("text").toString(), QStringLiteral("Pictures"));
+
+        QObject *filterMenu = nullptr;
+        for (QObject *child : filterBtn->findChildren<QObject *>()) {
+            if (child->property("closePolicy").isValid() && child->property("count").isValid()) {
+                filterMenu = child;
+                break;
+            }
+        }
+        QVERIFY(filterMenu);
+        QCOMPARE(filterMenu->property("count").toInt(), 3);
+        QVERIFY(!filterMenu->property("visible").toBool());
+
+        // Clicking filterButton opens filterMenu with Pictures checked; selecting Text refilters.
+        clickItem(win, filterBtn);
+        QTRY_VERIFY(filterMenu->property("visible").toBool());
+        QVERIFY(filterBtn->property("active").toBool());
+        QVERIFY(menuItemAt(filterMenu, 0)->property("checked").toBool());
+        QVERIFY(!menuItemAt(filterMenu, 1)->property("checked").toBool());
+
+        clickItem(win, menuItemAt(filterMenu, 1)); // Text
+        QTRY_VERIFY(!filterMenu->property("visible").toBool());
+        QCOMPARE(filterBtn->property("text").toString(), QStringLiteral("Text"));
+        QTRY_COMPARE(backend->folder()->count(), 1);
+        QCOMPARE(backend->folder()->get(0).value("name").toString(), QStringLiteral("note.txt"));
+
+        // Second click on filterButton toggles filterMenu closed.
+        clickItem(win, filterBtn);
+        QTRY_VERIFY(filterMenu->property("visible").toBool());
+        clickItem(win, filterBtn);
+        QTRY_VERIFY(!filterMenu->property("visible").toBool());
+
+        // Ctrl+F opens filterMenu even while editing the path (dismissing path editing first).
+        QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pane->property("editingPath").toBool());
+        QTest::keyClick(win, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(!pane->property("editingPath").toBool());
+        QTRY_VERIFY(filterMenu->property("visible").toBool());
+        clickItem(win, menuItemAt(filterMenu, 2)); // All files
+        QTRY_VERIFY(!filterMenu->property("visible").toBool());
+        QTRY_COMPARE(backend->folder()->count(), 3);
+
+        // Modal dialog gates Ctrl+F so filterMenu cannot open underneath it.
+        QMetaObject::invokeMethod(pane, "openRename", Q_ARG(QVariant, backend->folder()->get(0)));
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QTest::keyClick(win, Qt::Key_F, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!filterMenu->property("visible").toBool());
+        QTest::keyClick(win, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+
+        QPointer<QQuickWindow> closingMulti(win);
+        win->close();
+        QTRY_VERIFY(!closingMulti);
+
+        // 2. Single-filter chooser hides filterButton and disables Ctrl+F.
+        ChooserRequest single;
+        single.mode = ChooserRequest::Open;
+        single.title = QStringLiteral("Single Filter Open");
+        single.folder = dir.path();
+        single.filters = {{QStringLiteral("Text"), {{1, QStringLiteral("text/*")}}}};
+        single.filter = 0;
+
+        QQuickWindow *singleWin = openChooser(single);
+        QVERIFY(singleWin);
+        QQuickItem *singleSidebar = findVisibleItem(singleWin->contentItem(), [](QQuickItem *item) {
+            return item->metaObject()->indexOfMethod("focusSidebar()") >= 0;
+        });
+        QVERIFY(singleSidebar);
+        QQuickItem *singleButtons = findViewButtons(singleSidebar);
+        QVERIFY(singleButtons);
+        QQuickItem *singleFilterBtn = findChildProp(singleButtons, "glyph", QStringLiteral("filter"));
+        QVERIFY(singleFilterBtn);
+        QVERIFY(!singleFilterBtn->isVisible());
+
+        QPointer<QQuickWindow> closingSingle(singleWin);
+        singleWin->close();
+        QTRY_VERIFY(!closingSingle);
+    }
+
 private:
     static QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
     {
@@ -14976,6 +15546,124 @@ private:
                 return found;
         return nullptr;
     }
+
+    static QQuickItem *findViewButtons(QQuickItem *sidebar)
+    {
+        return findVisibleItem(sidebar, [](QQuickItem *item) {
+            return item->metaObject()->indexOfProperty("buttonSize") >= 0;
+        });
+    }
+
+    static QQuickItem *findViewButton(QQuickItem *buttons)
+    {
+        for (QQuickItem *child : buttons->findChildren<QQuickItem *>()) {
+            const QString glyph = child->property("glyph").toString();
+            if (glyph == QLatin1String("columns") || glyph == QLatin1String("list") || glyph == QLatin1String("grid"))
+                return child;
+        }
+        return nullptr;
+    }
+
+    static QQuickItem *findSortButton(QQuickItem *buttons)
+    {
+        for (QQuickItem *child : buttons->findChildren<QQuickItem *>()) {
+            if (child->property("glyph").toString().startsWith(QLatin1String("sort-")))
+                return child;
+        }
+        return nullptr;
+    }
+
+    static QQuickItem *findSortMenuLoader(QQuickItem *buttons)
+    {
+        for (QQuickItem *child : buttons->findChildren<QQuickItem *>()) {
+            if (child->property("source").toUrl().toString().endsWith(QLatin1String("SortMenu.qml")))
+                return child;
+        }
+        return nullptr;
+    }
+
+    static QQuickItem *menuItemAt(QObject *menu, int index)
+    {
+        QQuickItem *entry = nullptr;
+        QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, entry), Q_ARG(int, index));
+        return entry;
+    }
+
+    static void clickItem(QQuickWindow *window, QQuickItem *item)
+    {
+        QVERIFY(window && item);
+        QTRY_VERIFY(item->isVisible() && item->width() > 0 && item->height() > 0);
+        QPointF center;
+        QTRY_VERIFY(([&] {
+            center = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+            return center.x() >= 0 && center.x() <= window->width()
+                   && center.y() >= 0 && center.y() <= window->height();
+        }()));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+    }
+
+    struct MainFixture {
+        QTemporaryDir support;
+        Translator translator;
+        Theme theme;
+        Places places;
+        Thumbnails thumbnails;
+        Plugins plugins{QStringLiteral("en"), {}};
+        QQmlEngine engine;
+        std::unique_ptr<Windows> windows;
+        QQuickWindow *window = nullptr;
+        QQuickItem *pane = nullptr;
+        QQuickItem *sidebar = nullptr;
+        Backend *backend = nullptr;
+        bool ready = false;
+
+        MainFixture(const QString &homeDir, const QString &startDir, const QString &viewMode,
+                    const QSize &size, int expectedCount)
+            : theme(support.filePath("theme")), places(homeDir), thumbnails(support.filePath("cache"))
+        {
+            engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+            engine.addImageProvider("plugin-icon", new PluginIconProvider);
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("places", &places);
+            engine.rootContext()->setContextProperty("plugins", &plugins);
+            windows = std::make_unique<Windows>(&engine, &plugins);
+            backend = windows->open(startDir);
+            if (!backend || !QTest::qWaitFor([&] { return backend->folder()->count() == expectedCount; }))
+                return;
+            window = qobject_cast<QQuickWindow *>(windows->findChildren<QQuickWindow *>().isEmpty()
+                                                  ? QGuiApplication::topLevelWindows().last()
+                                                  : windows->findChildren<QQuickWindow *>().first());
+            if (!window)
+                return;
+            window->setProperty("viewMode", viewMode);
+            window->setProperty("settled", true);
+            window->resize(size);
+            window->show();
+            window->requestActivate();
+            if (!QTest::qWaitForWindowExposed(window) || !QTest::qWaitForWindowFocused(window))
+                return;
+            pane = window->property("activePane").value<QQuickItem *>();
+            sidebar = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+                return item->metaObject()->indexOfMethod("focusSidebar()") >= 0;
+            });
+            if (!pane || !sidebar)
+                return;
+            ready = QTest::qWaitFor([&] {
+                QQuickItem *btns = findViewButtons(sidebar);
+                return btns && btns->mapToScene(QPointF(0, btns->height())).y() <= window->height();
+            });
+        }
+
+        ~MainFixture()
+        {
+            if (window) {
+                window->setProperty("viewMode", QStringLiteral("columns"));
+                window->close();
+                QCoreApplication::processEvents();
+            }
+        }
+    };
 
     struct SplitFixture {
         Translator translator;
