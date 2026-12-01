@@ -26,6 +26,10 @@ ApplicationWindow {
     }
     color: theme.background
 
+    // Rows and tiles start their drags through this.
+    readonly property alias drags: drags
+    FileDrag { id: drags }
+
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
     Material.foreground: theme.foreground

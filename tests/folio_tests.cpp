@@ -731,7 +731,7 @@ private slots:
                     size: 1; modified: new Date(0); itemCount: -1; icon: ""; selected: false
                     %2
                 }
-                function pictureUrl() { return String(entry.Drag.imageSource) }
+                function pictureUrl() { return String(entry.dragImage) }
             }
         )").arg(delegate, delegate == "FileRow" ? "depth: 0; expanded: false" : "",
                delegate == "FileRow" ? "32" : "160").toUtf8(),
@@ -743,7 +743,7 @@ private slots:
         auto *entry = root->findChild<QQuickItem *>("entry");
         QVERIFY(entry);
         // Move out and back in: the real hover handler must precompute the
-        // picture and hand its still-live URL to Qt's drag machinery.
+        // picture and keep its still-live URL for the drag.
         QTest::mouseMove(window, QPoint(600, 220));
         QTest::mouseMove(window, entry->mapToScene(QPointF(100, 16)).toPoint());
         QVariant url;
@@ -752,6 +752,76 @@ private slots:
         auto *picture = entry->findChild<DragPicture *>();
         QVERIFY(picture);
         QCOMPARE(QUrl(url.toString()), picture->url());
+    }
+
+    void foldersSpringOpenUnderHeldFiles_data()
+    {
+        QTest::addColumn<QString>("delegate");
+        QTest::newRow("list-and-columns") << QString("FileRow");
+        QTest::newRow("grid") << QString("FileTile");
+    }
+
+    // Files held over a folder for a second open it, so they can be
+    // dropped somewhere inside. Carried off sooner, it stays shut.
+    void foldersSpringOpenUnderHeldFiles()
+    {
+        QFETCH(QString, delegate);
+        QTemporaryDir home;
+        QDir(home.path()).mkpath("folder");
+        write(home.filePath("notes.txt"), "x");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("folder", home.filePath("folder"));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine);
+        component.setData(QString(R"(
+            import QtQuick
+            Window {
+                width: 640; height: 240; visible: true
+                property int opened: 0
+                %1 {
+                    width: 300; y: 20; height: %3
+                    index: 0; name: "folder"; path: folder; isDir: true
+                    kind: "folder"; mime: "inode/directory"; extension: ""
+                    size: 0; modified: new Date(0); itemCount: 0; icon: ""; selected: false
+                    %2
+                    onActivated: opened += 1
+                }
+            }
+        )").arg(delegate, delegate == "FileRow" ? "depth: 0; expanded: false" : "",
+               delegate == "FileRow" ? "32" : "160").toUtf8(),
+                          QUrl::fromLocalFile(sourceFolder() + "/SpringOpenTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QMimeData data;
+        data.setUrls({QUrl::fromLocalFile(home.filePath("notes.txt"))});
+        const auto hold = [&] {
+            QDragEnterEvent enter(QPointF(100, 36), Qt::MoveAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QGuiApplication::sendEvent(window, &enter);
+            QVERIFY(enter.isAccepted());
+        };
+        hold();
+        QTest::qWait(300);
+        QDragLeaveEvent leave;
+        QGuiApplication::sendEvent(window, &leave);
+        QTest::qWait(1200);
+        QCOMPARE(root->property("opened").toInt(), 0);
+
+        hold();
+        QTest::qWait(600);
+        QCOMPARE(root->property("opened").toInt(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(root->property("opened").toInt(), 1, 1500);
     }
 
     // The list gives the rows it scrolls out to the files it scrolls in.
@@ -782,7 +852,7 @@ private slots:
             Window {
                 width: 640; height: 320; visible: true
                 FolderList { id: list; objectName: "list"; anchors.fill: parent }
-                function pictureUrl(index) { return String(list.itemAtIndex(index).Drag.imageSource) }
+                function pictureUrl(index) { return String(list.itemAtIndex(index).dragImage) }
             }
         )", QUrl::fromLocalFile(sourceFolder() + "/ReusedRowTest.qml"));
         std::unique_ptr<QObject> root(component.create());
