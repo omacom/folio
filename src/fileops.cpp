@@ -5,6 +5,7 @@
 #include "previewer.h"
 
 #include <QClipboard>
+#include <QCollator>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
@@ -14,6 +15,7 @@
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStorageInfo>
 #include <QStandardPaths>
@@ -1364,6 +1366,125 @@ void FileOps::extract(const QStringList &archives) {
         });
 }
 
+bool FileOps::isMediaExtension(const QString &extension) {
+    static const QSet<QString> media{
+        "mp4", "mov", "mkv", "webm", "avi", "wmv", "gif",
+        "mp3", "m4a", "wav", "flac", "ogg", "opus", "aiff", "wma"
+    };
+    QString clean = extension.trimmed().toLower();
+    if (clean.startsWith('.'))
+        clean.remove(0, 1);
+    return media.contains(clean);
+}
+
+QStringList FileOps::convertCommand(const QString &input, const QString &dest, bool strip, QString *program) {
+    const QString inputExt = QFileInfo(input).suffix();
+    const QString destExt = QFileInfo(dest).suffix();
+    if (isMediaExtension(inputExt) || isMediaExtension(destExt)) {
+        if (program)
+            *program = QStringLiteral("ffmpeg");
+        QStringList args{"-y", "-i", input};
+        if (strip)
+            args << "-map_metadata" << "-1" << "-map_metadata:s" << "-1" << "-map_chapters" << "-1";
+        args << dest;
+        return args;
+    }
+    if (program)
+        *program = QStringLiteral("magick");
+    QStringList args{input};
+    if (strip)
+        args << "-strip";
+    args << dest;
+    return args;
+}
+
+void FileOps::convert(const QString &path, const QString &targetFormat, bool strip) {
+    QString fmt = targetFormat.trimmed().toLower();
+    if (fmt.startsWith('.'))
+        fmt.remove(0, 1);
+    static const QRegularExpression validFormat(QStringLiteral("^[a-z0-9]+$"));
+    if (!validFormat.match(fmt).hasMatch())
+        return;
+    const QFileInfo info(path);
+    if (!info.exists() || info.isDir() || inTrash(path) || !idle())
+        return;
+    const QString folder = info.absolutePath();
+    const QString fileName = info.fileName();
+    const int dot = extensionStart(fileName, false);
+    const QString stem = dot > 0 ? fileName.left(dot) : fileName;
+
+    // Convert into a hidden folder beside the file so a partial or cancelled
+    // run never leaves a broken file behind, and another conversion can't clash.
+    auto temporary = std::make_shared<QTemporaryDir>(QDir(folder).filePath(".converting-XXXXXX"));
+    if (!temporary->isValid()) {
+        emit failed(tr("Couldn't convert %1: %2").arg(fileName, temporary->errorString()));
+        return;
+    }
+    const QString tempOutput = temporary->filePath("output." + fmt);
+    QString program;
+    const QStringList args = convertCommand(info.absoluteFilePath(), tempOutput, strip, &program);
+    const QString missing = program == "ffmpeg"
+                                ? tr("Converting media files needs ffmpeg.")
+                                : tr("Converting images needs magick, from the imagemagick package.");
+    QProcess *process = runTool(
+        program, args, tr("Converting %1…").arg(fileName), missing,
+        tr("Stopped converting %1.").arg(fileName),
+        [this, folder, fileName, stem, fmt, temporary, tempOutput](QProcess *process, int code) {
+            if (code != 0) {
+                const QString detail = QString::fromUtf8(process->readAll()).trimmed().section('\n', -1).trimmed();
+                emit failed(detail.isEmpty() ? tr("Couldn't convert %1.").arg(fileName)
+                                             : tr("Couldn't convert %1: %2").arg(fileName, detail));
+                return;
+            }
+            QStringList produced;
+            if (QFileInfo::exists(tempOutput)) {
+                produced << tempOutput;
+            } else {
+                // Multi-page PDFs converted with ImageMagick emit numbered pages
+                // (output-0.png .. output-10.png); sort naturally so page 10 stays after page 9.
+                QFileInfoList pages = QDir(temporary->path()).entryInfoList(QDir::Files);
+                QCollator natural;
+                natural.setNumericMode(true);
+                std::sort(pages.begin(), pages.end(), [&](const QFileInfo &a, const QFileInfo &b) {
+                    return natural.compare(a.fileName(), b.fileName()) < 0;
+                });
+                for (const QFileInfo &page : pages)
+                    produced << page.absoluteFilePath();
+            }
+            if (produced.isEmpty()) {
+                emit failed(tr("Couldn't convert %1.").arg(fileName));
+                return;
+            }
+            QList<Step> steps;
+            QString lastName;
+            for (qsizetype i = 0; i < produced.size(); ++i) {
+                const QString candidate = produced.size() == 1
+                                              ? tr("%1 (converted).%2").arg(stem, fmt)
+                                              : tr("%1 (converted %2).%3").arg(stem, QString::number(i + 1), fmt);
+                QFile made(produced[i]);
+                QString name = freeName(folder, candidate);
+                while (!made.rename(QDir(folder).filePath(name))) {
+                    if (!QFileInfo::exists(QDir(folder).filePath(name))) {
+                        if (!steps.isEmpty()) {
+                            remember({Converting, lastName, int(steps.size()), steps});
+                            emit done(folder, lastName);
+                        }
+                        emit failed(tr("Couldn't convert %1: %2").arg(fileName, made.errorString()));
+                        return;
+                    }
+                    name = freeName(folder, candidate);
+                }
+                steps << identified({true, QDir(folder).filePath(name), {}});
+                lastName = name;
+            }
+            remember({Converting, lastName, int(steps.size()), steps});
+            emit done(folder, lastName);
+        });
+    if (!process)
+        return;
+    process->setProcessChannelMode(QProcess::MergedChannels);
+}
+
 void FileOps::trash(const QStringList &paths) {
     if (paths.isEmpty() || !idle())
         return;
@@ -1886,6 +2007,7 @@ QString FileOps::undoName() const {
     case MakingFolder: return tr("Undo New Folder");
     case Compressing: return tr("Undo Compress");
     case Extracting: return tr("Undo Extract");
+    case Converting: return tr("Undo Convert");
     case Trashing: return tr("Undo Delete");
     }
     return {};
@@ -1914,6 +2036,9 @@ static QString didMessage(const FileOps::Change &change, bool undoing) {
             return undoing ? FileOps::tr("Undid extracting %Ln archives.", "", n)
                            : FileOps::tr("Redid extracting %Ln archives.", "", n);
         return undoing ? FileOps::tr("Undid extracting %1.").arg(name) : FileOps::tr("Redid extracting %1.").arg(name);
+    case FileOps::Converting:
+        return undoing ? FileOps::tr("Undid converting %1.").arg(name)
+                       : FileOps::tr("Redid converting %1.").arg(name);
     case FileOps::Trashing:
         return undoing ? FileOps::tr("Undid moving %Ln items to the trash.", "", n)
                        : FileOps::tr("Redid moving %Ln items to the trash.", "", n);

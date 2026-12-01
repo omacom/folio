@@ -45,6 +45,7 @@ FocusScope {
 
     // Every column has a menu: on an item there, or on the column's folder.
     signal contextMenu(var item, string folder, point at)
+    signal actionWheel(var item, string folder, point at)
 
     readonly property var crumbs: backend.crumbs
 
@@ -234,8 +235,15 @@ FocusScope {
                 model: backend.folder
 
                 TapHandler {
+                    id: rightTap
                     acceptedButtons: Qt.RightButton
-                    onTapped: (point) => view.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+                    onTapped: (point) => {
+                        const item = selecting.menuAt(point)
+                        if (rightTap.point.modifiers & Qt.AltModifier)
+                            view.actionWheel(item, backend.path, point.scenePosition)
+                        else
+                            view.contextMenu(item, backend.path, point.scenePosition)
+                    }
                 }
                 Band {
                     view: here

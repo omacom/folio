@@ -14964,6 +14964,379 @@ private slots:
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
     }
 
+    void fileOpsConvertRoutesToolsAndPreservesOriginals()
+    {
+        QString program;
+        QCOMPARE(FileOps::isMediaExtension("MP4"), true);
+        QCOMPARE(FileOps::isMediaExtension(".gif"), true);
+        QCOMPARE(FileOps::isMediaExtension("png"), false);
+        QCOMPARE(FileOps::convertCommand("/x/a.mov", "/x/a.mp4", false, &program),
+                 QStringList({"-y", "-i", "/x/a.mov", "/x/a.mp4"}));
+        QCOMPARE(program, QString("ffmpeg"));
+        QCOMPARE(FileOps::convertCommand("/x/a.mp4", "/x/a.mp3", true, &program),
+                 QStringList({"-y", "-i", "/x/a.mp4", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "/x/a.mp3"}));
+        QCOMPARE(program, QString("ffmpeg"));
+        QCOMPARE(FileOps::convertCommand("/x/a.heic", "/x/a.jpg", false, &program),
+                 QStringList({"/x/a.heic", "/x/a.jpg"}));
+        QCOMPARE(program, QString("magick"));
+        QCOMPARE(FileOps::convertCommand("/x/a.pdf", "/x/a.png", true, &program),
+                 QStringList({"/x/a.pdf", "-strip", "/x/a.png"}));
+        QCOMPARE(program, QString("magick"));
+
+        if (QStandardPaths::findExecutable("magick").isEmpty())
+            QSKIP("Image conversion needs magick.");
+        QTemporaryDir dir;
+        QImage img(4, 4, QImage::Format_ARGB32);
+        img.fill(Qt::red);
+        const QString source = dir.filePath("sample.png");
+        QVERIFY(img.save(source, "PNG"));
+
+        FileOps::forgetHistory();
+        FileOps ops;
+        QSignalSpy done(&ops, &FileOps::done);
+        QSignalSpy failed(&ops, &FileOps::failed);
+        ops.convert(source, "jpg", false);
+        QTRY_VERIFY_WITH_TIMEOUT(done.count() == 1 || failed.count() == 1, 10000);
+        QVERIFY2(failed.isEmpty(), qPrintable(failed.isEmpty() ? QString() : failed.first().first().toString()));
+        QCOMPARE(done.first().at(0).toString(), dir.path());
+        QCOMPARE(done.first().at(1).toString(), QString("sample (converted).jpg"));
+        QVERIFY(QFileInfo::exists(dir.filePath("sample (converted).jpg")));
+        QVERIFY(!QImage(dir.filePath("sample (converted).jpg")).isNull());
+
+        // Converting a second time never overwrites the existing converted file.
+        done.clear();
+        ops.convert(source, "jpg", false);
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 10000);
+        QCOMPARE(done.first().at(1).toString(), QString("sample (converted) (copy).jpg"));
+        QVERIFY(QFileInfo::exists(dir.filePath("sample (converted) (copy).jpg")));
+
+        // Undo moves the converted output to the trash and redo brings it back.
+        QCOMPARE(ops.undoName(), QString("Undo Convert"));
+        QTemporaryDir dataHome;
+        qputenv("XDG_DATA_HOME", dataHome.path().toUtf8());
+        const auto resetEnv = qScopeGuard([] { qunsetenv("XDG_DATA_HOME"); });
+        QSignalSpy notice(&ops, &FileOps::notice);
+        ops.undo();
+        QTRY_COMPARE(notice.count(), 1);
+        QVERIFY(!QFileInfo::exists(dir.filePath("sample (converted) (copy).jpg")));
+        notice.clear();
+        ops.redo();
+        QTRY_COMPARE(notice.count(), 1);
+        QVERIFY(QFileInfo::exists(dir.filePath("sample (converted) (copy).jpg")));
+        FileOps::forgetHistory();
+    }
+
+    void actionWheelConversionMatrixAndGeometry()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import "ActionWheel.js" as Wheel
+            QtObject {
+                function evalMatrix() {
+                    const jpg = Wheel.conversionFormats("jpg").join(",")
+                    const mp4 = Wheel.conversionFormats("mp4").join(",")
+                    const mp3 = Wheel.conversionFormats("mp3").join(",")
+                    const gif = Wheel.conversionFormats("gif").join(",")
+                    const pdf = Wheel.conversionFormats("pdf").join(",")
+                    const docx = Wheel.conversionFormats("docx").join(",")
+                    const empty = Wheel.conversionFormats("").join(",")
+                    const extNested = Wheel.extensionOf("/home/user/my.photos/img.JPG")
+                    const extDotfile = Wheel.extensionOf("/home/user/.profile")
+                    return { jpg, mp4, mp3, gif, pdf, docx, empty, extNested, extDotfile }
+                }
+                function evalGeometry() {
+                    const r = (Wheel.GEOMETRY.inner + Wheel.GEOMETRY.outer) / 2
+                    let misses = 0
+                    for (let i = 0; i < 7; ++i) {
+                        const pt = Wheel.pointAt(r, Wheel.angleFor(i, 7))
+                        if (Wheel.indexAt(pt.x, pt.y, 7) !== i)
+                            ++misses
+                    }
+                    const hub = Wheel.indexAt(0, 0, 7)
+                    const path = Wheel.sectorPath(0, 7, 100, 100)
+                    return { misses, hub, path }
+                }
+                function evalItems(isDir, selectedCount, inTrash, ext) {
+                    const row = { name: "file." + ext, path: "/tmp/file." + ext, isDir: isDir, kind: "image", extension: ext }
+                    const pane = {
+                        inTrash: inTrash,
+                        inView: false,
+                        current: row,
+                        selectedPaths: () => [row.path]
+                    }
+                    const backend = {
+                        path: "/tmp",
+                        folder: {
+                            selectedCount: selectedCount,
+                            selectedPaths: () => selectedCount === 1 ? [row.path] : ["/tmp/a", "/tmp/b"],
+                            indexOfPath: () => 0,
+                            get: () => row
+                        }
+                    }
+                    const actions = Wheel.itemsFor("actions", pane, backend, null).map(a => a.id)
+                    const convert = Wheel.itemsFor("convert", pane, backend, null).map(a => a.format)
+                    return { actions, convert }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/WheelJsTest.qml"));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY2(obj, qPrintable(component.errorString()));
+
+        QVariant matrixVar;
+        QMetaObject::invokeMethod(obj.get(), "evalMatrix", Q_RETURN_ARG(QVariant, matrixVar));
+        const QVariantMap matrix = matrixVar.toMap();
+        QCOMPARE(matrix.value("jpg").toString(), QString("png,webp,heic,tiff,avif,bmp,pdf"));
+        QCOMPARE(matrix.value("mp4").toString(), QString("mov,mkv,webm,avi,wmv,gif,mp3"));
+        QCOMPARE(matrix.value("mp3").toString(), QString("m4a,wav,flac,ogg,opus,aiff,wma"));
+        QCOMPARE(matrix.value("gif").toString(), QString("mp4,mov,mkv,webm,avi,wmv"));
+        QCOMPARE(matrix.value("pdf").toString(), QString("jpg,png"));
+        QCOMPARE(matrix.value("docx").toString(), QString());
+        QCOMPARE(matrix.value("empty").toString(), QString());
+        QCOMPARE(matrix.value("extNested").toString(), QString("jpg"));
+        QCOMPARE(matrix.value("extDotfile").toString(), QString());
+
+        QVariant geomVar;
+        QMetaObject::invokeMethod(obj.get(), "evalGeometry", Q_RETURN_ARG(QVariant, geomVar));
+        const QVariantMap geom = geomVar.toMap();
+        QCOMPARE(geom.value("misses").toInt(), 0);
+        QCOMPARE(geom.value("hub").toInt(), -1);
+        const QString svg = geom.value("path").toString();
+        QVERIFY(svg.startsWith("M ") && svg.endsWith(" Z") && !svg.contains("NaN"));
+
+        QVariant itemsVar;
+        QMetaObject::invokeMethod(obj.get(), "evalItems", Q_RETURN_ARG(QVariant, itemsVar),
+                                  Q_ARG(QVariant, false), Q_ARG(QVariant, 0), Q_ARG(QVariant, false), Q_ARG(QVariant, "png"));
+        QVERIFY(itemsVar.toMap().value("actions").toStringList().contains("convert"));
+        QCOMPARE(itemsVar.toMap().value("convert").toStringList(), QStringList({"jpg", "webp", "heic", "tiff", "avif", "bmp", "pdf"}));
+
+        QMetaObject::invokeMethod(obj.get(), "evalItems", Q_RETURN_ARG(QVariant, itemsVar),
+                                  Q_ARG(QVariant, true), Q_ARG(QVariant, 0), Q_ARG(QVariant, false), Q_ARG(QVariant, ""));
+        QVERIFY(!itemsVar.toMap().value("actions").toStringList().contains("convert"));
+        QVERIFY(itemsVar.toMap().value("convert").toStringList().isEmpty());
+
+        QMetaObject::invokeMethod(obj.get(), "evalItems", Q_RETURN_ARG(QVariant, itemsVar),
+                                  Q_ARG(QVariant, false), Q_ARG(QVariant, 2), Q_ARG(QVariant, false), Q_ARG(QVariant, "png"));
+        QVERIFY(!itemsVar.toMap().value("actions").toStringList().contains("convert"));
+        QVERIFY(itemsVar.toMap().value("convert").toStringList().isEmpty());
+
+        QMetaObject::invokeMethod(obj.get(), "evalItems", Q_RETURN_ARG(QVariant, itemsVar),
+                                  Q_ARG(QVariant, false), Q_ARG(QVariant, 0), Q_ARG(QVariant, true), Q_ARG(QVariant, "png"));
+        QVERIFY(!itemsVar.toMap().value("actions").toStringList().contains("convert"));
+        QVERIFY(itemsVar.toMap().value("convert").toStringList().isEmpty());
+    }
+
+    void actionWheelSubEntriesNavigationAndDispatch()
+    {
+        QTemporaryDir home, plugins;
+        QDir(home.path()).mkpath("photos");
+        QImage img(4, 4, QImage::Format_ARGB32);
+        img.fill(Qt::blue);
+        QVERIFY(img.save(home.filePath("photos/sample.png"), "PNG"));
+
+        Backend backend(home.path());
+        backend.navigate(home.filePath("photos"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 1);
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        Plugins bundled("en", {plugins.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &bundled);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", &places);
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            import "ActionWheel.js" as Wheel
+            ApplicationWindow {
+                width: 900; height: 620; visible: true
+                property string viewMode: "list"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+                function wheelItem() {
+                    const walk = (item) => {
+                        if (item.objectName === "actionWheel") return item
+                        for (const c of item.children) {
+                            const found = walk(c)
+                            if (found) return found
+                        }
+                        return null
+                    }
+                    return walk(pane)
+                }
+                function sectorScenePoint(index) {
+                    const wheel = wheelItem()
+                    const dial = (() => {
+                        const walk = (item) => {
+                            if (item.objectName === "actionWheelDial") return item
+                            for (const c of item.children) {
+                                const found = walk(c)
+                                if (found) return found
+                            }
+                            return null
+                        }
+                        return walk(wheel)
+                    })()
+                    const r = (Wheel.GEOMETRY.inner + Wheel.GEOMETRY.outer) / 2
+                    const pt = Wheel.pointAt(r, Wheel.angleFor(index, wheel.actionCount))
+                    return dial.mapToItem(null, wheel.backdrop + pt.x, wheel.backdrop + pt.y)
+                }
+                function hubScenePoint() {
+                    const wheel = wheelItem()
+                    return wheel.mapToItem(null, wheel.wheelX, wheel.wheelY)
+                }
+                function itemIds() {
+                    const wheel = wheelItem()
+                    return wheel ? wheel.currentItems.map(i => i.id) : []
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ActionWheelPaneTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *pane = root->property("paneItem").value<QObject *>();
+        QVERIFY(pane);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+        QTRY_VERIFY(!pane->property("current").toMap().value("path").toString().isEmpty());
+
+        // Lazy-loaded: absent before first open.
+        QVariant wheelVar;
+        QMetaObject::invokeMethod(root.get(), "wheelItem", Q_RETURN_ARG(QVariant, wheelVar));
+        QVERIFY(!wheelVar.value<QObject *>());
+
+        // Press W to open the action wheel.
+        QTest::keyClick(window, Qt::Key_W);
+        QTRY_VERIFY((QMetaObject::invokeMethod(root.get(), "wheelItem", Q_RETURN_ARG(QVariant, wheelVar)),
+                     wheelVar.value<QObject *>() != nullptr));
+        QObject *wheel = wheelVar.value<QObject *>();
+        QTRY_COMPARE(wheel->property("opened").toBool(), true);
+        QCOMPARE(wheel->property("mode").toString(), QString("actions"));
+        QCOMPARE(pane->property("viewKeys").toBool(), false);
+
+        // Find the Convert petal index and click it to enter the format sub-wheel.
+        QVariant idsVar;
+        QMetaObject::invokeMethod(root.get(), "itemIds", Q_RETURN_ARG(QVariant, idsVar));
+        const QStringList rootIds = idsVar.toStringList();
+        const int convertIndex = rootIds.indexOf("convert");
+        QVERIFY2(convertIndex >= 0, qPrintable(rootIds.join(",")));
+
+        QVariant scenePt;
+        QMetaObject::invokeMethod(root.get(), "sectorScenePoint", Q_RETURN_ARG(QVariant, scenePt), Q_ARG(QVariant, convertIndex));
+        QTest::mouseClick(window, Qt::LeftButton, {}, scenePt.toPoint());
+        QTRY_COMPARE(wheel->property("mode").toString(), QString("convert"));
+        QCOMPARE(wheel->property("opened").toBool(), true);
+        QMetaObject::invokeMethod(root.get(), "itemIds", Q_RETURN_ARG(QVariant, idsVar));
+        const QStringList subIds = idsVar.toStringList();
+        QVERIFY(!subIds.isEmpty());
+        QCOMPARE(subIds.first(), QString("convert:jpg"));
+
+        // Clicking the hub returns to root actions; Tab returns to convert mode.
+        QMetaObject::invokeMethod(root.get(), "hubScenePoint", Q_RETURN_ARG(QVariant, scenePt));
+        QTest::mouseClick(window, Qt::LeftButton, {}, scenePt.toPoint());
+        QTRY_COMPARE(wheel->property("mode").toString(), QString("actions"));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(wheel->property("mode").toString(), QString("convert"));
+
+        // First Escape returns to root actions; second Escape closes and restores focus.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(wheel->property("mode").toString(), QString("actions"));
+        QCOMPARE(wheel->property("opened").toBool(), true);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(wheel->property("opened").toBool(), false);
+        QTRY_COMPARE(pane->property("keys").toBool(), true);
+
+        // Re-open with Shift+W, switch with 'c', and click JPEG petal to dispatch conversion.
+        if (!QStandardPaths::findExecutable("magick").isEmpty()) {
+            QSignalSpy done(&fileOps, &FileOps::done);
+            QTest::keyClick(window, Qt::Key_W, Qt::ShiftModifier);
+            QTRY_COMPARE(wheel->property("opened").toBool(), true);
+            QTest::keyClick(window, Qt::Key_C);
+            QTRY_COMPARE(wheel->property("mode").toString(), QString("convert"));
+            QMetaObject::invokeMethod(root.get(), "sectorScenePoint", Q_RETURN_ARG(QVariant, scenePt), Q_ARG(QVariant, 0));
+            QTest::mouseClick(window, Qt::LeftButton, {}, scenePt.toPoint());
+            QTRY_COMPARE(wheel->property("opened").toBool(), false);
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 10000);
+            QCOMPARE(done.first().at(1).toString(), QString("sample (converted).jpg"));
+            QVERIFY(QFileInfo::exists(home.filePath("photos/sample (converted).jpg")));
+            FileOps::forgetHistory();
+        }
+    }
+
+    void altRightClickOpensActionWheel_data()
+    {
+        QTest::addColumn<QString>("viewType");
+        QTest::newRow("grid") << QString("FolderGrid");
+        QTest::newRow("list") << QString("FolderList");
+        QTest::newRow("columns") << QString("FolderColumns");
+    }
+
+    void altRightClickOpensActionWheel()
+    {
+        QFETCH(QString, viewType);
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkdir("files"));
+        write(home.filePath("files/photo.png"), "x");
+        Backend backend(home.path());
+        backend.navigate(home.filePath("files"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 1);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine);
+        component.setData(QString(R"(
+            import QtQuick
+            Window {
+                width: 600; height: 400; visible: true
+                property string wheelFor: ""
+                property string menuFor: ""
+                %1 { id: folderView; anchors.fill: parent; Component.onCompleted: focusView()
+                     onActionWheel: (item, folder, at) => wheelFor = item ? item.name : ""
+                     onContextMenu: (item, folder, at) => menuFor = item ? item.name : "" }
+            }
+        )").arg(viewType).toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/AltRightClickTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        // In FolderColumns, home's ancestor column is 261px wide; the active column starts after it.
+        const QPoint at(viewType == "FolderColumns" ? 340 : 60, 20);
+        QTest::mouseClick(window, Qt::RightButton, Qt::AltModifier, at);
+        QTRY_COMPARE(root->property("wheelFor").toString(), QString("photo.png"));
+        QCOMPARE(root->property("menuFor").toString(), QString());
+    }
+
 private:
     static QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
     {

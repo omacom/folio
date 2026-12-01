@@ -98,6 +98,12 @@ Item {
         case "pause": return "M8 5v14M16 5v14"
         case "open": return "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"
         case "audio": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
+        case "copy": return box(9, 9, 11, 11, r) + (r > 0 ? "M5 15Q4 15 4 14V6Q4 4 6 4H14Q15 4 15 5" : "M5 15H4V4h11v1")
+        case "cut": return circle(6, 6, 3) + circle(6, 18, 3) + "M8.1 8.1L20 20M8.1 15.9L20 4"
+        case "file-text": return page() + "M9 12h6M9 16h6"
+        case "eye": return "M2 12Q7 5 12 5Q17 5 22 12Q17 19 12 19Q7 19 2 12Z" + circle(12, 12, 3)
+        case "sliders": return "M4 7h5M13 7h7M4 17h11M19 17h1" + circle(11, 7, 2) + circle(17, 17, 2)
+        case "terminal": return box(3, 4, 18, 16, r) + "M7 9l4 3-4 3M13 15h4"
         case "check": return "M5 12l5 5 9-10"
         case "close": return "M6 6l12 12M18 6L6 18"
         default: return page()

@@ -78,10 +78,22 @@ FocusScope {
                                 || (!!confirmLoader.item && confirmLoader.item.visible)
                                 || (!!clashLoader.item && clashLoader.item.visible)
                                 || (!!formatLoader.item && formatLoader.item.visible)
+                                || (!!actionWheelLoader.item && actionWheelLoader.item.opened)
                                 || backend.mounter.asking
     function showFileMenu(item, folder, anchor, at) {
         fileMenuLoader.active = true
         fileMenuLoader.item.show(item, folder, anchor, at)
+    }
+    function openActionWheel(at) {
+        if (!pane.current.path && backend.folder.selectedCount === 0) {
+            backend.showMessage(qsTr("No item under the cursor for the action wheel"))
+            return
+        }
+        actionWheelLoader.active = true
+        if (actionWheelLoader.item) {
+            actionWheelLoader.item.pane = pane
+            actionWheelLoader.item.openAt(at)
+        }
     }
     function openRename(target) {
         renameLoader.active = true
@@ -233,6 +245,7 @@ FocusScope {
             pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null)
         }
     }
+    Shortcut { sequences: ["W", "Shift+W"]; enabled: pane.fileKeys; onActivated: pane.openActionWheel(null) }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: fileOps.newFolder(backend.path) }
@@ -288,6 +301,7 @@ FocusScope {
     Connections {
         target: view.item
         function onContextMenu(item, folder, at) { pane.focusView(); pane.showFileMenu(item, folder, null, at) }
+        function onActionWheel(item, folder, at) { pane.focusView(); pane.openActionWheel(at) }
         function onCursorLetGo() { pane.cursorLetGo = true }
         // The cursor's item is remembered as the cursor moves, and once the
         // folder's loaded has placed it. Not when a re-read leaves the cursor
@@ -648,5 +662,15 @@ FocusScope {
         visible: active
         source: "ClashDialog.qml"
         onActiveChanged: if (!active) pane.focusView()
+    }
+
+    Loader {
+        id: actionWheelLoader
+        anchors.fill: parent
+        z: 100
+        active: false
+        visible: active
+        source: "ActionWheel.qml"
+        onLoaded: item.pane = pane
     }
 }

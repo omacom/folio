@@ -53,11 +53,19 @@ GridView {
         }
     }
 
-    // Right-click on an item (selecting it) or on empty space.
+    // Right-click on an item (selecting it) or on empty space; Alt opens the action wheel.
     signal contextMenu(var item, string folder, point at)
+    signal actionWheel(var item, string folder, point at)
     TapHandler {
+        id: rightTap
         acceptedButtons: Qt.RightButton
-        onTapped: (point) => grid.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+        onTapped: (point) => {
+            const item = selecting.menuAt(point)
+            if (rightTap.point.modifiers & Qt.AltModifier)
+                grid.actionWheel(item, backend.path, point.scenePosition)
+            else
+                grid.contextMenu(item, backend.path, point.scenePosition)
+        }
     }
 
     clip: true

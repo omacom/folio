@@ -81,7 +81,7 @@ public:
         bool back = false;
     };
     // What undo names: the kind of change, and the item or how many.
-    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Compressing, Extracting, Trashing };
+    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Compressing, Extracting, Converting, Trashing };
     struct Change {
         Kind kind;
         QString name;
@@ -122,6 +122,9 @@ public:
     // Unpacks each archive beside itself: an archive of one item gives
     // that item, one of several a folder named after the archive.
     Q_INVOKABLE void extract(const QStringList &paths);
+    // Converts `path` to `targetFormat` beside itself (ImageMagick for
+    // images/PDF, FFmpeg for audio/video), never overwriting existing files.
+    Q_INVOKABLE void convert(const QString &path, const QString &targetFormat, bool strip = false);
     // Whether these are all files of one's own that can be made to run or
     // not: never a folder, whose x means something else, nor a link.
     Q_INVOKABLE bool canSetExecutable(const QStringList &paths) const;
@@ -235,6 +238,11 @@ public:
     // The archive name for compressing these into `folder`: "name.zip" for
     // one item, "Archive.zip" for several; never one that exists.
     static QString archiveName(const QStringList &paths, const QString &folder);
+    // Whether `extension` is an audio, video or animated GIF format routed
+    // through FFmpeg rather than ImageMagick, and the command line for
+    // converting `input` to `dest`.
+    static bool isMediaExtension(const QString &extension);
+    static QStringList convertCommand(const QString &input, const QString &dest, bool strip, QString *program);
     // The app a file opens with by default; GIO also looks at the type's
     // parents, so a Ruby file finds the plain-text app. Empty for none.
     static QString defaultAppFor(const QString &path);

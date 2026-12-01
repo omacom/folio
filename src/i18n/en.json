@@ -1,5 +1,7 @@
 {
   "%1 (%2)": "%1 (%2)",
+  "%1 (converted %2).%3": "%1 (converted %2).%3",
+  "%1 (converted).%2": "%1 (converted).%2",
   "%1 (copy %2)%3": "%1 (copy %2)%3",
   "%1 (copy)%2": "%1 (copy)%2",
   "%1 (default)": "%1 (default)",
@@ -33,6 +35,10 @@
   "%1 · %2": "%1 · %2",
   "%1 × %2": "%1 × %2",
   "%1: %2": "%1: %2",
+  "%Ln actions": {
+    "one": "%Ln action",
+    "other": "%Ln actions"
+  },
   "%Ln items": {
     "one": "%Ln item",
     "other": "%Ln items"
@@ -45,6 +51,8 @@
   "A folder, or a server's address like sftp://host/": "A folder, or a server's address like sftp://host/",
   "A name can't contain \"/\".": "A name can't contain \"/\".",
   "A screenful up or down": "A screenful up or down",
+  "Action wheel": "Action wheel",
+  "Actions": "Actions",
   "Add or remove one": "Add or remove one",
   "Add the exported folder, as in nfs://%1/export.": "Add the exported folder, as in nfs://%1/export.",
   "Archive": "Archive",
@@ -88,6 +96,10 @@
   "Connect": "Connect",
   "Connect as Guest": "Connect as Guest",
   "Connecting to %1…": "Connecting to %1…",
+  "Convert": "Convert",
+  "Converting %1…": "Converting %1…",
+  "Converting images needs magick, from the imagemagick package.": "Converting images needs magick, from the imagemagick package.",
+  "Converting media files needs ffmpeg.": "Converting media files needs ffmpeg.",
   "Copied %1, but couldn't remove the original.": "Copied %1, but couldn't remove the original.",
   "Copy": "Copy",
   "Copy Path": "Copy Path",
@@ -108,6 +120,8 @@
   "Couldn't burn %1 to %2. %3": "Couldn't burn %1 to %2. %3",
   "Couldn't compress: %1": "Couldn't compress: %1",
   "Couldn't connect to %1: %2": "Couldn't connect to %1: %2",
+  "Couldn't convert %1.": "Couldn't convert %1.",
+  "Couldn't convert %1: %2": "Couldn't convert %1: %2",
   "Couldn't copy %1.": "Couldn't copy %1.",
   "Couldn't copy the link %1.": "Couldn't copy the link %1.",
   "Couldn't create %1.": "Couldn't create %1.",
@@ -183,6 +197,10 @@
     "other": "Emptying the trash: %L1 of %Ln items…"
   },
   "Emptying the trash…": "Emptying the trash…",
+  "Enter for options": "Enter for options",
+  "Enter to convert": "Enter to convert",
+  "Enter to run": "Enter to run",
+  "Esc to go back": "Esc to go back",
   "Escape closes": "Escape closes",
   "Everything else": "Everything else",
   "Everything on this drive will be erased. This can't be undone.": "Everything on this drive will be erased. This can't be undone.",
@@ -202,6 +220,7 @@
   },
   "Extracting needs bsdtar, from the libarchive package.": "Extracting needs bsdtar, from the libarchive package.",
   "FAT32 can't have %1 in a drive's name.": "FAT32 can't have %1 in a drive's name.",
+  "File action wheel": "File action wheel",
   "Files": "Files",
   "Files can't be pasted here.": "Files can't be pasted here.",
   "Fit to the window": "Fit to the window",
@@ -271,6 +290,7 @@
   "Next or previous sort order": "Next or previous sort order",
   "No USB drives or SD cards": "No USB drives or SD cards",
   "No app is set up to open %1.": "No app is set up to open %1.",
+  "No item under the cursor for the action wheel": "No item under the cursor for the action wheel",
   "No items": "No items",
   "No matches": "No matches",
   "No preview for this type. Press ⏎ to open it.": "No preview for this type. Press ⏎ to open it.",
@@ -310,6 +330,7 @@
   "Previous / next file": "Previous / next file",
   "Recents": "Recents",
   "Redid compressing into %1.": "Redid compressing into %1.",
+  "Redid converting %1.": "Redid converting %1.",
   "Redid copying %Ln items.": {
     "one": "Redid copying %Ln item.",
     "other": "Redid copying %Ln items."
@@ -406,12 +427,14 @@
   "Stopped before formatting %1. Nothing on it was erased.": "Stopped before formatting %1. Nothing on it was erased.",
   "Stopped burning. %1 now holds only part of %2.": "Stopped burning. %1 now holds only part of %2.",
   "Stopped compressing; no archive was made.": "Stopped compressing; no archive was made.",
+  "Stopped converting %1.": "Stopped converting %1.",
   "Stopped extracting %1; nothing was extracted.": "Stopped extracting %1; nothing was extracted.",
   "Stopped extracting %1; only part of it was extracted.": "Stopped extracting %1; only part of it was extracted.",
   "Stopped extracting; nothing was extracted.": "Stopped extracting; nothing was extracted.",
   "Stopped extracting; only part was extracted.": "Stopped extracting; only part was extracted.",
   "Stopped partway: part of %1 is restored, to %2.": "Stopped partway: part of %1 is restored, to %2.",
   "Target": "Target",
+  "Terminal": "Terminal",
   "That drive is gone.": "That drive is gone.",
   "The drive couldn't be opened.": "The drive couldn't be opened.",
   "The drive is gone.": "The drive is gone.",
@@ -429,6 +452,7 @@
   "Try again once the work under way is done.": "Try again once the work under way is done.",
   "Type a path or a server's address": "Type a path or a server's address",
   "Undid compressing into %1.": "Undid compressing into %1.",
+  "Undid converting %1.": "Undid converting %1.",
   "Undid copying %Ln items.": {
     "one": "Undid copying %Ln item.",
     "other": "Undid copying %Ln items."
@@ -452,6 +476,7 @@
   "Undo": "Undo",
   "Undo / redo": "Undo / redo",
   "Undo Compress": "Undo Compress",
+  "Undo Convert": "Undo Convert",
   "Undo Copy": "Undo Copy",
   "Undo Delete": "Undo Delete",
   "Undo Duplicate": "Undo Duplicate",
