@@ -5117,6 +5117,41 @@ private slots:
         QVERIFY(QFile::exists(":/omarchy.svg"));
     }
 
+    void placesKeepExactNamesWhenCaseCollides()
+    {
+        QTemporaryDir home;
+        for (const char *dir : {"Work", "work", "go", "omarchy"})
+            QDir(home.path()).mkpath(dir);
+        auto names = [](const Places &p) {
+            QStringList list;
+            for (const auto &v : p.places()) list << v.toMap().value("name").toString();
+            return list;
+        };
+        auto paths = [](const Places &p) {
+            QStringList list;
+            for (const auto &v : p.places()) list << v.toMap().value("path").toString();
+            return list;
+        };
+
+        // Unique lowercase folders still capitalize, while colliding
+        // case-distinct folders keep their exact original names.
+        Places places(home.path());
+        QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work", "work"}));
+        QCOMPARE(paths(places), QStringList({home.filePath("go"), home.filePath("omarchy"),
+                                             home.filePath("Work"), home.filePath("work")}));
+
+        // Hiding one of a colliding pair clears the collision for the
+        // remaining visible folder.
+        places.hideFromHome(home.filePath("Work"));
+        QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work"}));
+        QCOMPARE(paths(places), QStringList({home.filePath("go"), home.filePath("omarchy"),
+                                             home.filePath("work")}));
+
+        // Showing it again restores the exact names for both.
+        places.showInHome(home.filePath("Work"));
+        QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work", "work"}));
+    }
+
     void placesTellOnlyWhatChanged()
     {
         // The poll finds the same folders most times: the sidebar isn't
