@@ -206,6 +206,8 @@ Rectangle {
         property string dropPath
         property bool dropTrashes: false
         readonly property bool dropHover: rowDrop.containsDrag
+        // Its highlight for the drag, which blinks before the row springs open.
+        readonly property bool dropLit: dropHover && spring.lit
         property string status
         property color statusColor
         // A quiet second line under the name, for what's too long to sit
@@ -229,9 +231,9 @@ Rectangle {
 
         background: Rectangle {
             radius: Math.min(4, theme.radius)
-            color: row.active || row.dropHover ? Qt.alpha(theme.accent, 0.16)
+            color: row.active || row.dropLit ? Qt.alpha(theme.accent, 0.16)
                  : row.hovered && row.enabled ? Qt.alpha(theme.foreground, 0.06) : "transparent"
-            border.width: row.dropHover ? 2 : row.keyed ? 1 : 0
+            border.width: row.dropLit ? 2 : row.keyed ? 1 : 0
             border.color: theme.accent
         }
 
@@ -249,6 +251,8 @@ Rectangle {
                 }
                 drop.accept(Qt.MoveAction)
             }
+            // The trash only takes what's dropped on it.
+            SpringOpen { id: spring; held: rowDrop.containsDrag && !row.dropTrashes; onOpened: row.clicked() }
         }
         contentItem: RowLayout {
             spacing: 14

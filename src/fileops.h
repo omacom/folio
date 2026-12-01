@@ -247,6 +247,9 @@ public:
     // An Opens with list without the entries named like the editor handler,
     // when that's its default and first entry.
     static QVariantList foldHandlerRepeats(QVariantList apps);
+    // Non-empty when `path` is a symlink that can't be followed (missing
+    // target, loop, permission denied), saying why it can't be opened.
+    static QString linkProblem(const QString &path);
     // Opens the file in that app; a sentence saying why not when it can't.
     static QString openInDefaultApp(const QString &path);
     // Whether the item at `path` is on the drive `folder` is on.
@@ -292,6 +295,8 @@ signals:
     // Files whose permissions setExecutable changed.
     void modesChanged(const QStringList &paths);
     void notice(const QString &notice);
+    // A notification about this work was clicked: its window comes forward.
+    void activateRequested();
     void clashChanged();
     void historyChanged();
     // A drive mounted at `root` is about to be changed: whatever shows a

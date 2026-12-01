@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "notifications.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -1133,7 +1134,10 @@ bool FileOps::canExtract(const QStringList &paths) const {
     // A folder is inode/directory, never an archive, whatever its name.
     const QMimeDatabase mimes;
     for (const QString &path : paths) {
-        const QString mime = mimes.mimeTypeForFile(QFileInfo(path)).name();
+        const QFileInfo info(path);
+        if (!info.isFile())
+            return false;
+        const QString mime = mimes.mimeTypeForFile(info).name();
         if (FolderModel::kindForMime(mime) != "archive" || single.contains(mime))
             return false;
     }
@@ -2046,10 +2050,32 @@ void FileOps::step(bool undoing) {
         Lane::History);
 }
 
+QString FileOps::linkProblem(const QString &path) {
+    const QByteArray encoded = QFile::encodeName(path);
+    struct stat st{};
+    if (::stat(encoded.constData(), &st) == 0)
+        return {};
+    const int err = errno;
+    struct stat lst{};
+    if (::lstat(encoded.constData(), &lst) != 0 || !S_ISLNK(lst.st_mode))
+        return {};
+    const QString name = QFileInfo(path).fileName();
+    if (err == ELOOP)
+        return tr("Can't open %1: the link loops back on itself.").arg(name);
+    if (err == EACCES || err == EPERM)
+        return tr("Can't open %1: permission was refused.").arg(name);
+    return tr("Can't open %1: the link's target doesn't exist.").arg(name);
+}
+
 // The type apps are registered for: a folder's, or the file's by its name
 // and contents.
 static QString mimeFor(const QString &path) {
-    return QFileInfo(path).isDir() ? QStringLiteral("inode/directory") : QMimeDatabase().mimeTypeForFile(path).name();
+    const QFileInfo info(path);
+    if (info.isDir())
+        return QStringLiteral("inode/directory");
+    if (info.isSymLink() && !info.exists())
+        return QStringLiteral("inode/symlink");
+    return QMimeDatabase().mimeTypeForFile(info).name();
 }
 
 QString FileOps::omarchyEditor() {
@@ -2169,7 +2195,7 @@ static QString appName(GAppInfo *app) {
 }
 
 QString FileOps::defaultAppName(const QString &mime) {
-    if (mime.isEmpty() || mime == "inode/directory")
+    if (mime.isEmpty() || mime == "inode/directory" || mime == "inode/symlink")
         return {};
     AppCache &cache = appCache();
     if (const auto it = cache.defaultNames.constFind(mime); it != cache.defaultNames.cend())
@@ -2188,6 +2214,8 @@ QString FileOps::defaultAppName(const QString &mime) {
 
 QString FileOps::defaultAppFor(const QString &path) {
     const QString mime = mimeFor(path);
+    if (mime == "inode/symlink")
+        return {};
     char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
     if (!type)
         return {};
@@ -2201,6 +2229,8 @@ QString FileOps::defaultAppFor(const QString &path) {
 }
 
 QString FileOps::openInDefaultApp(const QString &path) {
+    if (const QString problem = linkProblem(path); !problem.isEmpty())
+        return problem;
     // xdg-open asks only for the file's exact type, so a type with no
     // default of its own (Ruby, C++, shell scripts) opened nothing at all.
     const QString id = defaultAppFor(path);
@@ -2225,6 +2255,8 @@ QString FileOps::openInDefaultApp(const QString &path) {
 
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
     const QString mime = knownMime.isEmpty() ? mimeFor(path) : knownMime;
+    if (mime.isEmpty() || mime == "inode/symlink")
+        return {};
     AppCache &cache = appCache();
     if (const auto it = cache.appsByMime.constFind(mime); it != cache.appsByMime.cend())
         return *it;
@@ -2261,6 +2293,10 @@ QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) con
 }
 
 void FileOps::openWith(const QString &path, const QString &appId) {
+    if (const QString problem = linkProblem(path); !problem.isEmpty()) {
+        emit failed(problem);
+        return;
+    }
     GDesktopAppInfo *app = g_desktop_app_info_new(appId.toUtf8().constData());
     if (!app)
         return;
@@ -2577,6 +2613,17 @@ void FileOps::burn(const QString &image, const QString &id) {
         },
         [this, file, drive](const Outcome &result, const Job &job) {
             emit drivesChanged();
+            // Said on the desktop too when it ends while Folio's away, but not
+            // when stopped, which was done here.
+            const auto notify = [this](const QString &summary, const QString &body, bool urgent) {
+                Notifications::instance()->send({summary, body, urgent}, this, [this] { emit activateRequested(); });
+            };
+            if (!result.error.isEmpty() && !job.cancelled)
+                notify(tr("Couldn't burn %1 to %2").arg(file, drive), result.error, true);
+            else if (!job.cancelled && !result.failures.isEmpty())
+                notify(tr("Burned %1").arg(file), tr("Couldn't eject %1. %2").arg(drive, result.failures.first()), false);
+            else if (!job.cancelled)
+                notify(tr("Burned %1").arg(file), tr("%1 is ejected and safe to remove.").arg(drive), false);
             if (!result.error.isEmpty())
                 emit failed(tr("Couldn't burn %1 to %2. %3").arg(file, drive, result.error));
             else if (job.cancelled && job.bytes == 0)
