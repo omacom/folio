@@ -570,8 +570,19 @@ static ChooserRequest chooserRequest(ChooserRequest::Mode mode, const QVariantMa
 
 class FolioTests : public QObject {
     Q_OBJECT
-    // Where the tests' folders keep their orders, away from the real ones.
+    // Where the tests' folders keep their orders and baseline config, away from the real ones.
     QTemporaryDir settings;
+    // Per-slot XDG_CONFIG_HOME / QSettings directory so slots never read real
+    // ~/.config/omarchy or leak QSettings between slots.
+    std::unique_ptr<QTemporaryDir> slotConfig;
+    // Process-global state captured once in initTestCase() and restored in cleanupTestCase().
+    QByteArray initialXdgConfigHome;
+    QLocale initialLocale;
+    Qt::LayoutDirection initialLayoutDirection = Qt::LeftToRight;
+    QFont initialFont;
+    QString initialOrgName;
+    QString initialOrgDomain;
+    QString initialCwd;
     // The notifications burning would have shown, newest last.
     QList<Notifications::Note> notes;
 
@@ -581,6 +592,19 @@ private slots:
         qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
         qmlRegisterType<DragPicture>("Folio", 1, 0, "DragPicture");
         qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
+        // Capture host state once and isolate XDG_CONFIG_HOME before any test
+        // can construct Theme, Translator, or QSettings.
+        initialXdgConfigHome = qgetenv("XDG_CONFIG_HOME");
+        initialLocale = QLocale();
+        initialLayoutDirection = QGuiApplication::layoutDirection();
+        initialFont = QGuiApplication::font();
+        initialOrgName = QCoreApplication::organizationName();
+        initialOrgDomain = QCoreApplication::organizationDomain();
+        initialCwd = QDir::currentPath();
+        QVERIFY(settings.isValid());
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         // No test ever reaches the real udisks, which would change real disks.
         fakeDisks({});
         Backend::setSettingsFile(settings.filePath("folio.conf"));
@@ -594,6 +618,45 @@ private slots:
     void init()
     {
         notes.clear();
+        slotConfig = std::make_unique<QTemporaryDir>();
+        QVERIFY(slotConfig->isValid());
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(slotConfig->path()));
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
+        Backend::setSettingsFile(slotConfig->filePath("folio.conf"));
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+        QGuiApplication::setFont(initialFont);
+        QDir::setCurrent(initialCwd);
+    }
+
+    void cleanup()
+    {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+        QGuiApplication::setFont(initialFont);
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
+        QDir::setCurrent(initialCwd);
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+        Backend::setSettingsFile(settings.filePath("folio.conf"));
+        slotConfig.reset();
+    }
+
+    void cleanupTestCase()
+    {
+        if (initialXdgConfigHome.isNull())
+            qunsetenv("XDG_CONFIG_HOME");
+        else
+            qputenv("XDG_CONFIG_HOME", initialXdgConfigHome);
+        QLocale::setDefault(initialLocale);
+        QGuiApplication::setLayoutDirection(initialLayoutDirection);
+        QGuiApplication::setFont(initialFont);
+        QCoreApplication::setOrganizationName(initialOrgName);
+        QCoreApplication::setOrganizationDomain(initialOrgDomain);
+        QDir::setCurrent(initialCwd);
     }
 
     void dragPicturesKeepTheLatestImage()
@@ -971,7 +1034,7 @@ private slots:
         QVERIFY(freshSettings.isValid());
         QVERIFY(QDir(home.path()).mkpath("Downloads"));
         const QString downloads = home.filePath("Downloads");
-        const QString previousSettings = settings.filePath("folio.conf");
+        const QString previousSettings = slotConfig->filePath("folio.conf");
         const QString missingDirSettings = freshSettings.filePath("missing/nested/folio.conf");
         QVERIFY(!QFileInfo::exists(QFileInfo(missingDirSettings).absolutePath()));
 
@@ -11527,6 +11590,7 @@ private slots:
         closing = window;
         window->close();
         QTRY_VERIFY(!closing);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
     }
 
@@ -11571,8 +11635,8 @@ private slots:
     {
         QTemporaryDir dir;
         write(dir.filePath("note.txt"), "hello\n");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Thumbnails thumbnails(dir.filePath("cache"));
         Previewer previewer;
         previewer.start(dir.filePath("note.txt"), false, "name");
@@ -11601,8 +11665,8 @@ private slots:
         QTemporaryDir dir;
         for (int i = 0; i < 12; ++i)
             write(dir.filePath(QString("file_%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -11625,7 +11689,9 @@ private slots:
         window->setProperty("viewMode", "grid");
         window->resize(900, 640);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -11661,7 +11727,7 @@ private slots:
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(gridView->isEnabled());
         QTRY_VERIFY(gridView->hasActiveFocus());
-        window->close();
+        closeAndFlush(window);
     }
 
     void fileManager1ServiceAndShowItemWhileLoading()
@@ -11808,8 +11874,8 @@ private slots:
         write(dir.filePath("a.txt"), "x");
         write(dir.filePath("b.txt"), "x");
         write(dir.filePath("c.txt"), "x");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -11830,7 +11896,9 @@ private slots:
         window->setProperty("viewMode", "columns");
         window->resize(900, 500);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -11861,7 +11929,7 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, bottom);
         QCoreApplication::processEvents();
         QCOMPARE(backend->folder()->selectedCount(), 0);
-        window->close();
+        closeAndFlush(window);
     }
 
     void previewPaneSwapsImagesWithoutBlankFlashOrLayoutJump()
@@ -12237,8 +12305,8 @@ private slots:
         QDir(dir.path()).mkdir("alpha");
         QDir(dir.path()).mkdir("beta");
         write(dir.filePath("note.txt"), "x");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -12258,7 +12326,9 @@ private slots:
         window->setProperty("settled", true);
         window->resize(900, 600);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -12362,7 +12432,7 @@ private slots:
         window->setProperty("helpVisible", false);
         QTRY_VERIFY(!window->property("helpVisible").toBool());
 
-        window->close();
+        closeAndFlush(window);
     }
 
     void columnsKeepActiveColumnVisibleInNarrowAndMediumViewports_data()
@@ -13109,8 +13179,8 @@ private slots:
         QVERIFY(QDir(dir.path()).mkdir("created-dir"));
         FileOps::forgetHistory();
 
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -13132,7 +13202,9 @@ private slots:
         window->setProperty("settled", true);
         window->resize(900, 640);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -13233,7 +13305,7 @@ private slots:
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2/keep.txt")).exists());
 
-        window->close();
+        closeAndFlush(window);
 
         // 6. Concurrent pending new folders (two windows) preserve redo even
         // when canceled in non-LIFO order, and a full 50-entry undo stack does
@@ -13688,7 +13760,7 @@ private slots:
         }
 
         Backend backend(dir.path());
-        Theme theme;
+        Theme theme(config.filePath("theme"));
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("theme", &theme);
@@ -13789,7 +13861,7 @@ private slots:
         write(to.filePath("b.txt"), "old-b");
 
         FileOps fileOps;
-        Theme theme;
+        Theme theme(slotConfig->filePath("theme"));
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("theme", &theme);
@@ -14109,9 +14181,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!pane->property("asking").toBool());
 
-            QPointer<QQuickWindow> closing(window);
-            window->close();
-            QTRY_VERIFY(!closing);
+            closeAndFlush(window);
         }
 
         // 2) Normal window with split pane: Ctrl+W, Ctrl+1/2/3, zoom,
@@ -14219,9 +14289,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
             QTRY_VERIFY(!window->property("split").toBool());
 
-            QPointer<QQuickWindow> closing(window);
-            window->close();
-            QTRY_VERIFY(!closing);
+            closeAndFlush(window);
         }
 
         // Verify no circular binding or QML type/reference errors were emitted.
@@ -14964,7 +15032,72 @@ private slots:
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
     }
 
+    void windowsDestroysPendingAndOpenWindowsOnTeardown()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("a.txt"), "x");
+
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
+        Places places(dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"));
+        Plugins plugins(QStringLiteral("en"), {}, dir.filePath("folio.conf"));
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+
+        QPointer<QQuickWindow> closedWindow;
+        QPointer<QObject> closedSplit;
+        QPointer<QQuickWindow> openWindow;
+        QPointer<QObject> openSplit;
+        {
+            Windows windows(&engine, &plugins, &places);
+            const QWindowList beforeFirst = QGuiApplication::topLevelWindows();
+            QVERIFY(windows.open(dir.path()));
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (!beforeFirst.contains(w))
+                    closedWindow = qobject_cast<QQuickWindow *>(w);
+            QVERIFY(closedWindow);
+            closedSplit = windows.openSplit(closedWindow, dir.path());
+            QVERIFY(closedSplit);
+
+            const QWindowList beforeSecond = QGuiApplication::topLevelWindows();
+            QVERIFY(windows.open(dir.path()));
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (!beforeSecond.contains(w))
+                    openWindow = qobject_cast<QQuickWindow *>(w);
+            QVERIFY(openWindow);
+            openSplit = windows.openSplit(openWindow, dir.path());
+            QVERIFY(openSplit);
+
+            // Close the first window without flushing DeferredDelete, and leave
+            // the second window open; ~Windows() must destroy all four panes
+            // before QQmlEngine unwinds.
+            closedWindow->close();
+            QVERIFY(closedWindow);
+        }
+        QVERIFY(!closedWindow);
+        QVERIFY(!closedSplit);
+        QVERIFY(!openWindow);
+        QVERIFY(!openSplit);
+    }
+
 private:
+    static void closeAndFlush(QQuickWindow *window)
+    {
+        if (!window)
+            return;
+        QPointer<QQuickWindow> guard(window);
+        window->close();
+        QTRY_VERIFY(!guard);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+
     static QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
     {
         if (!root || !root->isVisible())
@@ -14978,14 +15111,15 @@ private:
     }
 
     struct SplitFixture {
+        QTemporaryDir config;
         Translator translator;
         Theme theme;
         Places places;
         Thumbnails thumbnails;
-        Plugins plugins{QStringLiteral("en"), {}};
+        Plugins plugins;
         QQmlEngine engine;
         std::unique_ptr<Windows> windows;
-        QQuickWindow *window = nullptr;
+        QPointer<QQuickWindow> window;
         QQuickItem *leftPane = nullptr;
         QQuickItem *rightPane = nullptr;
         QQuickItem *sidebar = nullptr;
@@ -14995,7 +15129,11 @@ private:
 
         SplitFixture(const QString &homeDir, const QString &startDir, const QString &viewMode,
                      const QSize &size, int expectedCount, int minRightWidth)
-            : places(homeDir), thumbnails(homeDir + "/cache")
+            : translator(config.filePath("language"), config.path()),
+              theme(config.filePath("theme")),
+              places(homeDir),
+              thumbnails(config.filePath("cache")),
+              plugins(QStringLiteral("en"), {}, config.filePath("folio.conf"))
         {
             engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
             engine.addImageProvider("plugin-icon", new PluginIconProvider);
@@ -15040,9 +15178,9 @@ private:
         ~SplitFixture()
         {
             if (window) {
-                window->setProperty("viewMode", QStringLiteral("columns"));
                 window->close();
-                QCoreApplication::processEvents();
+                [[maybe_unused]] const bool closed = QTest::qWaitFor([&] { return !window; });
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             }
         }
 
@@ -15092,7 +15230,8 @@ private:
         if (!host.window)
             return host;
         host.window->show();
-        if (!QTest::qWaitForWindowExposed(host.window))
+        host.window->requestActivate();
+        if (!QTest::qWaitForWindowExposed(host.window) || !QTest::qWaitForWindowActive(host.window))
             return {};
         QCoreApplication::processEvents();
         host.loader = host.window->findChild<QQuickItem *>("loader");
