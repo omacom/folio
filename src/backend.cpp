@@ -295,6 +295,8 @@ bool Backend::go(const QString &path, bool record) {
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
+    // Moving on clears any stale problem banner from the folder left behind.
+    setMessage({});
     if (record) {
         if (m_index >= 0 && m_history.value(m_index) == clean)
             return true;
@@ -524,14 +526,15 @@ void Backend::perform(const QString &plugin, const QString &action, const QStrin
 void Backend::finish(int run, const Plugins::Result &result) {
     if (m_runs.removeIf([run](const auto &r) { return r.first == run; }) > 0)
         emit busyChanged();
-    if (!result.error.isEmpty())
-        setMessage(result.error);
     if (!result.copy.isEmpty())
         QGuiApplication::clipboard()->setText(result.copy);
     if (!result.notice.isEmpty())
         showNotice(result.notice);
     if (!result.path.isEmpty())
         navigate(Plugins::expand(result.path));
+    // Set after navigate(), since navigating clears the error banner.
+    if (!result.error.isEmpty())
+        setMessage(result.error);
 }
 
 void Backend::showNotice(const QString &notice) {
@@ -897,6 +900,7 @@ void Backend::showItem(const QString &path) {
     m_leftBehind = false;
     const QString parent = info.absolutePath();
     if (parent == this->path()) {
+        setMessage({});
         if (!m_folder.loading() && m_folder.indexOf(m_pendingSelection) >= 0) {
             emit selectRequested(m_pendingSelection);
             m_pendingSelection.clear();

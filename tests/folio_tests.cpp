@@ -4790,11 +4790,65 @@ private slots:
         QDir(home.path()).mkpath("Old");
         backend.back();
         QCOMPARE(backend.path(), home.filePath("Old"));
+        QVERIFY(backend.message().isEmpty());
         QDir(home.filePath("New")).removeRecursively();
         backend.forward();
         QCOMPARE(backend.path(), home.filePath("Old"));
+        QVERIFY(!backend.message().isEmpty());
         QVERIFY(!backend.canBack());
         QVERIFY(backend.canForward());
+    }
+
+    void backendClearsErrorBannerWhenNavigating()
+    {
+        QTemporaryDir home;
+        QDir(home.path()).mkpath("Work/Deep");
+        QDir(home.path()).mkpath("Other");
+        write(home.filePath("Work/note.txt"), "hello");
+        Backend backend(home.path());
+        backend.navigate(home.filePath("Work/Deep"));
+
+        // Navigating away clears an error banner from the previous folder,
+        // while leaving a timed notice alone.
+        backend.showNotice("Moved to Trash.");
+        backend.showMessage("Couldn't open broken.pdf.");
+        QVERIFY(!backend.message().isEmpty());
+        backend.goUp();
+        QCOMPARE(backend.path(), home.filePath("Work"));
+        QVERIFY(backend.message().isEmpty());
+        QCOMPARE(backend.notice(), QString("Moved to Trash."));
+
+        // Back and forward clear stale errors too.
+        backend.showMessage("Couldn't open note.txt.");
+        backend.back();
+        QCOMPARE(backend.path(), home.filePath("Work/Deep"));
+        QVERIFY(backend.message().isEmpty());
+
+        backend.showMessage("Couldn't open photo.png.");
+        backend.forward();
+        QCOMPARE(backend.path(), home.filePath("Work"));
+        QVERIFY(backend.message().isEmpty());
+
+        // A failed navigation keeps its own error message; moving on via
+        // navigate(), or re-entering the current folder / revealing a file
+        // in it, clears it.
+        QVERIFY(!backend.goTyped(home.filePath("Missing")));
+        QVERIFY(!backend.message().isEmpty());
+        backend.navigate(home.filePath("Other"));
+        QCOMPARE(backend.path(), home.filePath("Other"));
+        QVERIFY(backend.message().isEmpty());
+
+        backend.navigate(home.filePath("Missing"));
+        QCOMPARE(backend.path(), home.filePath("Other"));
+        QVERIFY(!backend.message().isEmpty());
+        backend.navigate(home.filePath("Other"));
+        QVERIFY(backend.message().isEmpty());
+
+        backend.navigate(home.filePath("Work"));
+        QVERIFY(!backend.goTyped(home.filePath("Missing")));
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(backend.goTyped(home.filePath("Work/note.txt")));
+        QVERIFY(backend.message().isEmpty());
     }
 
     void backendCompletesTypedPaths()
