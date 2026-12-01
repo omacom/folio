@@ -90,9 +90,11 @@ public:
     // Whether previews show the file's opening text lines (plain text, code, CSV/TSV).
     static bool readsAsText(const QString &kind, const QString &mime);
     // The first `shown` names in an archive, as bsdtar lists them within
-    // five seconds, or a sentence saying it couldn't. Waits on bsdtar, so
+    // five seconds, or a sentence saying it couldn't. Stops early when `stop`
+    // returns true (returning empty with `*ok = false`). Waits on bsdtar, so
     // it's called off the UI thread.
-    static QString archiveNames(const QString &path, int shown = 500, bool *ok = nullptr);
+    static QString archiveNames(const QString &path, int shown = 500, bool *ok = nullptr,
+                                const std::function<bool()> &stop = {});
     // The opening part of a text file, ending at a line when there's more,
     // or nothing when it looks binary. Laying out text takes the UI thread
     // about a third of a millisecond per KB, so the preview reads 128 KB.

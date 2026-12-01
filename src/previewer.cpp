@@ -12,6 +12,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtConcurrent>
+#include <csignal>
 #include <cstdio>
 #include <unistd.h>
 
@@ -95,22 +96,33 @@ static QString unescaped(QByteArrayView line) {
     return QString::fromUtf8(name);
 }
 
-QString Previewer::archiveNames(const QString &path, int shown, bool *ok) {
+QString Previewer::archiveNames(const QString &path, int shown, bool *ok,
+                                const std::function<bool()> &stop) {
+    if (stop && stop()) {
+        if (ok)
+            *ok = false;
+        return {};
+    }
     QProcess bsdtar;
     // UTF-8 names print as they are, whatever Folio's language.
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert("LC_ALL", "C.UTF-8");
     bsdtar.setProcessEnvironment(environment);
-    // No terminal or input to ask for a passphrase on.
+    // No terminal or input to ask for a passphrase on, and stderr isn't read
+    // (leaving it piped risks unbounded buffering or pipe backpressure/deadlock
+    // when bsdtar emits large warnings).
     bsdtar.setStandardInputFile(QProcess::nullDevice());
-    // An absolute path is never read as an option, or as "-" for stdin.
-    bsdtar.start("bsdtar", {"-tf", QFileInfo(path).absoluteFilePath()});
+    bsdtar.setStandardErrorFile(QProcess::nullDevice());
+    bsdtar.setChildProcessModifier([] { ::setpgid(0, 0); });
+    // Pass a dummy passphrase so encrypted archives fail instead of opening
+    // /dev/tty; an absolute path is never read as an option or "-" for stdin.
+    bsdtar.start("bsdtar", {"--passphrase", "folio", "-tf", QFileInfo(path).absoluteFilePath()});
     // Read as it comes, and stopped once there's enough to show: a huge
     // listing is never held whole, nor waited out.
     const QDeadlineTimer deadline(5000);
     QStringList names;
     qint64 bytes = 0;
-    bool full = false, done = false;
+    bool full = false, done = false, cancelled = false;
     const auto take = [&](const QByteArray &line) {
         QString name = unescaped(QByteArrayView(line).chopped(line.endsWith('\n')));
         // The "./" a tar made with `-C folder .` starts with, or an ISO's ".", is the archive itself.
@@ -122,6 +134,10 @@ QString Previewer::archiveNames(const QString &path, int shown, bool *ok) {
         names << (full ? QString("…") : name);
     };
     while (!done) {
+        if (stop && stop()) {
+            cancelled = true;
+            break;
+        }
         while (!full && bsdtar.canReadLine())
             take(bsdtar.readLine());
         if (full)
@@ -132,12 +148,21 @@ QString Previewer::archiveNames(const QString &path, int shown, bool *ok) {
         } else if (deadline.hasExpired()) {
             break;
         } else {
-            bsdtar.waitForReadyRead(int(deadline.remainingTime()));
+            bsdtar.waitForReadyRead(int(qBound(qint64(0), deadline.remainingTime(), qint64(50))));
         }
     }
-    const bool listed = full || (done && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0);
-    bsdtar.kill();
-    bsdtar.waitForFinished(1000);
+    const bool listed = !cancelled && (full || (done && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0));
+    if (bsdtar.state() != QProcess::NotRunning) {
+        if (const qint64 pid = bsdtar.processId(); pid > 0)
+            ::kill(-pid_t(pid), SIGKILL);
+        bsdtar.kill();
+        bsdtar.waitForFinished(1000);
+    }
+    if (cancelled) {
+        if (ok)
+            *ok = false;
+        return {};
+    }
     const bool succeeded = listed && !names.isEmpty();
     if (ok)
         *ok = succeeded;
@@ -430,13 +455,18 @@ void Previewer::setIndex(int index, bool report) {
         const bool showHidden = m_showHidden;
         watcher->setFuture(QtConcurrent::run([entry = e, showHidden, count,
                                               latest = m_reading, generation]() mutable {
-            if (*latest != generation)
+            const auto cancelled = [&] { return *latest != generation; };
+            if (cancelled())
                 return qMakePair(entry, QString());
             if (count)
                 FolderModel::summarize(entry, showHidden);
+            if (cancelled())
+                return qMakePair(entry, QString());
             entry.mime = FolderModel::typeByContent(entry.path, entry.mime);
+            if (cancelled())
+                return qMakePair(entry, QString());
             const QString viewer = viewerFor(entry.mime, entry.isDir, entry.extension);
-            const QString read = viewer == "archive" ? archiveNames(entry.path)
+            const QString read = viewer == "archive" ? archiveNames(entry.path, 500, nullptr, cancelled)
                                : viewer == "text" || viewer == "markdown" ? readText(entry.path) : QString();
             return qMakePair(entry, viewer == "markdown" ? markdownOpening(read) : read);
         }));
