@@ -10836,6 +10836,99 @@ private slots:
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2").arg(bottomRight.y()).arg(pane->height())));
     }
 
+    void cliHelpAndFlags()
+    {
+        const QString folio = QCoreApplication::applicationDirPath() + "/folio";
+        QVERIFY2(QFileInfo::exists(folio), qPrintable("missing binary: " + folio));
+
+        auto run = [&](const QStringList &args, bool headless = false) {
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            if (headless) {
+                env.remove("DISPLAY");
+                env.remove("WAYLAND_DISPLAY");
+                env.remove("QT_QPA_PLATFORM");
+            } else {
+                env.insert("QT_QPA_PLATFORM", "offscreen");
+            }
+            env.insert("QT_QPA_PLATFORMTHEME", "generic");
+            proc.setProcessEnvironment(env);
+            proc.start(folio, args);
+            struct Result { bool finished; int code; QByteArray out; QByteArray err; };
+            if (!proc.waitForFinished(5000)) {
+                proc.kill();
+                proc.waitForFinished(2000);
+                return Result{false, -1, proc.readAllStandardOutput(), proc.readAllStandardError()};
+            }
+            return Result{proc.exitStatus() == QProcess::NormalExit, proc.exitCode(),
+                          proc.readAllStandardOutput(), proc.readAllStandardError()};
+        };
+
+        // `--help` and `-h` print usage to stdout and exit 0, even without a display server.
+        for (const QString &flag : {QString("--help"), QString("-h")}) {
+            const auto r = run({flag}, true);
+            QVERIFY2(r.finished, qPrintable(flag + " hung or crashed"));
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio"), r.out.constData());
+            QVERIFY2(r.out.contains("--help"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+
+        // Qt's own flags (like `-platform offscreen`) are stripped before Folio checks options.
+        {
+            const auto r = run({"-platform", "offscreen", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+
+        // Unknown flags fail fast with exit code 1 and an error on stderr instead of opening a window.
+        for (const QString &flag : {QString("--unknown-flag"), QString("-x")}) {
+            const auto r = run({flag});
+            QVERIFY2(r.finished, qPrintable(flag + " hung or opened a window"));
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("unknown option: " + flag.toUtf8()), r.err.constData());
+            QVERIFY2(r.err.contains("usage: folio"), r.err.constData());
+        }
+
+        // Subcommand help, unknown option rejection, and `--` end-of-options handling.
+        {
+            const auto r = run({"preview", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio preview"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        {
+            const auto r = run({"preview", "--unknown"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
+        }
+        {
+            const auto r = run({"preview", "--", "-nonexistent-file"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(!r.err.contains("unknown option"), r.err.constData());
+            QVERIFY2(r.err.contains("usage: folio preview"), r.err.constData());
+        }
+        {
+            const auto r = run({"chooser", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        {
+            const auto r = run({"chooser", "--unknown"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
+        }
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)

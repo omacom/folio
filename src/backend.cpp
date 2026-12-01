@@ -872,7 +872,7 @@ void Backend::togglePreview(const QString &path) {
     QStringList args{"preview", "--follow", "--sort", m_folder.sortMode()};
     if (m_folder.showHidden())
         args << "--hidden";
-    args << path;
+    args << "--" << path;
     m_previewed = path;
     m_preview.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     m_closingPreview = false;
