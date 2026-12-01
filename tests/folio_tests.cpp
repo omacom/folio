@@ -10908,6 +10908,19 @@ private slots:
             QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
         }
         {
+            const auto r = run({"preview", "--hidden", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio preview"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        {
+            const auto r = run({"preview", "--", "--help"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("no such file: --help"), r.err.constData());
+        }
+        {
             const auto r = run({"preview", "--", "-nonexistent-file"});
             QVERIFY(r.finished);
             QCOMPARE(r.code, 1);

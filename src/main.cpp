@@ -55,6 +55,26 @@ static bool isHelp(const QString &arg) {
     return arg == "-h" || arg == "--help";
 }
 
+// Recognize -h/--help before constructing QGuiApplication so help works even
+// without a display server, while respecting `--` and option values.
+static int checkHeadlessHelp(int argc, char *argv[]) {
+    if (argc <= 1)
+        return -1;
+    const bool isPreview = qstrcmp(argv[1], "preview") == 0;
+    const bool isChooser = qstrcmp(argv[1], "chooser") == 0;
+    for (int i = (isPreview || isChooser) ? 2 : 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--") == 0)
+            return -1;
+        if (isHelp(argv[i])) {
+            isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
+            return 0;
+        }
+        if (isPreview && qstrcmp(argv[i], "--sort") == 0)
+            ++i;
+    }
+    return -1;
+}
+
 // Accepts a path, a file:// URI (how launchers and xdg-open pass folders),
 // or nothing for home. A file opens its folder with the file selected.
 static QString startPath(const QString &arg, QString *select) {
@@ -208,20 +228,8 @@ struct Session {
 int main(int argc, char *argv[]) {
     // Handle help before constructing QGuiApplication so `-h` / `--help` work
     // even without a display server (e.g. over SSH).
-    if (argc > 1 && isHelp(argv[1])) {
-        printUsage(stdout);
-        return 0;
-    }
-    if (argc > 2 && isHelp(argv[2])) {
-        if (qstrcmp(argv[1], "preview") == 0) {
-            printPreviewUsage(stdout);
-            return 0;
-        }
-        if (qstrcmp(argv[1], "chooser") == 0) {
-            printUsage(stdout);
-            return 0;
-        }
-    }
+    if (const int helpExit = checkHeadlessHelp(argc, argv); helpExit >= 0)
+        return helpExit;
 
     // `folio chooser`: other apps' Open and Save dialogs. xdg-desktop-portal
     // waits for it as the portal starts, so it mustn't wait on the portal,
