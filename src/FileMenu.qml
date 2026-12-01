@@ -43,10 +43,10 @@ FolioMenu {
     // A file's type only: a folder's default app is the desktop's file
     // manager, not something to change from one folder's menu.
     // A selected item in the folder being shown stands for the whole
-    // selection, so Copy, Compress or Delete act on all of it.
-    readonly property bool forSelection: forItem && target.selected === true && backend.folder.selectedCount > 1
-                                         && backend.folder.indexOfPath(target.path) >= 0
-    readonly property var paths: !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
+    // selection, so Copy, Compress or Delete act on all of it. Computed as
+    // the menu opens rather than on a binding to a stale item snapshot.
+    property bool forSelection: false
+    property var paths: []
     // One disk image, and the drives it could be burned to, asked of udisks
     // as the menu opens rather than on every binding.
     property bool canBurn: false
@@ -63,6 +63,9 @@ FolioMenu {
     function show(clicked, where, near, at) {
         target = clicked
         folder = where
+        forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
+                       && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
+        paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
         shifted = fileOps.shiftHeld()
         // Not in the trash, where the menu is about getting things back.
         actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
@@ -84,11 +87,14 @@ FolioMenu {
                             : entry.subMenu === burnMenu ? canBurn
                             : entry.subMenu === openWithMenu ? canOpenWith : true
         }
-        // The menu's own `mirrored` is only set once it's open.
+        // The menu's own `mirrored` is only set once it's open. Map `near`
+        // into our own parent rather than calling popup(near, ...), which
+        // would reparent the menu to a view delegate that disappears on reload.
         const rtl = Qt.application.layoutDirection === Qt.RightToLeft
         if (near) {
             const x = Math.min(near.width / 2, 120)
-            popup(near, rtl ? near.width - x - width : x, near.height / 2)
+            const p = parent.mapFromItem(near, rtl ? near.width - x : x, near.height / 2)
+            popup(rtl ? p.x - width : p.x, p.y)
         } else if (at) {
             const p = parent.mapFromItem(null, at.x, at.y)
             popup(rtl ? p.x - width : p.x, p.y)
@@ -118,7 +124,7 @@ FolioMenu {
         onTriggered: fileMenu.emptyTrashRequested()
     }
     FolioMenuItem {
-        shown: fileMenu.forItem
+        shown: fileMenu.forItem && fileMenu.target.mime !== "inode/symlink"
         // Names the app it opens in: "Open with Plain".
         readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.target.mime || "") : ""
         //: %1 is the name of the app the file opens in, like "Plain".

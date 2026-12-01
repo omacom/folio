@@ -87,23 +87,37 @@ Rectangle {
         ]}
     ]
 
-    // As many columns as fit, and the groups dealt out among them in turn
-    // to whichever is shortest, so they come out about as long. A column
-    // narrows to fit a small window (the preview's can be 480 wide), its
-    // descriptions eliding first, and what still doesn't fit scrolls.
-    readonly property int columnWidth: Math.min(400, Math.max(240, width - 64 - 56))
-    readonly property int columnGap: 48
-    readonly property int columnCount: Math.max(1, Math.min(3, Math.floor((width - 64 - 56 + columnGap) / (columnWidth + columnGap))))
+    // As many columns as fit cleanly at the current text scale, capped at the
+    // number of groups, and balanced so the tallest column is about as short as
+    // it can be. Each column takes its natural width when there is room, and
+    // narrows to fit a small window (the preview's can be 480 wide), eliding
+    // descriptions first; anything taller than the card scrolls with a visible
+    // scroll bar.
+    readonly property int cardMargin: 24
+    readonly property int cardPadding: 24
+    readonly property int columnGap: Math.round(40 * theme.textScale)
+    readonly property int availableWidth: Math.max(0, width - cardMargin * 2 - cardPadding * 2)
+    // Sized for the longest English row ("Search by extension, alone or after a name" plus its keycaps).
+    readonly property int minColumnWidth: Math.round(520 * theme.textScale)
+    readonly property int columnCount: Math.max(1, Math.min(3, groups.length,
+        Math.floor((availableWidth + columnGap) / (minColumnWidth + columnGap))))
     readonly property var columns: {
         const columns = [], lengths = []
         for (let i = 0; i < columnCount; ++i) {
             columns.push([])
             lengths.push(0)
         }
-        for (const group of groups) {
+        const ordered = columnCount > 1 ? [...groups].sort((a, b) => b.shortcuts.length - a.shortcuts.length) : groups
+        for (const group of ordered) {
             const shortest = lengths.indexOf(Math.min(...lengths))
             columns[shortest].push(group)
             lengths[shortest] += group.shortcuts.length + 2
+        }
+        if (columnCount > 1) {
+            const rank = g => groups.indexOf(g)
+            for (const c of columns)
+                c.sort((a, b) => rank(a) - rank(b))
+            columns.sort((a, b) => rank(a[0]) - rank(b[0]))
         }
         return columns
     }
@@ -111,9 +125,10 @@ Rectangle {
     MouseArea { anchors.fill: parent; onClicked: overlay.dismissed() }
 
     Rectangle {
+        id: card
         anchors.centerIn: parent
-        width: Math.min(parent.width - 64, content.implicitWidth + 56)
-        height: Math.min(parent.height - 64, content.implicitHeight + 56)
+        width: Math.min(parent.width - overlay.cardMargin * 2, Math.ceil(content.implicitWidth) + overlay.cardPadding * 2)
+        height: Math.min(parent.height - overlay.cardMargin * 2, Math.ceil(content.implicitHeight) + overlay.cardPadding * 2)
         color: theme.background
         border.width: 1
         border.color: Qt.alpha(theme.foreground, 0.16)
@@ -124,17 +139,21 @@ Rectangle {
         Flickable {
             id: flick
             anchors.fill: parent
-            anchors.margins: 28
-            contentWidth: Math.max(width, content.implicitWidth)
-            contentHeight: content.implicitHeight
+            anchors.topMargin: overlay.cardPadding
+            anchors.bottomMargin: overlay.cardPadding
+            anchors.leftMargin: overlay.cardPadding / 2
+            anchors.rightMargin: overlay.cardPadding / 2
+            contentWidth: width
+            contentHeight: Math.ceil(content.implicitHeight)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: FolioScrollBar { }
+            ScrollBar.vertical: FolioScrollBar { policy: ScrollBar.AlwaysOn }
 
             ColumnLayout {
                 id: content
-                width: Math.max(implicitWidth, parent.width)
-                spacing: 20
+                x: overlay.cardPadding / 2
+                width: flick.width - overlay.cardPadding
+                spacing: 16
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -145,21 +164,22 @@ Rectangle {
                         color: theme.brightForeground
                         size: 16
                         font.weight: Font.DemiBold
+                        elide: Text.ElideRight
                     }
-                    FolioText { text: qsTr("Escape closes"); color: theme.secondaryForeground; size: 12}
+                    FolioText { text: qsTr("Escape closes"); color: theme.secondaryForeground; size: 12 }
                 }
 
                 RowLayout {
+                    Layout.fillWidth: true
                     spacing: overlay.columnGap
                     Repeater {
                         model: overlay.columns
                         ColumnLayout {
                             id: column
                             required property var modelData
-                            Layout.preferredWidth: overlay.columnWidth
-                            Layout.maximumWidth: overlay.columnWidth
+                            Layout.fillWidth: true
                             Layout.alignment: Qt.AlignTop
-                            spacing: 22
+                            spacing: 14
                             Repeater {
                                 model: column.modelData
                                 Group { }
@@ -178,12 +198,15 @@ Rectangle {
         Layout.fillWidth: true
         spacing: 2
         FolioText {
-            Layout.bottomMargin: 6
+            Layout.fillWidth: true
+            Layout.bottomMargin: 4
+            horizontalAlignment: Text.AlignLeft
             text: group.modelData.title
             color: theme.secondaryForeground
             size: 11
             font.letterSpacing: 1.3
             font.capitalization: Font.AllUppercase
+            elide: Text.ElideRight
         }
         Repeater {
             model: group.modelData.shortcuts
@@ -191,10 +214,11 @@ Rectangle {
                 id: shortcut
                 required property var modelData
                 Layout.fillWidth: true
-                Layout.preferredHeight: 28
+                Layout.preferredHeight: Math.round(25 * theme.textScale)
                 spacing: 16
                 // Aligned explicitly, so that it's mirrored with the rest.
                 FolioText {
+                    objectName: "shortcutDescription"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft
                     text: shortcut.modelData[0]
@@ -233,8 +257,8 @@ Rectangle {
         id: key
         required property string modelData
         readonly property bool word: modelData.startsWith("~")
-        implicitWidth: word ? said.implicitWidth : Math.max(24, cap.implicitWidth + 14)
-        implicitHeight: 22
+        implicitWidth: word ? said.implicitWidth : Math.max(Math.round(24 * theme.textScale), cap.implicitWidth + Math.round(14 * theme.textScale))
+        implicitHeight: Math.round(22 * theme.textScale)
         Rectangle {
             visible: !key.word
             anchors.fill: parent

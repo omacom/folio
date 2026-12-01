@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "notifications.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <optional>
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -36,8 +38,15 @@
 
 // What's been done and undone in this Folio, newest last, shared by every
 // window's FileOps, each told when they change. Kept in memory only, and
-// only the latest few.
+// only the latest few. `s_pending` tracks newly created folders waiting to be
+// named so cancelling restores any redos or evicted undo entry they displaced.
+struct PendingFolder {
+    QString path;
+    QList<FileOps::Change> savedRedo;
+    std::optional<FileOps::Change> evictedUndo;
+};
 static QList<FileOps::Change> s_undo, s_redo;
+static QList<PendingFolder> s_pending;
 static QList<FileOps *> s_everyone;
 static constexpr int historyLength = 50;
 static constexpr int stopCheckMs = 100;
@@ -1133,7 +1142,10 @@ bool FileOps::canExtract(const QStringList &paths) const {
     // A folder is inode/directory, never an archive, whatever its name.
     const QMimeDatabase mimes;
     for (const QString &path : paths) {
-        const QString mime = mimes.mimeTypeForFile(QFileInfo(path)).name();
+        const QFileInfo info(path);
+        if (!info.isFile())
+            return false;
+        const QString mime = mimes.mimeTypeForFile(info).name();
         if (FolderModel::kindForMime(mime) != "archive" || single.contains(mime))
             return false;
     }
@@ -1653,6 +1665,7 @@ void FileOps::restore(const QStringList &paths) {
 // so when they're tried.
 static void forgetRedos() {
     s_redo.clear();
+    s_pending.clear();
     tellEveryone();
 }
 
@@ -1711,8 +1724,15 @@ void FileOps::emptyTrash() {
 QString FileOps::rename(const QString &path, const QString &name) {
     const QString clean = name.trimmed();
     const QFileInfo info(path);
-    if (clean.isEmpty() || clean == info.fileName())
+    if (clean.isEmpty() || clean == info.fileName()) {
+        const QString cleanPath = QDir::cleanPath(path);
+        const bool wasPending = s_pending.removeIf([&](const PendingFolder &p) { return p.path == cleanPath; }) > 0;
+        if (wasPending) {
+            for (PendingFolder &p : s_pending)
+                p.savedRedo.clear();
+        }
         return {};
+    }
     if (clean.contains('/'))
         return tr("A name can't contain \"/\".");
     if (!canStart(Lane::Files))
@@ -1747,9 +1767,54 @@ void FileOps::newFolder(const QString &folder) {
         emit failed(tr("Couldn't create a folder here."));
         return;
     }
-    remember({MakingFolder, name, 1, {identified({true, QDir(folder).filePath(name), {}})}});
+    const QString createdPath = QDir::cleanPath(QDir(folder).filePath(name));
+    PendingFolder pending{createdPath, std::move(s_redo), {}};
+    if (s_undo.size() >= historyLength)
+        pending.evictedUndo = s_undo.first();
+    s_undo << Change{MakingFolder, name, 1, {identified({true, createdPath, {}})}};
+    if (s_undo.size() > historyLength)
+        s_undo.removeFirst();
+    s_redo.clear();
+    s_pending << std::move(pending);
+    tellEveryone();
     emit done(folder, name);
     emit folderCreated(folder, name);
+}
+
+QString FileOps::discardNewFolder(const QString &path) {
+    if (!canStart(Lane::Files))
+        return tr("Try again once the work under way is done.");
+    const QString clean = QDir::cleanPath(path);
+    for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
+        const Change &change = s_undo.at(i);
+        if (change.kind != MakingFolder)
+            continue;
+        const Step &step = change.steps.first();
+        if (QDir::cleanPath(step.path) != clean || !sameAsLeft(step, clean))
+            continue;
+        if (!QDir().rmdir(clean))
+            return {};
+        s_undo.removeAt(i);
+        for (qsizetype p = s_pending.size() - 1; p >= 0; --p) {
+            if (s_pending.at(p).path != clean)
+                continue;
+            PendingFolder pending = s_pending.takeAt(p);
+            if (pending.evictedUndo && s_undo.size() < historyLength)
+                s_undo.prepend(std::move(*pending.evictedUndo));
+            if (!pending.savedRedo.isEmpty()) {
+                if (!s_pending.isEmpty()) {
+                    if (s_pending.first().savedRedo.isEmpty())
+                        s_pending.first().savedRedo = std::move(pending.savedRedo);
+                } else if (s_redo.isEmpty()) {
+                    s_redo = std::move(pending.savedRedo);
+                }
+            }
+            break;
+        }
+        tellEveryone();
+        return {};
+    }
+    return {};
 }
 
 // Undo and redo.
@@ -1765,6 +1830,7 @@ static void keep(QList<FileOps::Change> &list, const FileOps::Change &change) {
 void FileOps::remember(const Change &change) {
     keep(s_undo, change);
     s_redo.clear();
+    s_pending.clear();
     tellEveryone();
 }
 
@@ -1793,6 +1859,7 @@ void FileOps::renumber(const Job &job) {
 void FileOps::forgetHistory() {
     s_undo.clear();
     s_redo.clear();
+    s_pending.clear();
     tellEveryone();
 }
 
@@ -1979,6 +2046,7 @@ void FileOps::step(bool undoing) {
         return;
     }
     // Taken off while it runs, nothing else changing the history meanwhile.
+    s_pending.clear();
     const Change change = from.takeLast();
     tellEveryone();
     inBackground(
@@ -2046,10 +2114,32 @@ void FileOps::step(bool undoing) {
         Lane::History);
 }
 
+QString FileOps::linkProblem(const QString &path) {
+    const QByteArray encoded = QFile::encodeName(path);
+    struct stat st{};
+    if (::stat(encoded.constData(), &st) == 0)
+        return {};
+    const int err = errno;
+    struct stat lst{};
+    if (::lstat(encoded.constData(), &lst) != 0 || !S_ISLNK(lst.st_mode))
+        return {};
+    const QString name = QFileInfo(path).fileName();
+    if (err == ELOOP)
+        return tr("Can't open %1: the link loops back on itself.").arg(name);
+    if (err == EACCES || err == EPERM)
+        return tr("Can't open %1: permission was refused.").arg(name);
+    return tr("Can't open %1: the link's target doesn't exist.").arg(name);
+}
+
 // The type apps are registered for: a folder's, or the file's by its name
 // and contents.
 static QString mimeFor(const QString &path) {
-    return QFileInfo(path).isDir() ? QStringLiteral("inode/directory") : QMimeDatabase().mimeTypeForFile(path).name();
+    const QFileInfo info(path);
+    if (info.isDir())
+        return QStringLiteral("inode/directory");
+    if (info.isSymLink() && !info.exists())
+        return QStringLiteral("inode/symlink");
+    return QMimeDatabase().mimeTypeForFile(info).name();
 }
 
 QString FileOps::omarchyEditor() {
@@ -2169,7 +2259,7 @@ static QString appName(GAppInfo *app) {
 }
 
 QString FileOps::defaultAppName(const QString &mime) {
-    if (mime.isEmpty() || mime == "inode/directory")
+    if (mime.isEmpty() || mime == "inode/directory" || mime == "inode/symlink")
         return {};
     AppCache &cache = appCache();
     if (const auto it = cache.defaultNames.constFind(mime); it != cache.defaultNames.cend())
@@ -2188,6 +2278,8 @@ QString FileOps::defaultAppName(const QString &mime) {
 
 QString FileOps::defaultAppFor(const QString &path) {
     const QString mime = mimeFor(path);
+    if (mime == "inode/symlink")
+        return {};
     char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
     if (!type)
         return {};
@@ -2201,6 +2293,8 @@ QString FileOps::defaultAppFor(const QString &path) {
 }
 
 QString FileOps::openInDefaultApp(const QString &path) {
+    if (const QString problem = linkProblem(path); !problem.isEmpty())
+        return problem;
     // xdg-open asks only for the file's exact type, so a type with no
     // default of its own (Ruby, C++, shell scripts) opened nothing at all.
     const QString id = defaultAppFor(path);
@@ -2225,6 +2319,8 @@ QString FileOps::openInDefaultApp(const QString &path) {
 
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
     const QString mime = knownMime.isEmpty() ? mimeFor(path) : knownMime;
+    if (mime.isEmpty() || mime == "inode/symlink")
+        return {};
     AppCache &cache = appCache();
     if (const auto it = cache.appsByMime.constFind(mime); it != cache.appsByMime.cend())
         return *it;
@@ -2261,6 +2357,10 @@ QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) con
 }
 
 void FileOps::openWith(const QString &path, const QString &appId) {
+    if (const QString problem = linkProblem(path); !problem.isEmpty()) {
+        emit failed(problem);
+        return;
+    }
     GDesktopAppInfo *app = g_desktop_app_info_new(appId.toUtf8().constData());
     if (!app)
         return;
@@ -2577,6 +2677,17 @@ void FileOps::burn(const QString &image, const QString &id) {
         },
         [this, file, drive](const Outcome &result, const Job &job) {
             emit drivesChanged();
+            // Said on the desktop too when it ends while Folio's away, but not
+            // when stopped, which was done here.
+            const auto notify = [this](const QString &summary, const QString &body, bool urgent) {
+                Notifications::instance()->send({summary, body, urgent}, this, [this] { emit activateRequested(); });
+            };
+            if (!result.error.isEmpty() && !job.cancelled)
+                notify(tr("Couldn't burn %1 to %2").arg(file, drive), result.error, true);
+            else if (!job.cancelled && !result.failures.isEmpty())
+                notify(tr("Burned %1").arg(file), tr("Couldn't eject %1. %2").arg(drive, result.failures.first()), false);
+            else if (!job.cancelled)
+                notify(tr("Burned %1").arg(file), tr("%1 is ejected and safe to remove.").arg(drive), false);
             if (!result.error.isEmpty())
                 emit failed(tr("Couldn't burn %1 to %2. %3").arg(file, drive, result.error));
             else if (job.cancelled && job.bytes == 0)

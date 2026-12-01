@@ -117,6 +117,7 @@ Item {
     // A folder takes files dropped anywhere on its tile, picture or name,
     // lighting up while they hover: the view's own drop area refuses the
     // whole cell, so the tile has to take all of it.
+    readonly property bool dropLit: folderDrop.containsDrag && spring.lit
     DropArea {
         id: folderDrop
         anchors.fill: parent
@@ -124,35 +125,32 @@ Item {
         keys: ["text/uri-list"]
         onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, tile.path) }
         onDropped: (drop) => { fileOps.dropInto(drop.urls, tile.path); drop.accept(Qt.MoveAction) }
+        SpringOpen { id: spring; held: folderDrop.containsDrag; onOpened: tile.activated() }
     }
 
+    // The picture that follows the pointer while dragging; taken ahead of
+    // time because a drag can't wait for it.
+    property url dragImage
     DragPicture {
         id: dragPicture
-        // Cleared first: Qt (6.12) reloads a new picture at the size of the
-        // one before, which for a grab only warns ("Ignoring sourceSize").
-        onReady: { tile.Drag.imageSource = ""; tile.Drag.imageSource = url }
+        onReady: tile.dragImage = url
     }
 
     HoverHandler {
         id: hover
-        // The picture that follows the pointer while dragging; taken ahead
-        // of time because a drag can't wait for it.
         onHoveredChanged: if (hovered) dragPicture.capture(art)
     }
     // Given another file by the grid, clear any previous drag picture and
     // retake it if the pointer is still over this tile.
     GridView.onReused: {
-        tile.Drag.imageSource = ""
+        tile.dragImage = ""
         if (hover.hovered)
             dragPicture.capture(art)
     }
 
     // Dragging hands the file to whatever it lands on as a URI list: the
-    // sidebar pins a folder, other apps get the file.
-    Drag.dragType: Drag.Automatic
-    Drag.supportedActions: Qt.CopyAction | Qt.LinkAction
-    Drag.hotSpot.x: tile.width / 2
-    Drag.hotSpot.y: 40
+    // sidebar pins a folder, other apps get the file. The window carries
+    // the drag (see FileDrag).
     // Presses take only the picture and name, the area the band hits (see
     // FolderGrid): the padding around them is empty space to start a band.
     Item {
@@ -167,11 +165,10 @@ Item {
             enabled: tile.kind !== "item"
             // Dragging a selected item takes the whole selection along. The list
             // is built as the drag starts, not again on every change of selection.
-            onActiveChanged: {
-                if (active)
-                    tile.Drag.mimeData = { "text/uri-list": fileOps.uriList(tile.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [tile.path]) }
-                tile.Drag.active = active
-            }
+            onActiveChanged: if (active)
+                tile.Window.window.drags.start(
+                    fileOps.uriList(tile.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [tile.path]),
+                    tile.dragImage, Qt.point(tile.width / 2, 40))
         }
 
         TapHandler {
@@ -205,11 +202,11 @@ Item {
             height: 92
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
-                fillColor: tile.current || folderDrop.containsDrag ? Qt.tint(theme.folderFill, Qt.alpha(theme.accent, 0.3))
+                fillColor: tile.current || tile.dropLit ? Qt.tint(theme.folderFill, Qt.alpha(theme.accent, 0.3))
                     : hover.hovered ? Qt.tint(theme.folderFill, Qt.alpha(theme.foreground, 0.06))
                     : theme.folderFill
-                strokeColor: tile.current || folderDrop.containsDrag ? theme.accent : "transparent"
-                strokeWidth: folderDrop.containsDrag ? 2.5 : 1.5
+                strokeColor: tile.current || tile.dropLit ? theme.accent : "transparent"
+                strokeWidth: tile.dropLit ? 2.5 : 1.5
                 joinStyle: tile.iconRadius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin
                 PathSvg { path: tile.folderPath(tile.iconRadius) }
             }

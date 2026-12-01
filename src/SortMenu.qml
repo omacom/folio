@@ -5,16 +5,18 @@ import QtQuick
 FolioMenu {
     id: menu
 
-    // Provided by PathBar so sort order definitions live in one place.
+    // The pane's, so sort order definitions live in one place.
     property var orders: []
+    // The backend of the pane whose folder it sorts.
+    property var target: backend
 
     Repeater {
         model: menu.orders
         FolioMenuItem {
             required property var modelData
             text: modelData.label
-            checked: backend.folder.sortMode === modelData.mode
-            onTriggered: backend.chooseSort(modelData.mode)
+            checked: menu.target.folder.sortMode === modelData.mode
+            onTriggered: menu.target.chooseSort(modelData.mode)
         }
     }
 }

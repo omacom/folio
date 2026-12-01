@@ -44,10 +44,12 @@ Rectangle {
     // A picture's size or a text's opening lines once they've been read off
     // the UI thread.
     readonly property var info: backend.details
-    // The item's type: its name's, or the one read from what it holds when its name gave none, never one read for another item.
+    // The item's type and kind: its name's, or the one read off the UI thread, never one read for another item.
     readonly property string type: (info.path === item.path && info.mime) || item.mime || ""
+    readonly property string kind: (info.path === item.path && info.kind) || item.kind || ""
+    readonly property bool invalidLink: hasItem && (kind === "broken" || kind === "loop" || kind === "unreadable")
     // Text files show their opening lines in a frame, archives the names inside.
-    readonly property bool listed: hasItem && (item.kind === "text" || backend.listsArchive(type))
+    readonly property bool listed: hasItem && (kind === "text" || backend.listsArchive(type))
     // Described once the folder's loaded has put the cursor back on its
     // item: a re-read leaves another item on the cursor's row for a moment,
     // and describing that would drop what's been read of this one.
@@ -69,7 +71,7 @@ Rectangle {
     // It takes all the room right of the columns. The facts and the button
     // keep to a width that still reads as one block, centered under the
     // picture.
-    readonly property int textWidth: 480
+    readonly property int textWidth: Math.round(480 * theme.textScale)
 
     ColumnLayout {
         anchors.fill: parent
@@ -135,7 +137,7 @@ Rectangle {
                 // As many pixels as it's drawn with, in steps, so resizing
                 // the window doesn't read it again at every width.
                 readonly property int pixels: Math.min(8192, Math.ceil(Math.max(width, height) * Screen.devicePixelRatio / 512) * 512)
-                readonly property bool shown: pane.hasItem && !pane.item.isDir && !pane.listed && !pane.pluginItem
+                readonly property bool shown: pane.hasItem && !pane.item.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
                 // The file the cursor last rested on, and those read ahead.
                 property string rested: ""
                 property var ahead: []
@@ -309,7 +311,7 @@ Rectangle {
                 color: theme.brightForeground
                 size: 15
                 font.weight: Font.DemiBold
-                wrapMode: Text.WrapAnywhere
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                 maximumLineCount: 3
                 elide: Text.ElideRight
             }
@@ -318,7 +320,7 @@ Rectangle {
                 horizontalAlignment: Text.AlignLeft
                 text: {
                     translator.language // The type's name comes from the system, in the language of the moment.
-                    return Format.summary(pane.item, backend.typeName(pane.type))
+                    return Format.summary(pane.item, backend.typeName(pane.type), pane.kind)
                 }
                 color: theme.secondaryForeground
                 size: 12
@@ -340,6 +342,19 @@ Rectangle {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignRight
                 text: pane.trashed ? pane.homeless(pane.origin.replace(/\/[^\/]*$/, "") || "/") : ""
+                textFormat: Text.PlainText
+                color: theme.foreground
+                size: 12
+                elide: Text.ElideMiddle
+            }
+            readonly property string linkTarget: pane.info.path === pane.item.path && pane.info.linkTarget ? pane.info.linkTarget : ""
+            //: Where a symbolic link points.
+            FolioText { visible: parent.linkTarget.length > 0; text: qsTr("Target"); color: theme.secondaryForeground; size: 12 }
+            FolioText {
+                visible: parent.linkTarget.length > 0
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignRight
+                text: parent.linkTarget ? pane.homeless(parent.linkTarget) : ""
                 textFormat: Text.PlainText
                 color: theme.foreground
                 size: 12
@@ -375,8 +390,7 @@ Rectangle {
             // row keeps its place while they're read, so moving through files
             // doesn't shift the rows below it. Not in the trash, where nothing
             // changes them.
-            readonly property bool permissionsShown: pane.hasItem && !(pane.folderPane && pane.folderPane.inTrash) && !pane.pluginItem
-                                                     && pane.item.path.startsWith("/")
+            readonly property bool permissionsShown: localFile && !pane.invalidLink
             FolioText { visible: parent.permissionsShown; text: qsTr("Permissions"); color: theme.secondaryForeground; size: 12 }
             FolioText {
                 visible: parent.permissionsShown
@@ -407,7 +421,7 @@ Rectangle {
                 property int picked: 0
                 readonly property var apps: {
                     picked
-                    return pane.hasItem && !pane.item.isDir && !pane.trashed && !pane.pluginItem && pane.folderPane
+                    return pane.hasItem && !pane.item.isDir && !pane.trashed && !pane.pluginItem && !pane.invalidLink && pane.folderPane
                         ? pane.folderPane.paneFileOps.appsFor(pane.item.path, pane.type) : []
                 }
                 readonly property var current: apps.find(app => app.isDefault)
@@ -418,21 +432,22 @@ Rectangle {
                 Layout.alignment: Qt.AlignRight
                 Layout.fillWidth: true
                 Layout.maximumWidth: implicitWidth
-                leftPadding: 16
-                rightPadding: 16
-                implicitWidth: Math.max(88, appName.implicitWidth + arrow.implicitWidth + 8 + leftPadding + rightPadding)
-                implicitHeight: 28
+                leftPadding: 12
+                rightPadding: 12
+                implicitWidth: Math.max(Math.round(88 * theme.textScale), Math.ceil(appName.implicitWidth) + Math.ceil(arrow.implicitWidth) + 6 + leftPadding + rightPadding)
+                implicitHeight: Math.round(28 * theme.textScale)
                 text: current ? current.name : qsTr("Choose")
                 contentItem: RowLayout {
-                    spacing: 8
-                    FolioText { id: appName; Layout.fillWidth: true; text: opensWith.text; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.foreground; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                    FolioText { id: arrow; text: "▾"; color: theme.foreground; verticalAlignment: Text.AlignVCenter }
+                    spacing: 6
+                    FolioText { id: appName; Layout.fillWidth: true; size: 12; text: opensWith.text; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.foreground; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    FolioText { id: arrow; size: 12; text: "▾"; color: theme.foreground; verticalAlignment: Text.AlignVCenter }
                 }
                 // A second click closes it again.
                 onClicked: appsMenu.visible ? appsMenu.close() : appsMenu.popup(opensWith, 0, opensWith.height + 4)
                 Keys.onEscapePressed: pane.finished()
-                // Gone with the keyboard on it (another item selected, or the
-                // details hidden), it hands the keyboard back.
+                // Gone with the keyboard on it (another item selected with no
+                // second app to pick), it hands the keyboard back. Unloading
+                // the pane itself is handled by FolderColumns' FocusScope.
                 onVisibleChanged: if (!visible && activeFocus) pane.finished()
                 FolioMenu {
                     id: appsMenu
@@ -452,7 +467,7 @@ Rectangle {
                     }
                 }
             }
-            readonly property bool dimensionsShown: !!pane.info.width || (backend.describing && pane.hasItem && pane.item.kind === "image")
+            readonly property bool dimensionsShown: !!pane.info.width || (backend.describing && pane.hasItem && pane.kind === "image")
             FolioText { visible: parent.dimensionsShown; text: qsTr("Dimensions"); color: theme.secondaryForeground; size: 12}
             FolioText {
                 visible: parent.dimensionsShown
@@ -486,11 +501,13 @@ Rectangle {
         AbstractButton {
             id: openButton
             // A file chooser answers from its own bar, not by opening.
-            visible: !chooser
+            // An invalid link has nothing to open (unless it's in the trash,
+            // where the button offers Restore).
+            visible: !chooser && (pane.trashed || pane.noting || !pane.invalidLink)
             Layout.fillWidth: true
             Layout.maximumWidth: pane.textWidth
             Layout.alignment: Qt.AlignHCenter
-            implicitHeight: 40
+            implicitHeight: Math.round(40 * theme.textScale)
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
             enabled: !pane.noting
@@ -498,7 +515,7 @@ Rectangle {
             // when Opens with picks another.
             readonly property string app: {
                 opensWith.picked
-                return pane.hasItem && !pane.item.isDir && pane.folderPane ? pane.folderPane.paneFileOps.defaultAppName(pane.type) : ""
+                return pane.hasItem && !pane.item.isDir && !pane.invalidLink && pane.folderPane ? pane.folderPane.paneFileOps.defaultAppName(pane.type) : ""
             }
             text: pane.trashed || pane.noting ? qsTr("Restore") : pane.hasItem && pane.item.isDir ? qsTr("Open folder")
                 //: %1 is the name of the app the file opens in, like "Plain".

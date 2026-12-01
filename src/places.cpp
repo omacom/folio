@@ -185,14 +185,23 @@ void Places::refreshPlaces() {
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
-    std::sort(names.begin(), names.end(), [&](const QString &a, const QString &b) { return collator.compare(a, b) < 0; });
+    std::sort(names.begin(), names.end(), [&](const QString &a, const QString &b) {
+        const int cmp = collator.compare(a, b);
+        return cmp != 0 ? cmp < 0 : a < b;
+    });
     m_hidden = readHidden();
+    names.removeIf([&](const QString &name) { return m_hidden.contains(name); });
+    // Capitalize home folders unless two visible ones would share a label
+    // (e.g. Work and work), in which case keep their exact names.
+    QHash<QString, int> labelCounts;
+    for (const QString &name : names)
+        ++labelCounts[homeName(name)];
     for (const QString &name : names) {
-        if (m_hidden.contains(name))
-            continue;
         const QString path = m_home + "/" + name;
+        const QString label = homeName(name);
         // Omarchy's own folder shows Omarchy's mark.
-        add(homeName(name), path, icons.value(path, name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")));
+        add(labelCounts.value(label) > 1 ? name : label, path,
+            icons.value(path, name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")));
     }
 
     m_places = places;
