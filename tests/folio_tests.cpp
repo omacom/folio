@@ -10967,6 +10967,47 @@ private slots:
         QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2/keep.txt")).exists());
 
         window->close();
+
+        // 6. Concurrent pending new folders (two windows) preserve redo even
+        // when canceled in non-LIFO order, and a full 50-entry undo stack does
+        // not lose its oldest undo when a new folder is canceled.
+        FileOps::forgetHistory();
+        QTemporaryDir multi;
+        QVERIFY(multi.isValid());
+        FileOps opsA, opsB;
+        write(multi.filePath("doc.txt"), "v");
+        QCOMPARE(opsA.rename(multi.filePath("doc.txt"), "doc2.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(multi.filePath("doc.txt")) && opsA.busy().isEmpty());
+
+        opsA.newFolder(multi.path());
+        opsB.newFolder(multi.path());
+        QVERIFY(QFileInfo(multi.filePath("Untitled Folder")).isDir());
+        QVERIFY(QFileInfo(multi.filePath("Untitled Folder 2")).isDir());
+        QCOMPARE(opsA.discardNewFolder(multi.filePath("Untitled Folder")), QString());
+        QCOMPARE(opsB.discardNewFolder(multi.filePath("Untitled Folder 2")), QString());
+        QVERIFY(!QFileInfo::exists(multi.filePath("Untitled Folder")));
+        QVERIFY(!QFileInfo::exists(multi.filePath("Untitled Folder 2")));
+        opsA.redo();
+        QTRY_VERIFY(QFileInfo::exists(multi.filePath("doc2.txt")) && opsA.busy().isEmpty());
+
+        FileOps::forgetHistory();
+        QString cur = multi.filePath("counter-0.txt");
+        write(cur, "x");
+        for (int i = 1; i <= 50; ++i) {
+            const QString nextName = QString("counter-%1.txt").arg(i);
+            QCOMPARE(opsA.rename(cur, nextName), QString());
+            cur = multi.filePath(nextName);
+        }
+        opsA.newFolder(multi.path());
+        QCOMPARE(opsA.discardNewFolder(multi.filePath("Untitled Folder")), QString());
+        // All 50 renames must still be undoable back to counter-0.txt.
+        for (int i = 50; i >= 1; --i) {
+            QCOMPARE(opsA.undoName(), QString("Undo Rename"));
+            opsA.undo();
+            QTRY_VERIFY(QFileInfo::exists(multi.filePath(QString("counter-%1.txt").arg(i - 1))) && opsA.busy().isEmpty());
+        }
+        QCOMPARE(opsA.undoName(), QString());
     }
 
 private:

@@ -28,10 +28,12 @@ FolioDialog {
     }
     function close() { item = null }
     function cancel() {
-        const target = item
+        if (item && item.created) {
+            problem = fileOps.discardNewFolder(item.path)
+            if (problem.length > 0)
+                return
+        }
         close()
-        if (target && target.created)
-            fileOps.discardNewFolder(target.path)
     }
     function submit() {
         problem = fileOps.rename(item.path, field.text)

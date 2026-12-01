@@ -155,7 +155,8 @@ public:
     Q_INVOKABLE void newFolder(const QString &folder);
     // Removes an empty folder newFolder() just made when naming it is
     // cancelled, and drops its MakingFolder entry from the undo history.
-    Q_INVOKABLE void discardNewFolder(const QString &path);
+    // Returns a reason if cleanup couldn't start yet.
+    Q_INVOKABLE QString discardNewFolder(const QString &path);
 
     // The apps that can open a file, from the desktop's MIME database:
     // {id, name, isDefault}, the default first. When `knownMime` is given,
