@@ -178,6 +178,10 @@ public:
     // Recents and plugins' views: lists of their own, not folders.
     static bool isView(const QString &path) { return path == recentPath() || isPluginView(path); }
     static QString kindForMime(const QString &mime, const QString &extension = {});
+    // The kind for an unresolvable symlink from the errno stat/fstatat failed with.
+    static QString linkKindForError(int err);
+    // Whether `kind` is one of the unresolvable symlink kinds ("broken", "loop", "unreadable").
+    static bool isInvalidLinkKind(const QString &kind);
     // Whether an entry fits a filter: folders always do, and a file when any
     // pattern matches, a MIME type ("image/png", "image/*", or a type it
     // inherits) when the pattern has a slash, else a glob for its name,

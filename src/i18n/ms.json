@@ -190,6 +190,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 tidak boleh mempunyai %1 dalam nama pemacu.",
   "Files": "Fail",
   "Files can't be pasted here.": "Fail tidak boleh ditampal di sini.",
+  "First or last item": "Item pertama atau terakhir",
   "Fit to the window": "Sesuaikan dengan tetingkap",
   "Folder": "Folder",
   "Folder · %Ln items": {

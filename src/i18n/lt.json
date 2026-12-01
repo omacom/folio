@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 disko pavadinime negali būti %1.",
   "Files": "Failai",
   "Files can't be pasted here.": "Failų čia negalima įklijuoti.",
+  "First or last item": "Pirmas arba paskutinis elementas",
   "Fit to the window": "Pritaikyti prie lango",
   "Folder": "Aplankas",
   "Folder · %Ln items": {

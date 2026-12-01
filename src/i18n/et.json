@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 puhul ei saa draivi nimes olla %1.",
   "Files": "Failid",
   "Files can't be pasted here.": "Faile ei saa siia kleepida.",
+  "First or last item": "Esimene või viimane üksus",
   "Fit to the window": "Sobita aknasse",
   "Folder": "Kaust",
   "Folder · %Ln items": {

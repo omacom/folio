@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 میں ڈرائیو کے نام میں %1 نہیں ہو سکتا۔",
   "Files": "فائلیں",
   "Files can't be pasted here.": "فائلیں یہاں چسپاں نہیں کی جا سکتیں۔",
+  "First or last item": "پہلا یا آخری آئٹم",
   "Fit to the window": "ونڈو کے مطابق کریں",
   "Folder": "فولڈر",
   "Folder · %Ln items": {

@@ -190,6 +190,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 ではドライブ名に %1 を使用できません。",
   "Files": "ファイル",
   "Files can't be pasted here.": "ここにファイルを貼り付けできません。",
+  "First or last item": "最初または最後の項目",
   "Fit to the window": "ウィンドウに合わせる",
   "Folder": "フォルダー",
   "Folder · %Ln items": {

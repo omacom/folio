@@ -503,9 +503,7 @@ FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, c
         e.kind = QStringLiteral("folder");
     } else if (brokenLink) {
         e.mime = QStringLiteral("inode/symlink");
-        e.kind = linkError == ELOOP ? QStringLiteral("loop")
-               : (linkError == EACCES || linkError == EPERM) ? QStringLiteral("unreadable")
-               : QStringLiteral("broken");
+        e.kind = FolderModel::linkKindForError(linkError);
     } else {
         const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
         const QString ext = dot >= 0 ? name.mid(dot + 1) : QString();
@@ -518,6 +516,20 @@ FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, c
 }
 
 } // namespace
+
+QString FolderModel::linkKindForError(int err) {
+    if (err == ELOOP)
+        return QStringLiteral("loop");
+    if (err == EACCES || err == EPERM)
+        return QStringLiteral("unreadable");
+    return QStringLiteral("broken");
+}
+
+bool FolderModel::isInvalidLinkKind(const QString &kind) {
+    return kind == QLatin1String("broken")
+        || kind == QLatin1String("loop")
+        || kind == QLatin1String("unreadable");
+}
 
 bool FolderModel::fits(const QStringList &filter, const Entry &entry) {
     if (filter.isEmpty() || entry.isDir)

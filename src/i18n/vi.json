@@ -190,6 +190,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 không cho phép dùng %1 trong tên ổ đĩa.",
   "Files": "Tệp",
   "Files can't be pasted here.": "Không thể dán tệp tại đây.",
+  "First or last item": "Mục đầu tiên hoặc cuối cùng",
   "Fit to the window": "Vừa khít cửa sổ",
   "Folder": "Thư mục",
   "Folder · %Ln items": {

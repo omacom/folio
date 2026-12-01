@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 staat %1 niet toe in een stationsnaam.",
   "Files": "Bestanden",
   "Files can't be pasted here.": "Bestanden kunnen hier niet worden geplakt.",
+  "First or last item": "Eerste of laatste item",
   "Fit to the window": "Aanpassen aan venster",
   "Folder": "Map",
   "Folder · %Ln items": {

@@ -232,6 +232,7 @@
   "FAT32 can't have %1 in a drive's name.": "В имени диска FAT32 не может быть %1.",
   "Files": "Файлы",
   "Files can't be pasted here.": "Файлы нельзя вставить сюда.",
+  "First or last item": "Первый или последний элемент",
   "Fit to the window": "Вписать в окно",
   "Folder": "Папка",
   "Folder · %Ln items": {

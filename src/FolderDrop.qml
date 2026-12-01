@@ -12,10 +12,27 @@ DropArea {
     // The list or grid whose items lie over this area.
     property Item items
 
-    function takes(drag) {
-        const at = area.mapToItem(items.contentItem, drag.x, drag.y)
+    function overEmptySpace(x, y) {
+        if (!items || !items.contentItem || typeof items.itemAt !== "function")
+            return false
+        const at = area.mapToItem(items.contentItem, x, y)
         const item = items.itemAt(at.x, at.y)
-        return !(item && item.isDir) && fileOps.canDrop(drag.urls, folder)
+        return !(item && item.isDir)
+    }
+
+    function takes(drag) {
+        return !!drag && overEmptySpace(drag.x, drag.y) && fileOps.canDrop(drag.urls, folder)
+    }
+
+    // Exclude folder items from hit-testing so Qt leaves this backdrop cleanly
+    // over a refusing subfolder (clearing containsDrag and showing a forbidden
+    // cursor) without putting the backdrop on its drag ignore list when the
+    // pointer moves back to empty space.
+    containmentMask: QtObject {
+        function contains(point: point) : bool {
+            return point.x >= 0 && point.y >= 0 && point.x < area.width && point.y < area.height
+                && area.overEmptySpace(point.x, point.y)
+        }
     }
 
     keys: ["text/uri-list"]
@@ -25,7 +42,7 @@ DropArea {
         if (!takes(drop))
             return
         fileOps.dropInto(drop.urls, folder)
-        drop.accept(Qt.MoveAction)
+        drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
     }
 
     Rectangle {

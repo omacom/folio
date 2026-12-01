@@ -22,6 +22,11 @@ Row {
     function openMenu(menu, button) {
         if (pane.editingPath)
             pane.focusView()
+        // A lazily loaded menu's ListView hasn't laid out its items yet on the
+        // first open, leaving implicitHeight too small so the menu opens over
+        // its button instead of above it.
+        if (menu.contentItem && menu.contentItem.forceLayout)
+            menu.contentItem.forceLayout()
         menu.popup(button, LayoutMirroring.enabled ? button.width - menu.width : 0, -menu.implicitHeight - 4)
     }
 

@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 ড্রাইভের নামে %1 ব্যবহার করা যায় না।",
   "Files": "ফাইলসমূহ",
   "Files can't be pasted here.": "এখানে ফাইল পেস্ট করা যাবে না।",
+  "First or last item": "প্রথম বা শেষ আইটেম",
   "Fit to the window": "উইন্ডোতে মানানসই করুন",
   "Folder": "ফোল্ডার",
   "Folder · %Ln items": {

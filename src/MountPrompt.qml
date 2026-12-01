@@ -88,41 +88,11 @@ FolioDialog {
         onAccepted: prompt.submit()
     }
 
-    AbstractButton {
+    FolioCheckBox {
         id: rememberBox
         visible: !prompt.question && prompt.mounter.canRemember
         Layout.fillWidth: true
-        checkable: true
         text: qsTr("Remember the password in the keyring")
-        Accessible.name: text
-        Keys.onReturnPressed: toggle()
-        Keys.onEnterPressed: toggle()
-        contentItem: RowLayout {
-            spacing: 10
-            Rectangle {
-                implicitWidth: Math.round(18 * theme.textScale)
-                implicitHeight: Math.round(18 * theme.textScale)
-                radius: Math.min(3, theme.radius)
-                color: rememberBox.checked ? theme.accent : "transparent"
-                border.width: rememberBox.checked ? 0 : 1
-                border.color: rememberBox.visualFocus ? theme.accent : Qt.alpha(theme.foreground, 0.4)
-                Glyph {
-                    anchors.centerIn: parent
-                    visible: rememberBox.checked
-                    name: "check"
-                    size: 14
-                    stroke: 2
-                    color: theme.accentForeground
-                }
-            }
-            FolioText {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignLeft
-                wrapMode: Text.Wrap
-                text: rememberBox.text
-                color: rememberBox.visualFocus ? theme.brightForeground : theme.foreground
-            }
-        }
     }
 
     Flow {

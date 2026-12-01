@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "Numele unei unități FAT32 nu poate conține %1.",
   "Files": "Fișiere",
   "Files can't be pasted here.": "Fișierele nu pot fi lipite aici.",
+  "First or last item": "Primul sau ultimul element",
   "Fit to the window": "Potrivește în fereastră",
   "Folder": "Dosar",
   "Folder · %Ln items": {

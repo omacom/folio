@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 sürücü adında %1 olamaz.",
   "Files": "Dosyalar",
   "Files can't be pasted here.": "Dosyalar buraya yapıştırılamaz.",
+  "First or last item": "İlk veya son öge",
   "Fit to the window": "Pencereye sığdır",
   "Folder": "Klasör",
   "Folder · %Ln items": {

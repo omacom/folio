@@ -232,6 +232,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 v imenu pogona ne dovoljuje %1.",
   "Files": "Datoteke",
   "Files can't be pasted here.": "Datotek tukaj ni mogoče prilepiti.",
+  "First or last item": "Prvi ali zadnji element",
   "Fit to the window": "Prilagodi oknu",
   "Folder": "Mapa",
   "Folder · %Ln items": {

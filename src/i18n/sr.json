@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 не дозвољава %1 у имену диска.",
   "Files": "Датотеке",
   "Files can't be pasted here.": "Датотеке се не могу налепити овде.",
+  "First or last item": "Прва или последња ставка",
   "Fit to the window": "Уклопи у прозор",
   "Folder": "Фасцикла",
   "Folder · %Ln items": {

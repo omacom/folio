@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "Το FAT32 δεν επιτρέπει το %1 σε όνομα μονάδας δίσκου.",
   "Files": "Αρχεία",
   "Files can't be pasted here.": "Δεν είναι δυνατή η επικόλληση αρχείων εδώ.",
+  "First or last item": "Πρώτο ή τελευταίο στοιχείο",
   "Fit to the window": "Προσαρμογή στο παράθυρο",
   "Folder": "Φάκελος",
   "Folder · %Ln items": {
