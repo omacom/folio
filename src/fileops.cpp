@@ -1885,29 +1885,15 @@ QString FileOps::discardNewFolder(const QString &path) {
         settleById(ownedId);
         return {};
     }
-    qsizetype fallback = -1;
     for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
         const Change &change = s_undo.at(i);
         if (change.kind != MakingFolder)
             continue;
         const Step &step = change.steps.first();
-        if (QDir::cleanPath(step.path) != clean)
+        if (QDir::cleanPath(step.path) != clean || !sameAsLeft(step, clean))
             continue;
-        if (sameAsLeft(step, clean)) {
-            handleEntry(i);
-            return {};
-        }
-        if (fallback < 0)
-            fallback = i;
-    }
-    if (fallback >= 0) {
-        struct stat st{};
-        if (::lstat(QFile::encodeName(clean).constData(), &st) != 0 && (errno == ENOENT || errno == ENOTDIR)) {
-            const quint64 historyId = s_undo.at(fallback).id;
-            s_undo.removeAt(fallback);
-            dropPendingAndRestore(historyId);
-            tellEveryone();
-        }
+        handleEntry(i);
+        return {};
     }
     return {};
 }

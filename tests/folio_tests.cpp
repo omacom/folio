@@ -14977,10 +14977,13 @@ private slots:
         FileOps ops;
         QSignalSpy failed(&ops, &FileOps::failed);
         QSignalSpy done(&ops, &FileOps::done);
+        bool wasBusy = false;
         int busyStarts = 0;
         connect(&ops, &FileOps::busyChanged, &ops, [&] {
-            if (!ops.busy().isEmpty())
+            const bool nowBusy = !ops.busy().isEmpty();
+            if (!wasBusy && nowBusy)
                 ++busyStarts;
+            wasBusy = nowBusy;
         });
 
         ops.extract({dir.filePath("bad1.zip"), dir.filePath("bad2.zip")});
@@ -15185,6 +15188,18 @@ private slots:
         QCOMPARE(opsA.rename(samePath.filePath("p2.txt"), "p3.txt"), QString()); // clears s_pending
         QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
         QVERIFY(!QFileInfo::exists(samePath.filePath("Untitled Folder")));
+
+        // 9. If another pane renames the freshly created folder while the
+        // naming dialog is open, cancelling must preserve both the Renaming
+        // and MakingFolder undo entries instead of pruning MakingFolder.
+        FileOps::forgetHistory();
+        opsA.newFolder(samePath.path());
+        QCOMPARE(opsB.rename(samePath.filePath("Untitled Folder"), "renamed-elsewhere"), QString());
+        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        QCOMPARE(opsA.undoName(), QString("Undo Rename"));
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo(samePath.filePath("Untitled Folder")).isDir() && opsA.busy().isEmpty());
+        QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
     }
 
     void backendDestructionCancelsQueuedPluginDescribe()
@@ -15309,14 +15324,19 @@ private slots:
         auto entered2 = std::make_shared<QSemaphore>();
         auto release2 = std::make_shared<QSemaphore>();
         auto unblock2 = qScopeGuard([release2] { release2->release(); });
+        auto obsoleteWorkerDone = std::make_shared<std::atomic<bool>>(false);
+        auto onWorkerFinish = std::shared_ptr<void>(nullptr, [obsoleteWorkerDone](void *) {
+            obsoleteWorkerDone->store(true);
+        });
         QVERIFY(plugins.describe(
             file, "text/plain", when,
-            [entered2, release2] {
+            [entered2, release2, onWorkerFinish] {
                 entered2->release();
                 release2->acquire();
                 return true; // Same file is still selected, but generation changed.
             },
             [&] { ++staleDone; }));
+        onWorkerFinish.reset();
         QVERIFY(entered2->tryAcquire(1, 5000));
 
         writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe2"]}})",
@@ -15326,6 +15346,7 @@ private slots:
         QVERIFY(changed.wait(5000));
         QVERIFY(plugins.details(file, when).isEmpty());
         release2->release();
+        QTRY_VERIFY(obsoleteWorkerDone->load());
 
         QVERIFY(plugins.describe(
             file, "text/plain", when, [] { return true; }, [&] { ++doneCount; }));
