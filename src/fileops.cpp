@@ -40,17 +40,40 @@
 // What's been done and undone in this Folio, newest last, shared by every
 // window's FileOps, each told when they change. Kept in memory only, and
 // only the latest few. `s_pending` tracks newly created folders waiting to be
-// named so cancelling restores any redos or evicted undo entry they displaced.
+// named so cancelling restores any redos (`s_savedRedo`) or evicted undo
+// entries (`s_evictedUndo`, oldest first) they displaced.
 struct PendingFolder {
     QString path;
-    QList<FileOps::Change> savedRedo;
-    std::optional<FileOps::Change> evictedUndo;
+    FileOps *owner = nullptr;
+    quint64 historyId = 0;
 };
-static QList<FileOps::Change> s_undo, s_redo;
+static QList<FileOps::Change> s_undo, s_redo, s_savedRedo, s_evictedUndo;
 static QList<PendingFolder> s_pending;
+static quint64 s_nextHistoryId = 1;
 static QList<FileOps *> s_everyone;
 static constexpr int historyLength = 50;
 static constexpr int stopCheckMs = 100;
+
+static void clearPending() {
+    s_pending.clear();
+    s_savedRedo.clear();
+    s_evictedUndo.clear();
+}
+
+static void trimEvicted() {
+    while (s_evictedUndo.size() > s_pending.size())
+        s_evictedUndo.removeFirst();
+}
+
+// Marks matching pending folders as kept rather than cancelled, dropping any
+// saved redo branch and evicted undos that can no longer be restored.
+template <typename Predicate>
+static void settlePending(Predicate match) {
+    if (s_pending.removeIf(match) == 0)
+        return;
+    s_savedRedo.clear();
+    trimEvicted();
+}
 
 // Work under way in this Folio, whichever pane started it. Panes work side
 // by side, but an undo or redo runs alone, so nothing changes the items it
@@ -84,6 +107,7 @@ FileOps::FileOps(QObject *parent) : QObject(parent) {
 
 FileOps::~FileOps() {
     s_everyone.removeOne(this);
+    settlePending([this](const PendingFolder &p) { return p.owner == this; });
     release();
 }
 
@@ -1142,20 +1166,21 @@ void FileOps::setExecutable(const QStringList &paths, bool on) {
                         .arg(QLocale().createSeparatedList(failures)));
 }
 
-bool FileOps::canExtract(const QStringList &paths) const {
+bool FileOps::isExtractableName(const QString &path) {
     // Only multi-file archives: kindForMime != "archive" excludes ISOs (which
     // listsArchive accepts for previewing, but canExtract does not unpack),
     // and listsArchive rejects lone compressed streams like notes.txt.gz.
+    // Extension-only matching keeps UI bindings, context menus and double-click
+    // Backend::open() calls from reading file bytes or statting on the UI thread.
+    const QString mime = QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchExtension).name();
+    return FolderModel::kindForMime(mime) == "archive" && Previewer::listsArchive(mime);
+}
+
+bool FileOps::canExtract(const QStringList &paths) const {
     // A folder is inode/directory, never an archive, whatever its name.
-    // Extension-only matching keeps context menus and double-click
-    // Backend::open() calls from reading file bytes synchronously on the UI thread.
-    const QMimeDatabase mimes;
     for (const QString &path : paths) {
         const QFileInfo info(path);
-        if (!info.isFile())
-            return false;
-        const QString mime = mimes.mimeTypeForFile(info, QMimeDatabase::MatchExtension).name();
-        if (FolderModel::kindForMime(mime) != "archive" || !Previewer::listsArchive(mime))
+        if (!info.isFile() || !isExtractableName(path))
             return false;
     }
     return !paths.isEmpty();
@@ -1305,6 +1330,11 @@ void FileOps::extract(const QStringList &archives) {
                 if (taken(there) || placed.contains(there))
                     clashing << items.last();
                 placed.insert(there);
+            }
+            if (items.isEmpty()) {
+                for (const auto &folder : hidden)
+                    folder->remove();
+                return;
             }
             // Placed off the UI thread too, since merging into a folder
             // that's there goes through all of it, and it can be stopped.
@@ -1519,7 +1549,7 @@ static QString trashFor(const QString &path) {
     return found;
 }
 
-bool FileOps::inTrash(const QString &path) const {
+bool FileOps::inTrash(const QString &path) {
     return !trashFor(path).isEmpty();
 }
 
@@ -1674,7 +1704,7 @@ void FileOps::restore(const QStringList &paths) {
 // so when they're tried.
 static void forgetRedos() {
     s_redo.clear();
-    s_pending.clear();
+    clearPending();
     tellEveryone();
 }
 
@@ -1735,11 +1765,7 @@ QString FileOps::rename(const QString &path, const QString &name) {
     const QFileInfo info(path);
     if (clean.isEmpty() || clean == info.fileName()) {
         const QString cleanPath = QDir::cleanPath(path);
-        const bool wasPending = s_pending.removeIf([&](const PendingFolder &p) { return p.path == cleanPath; }) > 0;
-        if (wasPending) {
-            for (PendingFolder &p : s_pending)
-                p.savedRedo.clear();
-        }
+        settlePending([&](const PendingFolder &p) { return p.owner == this && p.path == cleanPath; });
         return {};
     }
     if (clean.contains('/'))
@@ -1780,14 +1806,20 @@ void FileOps::newFolder(const QString &folder) {
         return;
     }
     const QString createdPath = QDir::cleanPath(QDir(folder).filePath(name));
-    PendingFolder pending{createdPath, std::move(s_redo), {}};
-    if (s_undo.size() >= historyLength)
-        pending.evictedUndo = s_undo.first();
-    s_undo << Change{MakingFolder, name, 1, {identified({true, createdPath, {}})}};
-    if (s_undo.size() > historyLength)
-        s_undo.removeFirst();
-    s_redo.clear();
-    s_pending << std::move(pending);
+    if (!s_redo.isEmpty()) {
+        s_savedRedo = std::move(s_redo);
+        s_redo.clear();
+    }
+    if (s_undo.size() >= historyLength) {
+        const Change evicted = s_undo.takeFirst();
+        if (evicted.id != 0)
+            settlePending([&](const PendingFolder &p) { return p.historyId == evicted.id; });
+        s_evictedUndo << evicted;
+    }
+    const quint64 historyId = s_nextHistoryId++;
+    s_undo << Change{MakingFolder, name, 1, {identified({true, createdPath, {}})}, historyId};
+    s_pending << PendingFolder{createdPath, this, historyId};
+    trimEvicted();
     tellEveryone();
     emit done(folder, name);
     emit folderCreated(folder, name);
@@ -1797,6 +1829,63 @@ QString FileOps::discardNewFolder(const QString &path) {
     if (!canStart(Lane::Files))
         return tr("Try again once the work under way is done.");
     const QString clean = QDir::cleanPath(path);
+    quint64 ownedId = 0;
+    for (qsizetype p = s_pending.size() - 1; p >= 0; --p) {
+        if (s_pending.at(p).owner == this && s_pending.at(p).path == clean) {
+            ownedId = s_pending.at(p).historyId;
+            break;
+        }
+    }
+    const auto dropPendingAndRestore = [&](quint64 historyId) {
+        if (historyId == 0)
+            return;
+        if (s_pending.removeIf([&](const PendingFolder &p) { return p.historyId == historyId; }) == 0)
+            return;
+        if (!s_evictedUndo.isEmpty() && s_undo.size() < historyLength)
+            s_undo.prepend(s_evictedUndo.takeLast());
+        if (s_pending.isEmpty() && s_redo.isEmpty() && !s_savedRedo.isEmpty())
+            s_redo = std::move(s_savedRedo);
+        trimEvicted();
+    };
+    const auto settleById = [&](quint64 historyId) {
+        if (historyId != 0)
+            settlePending([&](const PendingFolder &p) { return p.historyId == historyId; });
+    };
+    const auto handleEntry = [&](qsizetype i) {
+        const Change &change = s_undo.at(i);
+        const Step &step = change.steps.first();
+        const quint64 historyId = change.id;
+        if (!sameAsLeft(step, clean)) {
+            struct stat st{};
+            const bool gone = ::lstat(QFile::encodeName(clean).constData(), &st) != 0
+                              && (errno == ENOENT || errno == ENOTDIR);
+            if (gone) {
+                s_undo.removeAt(i);
+                dropPendingAndRestore(historyId);
+                tellEveryone();
+            } else {
+                settleById(historyId);
+            }
+            return;
+        }
+        if (!QDir().rmdir(clean)) {
+            settleById(historyId);
+            return;
+        }
+        s_undo.removeAt(i);
+        dropPendingAndRestore(historyId);
+        tellEveryone();
+    };
+    if (ownedId != 0) {
+        for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
+            if (s_undo.at(i).kind == MakingFolder && s_undo.at(i).id == ownedId) {
+                handleEntry(i);
+                return {};
+            }
+        }
+        settleById(ownedId);
+        return {};
+    }
     for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
         const Change &change = s_undo.at(i);
         if (change.kind != MakingFolder)
@@ -1804,26 +1893,7 @@ QString FileOps::discardNewFolder(const QString &path) {
         const Step &step = change.steps.first();
         if (QDir::cleanPath(step.path) != clean || !sameAsLeft(step, clean))
             continue;
-        if (!QDir().rmdir(clean))
-            return {};
-        s_undo.removeAt(i);
-        for (qsizetype p = s_pending.size() - 1; p >= 0; --p) {
-            if (s_pending.at(p).path != clean)
-                continue;
-            PendingFolder pending = s_pending.takeAt(p);
-            if (pending.evictedUndo && s_undo.size() < historyLength)
-                s_undo.prepend(std::move(*pending.evictedUndo));
-            if (!pending.savedRedo.isEmpty()) {
-                if (!s_pending.isEmpty()) {
-                    if (s_pending.first().savedRedo.isEmpty())
-                        s_pending.first().savedRedo = std::move(pending.savedRedo);
-                } else if (s_redo.isEmpty()) {
-                    s_redo = std::move(pending.savedRedo);
-                }
-            }
-            break;
-        }
-        tellEveryone();
+        handleEntry(i);
         return {};
     }
     return {};
@@ -1842,7 +1912,7 @@ static void keep(QList<FileOps::Change> &list, const FileOps::Change &change) {
 void FileOps::remember(const Change &change) {
     keep(s_undo, change);
     s_redo.clear();
-    s_pending.clear();
+    clearPending();
     tellEveryone();
 }
 
@@ -1859,7 +1929,7 @@ void FileOps::renumber(const Job &job) {
         now.insert(first, is);
         before.insert(is, first);
     }
-    for (QList<Change> *history : {&s_undo, &s_redo})
+    for (QList<Change> *history : {&s_undo, &s_redo, &s_savedRedo, &s_evictedUndo})
         for (Change &change : *history)
             for (Step &step : change.steps)
                 if (const auto it = now.constFind({step.device, step.inode}); it != now.cend()) {
@@ -1871,7 +1941,7 @@ void FileOps::renumber(const Job &job) {
 void FileOps::forgetHistory() {
     s_undo.clear();
     s_redo.clear();
-    s_pending.clear();
+    clearPending();
     tellEveryone();
 }
 
@@ -2058,7 +2128,7 @@ void FileOps::step(bool undoing) {
         return;
     }
     // Taken off while it runs, nothing else changing the history meanwhile.
-    s_pending.clear();
+    clearPending();
     const Change change = from.takeLast();
     tellEveryone();
     inBackground(

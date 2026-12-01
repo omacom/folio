@@ -504,6 +504,7 @@ Rectangle {
 
         AbstractButton {
             id: openButton
+            objectName: "openButton"
             // A file chooser answers from its own bar, not by opening.
             // An invalid link has nothing to open (unless it's in the trash,
             // where the button offers Restore).
@@ -515,13 +516,28 @@ Rectangle {
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
             enabled: !pane.noting
+            // Opening an archive extracts it (as Backend::open does), so the
+            // button says Extract rather than naming an archive app. Decided off
+            // the UI thread by Backend::describe() so selection changes never
+            // stat the filesystem or probe mounts on the UI thread.
+            readonly property bool archiveCandidate: pane.hasItem && !pane.isDir && !pane.pluginItem && !pane.invalidLink
+                && !pane.trashed && !pane.noting && !(typeof chooser !== "undefined" && !!chooser)
+            readonly property bool describedCurrent: pane.hasItem && pane.info.path === pane.item.path
+            readonly property bool extractsOnOpen: archiveCandidate && describedCurrent && pane.info.extractable === true
+            // While an uncached archive is still being described off-thread,
+            // fall back to neutral "Open" instead of briefly advertising "Open with <app>".
+            readonly property bool archivePending: archiveCandidate && !describedCurrent
+                && pane.kind === "archive" && pane.item.path.startsWith("/")
             // Names the app the file opens in: "Open with Plain", read again
             // when Opens with picks another.
             readonly property string app: {
                 opensWith.picked
-                return pane.hasItem && !pane.isDir && !pane.invalidLink && pane.folderPane ? pane.folderPane.paneFileOps.defaultAppName(pane.type) : ""
+                return pane.hasItem && !pane.isDir && !pane.invalidLink && !extractsOnOpen && !archivePending && pane.folderPane
+                    ? pane.folderPane.paneFileOps.defaultAppName(pane.type) : ""
             }
-            text: pane.trashed || pane.noting ? qsTr("Restore") : pane.isDir ? qsTr("Open folder")
+            text: pane.trashed || pane.noting ? qsTr("Restore")
+                : pane.isDir ? qsTr("Open folder")
+                : extractsOnOpen ? qsTr("Extract")
                 //: %1 is the name of the app the file opens in, like "Plain".
                 : app ? qsTr("Open with %1").arg(app) : qsTr("Open")
             Accessible.name: text
