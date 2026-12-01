@@ -82,7 +82,7 @@ function summary(item, type, kind) {
         return qsTr("Link loop")
     if (k === "unreadable")
         return qsTr("Unreadable link")
-    if (item.isDir)
+    if (k === "folder" || (!kind && item.isDir))
         return item.itemCount === 0 ? qsTr("Folder · No items") : item.itemCount > 0 ? qsTr("Folder · %Ln items", "", item.itemCount) : qsTr("Folder")
     return qsTr("%1 · %2").arg(type || item.mime).arg(size(item.size))
 }
@@ -139,14 +139,15 @@ function kindGlyph(kind) {
 }
 
 // The glyph name for an item (a folder, a plugin's item, or a file by its kind).
-function itemGlyph(item) {
+function itemGlyph(item, kind) {
     if (!item)
         return "file"
-    if (item.isDir)
+    const k = kind || item.kind
+    if (k === "folder" || (!kind && item.isDir))
         return "folder"
-    if (item.kind === "item")
+    if (k === "item")
         return item.icon || "file"
-    return kindGlyph(item.kind)
+    return kindGlyph(k)
 }
 
 // Whether previews show the file's opening text lines (plain text, code, CSV/TSV).

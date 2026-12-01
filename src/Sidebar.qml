@@ -123,13 +123,13 @@ Rectangle {
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) && (keyedDrive !== null || keyedPlace !== null)
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
-    function showPlaceMenu(row, isPinned, near) {
+    function showPlaceMenu(row, isPinned, near, at) {
         placeMenuLoader.active = true
-        placeMenuLoader.item.show(row, isPinned, near)
+        placeMenuLoader.item.show(row, isPinned, near, at)
     }
-    function showDriveMenu(row, near) {
+    function showDriveMenu(row, near, at) {
         driveMenuLoader.active = true
-        driveMenuLoader.item.show(row, near)
+        driveMenuLoader.item.show(row, near, at)
     }
     function openDriveMenu(event) {
         if (!menuKey(event))
@@ -375,7 +375,7 @@ Rectangle {
                     onClicked: sidebar.go(modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: sidebar.showPlaceMenu(homeRow.modelData, false, null)
+                        onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
                     }
                 }
             }
@@ -405,7 +405,7 @@ Rectangle {
                     endPadding: unpin.visible ? unpin.implicitWidth + 6 : 14
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: sidebar.showPlaceMenu(pinRow.modelData, true, null)
+                        onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
                     }
                     IconButton {
                         id: unpin
@@ -493,7 +493,7 @@ Rectangle {
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: sidebar.showDriveMenu(driveRow.modelData, null)
+                        onTapped: (point) => sidebar.showDriveMenu(driveRow.modelData, null, point.scenePosition)
                     }
                     IconButton {
                         id: eject

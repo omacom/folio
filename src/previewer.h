@@ -78,7 +78,7 @@ public:
 
     // Which view shows a type: image, animated, thumbnail, video, audio,
     // pdf, markdown, text, archive, folder or other.
-    static QString viewerFor(const QString &mime, bool isDir);
+    static QString viewerFor(const QString &mime, bool isDir, const QString &extension = {});
     // Whether `bsdtar -tf` lists an archive of this type; a lone .gz, .xz or .zst isn't one.
     static bool listsArchive(const QString &mime);
     // Whether previews show the file's opening text lines (plain text, code, CSV/TSV).
@@ -86,7 +86,7 @@ public:
     // The first `shown` names in an archive, as bsdtar lists them within
     // five seconds, or a sentence saying it couldn't. Waits on bsdtar, so
     // it's called off the UI thread.
-    static QString archiveNames(const QString &path, int shown = 500);
+    static QString archiveNames(const QString &path, int shown = 500, bool *ok = nullptr);
     // The opening part of a text file, ending at a line when there's more,
     // or nothing when it looks binary. Laying out text takes the UI thread
     // about a third of a millisecond per KB, so the preview reads 128 KB.

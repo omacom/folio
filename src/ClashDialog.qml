@@ -19,12 +19,16 @@ FolioDialog {
     onScrimClicked: fileOps.dropClash()
     // Each clash starts on Keep Both; "for the others" is asked afresh for
     // each operation.
-    onClashChanged: if (visible) keepBoth.forceActiveFocus()
-    onVisibleChanged: {
+    function reset() {
         forAll.checked = false
         if (visible)
             keepBoth.forceActiveFocus()
     }
+
+    onClashChanged: if (visible && clash.name) keepBoth.forceActiveFocus()
+    onVisibleChanged: reset()
+    // Defensive: focus even if loaded already visible (no false -> true transition).
+    Component.onCompleted: if (visible) reset()
 
     function answer(choice) {
         fileOps.answerClash(choice, forAll.checked && others > 0)

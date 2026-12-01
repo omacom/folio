@@ -30,4 +30,28 @@ Menu {
         border.color: Qt.alpha(theme.foreground, 0.16)
         radius: Math.min(6, theme.radius)
     }
+
+    // Opens at the pointer (`at`, in the window), or (from the keyboard)
+    // beside `near`. Maps into our own parent rather than calling
+    // popup(near, ...), which would reparent the menu to a view or sidebar
+    // delegate that disappears on reload. Mirrored, it opens leftward and
+    // beside the item's right end; Menu mirrors neither by itself.
+    function openAt(near, at) {
+        if (!parent) {
+            popup()
+            return
+        }
+        // The menu's own `mirrored` is only set once it's open.
+        const rtl = Qt.application.layoutDirection === Qt.RightToLeft || parent.LayoutMirroring.enabled
+        if (near) {
+            const x = Math.min(near.width / 2, 120)
+            const p = parent.mapFromItem(near, rtl ? near.width - x : x, near.height / 2)
+            popup(rtl ? p.x - width : p.x, p.y)
+        } else if (at) {
+            const p = parent.mapFromItem(null, at.x, at.y)
+            popup(rtl ? p.x - width : p.x, p.y)
+        } else {
+            popup()
+        }
+    }
 }

@@ -48,6 +48,7 @@ Rectangle {
     readonly property string type: (info.path === item.path && info.mime) || item.mime || ""
     readonly property string kind: (info.path === item.path && info.kind) || item.kind || ""
     readonly property bool invalidLink: hasItem && (kind === "broken" || kind === "loop" || kind === "unreadable")
+    readonly property bool isDir: hasItem && (kind === "folder" || (!kind && !!item.isDir))
     // Text files show their opening lines in a frame, archives the names inside.
     readonly property bool listed: hasItem && !invalidLink && (backend.readsAsText(kind, type) || backend.listsArchive(type))
     // Described once the folder's loaded has put the cursor back on its
@@ -100,7 +101,7 @@ Rectangle {
                 anchors.fill: parent
                 asynchronous: true
                 fillMode: Image.PreserveAspectFit
-                source: big.shown ? Format.thumb(pane.item.path, pane.item.mime, 128, pane.item.modified) : ""
+                source: big.shown ? Format.thumb(pane.item.path, pane.type, 128, pane.item.modified) : ""
                 visible: status === Image.Ready && !big.showing
             }
             Timer {
@@ -137,7 +138,7 @@ Rectangle {
                 // As many pixels as it's drawn with, in steps, so resizing
                 // the window doesn't read it again at every width.
                 readonly property int pixels: Math.min(8192, Math.ceil(Math.max(width, height) * Screen.devicePixelRatio / 512) * 512)
-                readonly property bool shown: pane.hasItem && !pane.item.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
+                readonly property bool shown: pane.hasItem && !pane.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
                 // The file the cursor last rested on, and those read ahead.
                 property string rested: ""
                 property var ahead: []
@@ -155,7 +156,7 @@ Rectangle {
                             }
                     ahead = near
                 }
-                readonly property url wantedSource: shown ? sourceFor(pane.item) : ""
+                readonly property url wantedSource: shown ? sourceFor(pane.item, pane.kind, pane.type) : ""
                 readonly property bool alreadyLoaded: wantedSource != ""
                     && ((slot0.source == wantedSource && slot0.status === Image.Ready)
                         || (slot1.source == wantedSource && slot1.status === Image.Ready))
@@ -164,9 +165,11 @@ Rectangle {
                 // read, HEIC, gets the largest thumbnail); anything else the
                 // largest thumbnail there is (1024 pixels: a video's frame, a
                 // PDF's first page).
-                function sourceFor(item) {
-                    return item.kind === "image" ? Format.sharp(item.path, item.mime, pixels, item.modified)
-                                                 : Format.thumb(item.path, item.mime, 1024, item.modified)
+                function sourceFor(item, kind, mime) {
+                    const k = kind || item.kind
+                    const m = mime || item.mime
+                    return k === "image" ? Format.sharp(item.path, m, pixels, item.modified)
+                                         : Format.thumb(item.path, m, 1024, item.modified)
                 }
                 readonly property url targetSource: ready ? wantedSource : ""
                 property int shownSlot: 0
@@ -289,11 +292,11 @@ Rectangle {
                 anchors.centerIn: parent
                 visible: pane.hasItem && !pane.listed
                          && (!big.shown || (big.failed && quick.status !== Image.Ready))
-                name: Format.itemGlyph(pane.item)
+                name: Format.itemGlyph(pane.item, pane.kind)
                 size: 72
                 scaled: false
                 stroke: 1.2
-                color: pane.hasItem && pane.item.isDir ? theme.accent : theme.secondaryForeground
+                color: pane.isDir ? theme.accent : theme.secondaryForeground
             }
         }
 
@@ -422,7 +425,7 @@ Rectangle {
                 property int picked: 0
                 readonly property var apps: {
                     picked
-                    return pane.hasItem && !pane.item.isDir && !pane.trashed && !pane.pluginItem && !pane.invalidLink && pane.folderPane
+                    return pane.hasItem && !pane.isDir && !pane.trashed && !pane.pluginItem && !pane.invalidLink && pane.folderPane
                         ? pane.folderPane.paneFileOps.appsFor(pane.item.path, pane.type) : []
                 }
                 readonly property var current: apps.find(app => app.isDefault)
@@ -516,9 +519,9 @@ Rectangle {
             // when Opens with picks another.
             readonly property string app: {
                 opensWith.picked
-                return pane.hasItem && !pane.item.isDir && !pane.invalidLink && pane.folderPane ? pane.folderPane.paneFileOps.defaultAppName(pane.type) : ""
+                return pane.hasItem && !pane.isDir && !pane.invalidLink && pane.folderPane ? pane.folderPane.paneFileOps.defaultAppName(pane.type) : ""
             }
-            text: pane.trashed || pane.noting ? qsTr("Restore") : pane.hasItem && pane.item.isDir ? qsTr("Open folder")
+            text: pane.trashed || pane.noting ? qsTr("Restore") : pane.isDir ? qsTr("Open folder")
                 //: %1 is the name of the app the file opens in, like "Plain".
                 : app ? qsTr("Open with %1").arg(app) : qsTr("Open")
             Accessible.name: text

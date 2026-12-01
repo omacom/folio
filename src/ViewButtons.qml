@@ -127,7 +127,7 @@ Row {
     // included: the funnel, like the buttons beside it, takes no Tab.
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: filterButton.visible && !filterMenu.visible
+        enabled: filterButton.visible && !filterMenu.visible && !(buttons.pane && buttons.pane.modalOpen)
         onActivated: buttons.openMenu(filterMenu, filterButton)
     }
 

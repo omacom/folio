@@ -16,16 +16,13 @@ FolioMenu {
     signal trashRequested(string path)
     signal deleteRequested(string path)
 
-    // Opens at the pointer, or (from the keyboard) beside the row, with
-    // its first entry already highlighted.
-    function show(row, isPinned, near) {
+    // Opens at the pointer (`at`, in the window), or (from the keyboard)
+    // beside the row, with its first entry already highlighted.
+    function show(row, isPinned, near, at) {
         place = row
         pinned = isPinned
         held = fileOps.altHeld()
-        if (near)
-            popup(near, Math.min(near.width / 2, 120), near.height / 2)
-        else
-            popup()
+        openAt(near, at)
         currentIndex = 0
     }
 
