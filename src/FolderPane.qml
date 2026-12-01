@@ -329,6 +329,7 @@ FocusScope {
         }
         function onFailed(message) { backend.showMessage(message) }
         function onNotice(notice) { backend.showNotice(notice) }
+        function onActivateRequested() { if (pane.host) { pane.host.raise(); pane.host.requestActivate() } }
         // Work done (a folder of home's trashed, say) shows in the sidebar
         // at once, not at its next look in 15 seconds.
         function onBusyChanged() { if (!fileOps.busy) places.refresh() }

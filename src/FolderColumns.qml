@@ -311,8 +311,12 @@ FocusScope {
                     readonly property int nameInset: 14 + Math.round(20 * theme.textScale) + 12
                     x: LayoutMirroring.enabled ? inside.width - width - nameInset : nameInset
                     y: 8
+                    width: inside.width - nameInset - 14
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
                     visible: inside.count === 0 && !inside.model.loading
-                    text: qsTr("No items")
+                    text: inside.model.error.length > 0 ? inside.model.error : qsTr("No items")
+                    textFormat: Text.PlainText
                     color: theme.secondaryForeground
                 }
             }
