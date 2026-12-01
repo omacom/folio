@@ -15107,30 +15107,25 @@ private slots:
         QVERIFY(!openSplit);
     }
 
-    void qSettingsPathIsIsolatedPerSlot_data()
-    {
-        QTest::addColumn<int>("step");
-        QTest::newRow("first") << 1;
-        QTest::newRow("second") << 2;
-    }
-
     void qSettingsPathIsIsolatedPerSlot()
     {
-        QFETCH(int, step);
-        static QString firstPath;
-        QSettings s;
-        const QString currentPath = s.fileName();
-        QVERIFY2(currentPath.startsWith(slotConfig->path() + '/'), qPrintable(currentPath));
-        if (step == 1) {
-            firstPath = currentPath;
-            s.setValue("viewMode", QStringLiteral("grid"));
-            s.sync();
-            QCOMPARE(QSettings().value("viewMode").toString(), QStringLiteral("grid"));
-        } else {
-            QVERIFY(!firstPath.isEmpty());
-            QVERIFY2(currentPath != firstPath, qPrintable(currentPath));
-            QVERIFY(!s.contains("viewMode"));
+        const QString firstPath = QSettings().fileName();
+        QVERIFY2(firstPath.startsWith(slotConfig->path() + '/'), qPrintable(firstPath));
+        {
+            QSettings first;
+            first.setValue("viewMode", QStringLiteral("grid"));
+            first.sync();
         }
+        QCOMPARE(QSettings().value("viewMode").toString(), QStringLiteral("grid"));
+
+        cleanup();
+        init();
+
+        QSettings second;
+        const QString secondPath = second.fileName();
+        QVERIFY2(secondPath.startsWith(slotConfig->path() + '/'), qPrintable(secondPath));
+        QVERIFY2(secondPath != firstPath, qPrintable(secondPath));
+        QVERIFY(!second.contains("viewMode"));
     }
 
 private:
