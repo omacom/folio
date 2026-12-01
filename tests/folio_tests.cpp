@@ -15358,20 +15358,22 @@ private slots:
             QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, startPt + QPoint(60, 0));
         };
 
-        // Zoom 1x on a 320px wide tile: captured image is 128x92 and hotspot is (64, 46).
+        const qreal dpr = window->devicePixelRatio();
+
+        // Zoom 1x on a 320px wide tile: captured image is 128x92 (scaled by DPR) and hotspot is (64, 46).
         QTest::mouseMove(window, QPoint(460, 340));
         QTest::mouseMove(window, entry->mapToScene(QPointF(160, 80)).toPoint());
         QTRY_VERIFY(!entry->property("dragImage").toUrl().isEmpty());
-        QTRY_COMPARE(probe->implicitWidth(), 128.0);
-        QTRY_COMPARE(probe->implicitHeight(), 92.0);
+        QTRY_COMPARE(probe->implicitWidth(), qreal(qRound(128.0 * dpr)));
+        QTRY_COMPARE(probe->implicitHeight(), qreal(qRound(92.0 * dpr)));
         triggerDrag();
         QCOMPARE(root->property("startedHotSpot").toPointF(), QPointF(64.0, 46.0));
 
-        // Zoom 2x while hovered: drag picture recaptures at 256x184 and hotspot tracks to (128, 92).
+        // Zoom 2x while hovered: drag picture recaptures at 256x184 (scaled by DPR) and hotspot tracks to (128, 92).
         root->setProperty("tileZoom", 2.0);
         QTRY_VERIFY(!entry->property("dragImage").toUrl().isEmpty());
-        QTRY_COMPARE(probe->implicitWidth(), 256.0);
-        QTRY_COMPARE(probe->implicitHeight(), 184.0);
+        QTRY_COMPARE(probe->implicitWidth(), qreal(qRound(256.0 * dpr)));
+        QTRY_COMPARE(probe->implicitHeight(), qreal(qRound(184.0 * dpr)));
         triggerDrag();
         QCOMPARE(root->property("startedHotSpot").toPointF(), QPointF(128.0, 92.0));
 
