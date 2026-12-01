@@ -19,6 +19,8 @@ Item {
     }
 
     // Dragged, a file is one for the sidebar, a folder or another app.
+    // MoveAction is intentionally omitted so Qt Quick's automatic drag
+    // doesn't default to moving files on drops into external applications.
     Drag.dragType: Drag.Automatic
     Drag.supportedActions: Qt.CopyAction | Qt.LinkAction
 

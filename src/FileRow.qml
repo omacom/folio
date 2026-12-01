@@ -61,7 +61,12 @@ Item {
         enabled: row.isDir
         keys: ["text/uri-list"]
         onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, row.path) }
-        onDropped: (drop) => { fileOps.dropInto(drop.urls, row.path); drop.accept(Qt.MoveAction) }
+        onDropped: (drop) => {
+            if (!fileOps.canDrop(drop.urls, row.path))
+                return
+            fileOps.dropInto(drop.urls, row.path)
+            drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
+        }
         SpringOpen { id: spring; held: folderDrop.containsDrag; onOpened: row.activated() }
     }
 
@@ -226,7 +231,7 @@ Item {
         // is built as the drag starts, not again on every change of selection.
         // The pointer holds the picture by its icon and name, which are at
         // its right end when mirrored.
-        onActiveChanged: if (active)
+        onActiveChanged: if (active && row.Window.window && row.Window.window.drags)
             row.Window.window.drags.start(
                 fileOps.uriList(row.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [row.path]),
                 row.dragImage, Qt.point(LayoutMirroring.enabled ? row.width : 0, 0))

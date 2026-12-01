@@ -134,7 +134,12 @@ Item {
         enabled: tile.isDir
         keys: ["text/uri-list"]
         onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, tile.path) }
-        onDropped: (drop) => { fileOps.dropInto(drop.urls, tile.path); drop.accept(Qt.MoveAction) }
+        onDropped: (drop) => {
+            if (!fileOps.canDrop(drop.urls, tile.path))
+                return
+            fileOps.dropInto(drop.urls, tile.path)
+            drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
+        }
         SpringOpen { id: spring; held: folderDrop.containsDrag; onOpened: tile.activated() }
     }
 
@@ -146,16 +151,22 @@ Item {
         onReady: tile.dragImage = url
     }
 
+    onZoomChanged: {
+        tile.dragImage = ""
+        if (hover.hovered)
+            dragPicture.capture(artBox)
+    }
+
     HoverHandler {
         id: hover
-        onHoveredChanged: if (hovered) dragPicture.capture(art)
+        onHoveredChanged: if (hovered) dragPicture.capture(artBox)
     }
     // Given another file by the grid, clear any previous drag picture and
     // retake it if the pointer is still over this tile.
     GridView.onReused: {
         tile.dragImage = ""
         if (hover.hovered)
-            dragPicture.capture(art)
+            dragPicture.capture(artBox)
     }
 
     // Dragging hands the file to whatever it lands on as a URI list: the
@@ -175,10 +186,10 @@ Item {
             enabled: tile.kind !== "item"
             // Dragging a selected item takes the whole selection along. The list
             // is built as the drag starts, not again on every change of selection.
-            onActiveChanged: if (active)
+            onActiveChanged: if (active && tile.Window.window && tile.Window.window.drags)
                 tile.Window.window.drags.start(
                     fileOps.uriList(tile.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [tile.path]),
-                    tile.dragImage, Qt.point(tile.width / 2, 40))
+                    tile.dragImage, Qt.point(artBox.width / 2, artBox.height / 2))
         }
 
         TapHandler {

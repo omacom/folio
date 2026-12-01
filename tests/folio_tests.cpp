@@ -14964,6 +14964,405 @@ private slots:
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
     }
 
+    void columnsRevealEndUnderClampedContentWidth_data()
+    {
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("ltr") << false;
+        QTest::newRow("rtl") << true;
+    }
+
+    void columnsRevealEndUnderClampedContentWidth()
+    {
+        QFETCH(bool, mirrored);
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString deep = home.filePath("a/b/c");
+        QVERIFY(QDir().mkpath(deep + "/sub"));
+        write(deep + "/sub/leaf.txt", "x");
+
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                property bool mirrored
+                width: 783; height: 480; visible: true
+                property alias cursor: columns.currentIndex
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: mirrored
+                    LayoutMirroring.childrenInherit: true
+                    FolderColumns { id: columns; objectName: "columns"; anchors.fill: parent }
+                }
+                function flick() {
+                    return Array.from(columns.children).find(c => c.contentX !== undefined)
+                }
+                function startAt(path) { columns.startAt(path) }
+                function scrollOldest() {
+                    const f = flick()
+                    f.contentX = mirrored ? f.contentWidth - f.width : 0
+                }
+                function contentX() { return flick().contentX }
+                function contentWidth() { return flick().contentWidth }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsClampedRevealTest.qml"));
+        std::unique_ptr<QObject> root(component.createWithInitialProperties({{"mirrored", mirrored}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        const auto readReal = [&](const char *fn) {
+            QVariant v;
+            QMetaObject::invokeMethod(root.get(), fn, Q_RETURN_ARG(QVariant, v));
+            return v.toReal();
+        };
+
+        // Pick home/a/b/c so hidden = 3 (hiddenWidth = 783) and flick.contentWidth
+        // is clamped at hiddenWidth + width = 1566.
+        QMetaObject::invokeMethod(root.get(), "startAt", Q_ARG(QVariant, deep));
+        backend.navigate(deep);
+        QTRY_COMPARE(backend.folder()->rowCount(), 1);
+        const qreal clampedWidth = 3 * 261.0 + 783.0;
+        const qreal revealedX = mirrored ? 0.0 : 3 * 261.0;
+        QTRY_COMPARE(readReal("contentWidth"), clampedWidth);
+        QTRY_COMPARE(readReal("contentX"), revealedX);
+
+        // Scroll back to the oldest ancestor, then select `sub` so `inside`
+        // appears while flick.contentWidth stays clamped at 1566.
+        QMetaObject::invokeMethod(root.get(), "scrollOldest");
+        QTRY_COMPARE(readReal("contentX"), mirrored ? 3 * 261.0 : 0.0);
+        root->setProperty("cursor", 0);
+        QCOMPARE(readReal("contentWidth"), clampedWidth);
+        QTRY_COMPARE(readReal("contentX"), revealedX);
+
+        // Scroll oldest again, then navigate into `sub` (still within the
+        // clamped contentWidth) and verify revealEnd() still brings `here` back.
+        QMetaObject::invokeMethod(root.get(), "scrollOldest");
+        QTRY_COMPARE(readReal("contentX"), mirrored ? 3 * 261.0 : 0.0);
+        backend.navigate(deep + "/sub");
+        QTRY_COMPARE(backend.folder()->rowCount(), 1);
+        QTRY_COMPARE(readReal("contentWidth"), clampedWidth);
+        QTRY_COMPARE(readReal("contentX"), revealedX);
+    }
+
+    void columnsPluginEmptyTextWrapsInsideColumn()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        const QString emptyDir = home.filePath("empty");
+        QVERIFY(QDir().mkpath(emptyDir));
+        const QString pluginPath = QStringLiteral("plugin:snapshots");
+        const QString emptyText = QStringLiteral("No snapshots have been taken yet for <b>this</b> machine");
+
+        writePlugin(pluginDir.path(), "snapshots",
+                    R"({"folio": 1, "poll": {"command": ["./poll"]}, "section": {"title": "Snapshots"},
+                        "view": {"title": "Snapshots", "label": "All", "empty": "No snapshots have been taken yet for <b>this</b> machine"}})",
+                    {{"poll", "#!/bin/sh\necho '{\"items\": []}'\n"}});
+        Plugins plugins("en", {pluginDir.path()}, home.filePath("folio.conf"));
+        QTRY_VERIFY(plugins.hasView(pluginPath));
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 900; height: 480; visible: true
+                FolderColumns { id: columns; objectName: "columns"; anchors.fill: parent }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsPluginEmptyTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *columns = window->findChild<QQuickItem *>("columns");
+        QVERIFY(columns);
+        QQuickItem *here = nullptr;
+        std::function<void(QQuickItem *)> findHere = [&](QQuickItem *item) {
+            if (here)
+                return;
+            if (item->inherits("QQuickListView") && item->property("model").value<QObject *>() == backend.folder()) {
+                here = item;
+                return;
+            }
+            for (QQuickItem *child : item->childItems())
+                findHere(child);
+        };
+        findHere(columns);
+        QVERIFY(here);
+
+        QQuickItem *placeholder = nullptr;
+        for (QQuickItem *child : here->childItems()) {
+            if (child->property("text").isValid() && child->property("textFormat").isValid()) {
+                placeholder = child;
+                break;
+            }
+        }
+        QVERIFY(placeholder);
+
+        backend.navigate(pluginPath);
+        QTRY_VERIFY(backend.path() == pluginPath && !backend.folder()->loading());
+        QTRY_VERIFY(placeholder->isVisible());
+        QCOMPARE(placeholder->property("text").toString(), emptyText);
+        QCOMPARE(placeholder->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY(placeholder->x() >= 0);
+        QVERIFY(placeholder->x() + placeholder->width() <= here->width());
+        QVERIFY(placeholder->property("paintedWidth").toReal() <= placeholder->width() + 1.0);
+        QVERIFY(placeholder->property("lineCount").toInt() >= 2);
+
+        // Regular empty folders keep showing "No items".
+        backend.navigate(emptyDir);
+        QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
+        QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("No items"));
+    }
+
+    void folderDropClearsHighlightOverRefusingSubfolderAndGuardsNullItems()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkpath("project/install"));
+        QVERIFY(QDir(home.path()).mkpath("other"));
+
+        FileOps ops;
+        const std::unique_ptr<QQmlPropertyMap> theme(QQmlPropertyMap::create());
+        theme->insert("accent", QColor(Qt::blue));
+        theme->insert("radius", 0);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("fileOps", &ops);
+        engine.rootContext()->setContextProperty("theme", theme.get());
+        engine.rootContext()->setContextProperty("home", home.path());
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 200; height: 200; visible: true
+                property bool detachItems: false
+                property bool otherContains: false
+                FolderDrop {
+                    id: dropArea; objectName: "dropArea"
+                    anchors.fill: parent; z: -1
+                    folder: home
+                    items: detachItems ? null : list
+                }
+                ListView {
+                    id: list; anchors.fill: parent; model: ["project", "other"]
+                    delegate: DropArea {
+                        required property string modelData
+                        readonly property bool isDir: true
+                        width: 200; height: 40
+                        onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, home + '/' + modelData) }
+                        onContainsDragChanged: if (modelData === "other") otherContains = containsDrag
+                    }
+                }
+            }
+        )", QUrl::fromLocalFile(QFINDTESTDATA("../src/FolderDrop.qml") + ".highlight.test.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *dropArea = window->findChild<QQuickItem *>("dropArea");
+        QVERIFY(dropArea);
+        QVERIFY(!dropArea->childItems().isEmpty());
+        QQuickItem *highlight = dropArea->childItems().first();
+        QVERIFY(!highlight->isVisible());
+
+        QMimeData data;
+        data.setUrls({QUrl::fromLocalFile(home.filePath("project/install"))});
+
+        // 1. Entering empty space lights up the backdrop highlight.
+        QDragEnterEvent enterEmpty(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &enterEmpty);
+        QVERIFY(enterEmpty.isAccepted());
+        QVERIFY(highlight->isVisible());
+
+        // 2. Moving onto the refusing subfolder clears the backdrop highlight.
+        QDragMoveEvent moveOverRefusing(QPointF(100, 20), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &moveOverRefusing);
+        QVERIFY(!highlight->isVisible());
+
+        // 3. Moving onto an accepting subfolder activates that subfolder while keeping backdrop unlit.
+        QDragMoveEvent moveOverAccepting(QPointF(100, 60), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &moveOverAccepting);
+        QVERIFY(moveOverAccepting.isAccepted());
+        QVERIFY(root->property("otherContains").toBool());
+        QVERIFY(!highlight->isVisible());
+
+        // 4. Moving back to empty space restores the backdrop highlight, and leaving clears it.
+        QDragMoveEvent moveBackEmpty(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &moveBackEmpty);
+        QVERIFY(moveBackEmpty.isAccepted());
+        QVERIFY(!root->property("otherContains").toBool());
+        QVERIFY(highlight->isVisible());
+
+        QDragLeaveEvent leave;
+        QGuiApplication::sendEvent(window, &leave);
+        QVERIFY(!highlight->isVisible());
+
+        // 5. Null `items` (e.g. while a Loader is switching views) safely rejects without error.
+        root->setProperty("detachItems", true);
+        QDragEnterEvent enterDetached(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &enterDetached);
+        QVERIFY(!enterDetached.isAccepted());
+        QVERIFY(!highlight->isVisible());
+        QDropEvent dropDetached(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &dropDetached);
+        QVERIFY(!dropDetached.isAccepted());
+
+        // 6. Dropping with CopyAction | LinkAction (FileDrag's actions) accepts a supported action.
+        root->setProperty("detachItems", false);
+        QSignalSpy done(&ops, &FileOps::done);
+        QDragEnterEvent enterCopy(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &enterCopy);
+        QVERIFY(enterCopy.isAccepted());
+        QDropEvent dropCopy(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &dropCopy);
+        QVERIFY(dropCopy.isAccepted());
+        QCOMPARE(dropCopy.dropAction(), Qt::CopyAction);
+        QVERIFY(done.wait(3000));
+        QVERIFY(QFileInfo(home.filePath("install")).isDir());
+    }
+
+    void fileTileZoomDragHotspotAndDropAction()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkpath("target"));
+        write(home.filePath("notes.txt"), "hello");
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("targetPath", home.filePath("target"));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        // 1. FileDrag keeps CopyAction | LinkAction without MoveAction so
+        // external drops out of Folio never default to moving files.
+        QQmlComponent dragComp(&engine);
+        dragComp.setData("import QtQuick\nFileDrag { readonly property int actions: Drag.supportedActions }\n",
+                         QUrl::fromLocalFile(sourceFolder() + "/FileDragActionsTest.qml"));
+        std::unique_ptr<QObject> fileDrag(dragComp.create());
+        QVERIFY2(fileDrag, qPrintable(dragComp.errorString()));
+        QCOMPARE(fileDrag->property("actions").toInt(), int(Qt::CopyAction | Qt::LinkAction));
+
+        // 2. FileTile captures the zoomed artBox and centers the drag hotSpot
+        // on the captured image rather than using tile.width / 2.
+        QQmlComponent tileComp(&engine);
+        tileComp.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 360; visible: true
+                property alias tileZoom: entry.zoom
+                property point startedHotSpot: Qt.point(-1, -1)
+                property int starts: 0
+                property var drags: QtObject {
+                    function start(uriList, picture, hotSpot) {
+                        win.startedHotSpot = hotSpot
+                        win.starts += 1
+                    }
+                }
+                FileTile {
+                    id: entry; objectName: "entry"
+                    x: 20; y: 20; width: 320; height: 300
+                    zoom: 1
+                    index: 0; name: "target"; path: targetPath; isDir: true
+                    kind: "folder"; mime: "inode/directory"; extension: ""
+                    size: 0; modified: new Date(0); itemCount: 0; icon: ""; selected: false
+                }
+                Image { id: probe; objectName: "probe"; source: entry.dragImage; visible: false }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/TileZoomDragTest.qml"));
+        std::unique_ptr<QObject> root(tileComp.create());
+        QVERIFY2(root, qPrintable(tileComp.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *entry = window->findChild<QQuickItem *>("entry");
+        auto *probe = window->findChild<QQuickItem *>("probe");
+        QVERIFY(entry && probe);
+
+        const auto triggerDrag = [&] {
+            const int before = root->property("starts").toInt();
+            const QPoint startPt = entry->mapToScene(QPointF(160, 80)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, startPt);
+            QTest::mouseMove(window, startPt + QPoint(30, 0));
+            QTest::mouseMove(window, startPt + QPoint(60, 0));
+            QTRY_VERIFY(root->property("starts").toInt() > before);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, startPt + QPoint(60, 0));
+        };
+
+        // Zoom 1x on a 320px wide tile: captured image is 128x92 and hotspot is (64, 46).
+        QTest::mouseMove(window, QPoint(460, 340));
+        QTest::mouseMove(window, entry->mapToScene(QPointF(160, 80)).toPoint());
+        QTRY_VERIFY(!entry->property("dragImage").toUrl().isEmpty());
+        QTRY_COMPARE(probe->implicitWidth(), 128.0);
+        QTRY_COMPARE(probe->implicitHeight(), 92.0);
+        triggerDrag();
+        QCOMPARE(root->property("startedHotSpot").toPointF(), QPointF(64.0, 46.0));
+
+        // Zoom 2x while hovered: drag picture recaptures at 256x184 and hotspot tracks to (128, 92).
+        root->setProperty("tileZoom", 2.0);
+        QTRY_VERIFY(!entry->property("dragImage").toUrl().isEmpty());
+        QTRY_COMPARE(probe->implicitWidth(), 256.0);
+        QTRY_COMPARE(probe->implicitHeight(), 184.0);
+        triggerDrag();
+        QCOMPARE(root->property("startedHotSpot").toPointF(), QPointF(128.0, 92.0));
+
+        // 3. Dropping onto a folder FileTile with CopyAction | LinkAction accepts CopyAction.
+        QMimeData data;
+        data.setUrls({QUrl::fromLocalFile(home.filePath("notes.txt"))});
+        const QPointF dropPt = entry->mapToScene(QPointF(160, 80));
+        QSignalSpy done(&fileOps, &FileOps::done);
+        QDragEnterEvent enter(dropPt, Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(dropPt, Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &drop);
+        QVERIFY(drop.isAccepted());
+        QCOMPARE(drop.dropAction(), Qt::CopyAction);
+        QVERIFY(done.wait(3000));
+        QVERIFY(QFileInfo::exists(home.filePath("target/notes.txt")));
+    }
+
 private:
     static QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
     {
