@@ -10,6 +10,7 @@
 #include <QQuickStyle>
 #include <QUrl>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 
 #include "chooser.h"
@@ -55,21 +56,68 @@ static bool isHelp(const QString &arg) {
     return arg == "-h" || arg == "--help";
 }
 
+// Qt's own flags (`QGuiApplication` accepts both `-flag` and `--flag`), split
+// into those taking a separate argument and those standing alone or carrying `=`.
+static bool qtFlagTakesValue(const char *arg) {
+    if (!arg || arg[0] != '-')
+        return false;
+    const char *name = arg + (arg[1] == '-' ? 2 : 1);
+    static constexpr const char *const valued[] = {
+        "display", "geometry", "platform", "platformpluginpath", "platformtheme",
+        "plugin", "qmljsdebugger", "qwindowgeometry", "qwindowicon", "qwindowtitle",
+        "session", "style", "title",
+    };
+    for (const char *flag : valued)
+        if (qstrcmp(name, flag) == 0)
+            return true;
+    return false;
+}
+
+static bool isQtFlag(const char *arg) {
+    if (!arg || arg[0] != '-')
+        return false;
+    if (qtFlagTakesValue(arg))
+        return true;
+    const char *name = arg + (arg[1] == '-' ? 2 : 1);
+    if (qstrcmp(name, "reverse") == 0 || qstrcmp(name, "testability") == 0)
+        return true;
+    return std::strncmp(name, "style=", 6) == 0
+           || std::strncmp(name, "qmljsdebugger=", 14) == 0;
+}
+
+// Index of the first non-Qt argument before QGuiApplication strips Qt's flags,
+// or argc when none precedes `--` or the end of argv.
+static int firstAppArg(int argc, char *argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--") == 0)
+            return argc;
+        if (qtFlagTakesValue(argv[i])) {
+            ++i;
+            continue;
+        }
+        if (isQtFlag(argv[i]))
+            continue;
+        return i;
+    }
+    return argc;
+}
+
 // Recognize -h/--help before constructing QGuiApplication so help works even
-// without a display server, while respecting `--` and option values.
+// without a display server, while respecting `--`, Qt flags, and option values.
 static int checkHeadlessHelp(int argc, char *argv[]) {
-    if (argc <= 1)
+    const int first = firstAppArg(argc, argv);
+    if (first >= argc)
         return -1;
-    const bool isPreview = qstrcmp(argv[1], "preview") == 0;
-    const bool isChooser = qstrcmp(argv[1], "chooser") == 0;
-    for (int i = (isPreview || isChooser) ? 2 : 1; i < argc; ++i) {
+    const bool isPreview = qstrcmp(argv[first], "preview") == 0;
+    const bool isChooser = qstrcmp(argv[first], "chooser") == 0;
+    for (int i = (isPreview || isChooser) ? first + 1 : first; i < argc; ++i) {
         if (qstrcmp(argv[i], "--") == 0)
             return -1;
         if (isHelp(argv[i])) {
             isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
             return 0;
         }
-        if (isPreview && qstrcmp(argv[i], "--sort") == 0)
+        if (qtFlagTakesValue(argv[i]) || (isPreview && qstrcmp(argv[i], "--sort") == 0))
             ++i;
     }
     return -1;
@@ -123,6 +171,11 @@ static int preview(QGuiApplication &app) {
                     return 1;
                 }
                 sort = args.takeFirst();
+                if (!FolderModel::sortModes().contains(sort)) {
+                    fprintf(stderr, "folio: invalid sort mode: %s\n", qPrintable(sort));
+                    printPreviewUsage(stderr);
+                    return 1;
+                }
                 continue;
             }
             if (isOption(arg)) {
@@ -217,14 +270,15 @@ int main(int argc, char *argv[]) {
     // `folio chooser`: other apps' Open and Save dialogs. xdg-desktop-portal
     // waits for it as the portal starts, so it mustn't wait on the portal,
     // as Omarchy's platform theme does; Folio sets its own look anyway.
-    const bool chooser = argc > 1 && qstrcmp(argv[1], "chooser") == 0;
-    if (chooser)
+    const int first = firstAppArg(argc, argv);
+    if (first < argc && qstrcmp(argv[first], "chooser") == 0)
         qputenv("QT_QPA_PLATFORMTHEME", "generic");
     QGuiApplication app(argc, argv);
 
     // Inspect arguments after QGuiApplication has stripped Qt's own flags
     // (`-platform`, `-reverse`, etc.).
     const QStringList args = app.arguments().mid(1);
+    const bool chooser = !args.isEmpty() && args.first() == "chooser";
     if (!chooser && !args.isEmpty() && args.first() == "preview")
         return preview(app);
 

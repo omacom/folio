@@ -209,8 +209,16 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
     if (phase == Qt::ScrollEnd) {
         const QPointF v = computeVelocity(now);
         m_samples.clear();
-        const bool canX = propReal(m_target, "contentWidth") > propReal(m_target, "width") + 1.0;
-        const bool canY = propReal(m_target, "contentHeight") > propReal(m_target, "height") + 1.0;
+        const qreal originX = propReal(m_target, "originX");
+        const qreal originY = propReal(m_target, "originY");
+        const qreal maxX = originX + qMax<qreal>(0.0, propReal(m_target, "contentWidth") - propReal(m_target, "width"));
+        const qreal maxY = originY + qMax<qreal>(0.0, propReal(m_target, "contentHeight") - propReal(m_target, "height"));
+        const qreal curX = propReal(m_target, "contentX");
+        const qreal curY = propReal(m_target, "contentY");
+        const bool canX = maxX > originX + 1.0
+                          && ((v.x() > 0 && curX > originX + 0.5) || (v.x() < 0 && curX < maxX - 0.5));
+        const bool canY = !m_horizontal && maxY > originY + 1.0
+                          && ((v.y() > 0 && curY > originY + 0.5) || (v.y() < 0 && curY < maxY - 0.5));
         const qreal maxV = propReal(m_target, "maximumFlickVelocity");
         const qreal limit = maxV > 0 ? maxV : 5000.0;
         const qreal vx = canX ? qBound(-limit, v.x(), limit) : 0.0;
@@ -219,7 +227,10 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
             m_coasting = true;
             QMetaObject::invokeMethod(m_target, "cancelFlick");
             QMetaObject::invokeMethod(m_target, "flick", Q_ARG(qreal, vx), Q_ARG(qreal, vy));
-            we->accept();
+            // Keep ScrollEnd unaccepted so enclosing Flickables (e.g. horizontal
+            // columns around a vertical column list) still receive the gesture
+            // end to coast or clear their own velocity samples.
+            we->ignore();
             return true;
         }
         return false;

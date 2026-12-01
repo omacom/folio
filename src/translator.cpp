@@ -181,12 +181,21 @@ void Translator::reload() {
         m_watcher.removePaths(paths);
 
     // omarchy-language replaces the file, which drops it from the watch, and a
-    // first pick creates it; watch its directory too and re-arm every time.
+    // first pick creates it; watch its nearest existing ancestor too and re-arm
+    // every time so creating ~/.config/omarchy later works without restarting.
     const QString directory = QFileInfo(m_languageFile).absolutePath();
-    if (QFileInfo::exists(directory))
-        m_watcher.addPath(directory);
-    if (QFileInfo::exists(m_languageFile))
-        m_watcher.addPath(m_languageFile);
+    QString ancestor = directory;
+    while (!QFileInfo::exists(ancestor)) {
+        const QString parent = QFileInfo(ancestor).absolutePath();
+        if (parent == ancestor)
+            break;
+        ancestor = parent;
+    }
+    QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), directory, m_languageFile};
+    candidates.removeDuplicates();
+    for (const auto &path : candidates)
+        if (QFileInfo::exists(path))
+            m_watcher.addPath(path);
 
     // Catalogs are compiled in, so only a different language needs a reload.
     const QString language = readLanguage(m_languageFile);

@@ -1,6 +1,7 @@
 #include "filemanager1.h"
 
 #include <QDBusConnection>
+#include <QDir>
 #include <QFileInfo>
 #include <QUrl>
 
@@ -19,10 +20,12 @@ void FileManager1::registerOn(Windows *windows) {
 }
 
 // Folio shows one place at a time: the first local file or folder asked for.
+// Strip trailing slashes (preserving root `/`) so folder URIs like
+// `file:///tmp/foo/` resolve to parent `/tmp` + item `foo` in ShowItems.
 static QString firstLocalPath(const QStringList &uris) {
     for (const QString &uri : uris)
         if (const QString path = QUrl(uri).toLocalFile(); !path.isEmpty())
-            return path;
+            return QDir::cleanPath(path);
     return {};
 }
 
@@ -41,10 +44,18 @@ void FileManager1::ShowItems(const QStringList &uris, const QString &) {
     const QString path = firstLocalPath(uris);
     if (path.isEmpty())
         return;
+    const QFileInfo info(path);
+    if (info.fileName().isEmpty()) {
+        if (Backend *backend = m_windows->latest())
+            backend->showFolder(path);
+        else
+            m_windows->open(path);
+        return;
+    }
     if (Backend *backend = m_windows->latest())
         backend->showItem(path);
     else
-        m_windows->open(QFileInfo(path).absolutePath(), QFileInfo(path).fileName());
+        m_windows->open(info.absolutePath(), info.fileName());
 }
 
 // There is no properties dialog; the preview pane shows the same details.

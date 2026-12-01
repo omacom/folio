@@ -53,6 +53,7 @@
 #include "chooser.h"
 #include "disks.h"
 #include "dragpicture.h"
+#include "filemanager1.h"
 #include "fileops.h"
 #include "foldermodel.h"
 #include "foreignparent.h"
@@ -13315,13 +13316,70 @@ private slots:
             QVERIFY2(r.err.isEmpty(), r.err.constData());
         }
 
-        // Qt's own flags (like `-platform offscreen`) are stripped before Folio checks options.
+        // Qt's own flags (like `-platform offscreen`) are stripped by QGuiApplication
+        // before Folio checks options, without needing `--help` to bypass Qt startup.
         {
-            const auto r = run({"-platform", "offscreen", "--help"}, true);
+            const auto r = run({"-platform", "offscreen", "--unknown-flag"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("unknown option: --unknown-flag"), r.err.constData());
+            QVERIFY2(!r.err.contains("-platform"), r.err.constData());
+        }
+        {
+            const auto r = run({"-platform", "offscreen", "-style", "fusion", "-reverse",
+                                "-qmljsdebugger=port:0", "preview", "--", "/nonexistent/file"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("no such file: /nonexistent/file"), r.err.constData());
+            QVERIFY2(r.err.contains("usage: folio preview"), r.err.constData());
+            QVERIFY2(!r.err.contains("unknown option"), r.err.constData());
+        }
+        // Headless `--help` still recognizes subcommands after leading Qt flags.
+        {
+            const auto r = run({"-platform", "offscreen", "preview", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio preview"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        {
+            const auto r = run({"--platform", "offscreen", "-style", "fusion",
+                                "-qmljsdebugger=port:0", "preview", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio preview"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        {
+            const auto r = run({"-platform", "offscreen", "chooser", "--help"}, true);
             QVERIFY(r.finished);
             QCOMPARE(r.code, 0);
             QVERIFY2(r.out.contains("usage: folio"), r.out.constData());
             QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        // Leading Qt flags before `chooser` still enter chooser mode instead of
+        // opening a main window with "chooser" as a path.
+        {
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.remove("DISPLAY");
+            env.remove("WAYLAND_DISPLAY");
+            env.remove("QT_QPA_PLATFORM");
+            env.remove("QT_QPA_PLATFORMTHEME");
+            env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-folio-dbus");
+            proc.setProcessEnvironment(env);
+            proc.start(folio, {"-platform", "offscreen", "chooser"});
+            QVERIFY2(proc.waitForFinished(5000), "chooser with leading Qt flags opened a window instead of exiting");
+            QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(proc.exitCode(), 1);
+        }
+        {
+            const auto r = run({"-platform", "offscreen", "chooser", "--unknown"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
         }
 
         // Unknown flags fail fast with exit code 1 and an error on stderr instead of opening a window.
@@ -13380,6 +13438,34 @@ private slots:
             QVERIFY(r.finished);
             QCOMPARE(r.code, 1);
             QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
+        }
+        // `preview --sort` rejects unknown sort modes instead of silently falling back.
+        {
+            const auto r = run({"preview", "--sort", "bogus", "/nonexistent/file"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("invalid sort mode: bogus"), r.err.constData());
+            QVERIFY2(r.err.contains("usage: folio preview"), r.err.constData());
+        }
+        {
+            const auto r = run({"preview", "--sort"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("option requires an argument: --sort"), r.err.constData());
+        }
+        {
+            const auto r = run({"preview", "--sort", "--help"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("invalid sort mode: --help"), r.err.constData());
+        }
+        {
+            const auto r = run({"preview", "--sort", "modified", "/nonexistent/file"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(!r.err.contains("invalid sort mode"), r.err.constData());
+            QVERIFY2(r.err.contains("no such file: /nonexistent/file"), r.err.constData());
         }
     }
 
@@ -14962,6 +15048,241 @@ private slots:
         QTRY_VERIFY(!f.sidebar->hasActiveFocus());
         QTRY_VERIFY(rightList->hasActiveFocus());
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+    }
+
+    void translatorWatchesMissingParentDirectoryOnFreshInstall()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("da.json"), R"({"Open": "Åbn"})");
+
+        // Fresh install: neither .config nor .config/omarchy exists at startup.
+        const QString omarchyDir = dir.filePath("home/.config/omarchy");
+        const QString languageFile = omarchyDir + "/language";
+        Translator translator(languageFile, dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Open").isNull());
+
+        QSignalSpy changed(&translator, &Translator::changed);
+        // Create ancestor dirs in stages so the watcher has to advance down the tree.
+        QVERIFY(QDir().mkpath(dir.filePath("home/.config")));
+        QTest::qWait(150);
+        QVERIFY(QDir().mkpath(omarchyDir));
+        write(languageFile, "da\n");
+        QTRY_COMPARE(translator.language(), QString("da"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("Åbn"));
+        QVERIFY(changed.count() >= 1);
+
+        // Subsequent updates continue to reload live.
+        write(languageFile, "en\n");
+        QTRY_COMPARE(translator.language(), QString("en"));
+    }
+
+    void fileManager1NormalizesTrailingSlashesAndRoot()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("aaa"));
+        QVERIFY(QDir(dir.path()).mkdir("sub"));
+        write(dir.filePath("sub/file.txt"), "hi");
+
+        Translator translator;
+        Theme theme(dir.filePath("theme"));
+        Places places(dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"));
+        Plugins plugins(QStringLiteral("en"), {});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+
+        Windows windows(&engine, &plugins);
+        FileManager1 fm(&windows);
+        const auto closeWindows = qScopeGuard([&] {
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                w->close();
+            QCoreApplication::processEvents();
+        });
+
+        // Cold ShowItems with a trailing slash opens the parent folder and selects "sub"
+        // (not "aaa", the first alphabetical entry, and not descending into "sub").
+        const QString subUri = QUrl::fromLocalFile(dir.filePath("sub")).toString();
+        fm.ShowItems({subUri + "/"}, {});
+        Backend *backend = windows.latest();
+        QVERIFY(backend);
+        QCOMPARE(backend->path(), dir.path());
+        QTRY_VERIFY(!backend->folder()->loading());
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        QTRY_COMPARE(pane->property("current").toMap().value("name").toString(), QString("sub"));
+
+        // Warm ShowItems with multiple trailing slashes selects "sub" in the already-open parent.
+        QSignalSpy selectRequested(backend, &Backend::selectRequested);
+        fm.ShowItems({subUri + "///"}, {});
+        QCOMPARE(backend->path(), dir.path());
+        QCOMPARE(selectRequested.count(), 1);
+        QCOMPARE(selectRequested.last().at(0).toString(), QString("sub"));
+
+        // ShowFolders strips trailing slashes cleanly.
+        fm.ShowFolders({subUri + "/"}, {});
+        QCOMPARE(backend->path(), dir.filePath("sub"));
+
+        // Root `/` URI must not be stripped to empty in ShowItems or ShowFolders.
+        fm.ShowItems({QStringLiteral("file:///")}, {});
+        QCOMPARE(backend->path(), QString("/"));
+        QCOMPARE(backend->takeSelection(), QString());
+
+        fm.ShowFolders({QStringLiteral("file:///")}, {});
+        QCOMPARE(backend->path(), QString("/"));
+
+        // Cold ShowItems for root `/` opens `/` directly without an empty-path error.
+        window->close();
+        QTRY_VERIFY(windows.latest() == nullptr);
+        fm.ShowItems({QStringLiteral("file:///")}, {});
+        QVERIFY(windows.latest());
+        QCOMPARE(windows.latest()->path(), QString("/"));
+    }
+
+    void kineticScrollNestedScrollEndReachesOuterFlickable()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Folio 1.0
+            Window {
+                width: 300; height: 200; visible: true
+                Flickable {
+                    id: outer
+                    objectName: "outer"
+                    anchors.fill: parent
+                    contentWidth: 2000
+                    contentHeight: height
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 1800
+                    maximumFlickVelocity: 5000
+                    KineticScroll { target: outer; horizontal: true }
+                    Flickable {
+                        id: inner
+                        objectName: "inner"
+                        width: 2000; height: parent.height
+                        contentWidth: width
+                        contentHeight: 2000
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickDeceleration: 1800
+                        maximumFlickVelocity: 5000
+                        KineticScroll { target: inner }
+                    }
+                }
+            }
+        )", QUrl("file:///NestedKineticScrollTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *outer = window->findChild<QQuickItem *>("outer");
+        auto *inner = window->findChild<QQuickItem *>("inner");
+        QVERIFY(outer && inner);
+
+        const QPointF center(150, 100);
+        const QPointingDevice *pad = QPointingDevice::primaryPointingDevice();
+        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, Qt::ScrollPhase phase, quint64 ts) {
+            QWheelEvent ev(center, window->mapToGlobal(center), pixelDelta, angleDelta,
+                           Qt::NoButton, Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, pad);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+
+        // 1) Interleaved/diagonal gesture where both inner (vertical) and outer (horizontal)
+        // collect velocity: inner flicking on ScrollEnd must not swallow ScrollEnd from outer.
+        outer->setProperty("contentX", 500);
+        inner->setProperty("contentY", 500);
+        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollBegin, 100);
+        sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, 110);
+        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 120);
+        sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, 130);
+        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 140);
+        const qreal beforeOuterX = outer->property("contentX").toReal();
+        const qreal beforeInnerY = inner->property("contentY").toReal();
+        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, 148);
+        QTRY_VERIFY(inner->property("contentY").toReal() > beforeInnerY + 50);
+        QTRY_VERIFY(outer->property("contentX").toReal() > beforeOuterX + 50);
+
+        // 2) Slow vertical jitter on inner (below flick threshold) + fast horizontal swipe on outer:
+        // ScrollEnd must still reach outer so outer coasts.
+        QMetaObject::invokeMethod(outer, "cancelFlick");
+        QMetaObject::invokeMethod(inner, "cancelFlick");
+        outer->setProperty("contentX", 500);
+        inner->setProperty("contentY", 500);
+        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollBegin, 300);
+        sendWheel(QPoint(0, -1), QPoint(0, -1), Qt::ScrollUpdate, 310);
+        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 320);
+        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 336);
+        const qreal beforeOuterX2 = outer->property("contentX").toReal();
+        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, 344);
+        QTRY_VERIFY(outer->property("contentX").toReal() > beforeOuterX2 + 50);
+
+        // 3) Nested vertical-in-vertical when inner is already at its bottom edge:
+        // ScrollEnd must not trigger a no-op flick on inner or swallow ScrollEnd from outer.
+        QQmlComponent nestedVertical(&engine);
+        nestedVertical.setData(R"(
+            import QtQuick
+            import Folio 1.0
+            Window {
+                width: 300; height: 200; visible: true
+                Flickable {
+                    id: outerV
+                    objectName: "outerV"
+                    anchors.fill: parent
+                    contentWidth: width
+                    contentHeight: 2000
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 1800
+                    maximumFlickVelocity: 5000
+                    KineticScroll { target: outerV }
+                    Flickable {
+                        id: innerV
+                        objectName: "innerV"
+                        y: 500
+                        width: parent.width; height: 200
+                        contentWidth: width
+                        contentHeight: 600
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickDeceleration: 1800
+                        maximumFlickVelocity: 5000
+                        KineticScroll { target: innerV }
+                    }
+                }
+            }
+        )", QUrl("file:///NestedVerticalKineticScrollTest.qml"));
+        QVERIFY2(nestedVertical.isReady(), qPrintable(nestedVertical.errorString()));
+        std::unique_ptr<QObject> vRoot(nestedVertical.create());
+        QVERIFY(vRoot);
+        auto *vWindow = qobject_cast<QQuickWindow *>(vRoot.get());
+        QVERIFY(vWindow);
+        QVERIFY(QTest::qWaitForWindowExposed(vWindow));
+        auto *outerV = vWindow->findChild<QQuickItem *>("outerV");
+        auto *innerV = vWindow->findChild<QQuickItem *>("innerV");
+        QVERIFY(outerV && innerV);
+        outerV->setProperty("contentY", 500);
+        innerV->setProperty("contentY", 400); // at bottom edge (600 - 200)
+        const auto sendVWheel = [&](QPoint pixelDelta, Qt::ScrollPhase phase, quint64 ts) {
+            QWheelEvent ev(center, vWindow->mapToGlobal(center), pixelDelta, pixelDelta,
+                           Qt::NoButton, Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, pad);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(vWindow, &ev);
+        };
+        sendVWheel(QPoint(0, -30), Qt::ScrollBegin, 500);
+        sendVWheel(QPoint(0, -30), Qt::ScrollUpdate, 516);
+        sendVWheel(QPoint(0, -30), Qt::ScrollUpdate, 532);
+        const qreal beforeOuterV = outerV->property("contentY").toReal();
+        sendVWheel(QPoint(0, 0), Qt::ScrollEnd, 540);
+        QTRY_VERIFY(outerV->property("contentY").toReal() > beforeOuterV + 50);
     }
 
 private:
