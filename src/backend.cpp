@@ -668,7 +668,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         return pool;
     }();
     const bool unnamed = mime == "application/octet-stream";
-    watcher->setFuture(QtConcurrent::run(reading, [path, kind, mime, unnamed, inTrash, latest = m_describing, generation] {
+    watcher->setFuture(QtConcurrent::run(reading, [path, kind, mime, unnamed, knownInvalidLink, inTrash, latest = m_describing, generation] {
         QVariantMap read;
         if (*latest != generation)
             return read;
@@ -676,10 +676,18 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         struct statx stx{};
         bool haveStat = false;
         bool invalidLink = false;
+        QString resolvedKind = kind;
         if (::statx(AT_FDCWD, encoded.constData(), 0, STATX_MODE | (inTrash ? 0u : STATX_BTIME), &stx) == 0) {
             haveStat = true;
             if (stx.stx_mask & STATX_MODE)
                 read.insert("permissions", permissionsText(stx.stx_mode));
+            if (knownInvalidLink) {
+                const FolderModel::Entry fresh = FolderModel::entryFor(QFileInfo(path), QMimeDatabase());
+                resolvedKind = fresh.kind;
+                read.insert("path", path);
+                read.insert("kind", fresh.kind);
+                read.insert("mime", fresh.mime);
+            }
         } else {
             const int err = errno;
             if (::statx(AT_FDCWD, encoded.constData(), AT_SYMLINK_NOFOLLOW,
@@ -709,7 +717,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             read.insert("path", path);
             read.insert("mime", FolderModel::typeByContent(path, mime));
         }
-        if (kind == "image") {
+        if (resolvedKind == "image") {
             QImageReader reader(path);
             reader.setAutoTransform(true);
             // A decoder that throws (LibRaw, #164) leaves the size unknown,
@@ -726,7 +734,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 read.insert("width", size.width());
                 read.insert("height", size.height());
             }
-        } else if (kind == "text") {
+        } else if (resolvedKind == "text") {
             // Enough of the top of the file to recognize it, never the whole
             // thing: a log can be gigabytes.
             read.insert("text", Previewer::readText(path, 6000).section('\n', 0, 40));

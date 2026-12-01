@@ -10980,6 +10980,20 @@ private slots:
         QVERIFY(!backend.details().contains("permissions"));
         QVERIFY(!backend.details().contains("text"));
 
+        // If a broken link's target later appears outside the watched folder,
+        // describing the stale entry refreshes kind, mime, permissions, and text.
+        const QString repairableTarget = dir.filePath("later-target.txt");
+        const QString repairableLink = dir.filePath("repairable.txt");
+        QVERIFY(QFile::link(repairableTarget, repairableLink));
+        const FolderModel::Entry staleBroken = FolderModel::entryFor(QFileInfo(repairableLink), QMimeDatabase());
+        QCOMPARE(staleBroken.kind, QString("broken"));
+        write(repairableTarget, "repaired body");
+        backend.describe(FolderModel::toMap(staleBroken));
+        QTRY_COMPARE(backend.details().value("kind").toString(), QString("text"));
+        QCOMPARE(backend.details().value("mime").toString(), QString("text/plain"));
+        QVERIFY(backend.details().contains("permissions"));
+        QCOMPARE(backend.details().value("text").toString(), QString("repaired body"));
+
         // PreviewPane shows honest link details with no blank Permissions row,
         // no text preview frame, and no misleading Open button.
         Theme theme(dir.filePath("theme"));
