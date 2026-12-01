@@ -6880,18 +6880,25 @@ private slots:
             "poll": {"command": ["./poll"], "every": 86400},
             "section": {"title": "Confined"}})",
                     {{"good", "#!/bin/sh\necho '{}'\n"},
+                     {"nested/run", "#!/bin/sh\necho '{}'\n"},
                      {"icon.svg", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M0 0h24v24H0z'/></svg>"},
+                     {"artwork", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M0 0h24v24H0z'/></svg>"},
                      {"poll", "#!/bin/sh\ncat <<'EOF'\n"
                               "{\"items\": ["
                               "{\"id\": \"ok\", \"name\": \"ok\", \"icon\": \"icon.svg\"},"
+                              "{\"id\": \"alias\", \"name\": \"alias\", \"icon\": \"alias.svg\"},"
                               "{\"id\": \"sym\", \"name\": \"sym\", \"icon\": \"escape.svg\"},"
                               "{\"id\": \"dirsym\", \"name\": \"dirsym\", \"icon\": \"sub/secret.svg\"},"
                               "{\"id\": \"dotdot\", \"name\": \"dotdot\", \"icon\": \"../secret.svg\"}"
                               "]}\nEOF\n"}});
         const QString dir = folder.filePath("confined");
+        QVERIFY(QDir(dir).mkpath("nested/deep"));
+        QVERIFY(QFile::link(dir + "/nested/deep", dir + "/hop"));
+        QVERIFY(QFile::link(outsideCmd, dir + "/run"));
         QVERIFY(QFile::link(outsideCmd, dir + "/escape-cmd"));
         QVERIFY(QFile::link(outside.path(), dir + "/sub"));
         QVERIFY(QFile::link(outsideSvg, dir + "/escape.svg"));
+        QVERIFY(QFile::link(dir + "/artwork", dir + "/alias.svg"));
         QVERIFY(QFile::link(dir + "/good", dir + "/internal-link"));
 
         const auto plugin = Plugins::read({folder.path()}, "en").value(0);
@@ -6902,9 +6909,11 @@ private slots:
         QVERIFY(Plugins::execute(plugin, {"./good"}, env, 5000).ok());
         QVERIFY(Plugins::execute(plugin, {"./internal-link"}, env, 5000).ok());
 
-        // Symlinks escaping the plugin folder are rejected.
+        // Symlinks escaping the plugin folder are rejected, including mixed
+        // symlink + ".." paths whose cleaned target escapes.
         QVERIFY(!Plugins::execute(plugin, {"./escape-cmd"}, env, 5000).started);
         QVERIFY(!Plugins::execute(plugin, {"sub/escape"}, env, 5000).started);
+        QVERIFY(!Plugins::execute(plugin, {"./hop/../run"}, env, 5000).started);
 
         // Absolute commands under untrusted/world-writable locations are rejected,
         // including symlinks pointing from an untrusted directory to a trusted binary.
@@ -6925,15 +6934,17 @@ private slots:
         QVERIFY(!envBin.isEmpty() && QDir::isAbsolutePath(envBin));
         QVERIFY(Plugins::execute(plugin, {envBin, trueBin}, env, 5000).ok());
 
-        // SVG icon confinement rejects symlink escapes while keeping valid local icons.
+        // SVG icon confinement rejects symlink escapes while keeping valid local icons
+        // (including local symlinks whose target has no .svg suffix).
         Plugins plugins("en", {folder.path()}, home.filePath("folio.conf"));
         QTRY_COMPARE(plugins.sections().size(), 1);
         const QVariantList rows = plugins.sections().at(0).toMap().value("rows").toList();
-        QCOMPARE(rows.size(), 4);
-        QCOMPARE(rows[0].toMap().value("icon").toString(), QFileInfo(dir + "/icon.svg").canonicalFilePath());
-        QCOMPARE(rows[1].toMap().value("icon").toString(), QString("file"));
+        QCOMPARE(rows.size(), 5);
+        QCOMPARE(rows[0].toMap().value("icon").toString(), dir + "/icon.svg");
+        QCOMPARE(rows[1].toMap().value("icon").toString(), dir + "/alias.svg");
         QCOMPARE(rows[2].toMap().value("icon").toString(), QString("file"));
         QCOMPARE(rows[3].toMap().value("icon").toString(), QString("file"));
+        QCOMPARE(rows[4].toMap().value("icon").toString(), QString("file"));
     }
 
     void pluginExecuteRespectsEarlyStopAndNormalExitSafely()

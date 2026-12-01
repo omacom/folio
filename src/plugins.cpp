@@ -97,11 +97,10 @@ bool prepare(QProcess &process, const Plugins::Manifest &plugin, const QStringLi
         return false;
     if (program.contains('/')) {
         const bool absolute = QDir::isAbsolutePath(program);
-        const QString raw = absolute ? program : QDir(plugin.dir).filePath(program);
-        const QString clean = QDir::cleanPath(raw);
+        const QString clean = QDir::cleanPath(absolute ? program : QDir(plugin.dir).filePath(program));
         const QString base = absolute ? QStringLiteral("/") : plugin.dir;
         const QString root = absolute ? QStringLiteral("/") : QFileInfo(plugin.dir).canonicalFilePath();
-        const QString resolved = QFileInfo(raw).canonicalFilePath();
+        const QString resolved = QFileInfo(clean).canonicalFilePath();
         if (resolved.isEmpty() || !QFileInfo(resolved).isFile()) {
             complain(plugin.id, clean + " isn't run: no such file");
             return false;
@@ -649,14 +648,15 @@ void Plugins::poll(const QString &plugin) {
 QString Plugins::icon(const Manifest &plugin, const QString &name) const {
     if (!name.endsWith(".svg"))
         return name.isEmpty() ? QStringLiteral("file") : name;
-    // Only a file inside the plugin's own folder (resolving symlinks so
-    // nothing inside the folder can point outside it).
+    // Only a trusted file inside the plugin's own folder (resolving symlinks
+    // on the cleaned path so nothing inside the folder can point outside it).
+    const QString clean = QDir::cleanPath(QDir(plugin.dir).filePath(name));
     const QString root = QFileInfo(plugin.dir).canonicalFilePath();
-    const QString path = QFileInfo(QDir(plugin.dir).filePath(name)).canonicalFilePath();
-    const QString prefix = root.endsWith('/') ? root : root + '/';
-    if (root.isEmpty() || path.isEmpty() || !path.startsWith(prefix) || !QFileInfo(path).isFile())
+    const QString resolved = QFileInfo(clean).canonicalFilePath();
+    if (root.isEmpty() || resolved.isEmpty() || !QFileInfo(resolved).isFile()
+        || !trustedUnder(clean, plugin.dir) || !trustedUnder(resolved, root))
         return QStringLiteral("file");
-    return path;
+    return clean;
 }
 
 QVariantMap Plugins::itemMap(const Manifest &plugin, const Item &item) const {
