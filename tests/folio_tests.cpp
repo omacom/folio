@@ -11441,7 +11441,8 @@ private slots:
         QTest::qWait(300);
         QVERIFY(replies.isEmpty());
         QVERIFY(window->activeFocusItem()->property("text").toString() != "Replace");
-        QVERIFY(paneOf(window)->notice().contains("sub"));
+        QVERIFY(paneOf(window)->message().contains("sub"));
+        QVERIFY(paneOf(window)->notice().isEmpty());
         window->close();
         QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
 
@@ -14962,6 +14963,502 @@ private slots:
         QTRY_VERIFY(!f.sidebar->hasActiveFocus());
         QTRY_VERIFY(rightList->hasActiveFocus());
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+    }
+
+    // M6: PlaceMenu uses Shift (matching FileMenu), not Alt (which collides with Alt+Return).
+    void placeMenuUsesShiftNotAltForPermanentDelete()
+    {
+        QTemporaryDir dir;
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"), dir.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 360; visible: true
+                property bool altDown: false
+                property bool shiftDown: false
+                property var trashed: []
+                property var deleted: []
+                property QtObject fileOps: QtObject {
+                    function altHeld() { return win.altDown }
+                    function shiftHeld() { return win.shiftDown }
+                }
+                property QtObject places: QtObject {
+                    function unpin(p) {}
+                    function hideFromHome(p) {}
+                }
+                PlaceMenu {
+                    id: menu
+                    objectName: "placeMenu"
+                    onTrashRequested: (path) => win.trashed = win.trashed.concat([path])
+                    onDeleteRequested: (path) => win.deleted = win.deleted.concat([path])
+                }
+                function openMenu(row) { menu.show(row, false, null, Qt.point(20, 20)) }
+                function lastItem() { return menu.itemAt(menu.count - 1) }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PlaceMenuShiftTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QObject *menu = window->findChild<QObject *>("placeMenu");
+        QVERIFY(menu);
+        const QVariantMap row{{"name", "Docs"}, {"path", dir.filePath("Docs")}};
+        auto lastItem = [&]() -> QObject * {
+            QVariant item;
+            QMetaObject::invokeMethod(window, "lastItem", Q_RETURN_ARG(QVariant, item));
+            return item.value<QObject *>();
+        };
+
+        // 1. Alt held (as when opened via Alt+Return) must keep Trash, not Delete….
+        window->setProperty("altDown", true);
+        window->setProperty("shiftDown", false);
+        QVERIFY(QMetaObject::invokeMethod(window, "openMenu", Q_ARG(QVariant, row)));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("shifted").toBool(), false);
+        QCOMPARE(lastItem()->property("text").toString(), QStringLiteral("Trash"));
+        // Wait past the 50ms poll timer: Alt held must never flip it to Delete….
+        QTest::qWait(120);
+        QCOMPARE(menu->property("shifted").toBool(), false);
+        QCOMPARE(lastItem()->property("text").toString(), QStringLiteral("Trash"));
+        QVERIFY(QMetaObject::invokeMethod(lastItem(), "triggered"));
+        QCOMPARE(window->property("trashed").toStringList(), QStringList{dir.filePath("Docs")});
+        QVERIFY(window->property("deleted").toStringList().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // 2. Shift held switches Trash to Delete… and emits deleteRequested.
+        window->setProperty("altDown", false);
+        window->setProperty("shiftDown", true);
+        QVERIFY(QMetaObject::invokeMethod(window, "openMenu", Q_ARG(QVariant, row)));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("shifted").toBool(), true);
+        QCOMPARE(lastItem()->property("text").toString(), QStringLiteral("Delete…"));
+        QVERIFY(QMetaObject::invokeMethod(lastItem(), "triggered"));
+        QCOMPARE(window->property("deleted").toStringList(), QStringList{dir.filePath("Docs")});
+        QCOMPARE(window->property("trashed").toStringList().size(), 1);
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // 3. Pressing and releasing Shift while open updates dynamically via the poll timer.
+        window->setProperty("shiftDown", false);
+        QVERIFY(QMetaObject::invokeMethod(window, "openMenu", Q_ARG(QVariant, row)));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(lastItem()->property("text").toString(), QStringLiteral("Trash"));
+        window->setProperty("shiftDown", true);
+        QTRY_COMPARE(lastItem()->property("text").toString(), QStringLiteral("Delete…"));
+        window->setProperty("shiftDown", false);
+        QTRY_COMPARE(lastItem()->property("text").toString(), QStringLiteral("Trash"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+    }
+
+    // M7: Sidebar PlaceRow drag-and-drop routes through the active pane's FileOps in split view.
+    void sidebarPlaceRowDropTargetsActivePaneFileOps()
+    {
+        QTemporaryDir dir;
+        const QString docsPath = dir.filePath("Documents");
+        const QString samplePath = dir.filePath("sample.txt");
+        QVERIFY(QDir().mkdir(docsPath));
+        write(samplePath, "hello");
+
+        // 1. Direct Sidebar DropArea routing: active right pane's paneFileOps receives drops,
+        //    not the left pane's context fileOps; falls back to context fileOps when pane is null.
+        {
+            Theme theme(dir.filePath("theme"));
+            Translator translator(dir.filePath("language"), dir.path());
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+            QQmlComponent component(&engine);
+            component.setData(R"(
+                import QtQuick
+                Window {
+                    id: win
+                    width: 400; height: 480; visible: true
+                    property string docsPath: ""
+                    property var leftCalls: []
+                    property var rightCalls: []
+                    property QtObject fileOps: QtObject {
+                        function canDrop(urls, folder) { win.leftCalls = win.leftCalls.concat(["canDrop:" + folder]); return true }
+                        function dropInto(urls, folder) { win.leftCalls = win.leftCalls.concat(["dropInto:" + folder]) }
+                        function localPaths(urls) { return urls.map(u => u.toString().replace("file:" + "/" + "/", "")) }
+                        function trash(paths) { win.leftCalls = win.leftCalls.concat(["trash:" + paths.join(",")]) }
+                    }
+                    property QtObject rightOps: QtObject {
+                        function canDrop(urls, folder) { win.rightCalls = win.rightCalls.concat(["canDrop:" + folder]); return true }
+                        function dropInto(urls, folder) { win.rightCalls = win.rightCalls.concat(["dropInto:" + folder]) }
+                        function localPaths(urls) { return urls.map(u => u.toString().replace("file:" + "/" + "/", "")) }
+                        function trash(paths) { win.rightCalls = win.rightCalls.concat(["trash:" + paths.join(",")]) }
+                    }
+                    property QtObject backend: QtObject {
+                        property string path: ""
+                        property var folder: ({ sortMode: "name" })
+                        function navigate(p) {}
+                        function showMessage(m) {}
+                    }
+                    property QtObject rightPane: QtObject {
+                        property var paneFileOps: win.rightOps
+                        property var paneBackend: win.backend
+                        property string viewMode: "list"
+                        property var currentSort: ({ glyph: "sort-name", tip: "Sorted by name" })
+                        property var sortOrders: []
+                    }
+                    property QtObject places: QtObject {
+                        signal failed(string message)
+                        property string home: "/tmp"
+                        property var places: [{ name: "Documents", path: win.docsPath, icon: "folder" }]
+                        property var pinned: []
+                        property var views: [{ name: "Trash", path: "trash:", icon: "trash" }]
+                        property var devices: []
+                    }
+                    property QtObject plugins: QtObject {
+                        property var sections: []
+                        property var marks: ({})
+                    }
+                    Sidebar {
+                        id: sidebar
+                        objectName: "sidebar"
+                        width: 220; height: parent.height
+                        pane: win.rightPane
+                        target: win.backend
+                    }
+                }
+            )", QUrl::fromLocalFile(sourceFolder() + "/SidebarDropSplitTest.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            std::unique_ptr<QObject> root(component.create());
+            QVERIFY(root);
+            auto *window = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(window);
+            window->setProperty("docsPath", docsPath);
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            QQuickItem *sidebar = window->findChild<QQuickItem *>("sidebar");
+            QVERIFY(sidebar);
+            QCOMPARE(sidebar->property("targetFileOps").value<QObject *>(),
+                     window->property("rightOps").value<QObject *>());
+
+            auto rowNamed = [&](const QString &name) -> QQuickItem * {
+                return findVisibleItem(sidebar, [&](QQuickItem *item) {
+                    return item->property("text").toString() == name
+                        && item->metaObject()->indexOfProperty("dropPath") >= 0;
+                });
+            };
+            QQuickItem *docsRow = nullptr;
+            QQuickItem *trashRow = nullptr;
+            QTRY_VERIFY((docsRow = rowNamed("Documents")) != nullptr);
+            QTRY_VERIFY((trashRow = rowNamed("Trash")) != nullptr);
+            QTRY_VERIFY(docsRow->height() > 0 && trashRow->height() > 0);
+
+            auto dropFileOn = [&](QQuickItem *row) {
+                QMimeData data;
+                data.setUrls({QUrl::fromLocalFile(samplePath)});
+                const QPointF at = row->mapToItem(window->contentItem(), QPointF(row->width() / 2.0, row->height() / 2.0));
+                QDragEnterEvent enter(at, Qt::MoveAction, &data, Qt::LeftButton, Qt::NoModifier);
+                QGuiApplication::sendEvent(window, &enter);
+                QVERIFY(enter.isAccepted());
+                QDropEvent drop(at, Qt::MoveAction, &data, Qt::LeftButton, Qt::NoModifier);
+                QGuiApplication::sendEvent(window, &drop);
+                QVERIFY(drop.isAccepted());
+            };
+
+            dropFileOn(docsRow);
+            QVERIFY2(window->property("leftCalls").toStringList().isEmpty(),
+                     qPrintable(window->property("leftCalls").toStringList().join(", ")));
+            QVERIFY(window->property("rightCalls").toStringList().contains("canDrop:" + docsPath));
+            QVERIFY(window->property("rightCalls").toStringList().contains("dropInto:" + docsPath));
+
+            dropFileOn(trashRow);
+            QVERIFY2(window->property("leftCalls").toStringList().isEmpty(),
+                     qPrintable(window->property("leftCalls").toStringList().join(", ")));
+            QVERIFY(window->property("rightCalls").toStringList().contains("trash:" + samplePath));
+
+            // Null pane falls back safely to context fileOps.
+            sidebar->setProperty("pane", QVariant::fromValue<QObject *>(nullptr));
+            QCOMPARE(sidebar->property("targetFileOps").value<QObject *>(),
+                     window->property("fileOps").value<QObject *>());
+            dropFileOn(docsRow);
+            QVERIFY(window->property("leftCalls").toStringList().contains("dropInto:" + docsPath));
+        }
+
+        // 2. Real Main.qml split view: sidebar.targetFileOps tracks activePane.paneFileOps.
+        {
+            SplitFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1100, 640), 2, 320);
+            QVERIFY(f.ready);
+            auto *leftOps = f.leftPane->property("paneFileOps").value<QObject *>();
+            auto *rightOps = f.rightPane->property("paneFileOps").value<QObject *>();
+            QVERIFY(leftOps && rightOps && leftOps != rightOps);
+
+            QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+            QCOMPARE(f.sidebar->property("targetFileOps").value<QObject *>(), rightOps);
+
+            QMetaObject::invokeMethod(f.leftPane, "focusView");
+            QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+            QCOMPARE(f.sidebar->property("targetFileOps").value<QObject *>(), leftOps);
+        }
+    }
+
+    // M8: PreviewPane primary button says "Extract" for archives (matching Backend::open),
+    //     not "Open with <app>", while non-archives and trashed archives still name their app.
+    void previewPaneArchiveButtonMatchesExtractAction()
+    {
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("bsdtar not installed");
+
+        QTemporaryDir dir;
+        const QString srcDir = dir.filePath("src");
+        QVERIFY(QDir().mkdir(srcDir));
+        write(srcDir + "/inside.txt", "extracted payload");
+        const QString archivePath = dir.filePath("bundle.zip");
+        pack(archivePath, srcDir, {"inside.txt"});
+        const QString notePath = dir.filePath("readme.txt");
+        write(notePath, "plain text");
+
+        FileOps fileOps;
+        Backend backend(dir.path());
+        backend.setFileOps(&fileOps);
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"), dir.path());
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("realFileOps", &fileOps);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Item {
+                id: host
+                width: 360; height: 640
+                property bool pretendInTrash: false
+                property var currentItem: ({})
+                property QtObject fakePane: QtObject {
+                    property var current: host.currentItem
+                    property bool inTrash: false
+                    property var paneBackend: backend
+                    property QtObject paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor(path, mime) { return [] }
+                        function canExtract(paths) { return realFileOps.canExtract(paths) }
+                        function inTrash(path) { return host.pretendInTrash || realFileOps.inTrash(path) }
+                        function defaultAppName(mime) {
+                            if (mime === "application/zip") return "Archive Manager"
+                            if (mime === "text/plain") return "Plain"
+                            return ""
+                        }
+                    }
+                }
+                PreviewPane {
+                    id: preview
+                    objectName: "previewPane"
+                    anchors.fill: parent
+                    folderPane: host.fakePane
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PreviewPaneArchiveButtonTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> host(component.create());
+        QVERIFY(host);
+
+        QObject *openButton = host->findChild<QObject *>("openButton");
+        QVERIFY(openButton);
+
+        const auto select = [&](const QString &path, const QString &kind, const QString &mime) {
+            const QFileInfo fi(path);
+            host->setProperty("currentItem", QVariantMap{
+                {"path", path}, {"name", fi.fileName()}, {"isDir", false},
+                {"kind", kind}, {"mime", mime}, {"size", fi.size()}, {"modified", fi.lastModified()}
+            });
+        };
+
+        // 1. Non-archive shows "Open with Plain".
+        select(notePath, "text", "text/plain");
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Plain"));
+
+        // 2. Archive shows "Extract" (not "Open with Archive Manager") and clicking extracts it.
+        select(archivePath, "archive", "application/zip");
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
+        QVERIFY(QMetaObject::invokeMethod(openButton, "clicked"));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("inside.txt")));
+        QCOMPARE(contents(dir.filePath("inside.txt")), QByteArray("extracted payload"));
+
+        // 3. Archive inside a trashed folder is not extracted by Backend::open, so it keeps "Open with Archive Manager".
+        host->setProperty("pretendInTrash", true);
+        select(archivePath, "archive", "application/zip");
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
+    }
+
+    // M9: Dynamic ConfirmDialog, FolioToolTip, and FolioText (including MediaPreview) use
+    //     Text.PlainText; ChooserBar reports SaveFiles folder clashes via showMessage (not showNotice).
+    void plainTextOnDynamicDialogsTooltipsAndChooserErrorBanner()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkdir("Docs"));
+        write(home.filePath("note.txt"), "x");
+
+        // 1. ConfirmDialog, FolioToolTip, FolioText, and MediaPreview all render dynamic text as PlainText.
+        {
+            Theme theme(home.filePath("theme"));
+            Translator translator(home.filePath("language"), home.path());
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("translator", &translator);
+
+            QQmlComponent component(&engine);
+            component.setData(R"(
+                import QtQuick
+                Window {
+                    width: 640; height: 480; visible: true
+                    ConfirmDialog {
+                        id: confirm
+                        objectName: "confirm"
+                        anchors.fill: parent
+                    }
+                    FolioToolTip {
+                        id: tip
+                        objectName: "tip"
+                        text: "<b>tip</b> & more"
+                    }
+                    FolioText {
+                        id: label
+                        objectName: "plainLabel"
+                        text: "<i>dynamic</i>"
+                    }
+                }
+            )", QUrl::fromLocalFile(sourceFolder() + "/PlainTextDialogsTest.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            std::unique_ptr<QObject> root(component.create());
+            QVERIFY(root);
+            auto *window = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(window);
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            auto *confirm = window->findChild<QQuickItem *>("confirm");
+            QVERIFY(confirm);
+            const QString markupTitle = QStringLiteral("Delete <b>bad</b>.txt?");
+            const QString markupBody = QStringLiteral("<b>bad</b>.txt will be deleted permanently.");
+            QVERIFY(QMetaObject::invokeMethod(confirm, "ask",
+                                              Q_ARG(QVariant, markupTitle),
+                                              Q_ARG(QVariant, markupBody),
+                                              Q_ARG(QVariant, QStringLiteral("Delete")),
+                                              Q_ARG(QVariant, QVariant()),
+                                              Q_ARG(QVariant, false)));
+            QTRY_VERIFY(confirm->isVisible());
+
+            bool sawTitle = false, sawBody = false;
+            for (QQuickItem *child : confirm->findChildren<QQuickItem *>()) {
+                if (!child->property("textFormat").isValid())
+                    continue;
+                const QString text = child->property("text").toString();
+                if (text == markupTitle) {
+                    QCOMPARE(child->property("textFormat").toInt(), int(Qt::PlainText));
+                    sawTitle = true;
+                } else if (text == markupBody) {
+                    QCOMPARE(child->property("textFormat").toInt(), int(Qt::PlainText));
+                    sawBody = true;
+                }
+            }
+            QVERIFY(sawTitle && sawBody);
+
+            QObject *tip = window->findChild<QObject *>("tip");
+            QVERIFY(tip);
+            auto *tipContent = tip->property("contentItem").value<QQuickItem *>();
+            QVERIFY(tipContent);
+            QCOMPARE(tipContent->property("textFormat").toInt(), int(Qt::PlainText));
+
+            auto *plainLabel = window->findChild<QQuickItem *>("plainLabel");
+            QVERIFY(plainLabel);
+            QCOMPARE(plainLabel->property("textFormat").toInt(), int(Qt::PlainText));
+
+            // If QtMultimedia is installed, also verify every text item inside MediaPreview uses PlainText.
+            QQmlEngine mediaEngine;
+            mediaEngine.rootContext()->setContextProperty("theme", &theme);
+            mediaEngine.rootContext()->setContextProperty("translator", &translator);
+            mediaEngine.rootContext()->setContextProperty("previewer", QVariantMap{
+                {"viewer", "audio"}, {"url", QUrl()}, {"item", QVariantMap{{"name", "<b>song</b>.mp3"}, {"path", ""}}}
+            });
+            QQmlComponent mediaComp(&mediaEngine, QUrl::fromLocalFile(sourceFolder() + "/MediaPreview.qml"));
+            if (mediaComp.isReady()) {
+                std::unique_ptr<QObject> mediaRoot(mediaComp.create());
+                if (auto *mediaItem = qobject_cast<QQuickItem *>(mediaRoot.get())) {
+                    int checked = 0;
+                    for (QQuickItem *child : mediaItem->findChildren<QQuickItem *>()) {
+                        if (child->property("textFormat").isValid()) {
+                            QCOMPARE(child->property("textFormat").toInt(), int(Qt::PlainText));
+                            ++checked;
+                        }
+                    }
+                    QVERIFY(checked >= 3);
+                }
+            }
+        }
+
+        // 2. ChooserBar SaveFiles folder clash reports a persistent error via backend.showMessage,
+        //    not an ephemeral backend.showNotice.
+        {
+            Translator translator(home.filePath("language"), home.path());
+            Theme theme(home.filePath("theme"));
+            Places places(home.path());
+            Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+            Plugins plugins("en", {});
+            QQmlEngine engine;
+            engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+            engine.addImageProvider("plugin-icon", new PluginIconProvider);
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("places", &places);
+            engine.rootContext()->setContextProperty("plugins", &plugins);
+            Windows windows(&engine, &plugins);
+
+            ChooserRequest req;
+            req.mode = ChooserRequest::SaveFiles;
+            req.title = QStringLiteral("SaveFiles clash check");
+            req.folder = home.path();
+            req.files = {QStringLiteral("Docs"), QStringLiteral("other.txt")};
+
+            bool replied = false;
+            auto *dialog = new ChooserDialog(req, ":1.1", [&](uint, const QVariantMap &) { replied = true; });
+            Backend *backend = windows.open(req.folder, {}, dialog);
+            QVERIFY(backend);
+            dialog->setParent(backend);
+
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->title() == req.title)
+                    window = qobject_cast<QQuickWindow *>(each);
+            QVERIFY(window);
+            window->setProperty("settled", true);
+            window->requestActivate();
+            QVERIFY(QTest::qWaitForWindowFocused(window));
+
+            QQuickItem *chooserBar = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+                return item->metaObject()->indexOfMethod("answer(QVariant)") >= 0;
+            });
+            QVERIFY(chooserBar);
+
+            QVERIFY(QMetaObject::invokeMethod(chooserBar, "answer", Q_ARG(QVariant, QVariantList{})));
+            QCOMPARE(backend->message(), QStringLiteral("A folder here is already called Docs."));
+            QVERIFY(backend->notice().isEmpty());
+            QVERIFY(!replied);
+
+            window->close();
+            QCoreApplication::processEvents();
+        }
     }
 
 private:

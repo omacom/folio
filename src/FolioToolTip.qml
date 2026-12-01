@@ -20,6 +20,7 @@ ToolTip {
 
     contentItem: Text {
         text: tip.text
+        textFormat: Text.PlainText
         font: tip.font
         wrapMode: Text.Wrap
         color: theme.tooltipForeground

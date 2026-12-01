@@ -32,9 +32,10 @@ Rectangle {
         target.navigate(path)
     }
     property int cursor: 0
-    // The pane the sidebar acts on, the one used last, and its backend.
+    // The pane the sidebar acts on, the one used last, its backend and its file work.
     property var pane
     property var target: backend
+    readonly property var targetFileOps: pane && pane.paneFileOps ? pane.paneFileOps : fileOps
 
     // Something is being dragged over the sidebar (anywhere on it, rows
     // included), so the pin box shows.
@@ -244,12 +245,13 @@ Rectangle {
             anchors.fill: parent
             enabled: row.dropPath.length > 0 || row.dropTrashes
             keys: ["text/uri-list"]
-            onEntered: (drag) => { drag.accepted = row.dropTrashes ? drag.hasUrls : fileOps.canDrop(drag.urls, row.dropPath) }
+            onEntered: (drag) => { drag.accepted = row.dropTrashes ? drag.hasUrls : sidebar.targetFileOps.canDrop(drag.urls, row.dropPath) }
             onDropped: (drop) => {
+                const ops = sidebar.targetFileOps
                 if (row.dropTrashes) {
-                    fileOps.trash(fileOps.localPaths(drop.urls))
+                    ops.trash(ops.localPaths(drop.urls))
                 } else {
-                    fileOps.dropInto(drop.urls, row.dropPath)
+                    ops.dropInto(drop.urls, row.dropPath)
                 }
                 drop.accept(Qt.MoveAction)
             }
