@@ -120,8 +120,8 @@ public:
     // compressed forms, 7z, rar), never a disk image, which is for burning.
     Q_INVOKABLE bool canExtract(const QStringList &paths) const;
     // Pure extension-only archive check (no filesystem stat): matches the
-    // archive types canExtract() unpacks, for UI bindings like PreviewPane.
-    Q_INVOKABLE static bool isExtractableName(const QString &path);
+    // archive types canExtract() unpacks.
+    static bool isExtractableName(const QString &path);
     // Unpacks each archive beside itself: an archive of one item gives
     // that item, one of several a folder named after the archive.
     Q_INVOKABLE void extract(const QStringList &paths);
@@ -136,7 +136,7 @@ public:
 
     // The trash, per the freedesktop Trash spec: each item in Trash/files
     // has a note in Trash/info saying where it came from.
-    Q_INVOKABLE bool inTrash(const QString &path) const;
+    Q_INVOKABLE static bool inTrash(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
     Q_INVOKABLE static QString originalPath(const QString &trashedPath);
     // When it was trashed, from its note.

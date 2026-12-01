@@ -1520,7 +1520,7 @@ static QString trashFor(const QString &path) {
     return found;
 }
 
-bool FileOps::inTrash(const QString &path) const {
+bool FileOps::inTrash(const QString &path) {
     return !trashFor(path).isEmpty();
 }
 

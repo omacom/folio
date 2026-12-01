@@ -15324,6 +15324,7 @@ private slots:
             QSKIP("bsdtar not installed");
 
         QTemporaryDir dir;
+        const auto dataHome = dataHomeAt(dir.filePath("data"));
         const QString srcDir = dir.filePath("src");
         QVERIFY(QDir().mkdir(srcDir));
         write(srcDir + "/inside.txt", "extracted payload");
@@ -15352,9 +15353,9 @@ private slots:
             Item {
                 id: host
                 width: 360; height: 640
-                property bool pretendInTrash: false
                 property bool paneInTrash: false
                 property int canExtractCalls: 0
+                property int inTrashCalls: 0
                 property var currentItem: ({})
                 property QtObject fakePane: QtObject {
                     property var current: host.currentItem
@@ -15364,7 +15365,7 @@ private slots:
                         signal modesChanged(var paths)
                         function appsFor(path, mime) { return [] }
                         function canExtract(paths) { host.canExtractCalls++; return realFileOps.canExtract(paths) }
-                        function inTrash(path) { return host.pretendInTrash || realFileOps.inTrash(path) }
+                        function inTrash(path) { host.inTrashCalls++; return realFileOps.inTrash(path) }
                         function defaultAppName(mime) {
                             if (mime === "application/zip" || mime === "application/x-compressed-tar") return "Archive Manager"
                             if (mime === "application/gzip") return "Gzip Viewer"
@@ -15399,53 +15400,64 @@ private slots:
 
         // 1. Non-archive shows "Open with Plain".
         select(notePath, "text", "text/plain");
+        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Plain"));
 
-        // 2. Archive shows "Extract" (not "Open with Archive Manager") without calling
-        //    paneFileOps.canExtract() on the UI thread, and clicking extracts it.
+        // 2. Regular archive shows "Extract" (computed off-thread by Backend::describe() with
+        //    zero UI-thread canExtract()/inTrash() calls), and clicking extracts it.
         select(archivePath, "archive", "application/zip");
-        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
+        QTRY_COMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
+        QCOMPARE(host->property("inTrashCalls").toInt(), 0);
         QVERIFY(QMetaObject::invokeMethod(openButton, "clicked"));
         QTRY_VERIFY(QFileInfo::exists(dir.filePath("inside.txt")));
         QCOMPARE(contents(dir.filePath("inside.txt")), QByteArray("extracted payload"));
 
-        // 3. Parity with FileOps::canExtract() without statting disk on the UI thread:
-        //    - Non-existent remote-style archive path still labels "Extract" (canExtract would stat and return false).
-        //    - ISO and lone .txt.gz streams are NOT extractable by Backend::open, so they keep "Open with <app>".
+        // 3. Exact parity with Backend::open() / FileOps::canExtract():
+        //    - A FIFO named "fake.zip" is NOT a regular file -> keeps "Open with Archive Manager".
+        //    - ISO and lone .txt.gz streams are NOT extractable -> keep "Open with <app>".
         //    - A directory named "*.zip" keeps "Open folder".
-        const QString remoteZip = dir.filePath("does-not-exist/remote.tar.gz");
-        QVERIFY(!fileOps.canExtract({remoteZip}));
-        select(remoteZip, "archive", "application/x-compressed-tar");
-        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
+        const QString fifoPath = dir.filePath("fake.zip");
+        QCOMPARE(::mkfifo(QFile::encodeName(fifoPath).constData(), 0600), 0);
+        QVERIFY(!fileOps.canExtract({fifoPath}));
+        select(fifoPath, "archive", "application/zip");
+        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
 
         const QString isoPath = dir.filePath("disc.iso");
         write(isoPath, "iso");
         QVERIFY(!fileOps.canExtract({isoPath}));
         select(isoPath, "disk", "application/x-cd-image");
+        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Disk Image Mounter"));
 
         const QString gzPath = dir.filePath("notes.txt.gz");
         write(gzPath, "gz");
         QVERIFY(!fileOps.canExtract({gzPath}));
         select(gzPath, "archive", "application/gzip");
+        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Gzip Viewer"));
 
         select(dir.filePath("folder.zip"), "folder", "inode/directory", true);
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open folder"));
-        QCOMPARE(host->property("canExtractCalls").toInt(), 0);
 
-        // 4. Archive inside a trashed folder is not extracted by Backend::open, so it keeps "Open with Archive Manager".
-        host->setProperty("pretendInTrash", true);
-        select(archivePath, "archive", "application/zip");
+        // 4. Archive inside a trash folder reached outside the trash pane (e.g. hidden-file search)
+        //    is rejected off-thread by Backend::describe() without calling paneFileOps.inTrash() on UI thread.
+        const QString trashSub = FileOps::homeTrash() + "/files/sub";
+        QVERIFY(QDir().mkpath(trashSub));
+        const QString trashedZip = trashSub + "/trashed.zip";
+        QVERIFY(QFile::copy(archivePath, trashedZip));
+        QVERIFY(FileOps::inTrash(trashedZip));
+        select(trashedZip, "archive", "application/zip");
+        QTRY_VERIFY(!backend.describing() && backend.details().contains("permissions"));
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
-        host->setProperty("pretendInTrash", false);
+
+        // 5. Archive in a trashed pane also settles on "Open with Archive Manager" (not "Extract").
         host->setProperty("paneInTrash", true);
         select(archivePath, "archive", "application/zip");
-        // Wait for Backend::describe() to finish checking the trash note (info.origin === ""),
-        // clearing `noting` so the button settles on "Open with Archive Manager".
         QTRY_COMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
+        QCOMPARE(host->property("inTrashCalls").toInt(), 0);
     }
 
     // M9: Dynamic ConfirmDialog, FolioToolTip, and FolioText (including MediaPreview) use
