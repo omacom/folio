@@ -41,11 +41,12 @@ Rectangle {
             [qsTr("Move the selection"), [["←", "↑", "→", "↓"]]],
             [qsTr("Into a folder / back out"), mirrored ? [["←"], ["→"]] : [["→"], ["←"]]],
             [qsTr("A screenful up or down"), [["Page Up"], ["Page Down"]]],
+            [qsTr("First or last item"), [["Home"], ["End"]]],
             [qsTr("Open"), [["⏎"]]],
             [qsTr("Go to the parent folder"), [["Backspace"]]],
             [qsTr("Back / forward"), [["Alt", "←"], ["Alt", "→"]]],
             [qsTr("Go home"), [["Alt", "Home"]]],
-            [qsTr("Type a path or a server's address"), [["Ctrl", "L"]]],
+            [qsTr("Type a path or a server's address"), [["Ctrl", "L"], ["Alt", "D"]]],
             [qsTr("Search this folder and below"), [["/"]]],
             [qsTr("Search by extension, alone or after a name"), [["/", "~ext:jpg,png"]]],
             [qsTr("Sidebar, panes and details"), [["Tab"], ["Shift", "Tab"]]]

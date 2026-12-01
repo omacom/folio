@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 can't have %1 in a drive's name.",
   "Files": "Files",
   "Files can't be pasted here.": "Files can't be pasted here.",
+  "First or last item": "First or last item",
   "Fit to the window": "Fit to the window",
   "Folder": "Folder",
   "Folder · %Ln items": {

@@ -124,7 +124,10 @@ ApplicationWindow {
                         FolioText {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignLeft
-                            text: Format.summary(win.item, previewer.type)
+                            text: {
+                                translator.language // Re-read when the language (and so its units, digits, and type name) changes.
+                                return Format.summary(win.item, previewer.type)
+                            }
                             color: theme.secondaryForeground
                             size: 12
                             elide: Text.ElideRight
@@ -437,7 +440,10 @@ ApplicationWindow {
             }
             FolioText {
                 Layout.alignment: Qt.AlignHCenter
-                text: Format.count(win.item.itemCount)
+                text: {
+                    translator.language
+                    return Format.count(win.item.itemCount)
+                }
                 color: theme.secondaryForeground
             }
             Item { Layout.fillHeight: true }
@@ -475,7 +481,10 @@ ApplicationWindow {
                 }
                 FolioText {
                     Layout.alignment: Qt.AlignHCenter
-                    text: win.invalidLink ? Format.summary(win.item, previewer.type) : (win.item.extension || "")
+                    text: {
+                        translator.language
+                        return win.invalidLink ? Format.summary(win.item, previewer.type) : (win.item.extension || "")
+                    }
                     visible: text.length > 0
                     textFormat: Text.PlainText
                     color: theme.accent
