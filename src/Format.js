@@ -104,6 +104,46 @@ function page(path, px, modified, paper, ink) {
     return "image://thumb/page/" + px + "/" + changed + "/" + hex(paper) + "/" + hex(ink) + "/" + encodeURIComponent(path)
 }
 
+// The glyph name for a file's kind, shared across list, columns, grid and details.
+function kindGlyph(kind) {
+    switch (kind) {
+    case "folder": return "folder"
+    case "image": return "pictures"
+    case "video": return "videos"
+    case "audio": return "music"
+    case "pdf":
+    case "text":
+    case "document": return "documents"
+    case "code": return "code"
+    case "archive": return "archive"
+    case "disc": return "disc"
+    case "spreadsheet": return "spreadsheet"
+    case "presentation": return "presentation"
+    case "font": return "font"
+    case "database": return "database"
+    case "package": return "package"
+    case "executable": return "executable"
+    default: return "file"
+    }
+}
+
+// The glyph name for an item (a folder, a plugin's item, or a file by its kind).
+function itemGlyph(item) {
+    if (!item)
+        return "file"
+    if (item.isDir)
+        return "folder"
+    if (item.kind === "item")
+        return item.icon || "file"
+    return kindGlyph(item.kind)
+}
+
+// Whether previews show the file's opening text lines (plain text, code, CSV/TSV).
+function readsAsText(kind, mime) {
+    return kind === "text" || kind === "code"
+        || mime === "text/csv" || mime === "text/tab-separated-values"
+}
+
 // A key combination as people read it: "Ctrl + C", not "Ctrl+C".
 function keys(text) {
     return text.replace(/(\S)\+(?=\S)/g, "$1 + ")

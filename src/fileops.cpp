@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "previewer.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -1126,15 +1127,14 @@ void FileOps::setExecutable(const QStringList &paths, bool on) {
 }
 
 bool FileOps::canExtract(const QStringList &paths) const {
-    // A lone compressed file (notes.txt.gz) is no archive to bsdtar, and a
-    // disk image is for burning, not unpacking.
-    static const QStringList single{"application/gzip", "application/x-xz", "application/zstd",
-                                    "application/x-iso9660-image", "application/x-cd-image"};
+    // Only multi-file archives: kindForMime != "archive" excludes ISOs (which
+    // listsArchive accepts for previewing, but canExtract does not unpack),
+    // and listsArchive rejects lone compressed streams like notes.txt.gz.
     // A folder is inode/directory, never an archive, whatever its name.
     const QMimeDatabase mimes;
     for (const QString &path : paths) {
         const QString mime = mimes.mimeTypeForFile(QFileInfo(path)).name();
-        if (FolderModel::kindForMime(mime) != "archive" || single.contains(mime))
+        if (FolderModel::kindForMime(mime) != "archive" || !Previewer::listsArchive(mime))
             return false;
     }
     return !paths.isEmpty();

@@ -109,6 +109,10 @@ public:
     Q_INVOKABLE static QString typeName(const QString &mime);
     // Whether the details list an archive of this type's names.
     Q_INVOKABLE static bool listsArchive(const QString &mime) { return Previewer::listsArchive(mime); }
+    // Whether the details show a file's opening text lines.
+    Q_INVOKABLE static bool readsAsText(const QString &kind, const QString &mime) {
+        return Previewer::readsAsText(kind, mime);
+    }
     // The item to select once the folder has loaded (where we came from, or
     // what "Show in folder" asked for); empty means the first item.
     Q_INVOKABLE QString takeSelection();

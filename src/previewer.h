@@ -81,6 +81,8 @@ public:
     static QString viewerFor(const QString &mime, bool isDir);
     // Whether `bsdtar -tf` lists an archive of this type; a lone .gz, .xz or .zst isn't one.
     static bool listsArchive(const QString &mime);
+    // Whether previews show the file's opening text lines (plain text, code, CSV/TSV).
+    static bool readsAsText(const QString &kind, const QString &mime);
     // The first `shown` names in an archive, as bsdtar lists them within
     // five seconds, or a sentence saying it couldn't. Waits on bsdtar, so
     // it's called off the UI thread.

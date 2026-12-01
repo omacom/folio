@@ -39,12 +39,22 @@ Item {
 
     // The badge and stand-in color for each kind, from the theme's palette.
     readonly property color kindColor: kind === "pdf" ? theme.red
-                                     : kind === "text" ? theme.blue
-                                     : kind === "audio" ? theme.magenta
-                                     : kind === "video" ? theme.orange
-                                     : kind === "archive" ? theme.yellow
-                                     : kind === "image" ? theme.cyan
+                                     : kind === "text" || kind === "document" ? theme.blue
+                                     : kind === "code" || kind === "image" || kind === "disc" || kind === "database" ? theme.cyan
+                                     : kind === "audio" || kind === "font" ? theme.magenta
+                                     : kind === "video" || kind === "presentation" ? theme.orange
+                                     : kind === "archive" || kind === "package" ? theme.yellow
+                                     : kind === "spreadsheet" || kind === "executable" ? theme.green
                                      : theme.secondaryForeground
+
+    readonly property bool textPage: Format.readsAsText(kind, mime)
+
+    // Non-document kinds without a real thumbnail show their own glyph card
+    // instead of mock text lines; text-readable spreadsheets (CSV/TSV) keep text pages.
+    readonly property bool symbolStandIn: !textPage && (kind === "archive" || kind === "spreadsheet"
+                                       || kind === "presentation" || kind === "font"
+                                       || kind === "database" || kind === "package"
+                                       || kind === "executable")
 
     // The art is drawn at 128×92 and scaled, so a zoom keeps its shapes;
     // the box around it takes the scaled size for the layout.
@@ -233,8 +243,9 @@ Item {
                 y: (parent.height - height) / 2
                 asynchronous: true
                 fillMode: parent.crop ? Image.PreserveAspectCrop : Image.Stretch
-                source: tile.kind === "text" ? Format.page(tile.path, tile.zoom > 1 ? 512 : 256, tile.modified, theme.lighterBackground, theme.foreground)
-                                              : Format.thumb(tile.path, tile.mime, tile.zoom > 1 ? 512 : 256, tile.modified)
+                source: tile.textPage
+                        ? Format.page(tile.path, tile.zoom > 1 ? 512 : 256, tile.modified, theme.lighterBackground, theme.foreground)
+                        : Format.thumb(tile.path, tile.mime, tile.zoom > 1 ? 512 : 256, tile.modified)
                 visible: status === Image.Ready
                 layer.enabled: tile.iconRadius > 0 && status === Image.Ready
                 // The layer is drawn before the zoom scales it, so it's made
@@ -274,21 +285,30 @@ Item {
             Loader {
                 anchors.fill: parent
                 active: thumb.status !== Image.Ready
-                sourceComponent: tile.kind === "audio" ? waveArt : tile.kind === "video" ? reelArt : pageArt
+                sourceComponent: tile.kind === "audio" ? waveArt
+                               : tile.kind === "video" ? reelArt
+                               : tile.kind === "disc" ? discArt
+                               : tile.symbolStandIn ? symbolArt
+                               : pageArt
             }
 
             // Selection is a border on what's drawn, hugging it: the
-            // thumbnail at its painted size, the page stand-in, or the box
-            // of the others.
+            // thumbnail at its painted size, the disc, the symbol card,
+            // the page stand-in, or the box of the others.
             readonly property rect shown: {
                 const w = width, h = height
                 if (thumb.status === Image.Ready)
                     return Qt.rect(thumb.x, thumb.y, thumb.width, thumb.height)
                 if (tile.kind === "audio" || tile.kind === "video")
                     return Qt.rect(0, 0, w, h)
+                if (tile.kind === "disc")
+                    return Qt.rect((w - 88) / 2, (h - 88) / 2, 88, 88)
+                if (tile.symbolStandIn)
+                    return Qt.rect((w - 84) / 2, 0, 84, h)
                 return Qt.rect((w - 66) / 2, 0, 66, h)
             }
             Rectangle {
+                objectName: "selectionFrame"
                 visible: tile.current || hover.hovered
                 x: parent.shown.x - 3
                 y: parent.shown.y - 3
@@ -297,7 +317,9 @@ Item {
                 color: "transparent"
                 border.width: tile.current ? 2 : 1
                 border.color: tile.current ? theme.accent : Qt.alpha(theme.foreground, 0.2)
-                radius: tile.iconRadius > 0 ? tile.iconRadius + 3 : 0
+                radius: thumb.status !== Image.Ready && tile.kind === "disc"
+                        ? width / 2
+                        : tile.iconRadius > 0 ? tile.iconRadius + 3 : 0
             }
         }
     }
@@ -395,6 +417,103 @@ Item {
             color: theme.darkBackground
             radius: tile.iconRadius
             Glyph { anchors.centerIn: parent; name: "play"; size: 22; scaled: false; color: tile.kindColor }
+        }
+    }
+
+    // A circular optical disc stand-in for ISO and disk images, with inner hub,
+    // spindle hole, specular highlight arcs and extension badge.
+    Component {
+        id: discArt
+
+        Item {
+            objectName: "discStandIn"
+            Rectangle {
+                id: disc
+                anchors.centerIn: parent
+                width: 88; height: 88
+                radius: 44
+                color: theme.lighterBackground
+                border.width: 1.5
+                border.color: Qt.alpha(tile.kindColor, 0.55)
+
+                Shape {
+                    anchors.fill: parent
+                    preferredRendererType: Shape.CurveRenderer
+                    ShapePath {
+                        strokeColor: Qt.alpha(tile.kindColor, 0.45)
+                        fillColor: "transparent"
+                        strokeWidth: 2
+                        capStyle: ShapePath.RoundCap
+                        PathSvg { path: "M17.1 41.6A27 27 0 0 1 32.6 19.5M70.6 39.3A27 27 0 0 1 63.1 63.1" }
+                    }
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 32; height: 32
+                    radius: 16
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Qt.alpha(tile.kindColor, 0.45)
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 16; height: 16
+                    radius: 8
+                    color: theme.background
+                    border.width: 1.5
+                    border.color: Qt.alpha(theme.foreground, 0.22)
+                }
+            }
+            Rectangle {
+                visible: tile.extension.length > 0
+                anchors.horizontalCenter: disc.horizontalCenter
+                anchors.bottom: disc.bottom
+                anchors.bottomMargin: 7
+                width: badge.implicitWidth + 8
+                height: badge.implicitHeight + 2
+                radius: Math.min(2, tile.iconRadius)
+                color: tile.kindColor
+                Text { id: badge; anchors.centerIn: parent; text: tile.extension.slice(0, 4); textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; font.bold: true; color: theme.background }
+            }
+        }
+    }
+
+    // A framed symbol card with the kind's glyph and extension badge, for
+    // archives, spreadsheets, presentations, fonts, databases, packages and binaries.
+    Component {
+        id: symbolArt
+
+        Item {
+            objectName: "symbolStandIn"
+            Rectangle {
+                id: card
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 84; height: 92
+                color: theme.lighterBackground
+                border.width: 1
+                border.color: Qt.alpha(theme.foreground, 0.16)
+                radius: tile.iconRadius
+                Glyph {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: tile.extension.length > 0 ? -8 : 0
+                    name: Format.kindGlyph(tile.kind)
+                    size: 40
+                    scaled: false
+                    stroke: 1.4
+                    color: tile.kindColor
+                }
+            }
+            Rectangle {
+                visible: tile.extension.length > 0
+                anchors.left: card.left
+                anchors.bottom: card.bottom
+                anchors.bottomMargin: 6
+                width: badge.implicitWidth + 8
+                height: badge.implicitHeight + 2
+                color: tile.kindColor
+                Text { id: badge; anchors.centerIn: parent; text: tile.extension.slice(0, 4); textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; font.bold: true; color: theme.background }
+            }
         }
     }
 }

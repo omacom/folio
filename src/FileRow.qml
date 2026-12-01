@@ -51,13 +51,7 @@ Item {
     readonly property bool showDate: detailed && width >= 480
     readonly property bool showSize: detailed && width >= 380
 
-    readonly property string glyph: row.isDir ? "folder"
-                                  : row.kind === "item" ? row.icon
-                                  : row.kind === "image" ? "pictures"
-                                  : row.kind === "video" ? "videos"
-                                  : row.kind === "audio" ? "music"
-                                  : row.kind === "pdf" || row.kind === "text" ? "documents"
-                                  : "file"
+    readonly property string glyph: Format.itemGlyph(row)
 
     // A folder row takes files dropped on it, lighting up while they hover.
     DropArea {
@@ -135,7 +129,8 @@ Item {
                 // A small picture of any file there's one of, as the tiles
                 // have; a text's opening lines would be unreadable this
                 // small, and folders and plugins' items keep their glyph.
-                source: row.isDir || row.kind === "item" || row.kind === "text" ? "" : Format.thumb(row.path, row.mime, 128, row.modified)
+                source: row.isDir || row.kind === "item" || Format.readsAsText(row.kind, row.mime)
+                        ? "" : Format.thumb(row.path, row.mime, 128, row.modified)
                 visible: status === Image.Ready
             }
             Rectangle {

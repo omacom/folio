@@ -47,7 +47,7 @@ Rectangle {
     // The item's type: its name's, or the one read from what it holds when its name gave none, never one read for another item.
     readonly property string type: (info.path === item.path && info.mime) || item.mime || ""
     // Text files show their opening lines in a frame, archives the names inside.
-    readonly property bool listed: hasItem && (item.kind === "text" || backend.listsArchive(type))
+    readonly property bool listed: hasItem && (backend.readsAsText(item.kind || "", type) || backend.listsArchive(type))
     // Described once the folder's loaded has put the cursor back on its
     // item: a re-read leaves another item on the cursor's row for a moment,
     // and describing that would drop what's been read of this one.
@@ -283,10 +283,11 @@ Rectangle {
             // quickly through files) the space stays empty rather than
             // flashing the icon.
             Glyph {
+                objectName: "heroGlyph"
                 anchors.centerIn: parent
                 visible: pane.hasItem && !pane.listed
                          && (!big.shown || (big.failed && quick.status !== Image.Ready))
-                name: pane.pluginItem ? pane.item.icon : pane.hasItem && pane.item.isDir ? "folder" : "file"
+                name: Format.itemGlyph(pane.item)
                 size: 72
                 scaled: false
                 stroke: 1.2

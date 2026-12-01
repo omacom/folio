@@ -34,6 +34,7 @@ const QHash<QString, QColor> &fallbackColors() {
         {"bright_foreground", QColor("#ececf1")},
         {"red", QColor("#f7768e")},
         {"yellow", QColor("#e0af68")},
+        {"green", QColor("#9ece6a")},
         {"blue", QColor("#7aa2f7")},
         {"magenta", QColor("#bb9af7")},
         {"cyan", QColor("#7dcfff")},

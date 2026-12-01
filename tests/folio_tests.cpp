@@ -4737,13 +4737,98 @@ private slots:
         QCOMPARE(FolderModel::kindForMime("application/pdf"), QString("pdf"));
         QCOMPARE(FolderModel::kindForMime("video/mp4"), QString("video"));
         QCOMPARE(FolderModel::kindForMime("audio/mp4"), QString("audio"));
-        QCOMPARE(FolderModel::kindForMime("application/zip"), QString("archive"));
-        QCOMPARE(FolderModel::kindForMime("application/x-xz-compressed-tar"), QString("archive"));
-        // Whatever reads as text is text: code, config and data formats too.
-        for (const char *mime : {"application/x-ruby", "application/json", "application/x-shellscript",
-                                 "application/toml", "application/x-yaml", "application/javascript"})
+        // Archives (without ISO disc images, JAR/webarchive, or static libs).
+        for (const char *mime : {"application/zip", "application/x-tar", "application/x-compressed-tar",
+                                 "application/x-xz-compressed-tar", "application/x-bzip2-compressed-tar",
+                                 "application/x-zstd-compressed-tar", "application/x-7z-compressed",
+                                 "application/vnd.rar", "application/gzip", "application/x-xz",
+                                 "application/x-bzip2", "application/zstd", "application/x-lz4",
+                                 "application/vnd.ms-cab-compressed", "application/x-cpio"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("archive"));
+        for (const char *mime : {"application/java-archive", "application/x-webarchive", "application/x-archive"})
+            QVERIFY(FolderModel::kindForMime(mime) != QString("archive"));
+        // Optical discs and disk images.
+        for (const char *mime : {"application/x-iso9660-image", "application/x-cd-image",
+                                 "application/x-raw-disk-image", "application/vnd.efi.img",
+                                 "application/vnd.efi.iso", "application/x-apple-diskimage",
+                                 "application/x-qemu-disk", "application/x-vmdk-disk",
+                                 "application/x-vhdx-disk", "application/x-vhd-disk",
+                                 "application/x-nrg", "application/x-cue"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("disc"));
+        // Source code, scripts, markup and structured config/data.
+        for (const char *mime : {"text/x-python", "text/x-c++src", "text/x-csrc", "text/x-chdr",
+                                 "text/rust", "text/javascript", "application/typescript",
+                                 "application/x-ruby", "text/x-go", "text/x-shellscript",
+                                 "application/x-shellscript", "application/json", "application/toml",
+                                 "application/yaml", "application/x-yaml", "application/xml",
+                                 "text/html", "text/css", "text/x-qml", "text/x-java", "text/x-lua",
+                                 "application/x-php", "application/sql", "text/x-cmake", "text/x-nix",
+                                 "application/javascript"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("code"));
+        // Plain text and prose stay text.
+        for (const char *mime : {"text/plain", "text/markdown", "text/x-log", "text/x-readme", "text/x-rst"})
             QCOMPARE(FolderModel::kindForMime(mime), QString("text"));
+        // Spreadsheets, presentations and rich documents.
+        for (const char *mime : {"text/csv", "text/tab-separated-values",
+                                 "application/vnd.oasis.opendocument.spreadsheet",
+                                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                 "application/vnd.ms-excel", "application/vnd.apple.numbers",
+                                 "application/x-gnumeric"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("spreadsheet"));
+        for (const char *mime : {"application/vnd.oasis.opendocument.presentation",
+                                 "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                 "application/vnd.ms-powerpoint", "application/vnd.apple.keynote"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("presentation"));
+        for (const char *mime : {"application/vnd.oasis.opendocument.text",
+                                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                 "application/msword", "application/rtf", "application/epub+zip"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("document"));
+        // Fonts, databases, packages and binaries.
+        for (const char *mime : {"font/ttf", "font/otf", "font/woff", "font/woff2",
+                                 "application/font-woff", "application/x-font-bdf",
+                                 "application/x-font-pcf", "application/vnd.ms-fontobject"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("font"));
+        for (const char *mime : {"application/vnd.sqlite3", "application/x-sqlite3",
+                                 "application/x-sqlite2", "application/vnd.ms-access",
+                                 "application/x-msaccess", "application/x-dbf"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("database"));
+        for (const char *mime : {"application/vnd.debian.binary-package", "application/x-rpm",
+                                 "application/vnd.appimage", "application/x-iso9660-appimage",
+                                 "application/vnd.flatpak", "application/vnd.flatpak.ref",
+                                 "application/vnd.android.package-archive", "application/x-msi",
+                                 "application/vnd.snap"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("package"));
+        for (const char *mime : {"application/x-executable", "application/x-pie-executable",
+                                 "application/x-sharedlib", "application/x-ms-dos-executable",
+                                 "application/vnd.microsoft.portable-executable",
+                                 "application/x-mach-binary"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("executable"));
+        // Binary text/x-* and +xml formats that do not inherit text/plain must stay "other".
+        for (const char *mime : {"text/x-devicetree-binary", "text/x-gcode-gx",
+                                 "application/vnd.ms-visio.drawing.main+xml"})
+            QCOMPARE(FolderModel::kindForMime(mime), QString("other"));
+        // Extension fallback when shared-mime-info returns octet-stream.
+        QCOMPARE(FolderModel::kindForMime("application/octet-stream", "zig"), QString("code"));
+        QCOMPARE(FolderModel::kindForMime("application/octet-stream", "sqlite"), QString("database"));
+        QCOMPARE(FolderModel::kindForMime("application/octet-stream", "db"), QString("database"));
         QCOMPARE(FolderModel::kindForMime("application/octet-stream"), QString("other"));
+
+        // End-to-end filename classification through FolderModel::entryFor.
+        QTemporaryDir dir;
+        const QMimeDatabase mimes;
+        const QList<QPair<QString, QString>> files{
+            {"bundle.zip", "archive"},     {"backup.tar.gz", "archive"}, {"ubuntu.iso", "disc"},
+            {"raspios.img", "disc"},       {"script.py", "code"},        {"main.cpp", "code"},
+            {"config.json", "code"},       {"main.zig", "code"},         {"table.csv", "spreadsheet"},
+            {"budget.xlsx", "spreadsheet"},{"deck.pptx", "presentation"},{"essay.docx", "document"},
+            {"mono.ttf", "font"},          {"app.sqlite3", "database"},  {"pkg.deb", "package"},
+            {"tool.AppImage", "package"},  {"notes.txt", "text"},        {"readme.md", "text"},
+        };
+        for (const auto &[name, expected] : files) {
+            write(dir.filePath(name), "x");
+            const auto entry = FolderModel::entryFor(QFileInfo(dir.filePath(name)), mimes);
+            QCOMPARE(entry.kind, expected);
+        }
     }
 
     void backendKeepsHistoryAndCrumbs()
@@ -10834,6 +10919,243 @@ private slots:
         const QPointF bottomRight = openBtn->mapToItem(pane, QPointF(openBtn->width(), openBtn->height()));
         QVERIFY2(bottomRight.y() <= pane->height(),
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2").arg(bottomRight.y()).arg(pane->height())));
+    }
+
+    void expandedFileTypeGlyphsAreDistinctAndCrisp()
+    {
+        QTemporaryDir dir;
+        // Fake hyprctl that reports configurable corner rounding so we verify
+        // both square (radius 0) and rounded (radius > 0) glyph paths.
+        const QString hyprctl = dir.filePath("hyprctl");
+        const auto runWithRadius = [&](int radius, QHash<QString, QString> &paths) {
+            write(hyprctl, QString("#!/bin/sh\nprintf '{\"int\":%1}\\n'\n").arg(radius).toUtf8());
+            QVERIFY(QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+            Theme theme(dir.filePath("theme"), nullptr, hyprctl);
+            if (radius > 0)
+                QTRY_COMPARE(theme.radius(), radius);
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty("theme", &theme);
+            QQmlComponent comp(&engine, QUrl("qrc:/FolioUI/Glyph.qml"));
+            QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+            const auto pathFor = [&](const QString &name) -> QString {
+                std::unique_ptr<QObject> obj(comp.createWithInitialProperties({{"name", name}}));
+                if (!obj)
+                    return {};
+                return obj->property("path").toString();
+            };
+            const QString fallback = pathFor("file");
+            QVERIFY(!fallback.isEmpty());
+            const QStringList expanded{"archive", "disc", "code", "spreadsheet", "presentation",
+                                       "font", "database", "package", "executable"};
+            for (const QString &name : expanded) {
+                const QString path = pathFor(name);
+                QVERIFY2(!path.isEmpty(), qPrintable(name));
+                QVERIFY2(path != fallback, qPrintable(name + " fell back to file path"));
+                QVERIFY2(!paths.values().contains(path), qPrintable(name + " duplicated another glyph path"));
+                paths.insert(name, path);
+            }
+        };
+        QHash<QString, QString> square, rounded;
+        runWithRadius(0, square);
+        runWithRadius(8, rounded);
+        QVERIFY(!QTest::currentTestFailed());
+        // Box-based glyphs round their corners with the theme.
+        for (const char *boxed : {"archive", "spreadsheet", "presentation", "executable"})
+            QVERIFY2(square.value(boxed) != rounded.value(boxed), qPrintable(QString(boxed) + " did not follow theme.radius"));
+    }
+
+    void viewsResolveExpandedFileTypeIconsAndCodePreviews()
+    {
+        QTemporaryDir dir;
+        const QString pyFile = dir.filePath("app.py");
+        const QString csvFile = dir.filePath("data.csv");
+        const QString isoFile = dir.filePath("ubuntu.iso");
+        const QString zipFile = dir.filePath("bundle.zip");
+        const QString debFile = dir.filePath("pkg.deb");
+        const QString ttfFile = dir.filePath("mono.ttf");
+        const QString dbFile = dir.filePath("store.sqlite3");
+        const QString pptxFile = dir.filePath("deck.pptx");
+        const QString xlsxFile = dir.filePath("sheet.xlsx");
+        const QString docxFile = dir.filePath("doc.docx");
+        const QString binFile = dir.filePath("tool");
+        write(pyFile, "def hello():\n    return 'world'\n");
+        write(csvFile, "name,value\nalpha,42\n");
+        for (const QString &f : {isoFile, zipFile, debFile, ttfFile, dbFile, pptxFile, xlsxFile, docxFile, binFile})
+            write(f, "x");
+
+        // ISO still burns and lists as an archive, without offering Extract on open.
+        FileOps fileOps;
+        QVERIFY(fileOps.canBurn(isoFile));
+        QVERIFY(!fileOps.canExtract({isoFile}));
+        QVERIFY(Previewer::listsArchive("application/vnd.efi.iso"));
+        QVERIFY(Previewer::listsArchive("application/x-iso9660-image"));
+        QCOMPARE(Previewer::viewerFor("application/vnd.efi.iso", false), QString("archive"));
+        QCOMPARE(Previewer::viewerFor("text/x-python", false), QString("text"));
+        QCOMPARE(Previewer::viewerFor("text/csv", false), QString("text"));
+
+        Theme theme(dir.filePath("theme"));
+        Backend backend(dir.path());
+        Places places(dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("chooser", false);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", "en_US"}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        // 1. FileRow resolves the right glyph for every expanded kind and skips thumbnails for code.
+        QQmlComponent rowComp(&engine);
+        rowComp.setData("import QtQuick\nFileRow { width: 400; height: 32 }\n",
+                        QUrl::fromLocalFile(sourceFolder() + "/RowIconTest.qml"));
+        QVERIFY2(rowComp.isReady(), qPrintable(rowComp.errorString()));
+        struct Case { QString path, kind, mime, ext, glyph; bool symbolCard; bool textPage; bool listed; };
+        const QList<Case> cases{
+            {zipFile,  "archive",      "application/zip", "ZIP", "archive", true, false, true},
+            {isoFile,  "disc",         "application/vnd.efi.iso", "ISO", "disc", false, false, true},
+            {pyFile,   "code",         "text/x-python", "PY", "code", false, true, true},
+            {csvFile,  "spreadsheet",  "text/csv", "CSV", "spreadsheet", false, true, true},
+            {xlsxFile, "spreadsheet",  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "XLSX", "spreadsheet", true, false, false},
+            {pptxFile, "presentation", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "PPTX", "presentation", true, false, false},
+            {docxFile, "document",     "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "DOCX", "documents", false, false, false},
+            {ttfFile,  "font",         "font/ttf", "TTF", "font", true, false, false},
+            {dbFile,   "database",     "application/vnd.sqlite3", "SQLITE3", "database", true, false, false},
+            {debFile,  "package",      "application/vnd.debian.binary-package", "DEB", "package", true, false, false},
+            {binFile,  "executable",   "application/x-executable", "", "executable", true, false, false},
+        };
+        for (const Case &c : cases) {
+            std::unique_ptr<QObject> row(rowComp.createWithInitialProperties({
+                {"index", 0}, {"name", QFileInfo(c.path).fileName()}, {"path", c.path}, {"isDir", false},
+                {"kind", c.kind}, {"mime", c.mime}, {"extension", c.ext}, {"size", 10},
+                {"modified", QFileInfo(c.path).lastModified()}, {"itemCount", -1}, {"icon", QString()},
+                {"selected", false}, {"depth", 0}, {"expanded", false},
+            }));
+            QVERIFY2(row, qPrintable(rowComp.errorString()));
+            QCOMPARE(row->property("glyph").toString(), c.glyph);
+            if (c.textPage) {
+                QQuickItem *img = nullptr;
+                for (QQuickItem *child : row->findChildren<QQuickItem *>()) {
+                    if (child->inherits("QQuickImage")) { img = child; break; }
+                }
+                QVERIFY(img);
+                QVERIFY(img->property("source").toUrl().isEmpty());
+            }
+        }
+
+        // 2. FileTile uses discArt for disc, symbolArt with the right glyph for non-document kinds,
+        //    and Format.page() text-page thumbnails for code and CSV.
+        QQmlComponent tileComp(&engine);
+        tileComp.setData("import QtQuick\nFileTile { width: 168; height: 192 }\n",
+                         QUrl::fromLocalFile(sourceFolder() + "/TileIconTest.qml"));
+        QVERIFY2(tileComp.isReady(), qPrintable(tileComp.errorString()));
+        const auto makeTile = [&](const Case &c) {
+            return std::unique_ptr<QObject>(tileComp.createWithInitialProperties({
+                {"index", 0}, {"name", QFileInfo(c.path).fileName()}, {"path", c.path}, {"isDir", false},
+                {"kind", c.kind}, {"mime", c.mime}, {"extension", c.ext}, {"size", 10},
+                {"modified", QFileInfo(c.path).lastModified()}, {"itemCount", -1}, {"icon", QString()},
+                {"selected", false}, {"current", true},
+            }));
+        };
+        for (const Case &c : cases) {
+            const auto tile = makeTile(c);
+            QVERIFY(tile);
+            if (c.kind == "disc") {
+                QVERIFY(tile->findChild<QObject *>("discStandIn") != nullptr);
+                // Selection frame around the disc is circular (radius == width / 2).
+                QObject *frame = tile->findChild<QObject *>("selectionFrame");
+                QVERIFY(frame);
+                QCOMPARE(frame->property("radius").toReal(), frame->property("width").toReal() / 2.0);
+            } else if (c.textPage) {
+                QQuickItem *img = nullptr;
+                for (QQuickItem *child : tile->findChildren<QQuickItem *>()) {
+                    if (child->inherits("QQuickImage")) { img = child; break; }
+                }
+                QVERIFY(img);
+                QVERIFY(img->property("source").toUrl().toString().startsWith("image://thumb/page/"));
+                QVERIFY(tile->findChild<QObject *>("symbolStandIn") == nullptr);
+            } else if (c.symbolCard) {
+                QObject *standIn = tile->findChild<QObject *>("symbolStandIn");
+                QVERIFY2(standIn != nullptr, qPrintable(c.kind + " missing symbolStandIn"));
+                bool foundGlyph = false;
+                for (QQuickItem *child : standIn->findChildren<QQuickItem *>()) {
+                    if (child->property("name").toString() == c.glyph) {
+                        foundGlyph = true;
+                        break;
+                    }
+                }
+                QVERIFY2(foundGlyph, qPrintable(c.kind + " symbolStandIn missing glyph " + c.glyph));
+            }
+        }
+
+        // 3. Backend::describe() and PreviewPane still preview code and CSV as text,
+        //    and resolve the matching hero glyph for non-listed file types.
+        backend.describe({{"path", pyFile}, {"kind", "code"}, {"mime", "text/x-python"},
+                          {"modified", QFileInfo(pyFile).lastModified()}, {"size", QFileInfo(pyFile).size()}});
+        QTRY_VERIFY(backend.details().value("text").toString().contains("def hello()"));
+
+        backend.describe({{"path", csvFile}, {"kind", "spreadsheet"}, {"mime", "text/csv"},
+                          {"modified", QFileInfo(csvFile).lastModified()}, {"size", QFileInfo(csvFile).size()}});
+        QTRY_VERIFY(backend.details().value("text").toString().contains("alpha,42"));
+
+        // Both empty and non-empty extension-classified files (e.g. .zig) keep
+        // their specific kind in Previewer after content sniffing.
+        const QString emptyZig = dir.filePath("empty.zig");
+        const QString mainZig = dir.filePath("main.zig");
+        write(emptyZig, "");
+        write(mainZig, "const x = 1;\n");
+        Previewer previewer;
+        previewer.start(emptyZig, false, "name");
+        QTRY_VERIFY(!previewer.readingText());
+        QCOMPARE(previewer.item().value("kind").toString(), QString("code"));
+        previewer.show(mainZig);
+        QTRY_VERIFY(!previewer.readingText());
+        QCOMPARE(previewer.viewer(), QString("text"));
+        QCOMPARE(previewer.item().value("kind").toString(), QString("code"));
+
+        QQmlComponent paneComp(&engine);
+        paneComp.setData(R"(
+            import QtQuick
+            Item {
+                width: 420; height: 500
+                property var currentItem: ({})
+                property var fakePane: ({ current: currentItem, inTrash: false, paneBackend: backend, paneFileOps: fileOps })
+                PreviewPane {
+                    id: pane
+                    objectName: "pane"
+                    anchors.fill: parent
+                    folderPane: parent.fakePane
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PreviewPaneGlyphTest.qml"));
+        QVERIFY2(paneComp.isReady(), qPrintable(paneComp.errorString()));
+        std::unique_ptr<QObject> host(paneComp.create());
+        QVERIFY(host);
+        QObject *pane = host->findChild<QObject *>("pane");
+        QVERIFY(pane);
+
+        // Code and CSV are listed as text in PreviewPane.
+        host->setProperty("currentItem", QVariantMap{{"name", "app.py"}, {"path", pyFile}, {"isDir", false},
+                                                     {"kind", "code"}, {"mime", "text/x-python"}, {"extension", "PY"},
+                                                     {"size", 32}, {"modified", QFileInfo(pyFile).lastModified()}});
+        QCOMPARE(pane->property("listed").toBool(), true);
+        host->setProperty("currentItem", QVariantMap{{"name", "data.csv"}, {"path", csvFile}, {"isDir", false},
+                                                     {"kind", "spreadsheet"}, {"mime", "text/csv"}, {"extension", "CSV"},
+                                                     {"size", 20}, {"modified", QFileInfo(csvFile).lastModified()}});
+        QCOMPARE(pane->property("listed").toBool(), true);
+
+        // Every file type resolves its matching hero Glyph in PreviewPane.
+        QObject *hero = pane->findChild<QObject *>("heroGlyph");
+        QVERIFY(hero);
+        for (const Case &c : cases) {
+            host->setProperty("currentItem", QVariantMap{{"name", QFileInfo(c.path).fileName()}, {"path", c.path},
+                                                         {"isDir", false}, {"kind", c.kind}, {"mime", c.mime},
+                                                         {"extension", c.ext}, {"size", 10},
+                                                         {"modified", QFileInfo(c.path).lastModified()}});
+            QCOMPARE(pane->property("listed").toBool(), c.listed);
+            QCOMPARE(hero->property("name").toString(), c.glyph);
+        }
     }
 
 private:

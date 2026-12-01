@@ -54,15 +54,24 @@ QString Previewer::viewerFor(const QString &mime, bool isDir) {
         return "archive";
     if (mime == "text/markdown")
         return "markdown";
-    if (FolderModel::kindForMime(mime) == "text")
+    if (readsAsText(FolderModel::kindForMime(mime), mime))
         return "text";
     return "other";
 }
 
+bool Previewer::readsAsText(const QString &kind, const QString &mime) {
+    return kind == "text" || kind == "code" || mime == "text/csv" || mime == "text/tab-separated-values";
+}
+
 bool Previewer::listsArchive(const QString &mime) {
-    // Whatever Folio calls an archive (every compressed tar among them),
-    // but a lone compressed file (notes.txt.gz), which bsdtar can't list.
-    static const QStringList single{"application/gzip", "application/x-xz", "application/zstd"};
+    // Whatever Folio calls an archive (every compressed tar among them) and
+    // ISO 9660 images, but not a lone compressed file (notes.txt.gz), which
+    // bsdtar can't list.
+    static const QStringList single{"application/gzip", "application/x-xz", "application/x-bzip2",
+                                    "application/zstd", "application/x-lz4", "application/x-lzip",
+                                    "application/x-lzma"};
+    if (mime == "application/x-iso9660-image" || mime == "application/x-cd-image" || mime == "application/vnd.efi.iso")
+        return true;
     return FolderModel::kindForMime(mime) == "archive" && !single.contains(mime);
 }
 
@@ -268,7 +277,11 @@ QVariantMap Previewer::item() const {
     map.insert("peek", e.peek);
     if (!m_readType.isEmpty()) {
         map.insert("mime", m_readType);
-        map.insert("kind", FolderModel::kindForMime(m_readType));
+        const QString readKind = FolderModel::kindForMime(m_readType, e.isDir ? QString() : e.extension);
+        // Keep a specific extension-derived kind (e.g. .zig -> "code") when
+        // content sniffing only yields a generic kind ("text" or "other").
+        if (e.kind == "other" || e.kind == "text" || (readKind != "other" && readKind != "text"))
+            map.insert("kind", readKind);
     }
     return map;
 }

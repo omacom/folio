@@ -464,7 +464,7 @@ ApplicationWindow {
                 spacing: 14
                 Glyph {
                     Layout.alignment: Qt.AlignHCenter
-                    name: "file"
+                    name: Format.itemGlyph(win.item)
                     size: 120
                     scaled: false
                     stroke: 1.1

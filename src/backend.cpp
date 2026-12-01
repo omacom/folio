@@ -701,7 +701,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 read.insert("width", size.width());
                 read.insert("height", size.height());
             }
-        } else if (kind == "text") {
+        } else if (Previewer::readsAsText(kind, mime)) {
             // Enough of the top of the file to recognize it, never the whole
             // thing: a log can be gigabytes.
             read.insert("text", Previewer::readText(path, 6000).section('\n', 0, 40));

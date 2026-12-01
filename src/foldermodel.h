@@ -177,7 +177,7 @@ public:
                                     const QLocale &locale = QLocale(), const QStringList &filter = {});
     // Recents and plugins' views: lists of their own, not folders.
     static bool isView(const QString &path) { return path == recentPath() || isPluginView(path); }
-    static QString kindForMime(const QString &mime);
+    static QString kindForMime(const QString &mime, const QString &extension = {});
     // Whether an entry fits a filter: folders always do, and a file when any
     // pattern matches, a MIME type ("image/png", "image/*", or a type it
     // inherits) when the pattern has a slash, else a glob for its name,
