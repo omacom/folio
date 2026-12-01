@@ -60,6 +60,7 @@ Item {
                                   : "file"
 
     // A folder row takes files dropped on it, lighting up while they hover.
+    readonly property bool dropLit: folderDrop.containsDrag && spring.lit
     DropArea {
         id: folderDrop
         anchors.fill: parent
@@ -67,6 +68,7 @@ Item {
         keys: ["text/uri-list"]
         onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, row.path) }
         onDropped: (drop) => { fileOps.dropInto(drop.urls, row.path); drop.accept(Qt.MoveAction) }
+        SpringOpen { id: spring; held: folderDrop.containsDrag; onOpened: row.activated() }
     }
 
     Rectangle {
@@ -74,9 +76,9 @@ Item {
         anchors.leftMargin: 4
         anchors.rightMargin: 4
         radius: Math.min(4, theme.radius)
-        border.width: folderDrop.containsDrag ? 2 : 0
+        border.width: row.dropLit ? 2 : 0
         border.color: theme.accent
-        color: row.current || folderDrop.containsDrag ? Qt.alpha(theme.accent, 0.18)
+        color: row.current || row.dropLit ? Qt.alpha(theme.accent, 0.18)
              : row.trail ? Qt.alpha(theme.foreground, 0.08)
              : hover.hovered ? Qt.alpha(theme.foreground, 0.05)
              : "transparent"
@@ -195,11 +197,12 @@ Item {
         }
     }
 
+    // The picture that follows the pointer while dragging; taken ahead of
+    // time because a drag can't wait for it.
+    property url dragImage
     DragPicture {
         id: dragPicture
-        // Cleared first: Qt (6.12) reloads a new picture at the size of the
-        // one before, which for a grab only warns ("Ignoring sourceSize").
-        onReady: { row.Drag.imageSource = ""; row.Drag.imageSource = url }
+        onReady: row.dragImage = url
     }
 
     HoverHandler {
@@ -209,7 +212,7 @@ Item {
     // Given another file by the list, a row still under the pointer stays
     // hovered: its picture is retaken, not kept from the file before.
     ListView.onReused: {
-        row.Drag.imageSource = ""
+        row.dragImage = ""
         if (hover.hovered)
             dragPicture.capture(row)
     }
@@ -219,21 +222,18 @@ Item {
         onDoubleTapped: row.activated()
     }
 
-    // Like the tiles: dragged, a row is a file for the sidebar or another app.
-    Drag.dragType: Drag.Automatic
-    Drag.supportedActions: Qt.CopyAction | Qt.LinkAction
-    // The pointer holds the picture by its icon and name, which are at its
-    // right end when mirrored.
-    Drag.hotSpot.x: LayoutMirroring.enabled ? row.width : 0
+    // Like the tiles: dragged, a row is a file for the sidebar or another
+    // app. The window carries the drag (see FileDrag).
     DragHandler {
         target: null
         enabled: row.kind !== "item"
         // Dragging a selected item takes the whole selection along. The list
         // is built as the drag starts, not again on every change of selection.
-        onActiveChanged: {
-            if (active)
-                row.Drag.mimeData = { "text/uri-list": fileOps.uriList(row.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [row.path]) }
-            row.Drag.active = active
-        }
+        // The pointer holds the picture by its icon and name, which are at
+        // its right end when mirrored.
+        onActiveChanged: if (active)
+            row.Window.window.drags.start(
+                fileOps.uriList(row.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [row.path]),
+                row.dragImage, Qt.point(LayoutMirroring.enabled ? row.width : 0, 0))
     }
 }

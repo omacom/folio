@@ -8,6 +8,9 @@ AbstractButton {
 
     property string glyph
     property bool active: false
+    // Greyed out until hovered or in use.
+    property bool quiet: false
+    property real glyphSize: 18
 
     implicitWidth: Math.round(36 * theme.textScale)
     implicitHeight: Math.round(36 * theme.textScale)
@@ -32,8 +35,11 @@ AbstractButton {
         Glyph {
             anchors.centerIn: parent
             name: button.glyph
+            size: button.glyphSize
             color: !button.enabled ? Qt.alpha(theme.foreground, 0.35)
-                 : button.active ? theme.brightForeground : theme.foreground
+                 : button.active ? theme.brightForeground
+                 : button.quiet && !button.hovered ? Qt.alpha(theme.secondaryForeground, 0.6)
+                 : theme.foreground
         }
     }
 }

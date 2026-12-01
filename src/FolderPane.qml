@@ -17,6 +17,21 @@ FocusScope {
     readonly property var paneFileOps: fileOps
     property bool closable: false
     signal closeRequested()
+    // Each sort order, for the sidebar's button and its menu, and for S and
+    // Shift+S.
+    readonly property var sortOrders: [
+        { mode: "name", label: qsTr("Name"), glyph: "sort-name", tip: qsTr("Sorted by name") },
+        { mode: "kind", label: qsTr("Kind"), glyph: "sort-kind", tip: qsTr("Sorted by kind") },
+        { mode: "modified", label: qsTr("Newest"), glyph: "sort-newest", tip: qsTr("Newest first") },
+        { mode: "oldest", label: qsTr("Oldest"), glyph: "sort-oldest", tip: qsTr("Oldest first") },
+        { mode: "size", label: qsTr("Size"), glyph: "sort-size", tip: qsTr("Biggest first") }
+    ]
+    readonly property var currentSort: sortOrders.find(o => o.mode === backend.folder.sortMode) || sortOrders[0]
+    // S and Shift+S, through the sort orders.
+    function stepSort(by) {
+        const i = sortOrders.findIndex(o => o.mode === backend.folder.sortMode)
+        backend.chooseSort(sortOrders[(i + by + sortOrders.length) % sortOrders.length].mode)
+    }
     // How far this pane's path bar reaches left, over the sidebar, so the
     // first pane's path starts at the window's edge.
     property int barLeft: 0
@@ -55,7 +70,8 @@ FocusScope {
     // and clipboard shortcuts stand aside so typing works.
     // Whether a path is being typed in the pane's bar.
     readonly property bool editingPath: pathBar.editing
-    readonly property bool typing: asking || pathBar.editing || pathBar.searchFocused || (!!host && host.helpVisible)
+    readonly property bool helpOpen: !!host && host.helpVisible
+    readonly property bool typing: asking || pathBar.editing || pathBar.searchFocused || helpOpen
     // Whether one of the pane's dialogs is up, waiting on an answer.
     readonly property bool asking: (!!renameLoader.item && renameLoader.item.visible)
                                 || (!!confirmLoader.item && confirmLoader.item.visible)
@@ -216,7 +232,8 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: fileOps.newFolder(backend.path) }
-    Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.paneKeys; onActivated: pathBar.editPath() }
+    // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
+    Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.active && !pane.asking && !pane.helpOpen; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
     Shortcut { sequence: "Ctrl+P"; enabled: pane.active && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
@@ -233,8 +250,8 @@ FocusScope {
     Shortcut { sequence: "Alt+Home"; enabled: pane.active; onActivated: backend.navigate(places.home) }
     Shortcut { sequence: "Ctrl+H"; enabled: pane.active; onActivated: backend.folder.showHidden = !backend.folder.showHidden }
     // S steps through the sort orders, Shift+S back.
-    Shortcut { sequence: "S"; enabled: pane.keys; onActivated: pathBar.stepSort(1) }
-    Shortcut { sequence: "Shift+S"; enabled: pane.keys; onActivated: pathBar.stepSort(-1) }
+    Shortcut { sequence: "S"; enabled: pane.keys; onActivated: pane.stepSort(1) }
+    Shortcut { sequence: "Shift+S"; enabled: pane.keys; onActivated: pane.stepSort(-1) }
     Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.active; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
 
     // A drive being ejected can't be in use: a pane showing a folder on it
@@ -329,6 +346,7 @@ FocusScope {
         }
         function onFailed(message) { backend.showMessage(message) }
         function onNotice(notice) { backend.showNotice(notice) }
+        function onActivateRequested() { if (pane.host) { pane.host.raise(); pane.host.requestActivate() } }
         // Work done (a folder of home's trashed, say) shows in the sidebar
         // at once, not at its next look in 15 seconds.
         function onBusyChanged() { if (!fileOps.busy) places.refresh() }
@@ -549,14 +567,8 @@ FocusScope {
         x: LayoutMirroring.enabled ? 0 : -pane.barLeft
         width: pane.barLeft + pane.width
         onEditDone: pane.focusView()
-        viewMode: pane.viewMode
         closable: pane.closable
-        onCycleView: pane.cycleView()
         onCloseRequested: pane.closeRequested()
-        // On the rightmost pane's bar. A file chooser is a dialog, not the
-        // place to learn Files' keys.
-        showsHelp: !chooser && !!pane.host && (pane.closable || !pane.host.split)
-        onHelpRequested: if (pane.host) pane.host.helpVisible = !pane.host.helpVisible
     }
 
     // With two panes, a line along the top marks the one keys go to.
