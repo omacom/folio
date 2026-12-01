@@ -8258,6 +8258,7 @@ private slots:
         QFETCH(QString, viewType);
         QTemporaryDir home;
         QVERIFY(QDir(home.path()).mkdir("files"));
+        QVERIFY(QDir(home.path()).mkdir("empty"));
         for (int i = 0; i < 80; ++i)
             write(home.filePath(QString("files/file-%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
         Backend backend(home.path());
@@ -8339,6 +8340,137 @@ private slots:
         QTest::keyClick(window, Qt::Key_PageDown, Qt::ShiftModifier);
         QCOMPARE(root->property("cursor").toInt(), 2 * paged);
         QCOMPARE(backend.folder()->selectedCount(), 2 * paged + 1);
+
+        // Home and End jump to the first and last items; with Shift they extend
+        // the selection from the anchor.
+        FolderModel *folder = backend.folder();
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(root->property("cursor").toInt(), 79);
+        QCOMPARE(folder->selectedCount(), 1);
+        QVERIFY(folder->isSelected(79));
+        QTRY_VERIFY(cursorInView());
+
+        QTest::keyClick(window, Qt::Key_Home);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QCOMPARE(folder->selectedCount(), 1);
+        QVERIFY(folder->isSelected(0));
+        QTRY_VERIFY(cursorInView());
+
+        root->setProperty("cursor", 10);
+        QTest::keyClick(window, Qt::Key_End, Qt::ShiftModifier);
+        QCOMPARE(root->property("cursor").toInt(), 79);
+        QCOMPARE(folder->selectedCount(), 70);
+        QVERIFY(!folder->isSelected(9));
+        QVERIFY(folder->isSelected(10));
+        QVERIFY(folder->isSelected(79));
+        QTRY_VERIFY(cursorInView());
+
+        QTest::keyClick(window, Qt::Key_Home, Qt::ShiftModifier);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QCOMPARE(folder->selectedCount(), 11);
+        QVERIFY(folder->isSelected(0));
+        QVERIFY(folder->isSelected(10));
+        QVERIFY(!folder->isSelected(11));
+        QTRY_VERIFY(cursorInView());
+
+        // Already at 0 with a range selected, Home collapses the selection to 0.
+        QTest::keyClick(window, Qt::Key_Home);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QCOMPARE(folder->selectedCount(), 1);
+        QVERIFY(folder->isSelected(0));
+        QTRY_VERIFY(cursorInView());
+
+        // With no cursor, Shift+End selects from the first item to the last.
+        QMetaObject::invokeMethod(root.get(), "letGo");
+        QTest::keyClick(window, Qt::Key_End, Qt::ShiftModifier);
+        QCOMPARE(root->property("cursor").toInt(), 79);
+        QCOMPARE(folder->selectedCount(), 80);
+
+        // Modified Home/End (Ctrl+Home, Ctrl+End) are left alone.
+        root->setProperty("cursor", 10);
+        QTest::keyClick(window, Qt::Key_Home, Qt::ControlModifier);
+        QCOMPARE(root->property("cursor").toInt(), 10);
+        QTest::keyClick(window, Qt::Key_End, Qt::ControlModifier);
+        QCOMPARE(root->property("cursor").toInt(), 10);
+
+        // Empty folder: Home and End stay harmless.
+        backend.navigate(home.filePath("empty"));
+        QTRY_COMPARE(folder->rowCount(), 0);
+        QMetaObject::invokeMethod(root.get(), "letGo");
+        QTest::keyClick(window, Qt::Key_Home);
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::keyClick(window, Qt::Key_Home, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_End, Qt::ShiftModifier);
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QCOMPARE(folder->selectedCount(), 0);
+    }
+
+    void altHomeStillGoesHomeInFolderPane_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("columns") << QString("columns");
+        QTest::newRow("list") << QString("list");
+        QTest::newRow("grid") << QString("grid");
+    }
+
+    void altHomeStillGoesHomeInFolderPane()
+    {
+        QFETCH(QString, mode);
+        QTemporaryDir home, plugins;
+        QVERIFY(QDir(home.path()).mkdir("sub"));
+        for (int i = 0; i < 10; ++i)
+            write(home.filePath(QString("sub/item-%1.txt").arg(i)), "x");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        Plugins bundled("en", {plugins.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &bundled);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", &places);
+        QQmlComponent component(&engine);
+        component.setData(QString(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 900; height: 620; visible: true
+                property string viewMode: "%1"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+            }
+        )").arg(mode).toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/AltHomeTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *pane = root->property("paneItem").value<QObject *>();
+        backend.navigate(home.filePath("sub"));
+        QTRY_COMPARE(backend.folder()->count(), 10);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(pane->property("currentIndex").toInt(), 9);
+
+        // Alt+Home must still trigger FolderPane's Go Home shortcut.
+        QTest::keyClick(window, Qt::Key_Home, Qt::AltModifier);
+        QTRY_COMPARE(backend.path(), home.path());
     }
 
     // The list's keys for its tree, as the Finder's: → opens a folder in
