@@ -591,7 +591,8 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                                        + '\n' + QString::number(modified.toMSecsSinceEpoch()) + '\n' + QString::number(size)
                                  : QString();
     const QVariantMap *cached = !cacheKey.isEmpty() ? m_detailsCache.object(cacheKey) : nullptr;
-    const bool hasCachedText = cached && !cached->value("text").toString().isEmpty();
+    const bool hasCachedText = cached && cached->value("archiveListed").toBool()
+                               && !cached->value("text").toString().isEmpty();
     const QString cachedText = hasCachedText ? cached->value("text").toString() : QString();
     // The same item again (its folder re-read) keeps what it shows until
     // the new reading is in, rather than flickering. A recently described
@@ -630,8 +631,10 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             return; // The selection moved on while this was read.
         details.insert(watcher->result());
         const bool isArchive = Previewer::listsArchive(details.value("mime", mime).toString());
-        if (isArchive && hasCachedText)
+        if (isArchive && hasCachedText) {
             details.insert("text", cachedText);
+            details.insert("archiveListed", true);
+        }
         const bool changed = details != m_details;
         m_details = details;
         if (!cacheKey.isEmpty())
@@ -649,18 +652,27 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             pool->setMaxThreadCount(1);
             return pool;
         }();
-        auto *names = new QFutureWatcher<QString>(this);
+        auto *names = new QFutureWatcher<QPair<QString, bool>>(this);
         connect(names, &QFutureWatcherBase::finished, this, [this, names, generation, cacheKey] {
             names->deleteLater();
             if (generation != *m_describing)
                 return;
-            m_details.insert("text", names->result());
+            const auto [text, ok] = names->result();
+            m_details.insert("text", text);
+            if (ok)
+                m_details.insert("archiveListed", true);
+            else
+                m_details.remove("archiveListed");
             if (!cacheKey.isEmpty())
                 m_detailsCache.insert(cacheKey, new QVariantMap(m_details));
             emit detailsChanged();
         });
         names->setFuture(QtConcurrent::run(listing, [path, latest = m_describing, generation] {
-            return *latest == generation ? Previewer::archiveNames(path) : QString();
+            if (*latest != generation)
+                return qMakePair(QString(), false);
+            bool ok = false;
+            const QString text = Previewer::archiveNames(path, 500, &ok);
+            return qMakePair(text, ok);
         }));
     });
     // Stepping through files faster than they're read queues readings; the

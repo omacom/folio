@@ -13228,6 +13228,33 @@ private slots:
         QCOMPARE(backend.details().value("permissions").toString(), QString("rw-r--r--"));
         QVERIFY(backend.details().value("text").toString().isEmpty());
         QTRY_COMPARE(backend.details().value("text").toString(), QString("gamma.txt"));
+
+        // A failed archive listing (e.g. chmod 000 -> "Couldn't list this archive.")
+        // is not marked as listed in cache, so restoring read permission (same mtime/size)
+        // retries bsdtar and populates the real archive listing.
+        if (::geteuid() != 0) {
+            QDir(dir.path()).mkpath("v4");
+            write(dir.filePath("v4/secret.txt"), "four");
+            const QString lockedArchive = dir.filePath("locked.tar");
+            pack(lockedArchive, dir.filePath("v4"), {"secret.txt"});
+            QCOMPARE(::chmod(QFile::encodeName(lockedArchive).constData(), 0000), 0);
+            const auto unlock = qScopeGuard([&] {
+                ::chmod(QFile::encodeName(lockedArchive).constData(), 0644);
+            });
+            const QFileInfo lockedInfo(lockedArchive);
+            const QVariantMap lockedItem{{"path", lockedArchive}, {"name", lockedInfo.fileName()}, {"isDir", false},
+                                         {"kind", "archive"}, {"mime", "application/x-tar"},
+                                         {"size", lockedInfo.size()}, {"modified", lockedInfo.lastModified()}};
+            backend.describe(lockedItem);
+            QTRY_COMPARE(backend.details().value("text").toString(), QString("Couldn't list this archive."));
+
+            // Restore read permission without changing mtime/size, step away, and revisit.
+            QCOMPARE(::chmod(QFile::encodeName(lockedArchive).constData(), 0644), 0);
+            backend.describe(otherItem);
+            QTRY_COMPARE(backend.details().value("text").toString(), QString("hello"));
+            backend.describe(lockedItem);
+            QTRY_COMPARE(backend.details().value("text").toString(), QString("secret.txt"));
+        }
     }
 
 private:

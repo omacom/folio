@@ -94,7 +94,7 @@ static QString unescaped(QByteArrayView line) {
     return QString::fromUtf8(name);
 }
 
-QString Previewer::archiveNames(const QString &path, int shown) {
+QString Previewer::archiveNames(const QString &path, int shown, bool *ok) {
     QProcess bsdtar;
     // UTF-8 names print as they are, whatever Folio's language.
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -137,7 +137,10 @@ QString Previewer::archiveNames(const QString &path, int shown) {
     const bool listed = full || (done && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0);
     bsdtar.kill();
     bsdtar.waitForFinished(1000);
-    return listed && !names.isEmpty() ? names.join('\n') : tr("Couldn't list this archive.");
+    const bool succeeded = listed && !names.isEmpty();
+    if (ok)
+        *ok = succeeded;
+    return succeeded ? names.join('\n') : tr("Couldn't list this archive.");
 }
 
 QString Previewer::readText(const QString &path, qint64 limit) {
