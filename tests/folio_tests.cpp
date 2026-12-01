@@ -12988,7 +12988,13 @@ private slots:
         // Arrows, PageDown, Return, and thumb buttons must NOT step items or
         // open the file behind HelpOverlay; Down / PageDown scroll HelpOverlay.
         QTest::keyClick(window, Qt::Key_Right);
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+
         QTest::keyClick(window, Qt::Key_Left);
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+
         QTest::keyClick(window, Qt::Key_Return);
         QTest::keyClick(window, Qt::Key_Enter);
         QCoreApplication::processEvents();
@@ -13005,10 +13011,10 @@ private slots:
         QVERIFY2(afterDown > 0.0, "Down should scroll HelpOverlay instead of being preempted by PreviewWindow");
         QCOMPARE(previewer.index(), 1);
 
+        const qreal maxScrollY = helpFlick->property("contentHeight").toReal() - helpFlick->height();
+        QVERIFY2(afterDown < maxScrollY, "HelpOverlay must have remaining scroll room before testing PageDown");
         QTest::keyClick(window, Qt::Key_PageDown);
-        QCoreApplication::processEvents();
-        const qreal afterPageDown = helpFlick->property("contentY").toReal();
-        QVERIFY2(afterPageDown >= afterDown, "PageDown should scroll HelpOverlay");
+        QTRY_VERIFY2(helpFlick->property("contentY").toReal() > afterDown, "PageDown should scroll HelpOverlay further");
         QCOMPARE(previewer.index(), 1);
 
         // Escape dismisses HelpOverlay without quitting the preview window.
