@@ -581,6 +581,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     const QString path = item.value("path").toString();
     const QString kind = item.value("kind").toString();
     const QString mime = item.value("mime").toString();
+    const QString extension = item.value("extension").toString();
     const QDateTime modified = item.value("modified").toDateTime();
     const qint64 size = item.value("size").toLongLong();
     const quint64 generation = ++*m_describing;
@@ -590,6 +591,8 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                                        + '\n' + QString::number(modified.toMSecsSinceEpoch()) + '\n' + QString::number(size)
                                  : QString();
     const QVariantMap *cached = !cacheKey.isEmpty() ? m_detailsCache.object(cacheKey) : nullptr;
+    const bool hasCachedText = cached && !cached->value("text").toString().isEmpty();
+    const QString cachedText = hasCachedText ? cached->value("text").toString() : QString();
     // The same item again (its folder re-read) keeps what it shows until
     // the new reading is in, rather than flickering. A recently described
     // item shows its cached metadata immediately while refreshing quietly.
@@ -620,11 +623,15 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     // Reading the file waits on its disk, which for a slow mount would hold
     // up moving through files, so it happens off the UI thread.
     auto *watcher = new QFutureWatcher<QVariantMap>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, details, path, mime, cacheKey]() mutable {
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, generation, details, path, mime, cacheKey, hasCachedText, cachedText]() mutable {
         watcher->deleteLater();
         if (generation != *m_describing)
             return; // The selection moved on while this was read.
         details.insert(watcher->result());
+        const bool isArchive = Previewer::listsArchive(details.value("mime", mime).toString());
+        if (isArchive && hasCachedText)
+            details.insert("text", cachedText);
         const bool changed = details != m_details;
         m_details = details;
         if (!cacheKey.isEmpty())
@@ -635,7 +642,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         // An archive's names, by the type read from what it holds when its
         // name gave none. bsdtar can take seconds, so listings take a
         // thread of their own, and the rest of what's read never waits on one.
-        if (!Previewer::listsArchive(details.value("mime", mime).toString()))
+        if (!isArchive || hasCachedText)
             return;
         static QThreadPool *const listing = [] {
             auto *pool = new QThreadPool;
@@ -670,8 +677,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         pool->setMaxThreadCount(4);
         return pool;
     }();
-    const bool unnamed = mime == "application/octet-stream";
-    watcher->setFuture(QtConcurrent::run(reading, [path, kind, mime, unnamed, knownInvalidLink, inTrash, latest = m_describing, generation] {
+    watcher->setFuture(QtConcurrent::run(reading, [path, kind, mime, extension, knownInvalidLink, inTrash, latest = m_describing, generation] {
         QVariantMap read;
         if (*latest != generation)
             return read;
@@ -680,6 +686,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         bool haveStat = false;
         bool invalidLink = false;
         QString resolvedKind = kind;
+        QString resolvedMime = mime;
         if (::statx(AT_FDCWD, encoded.constData(), 0, STATX_MODE | (inTrash ? 0u : STATX_BTIME), &stx) == 0) {
             haveStat = true;
             if (stx.stx_mask & STATX_MODE)
@@ -687,6 +694,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             if (knownInvalidLink) {
                 const FolderModel::Entry fresh = FolderModel::entryFor(QFileInfo(path), QMimeDatabase());
                 resolvedKind = fresh.kind;
+                resolvedMime = fresh.mime;
                 read.insert("path", path);
                 read.insert("kind", fresh.kind);
                 read.insert("mime", fresh.mime);
@@ -716,9 +724,22 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         if (invalidLink)
             return read;
         // The type read is this file's alone: the pane believes it only for the path it was read from.
-        if (unnamed) {
-            read.insert("path", path);
-            read.insert("mime", FolderModel::typeByContent(path, mime));
+        const bool isDir = resolvedKind == "folder" || (haveStat && S_ISDIR(stx.stx_mode));
+        if (!isDir && (resolvedMime.isEmpty() || resolvedMime == "application/octet-stream")) {
+            const QString sniffed = FolderModel::typeByContent(path, QStringLiteral("application/octet-stream"));
+            if (sniffed != "application/octet-stream") {
+                resolvedMime = sniffed;
+                const QString ext = !extension.isEmpty() ? extension : QFileInfo(path).suffix();
+                const QString sniffedKind = FolderModel::kindForMime(resolvedMime, ext);
+                // Keep a specific extension-derived kind (e.g. .zig -> "code") when
+                // content sniffing only yields a generic kind ("text" or "other").
+                if (resolvedKind.isEmpty() || resolvedKind == "other" || resolvedKind == "text"
+                    || (sniffedKind != "other" && sniffedKind != "text"))
+                    resolvedKind = sniffedKind;
+                read.insert("path", path);
+                read.insert("mime", resolvedMime);
+                read.insert("kind", resolvedKind);
+            }
         }
         if (resolvedKind == "image") {
             QImageReader reader(path);
@@ -737,7 +758,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 read.insert("width", size.width());
                 read.insert("height", size.height());
             }
-        } else if (Previewer::readsAsText(resolvedKind, mime)) {
+        } else if (Previewer::readsAsText(resolvedKind, resolvedMime)) {
             // Enough of the top of the file to recognize it, never the whole
             // thing: a log can be gigabytes.
             read.insert("text", Previewer::readText(path, 6000).section('\n', 0, 40));

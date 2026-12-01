@@ -12926,6 +12926,310 @@ private slots:
         }
     }
 
+    void describeSniffsExtensionlessMediaAndRepairedSymlinks()
+    {
+        QTemporaryDir dir;
+        const QString unnamed = "application/octet-stream";
+
+        // Extensionless PNG and extensionless plain text.
+        const QString photo = dir.filePath("photo");
+        QImage img(64, 48, QImage::Format_RGB32);
+        img.fill(Qt::green);
+        QVERIFY(img.save(photo, "PNG"));
+
+        const QString notes = dir.filePath("notes");
+        write(notes, "hello\nworld");
+
+        // Non-empty .zig file should keep kind == "code" when sniffed as text/plain.
+        const QString zig = dir.filePath("main.zig");
+        write(zig, "pub fn main() void {}\n");
+
+        // Broken symlinks whose targets later appear: CSV (requires resolvedMime for readsAsText) and PNG.
+        const QString csvTarget = dir.filePath("later.csv");
+        const QString csvLink = dir.filePath("repaired.csv");
+        QVERIFY(QFile::link(csvTarget, csvLink));
+        const FolderModel::Entry staleCsv = FolderModel::entryFor(QFileInfo(csvLink), QMimeDatabase());
+        QCOMPARE(staleCsv.kind, QString("broken"));
+        QCOMPARE(staleCsv.mime, QString("inode/symlink"));
+
+        const QString pngTarget = dir.filePath("later.png");
+        const QString pngLink = dir.filePath("repaired.png");
+        QVERIFY(QFile::link(pngTarget, pngLink));
+        const FolderModel::Entry stalePng = FolderModel::entryFor(QFileInfo(pngLink), QMimeDatabase());
+        QCOMPARE(stalePng.kind, QString("broken"));
+        QCOMPARE(stalePng.mime, QString("inode/symlink"));
+
+        Backend backend(dir.path());
+
+        // 1. Extensionless PNG gets kind == "image", mime == "image/png", and dimensions.
+        backend.describe({{"path", photo}, {"kind", "other"}, {"mime", unnamed}});
+        QTRY_COMPARE(backend.details().value("kind").toString(), QString("image"));
+        QCOMPARE(backend.details().value("mime").toString(), QString("image/png"));
+        QCOMPARE(backend.details().value("width").toInt(), 64);
+        QCOMPARE(backend.details().value("height").toInt(), 48);
+
+        // 2. Extensionless plain text gets kind == "text", mime == "text/plain", and text preview.
+        backend.describe({{"path", notes}, {"kind", "other"}, {"mime", unnamed}});
+        QTRY_COMPARE(backend.details().value("kind").toString(), QString("text"));
+        QCOMPARE(backend.details().value("mime").toString(), QString("text/plain"));
+        QCOMPARE(backend.details().value("text").toString(), QString("hello\nworld"));
+
+        // 3. Non-empty .zig file preserves extension-derived kind == "code" and reads text.
+        const FolderModel::Entry zigEntry = FolderModel::entryFor(QFileInfo(zig), QMimeDatabase());
+        QCOMPARE(zigEntry.kind, QString("code"));
+        backend.describe(FolderModel::toMap(zigEntry));
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("pub fn main() void {}\n"));
+        QCOMPARE(backend.details().value("kind").toString(), QString("code"));
+        QCOMPARE(backend.details().value("mime").toString(), QString("text/plain"));
+
+        // 4. Repaired CSV symlink updates BOTH mime and kind, enabling readsAsText.
+        write(csvTarget, "a,b\n1,2\n");
+        backend.describe(FolderModel::toMap(staleCsv));
+        QTRY_COMPARE(backend.details().value("mime").toString(), QString("text/csv"));
+        QCOMPARE(backend.details().value("kind").toString(), QString("spreadsheet"));
+        QCOMPARE(backend.details().value("text").toString(), QString("a,b\n1,2\n"));
+
+        // 5. Repaired PNG symlink updates mime, kind, and dimensions.
+        QImage repairedImg(80, 50, QImage::Format_RGB32);
+        repairedImg.fill(Qt::blue);
+        QVERIFY(repairedImg.save(pngTarget, "PNG"));
+        backend.describe(FolderModel::toMap(stalePng));
+        QTRY_COMPARE(backend.details().value("mime").toString(), QString("image/png"));
+        QCOMPARE(backend.details().value("kind").toString(), QString("image"));
+        QCOMPARE(backend.details().value("width").toInt(), 80);
+        QCOMPARE(backend.details().value("height").toInt(), 50);
+
+        // 6. PreviewPane renders resolved glyph, sharp thumbnail, and dimensions for
+        //    both extensionless PNG and repaired PNG symlink.
+        Theme theme(dir.filePath("theme"));
+        Thumbnails thumbnails(dir.filePath("cache"));
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QQmlComponent hostComp(&engine);
+        hostComp.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 680; visible: true
+                property var currentItem: ({})
+                QtObject {
+                    id: mockPane
+                    property var current: win.currentItem
+                    property bool inTrash: false
+                    property int currentIndex: 0
+                    property var paneBackend: backend
+                    property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [] }
+                        function defaultAppName() { return "" }
+                    }
+                }
+                Loader {
+                    id: loader
+                    objectName: "loader"
+                    anchors.fill: parent
+                    source: "qrc:/FolioUI/PreviewPane.qml"
+                    onLoaded: item.folderPane = mockPane
+                }
+            }
+        )", QUrl("file:///PreviewPaneSniffTest.qml"));
+        QVERIFY2(hostComp.isReady(), qPrintable(hostComp.errorString()));
+        std::unique_ptr<QObject> root(hostComp.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *loader = window->findChild<QQuickItem *>("loader");
+        QVERIFY(loader);
+        auto *pane = loader->property("item").value<QQuickItem *>();
+        QVERIFY(pane);
+        auto *heroGlyph = pane->findChild<QQuickItem *>("heroGlyph");
+        QVERIFY(heroGlyph);
+
+        const auto visibleSharpSource = [&] {
+            for (QQuickItem *child : pane->findChildren<QQuickItem *>()) {
+                if (child->inherits("QQuickImage") && child->isVisible()
+                    && child->property("source").toUrl().toString().contains("/sharp/"))
+                    return child->property("source").toUrl().toString();
+            }
+            return QString();
+        };
+
+        // Extensionless PNG in PreviewPane.
+        const QFileInfo photoInfo(photo);
+        root->setProperty("currentItem", QVariantMap{
+            {"path", photo}, {"name", "photo"}, {"isDir", false}, {"kind", "other"},
+            {"mime", unnamed}, {"size", photoInfo.size()}, {"modified", photoInfo.lastModified()}
+        });
+        QTRY_COMPARE(pane->property("kind").toString(), QString("image"));
+        QCOMPARE(pane->property("type").toString(), QString("image/png"));
+        QCOMPARE(heroGlyph->property("name").toString(), QString("pictures"));
+        QTRY_VERIFY2(visibleSharpSource().contains("image%2Fpng"), qPrintable(visibleSharpSource()));
+
+        // Extensionless plain text in PreviewPane switches to text preview.
+        const QFileInfo notesInfo(notes);
+        root->setProperty("currentItem", QVariantMap{
+            {"path", notes}, {"name", "notes"}, {"isDir", false}, {"kind", "other"},
+            {"mime", unnamed}, {"size", notesInfo.size()}, {"modified", notesInfo.lastModified()}
+        });
+        QTRY_COMPARE(pane->property("kind").toString(), QString("text"));
+        QCOMPARE(pane->property("type").toString(), QString("text/plain"));
+        QVERIFY(pane->property("listed").toBool());
+
+        // Repaired PNG symlink (stale broken entry) in PreviewPane.
+        root->setProperty("currentItem", FolderModel::toMap(stalePng));
+        QTRY_COMPARE(pane->property("kind").toString(), QString("image"));
+        QCOMPARE(pane->property("type").toString(), QString("image/png"));
+        QVERIFY(!pane->property("invalidLink").toBool());
+        QCOMPARE(heroGlyph->property("name").toString(), QString("pictures"));
+        QTRY_VERIFY2(visibleSharpSource().contains("image%2Fpng"), qPrintable(visibleSharpSource()));
+    }
+
+    void previewerClassifiesEmptyExtensionCodeFilesConsistently()
+    {
+        QCOMPARE(Previewer::viewerFor("application/x-zerosize", false, "zig"), QString("text"));
+        QCOMPARE(Previewer::viewerFor("application/x-zerosize", false, "conf"), QString("text"));
+        QCOMPARE(Previewer::viewerFor("application/x-zerosize", false, "env"), QString("text"));
+        QCOMPARE(Previewer::viewerFor("application/x-zerosize", false), QString("other"));
+
+        QTemporaryDir dir;
+        const QString emptyZig = dir.filePath("empty.zig");
+        const QString emptyConf = dir.filePath("empty.conf");
+        const QString emptyEnv = dir.filePath("app.env");
+        write(emptyZig, "");
+        write(emptyConf, "");
+        write(emptyEnv, "");
+
+        Previewer previewer;
+        Backend backend(dir.path());
+        for (const QString &path : {emptyZig, emptyConf, emptyEnv}) {
+            previewer.start(path, false, "name");
+            QTRY_VERIFY(!previewer.readingText());
+            QCOMPARE(previewer.viewer(), QString("text"));
+            const QString previewKind = previewer.item().value("kind").toString();
+            QVERIFY2(previewKind == "code" || previewKind == "text", qPrintable(previewKind));
+
+            const FolderModel::Entry entry = FolderModel::entryFor(QFileInfo(path), QMimeDatabase());
+            backend.describe(FolderModel::toMap(entry));
+            QTRY_VERIFY(!backend.describing());
+            const QString descKind = backend.details().value("kind", entry.kind).toString();
+            const QString descMime = backend.details().value("mime", entry.mime).toString();
+            QVERIFY(Previewer::readsAsText(descKind, descMime));
+        }
+    }
+
+    void archiveCacheHitPreservesListingAndInvalidatesOnChange()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("v1");
+        write(dir.filePath("v1/alpha.txt"), "one");
+        const QString archive = dir.filePath("bundle.tar");
+        pack(archive, dir.filePath("v1"), {"alpha.txt"});
+        QCOMPARE(::chmod(QFile::encodeName(archive).constData(), 0644), 0);
+
+        const QString other = dir.filePath("other.txt");
+        write(other, "hello");
+
+        const auto makeArchiveItem = [&] {
+            const QFileInfo info(archive);
+            return QVariantMap{{"path", archive}, {"name", info.fileName()}, {"isDir", false},
+                               {"kind", "archive"}, {"mime", "application/x-tar"},
+                               {"size", info.size()}, {"modified", info.lastModified()}};
+        };
+        const QFileInfo otherInfo(other);
+        const QVariantMap otherItem{{"path", other}, {"name", otherInfo.fileName()}, {"isDir", false},
+                                    {"kind", "text"}, {"mime", "text/plain"},
+                                    {"size", otherInfo.size()}, {"modified", otherInfo.lastModified()}};
+
+        Backend backend(dir.path());
+        const QVariantMap archiveV1 = makeArchiveItem();
+        backend.describe(archiveV1);
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("alpha.txt"));
+        QCOMPARE(backend.details().value("permissions").toString(), QString("rw-r--r--"));
+
+        // Step away to another file.
+        backend.describe(otherItem);
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("hello"));
+
+        // Change permissions without altering mtime/size so the cache key still matches
+        // and Worker 1's completion visibly updates permissions.
+        QCOMPARE(::chmod(QFile::encodeName(archive).constData(), 0640), 0);
+
+        QStringList observedTexts;
+        auto conn = connect(&backend, &Backend::detailsChanged, &backend, [&] {
+            observedTexts << backend.details().value("text").toString();
+        });
+
+        // Revisit archive: cached "text" appears synchronously and is never wiped
+        // when Worker 1 finishes refreshing statx metadata.
+        backend.describe(archiveV1);
+        QCOMPARE(backend.details().value("text").toString(), QString("alpha.txt"));
+        QTRY_COMPARE(backend.details().value("permissions").toString(), QString("rw-r-----"));
+        QCOMPARE(backend.details().value("text").toString(), QString("alpha.txt"));
+        disconnect(conn);
+        QVERIFY(!observedTexts.isEmpty());
+        for (const QString &t : observedTexts)
+            QCOMPARE(t, QString("alpha.txt"));
+
+        // Step away immediately and return: cache entry still retains "text".
+        backend.describe(otherItem);
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("hello"));
+        backend.describe(archiveV1);
+        QCOMPARE(backend.details().value("text").toString(), QString("alpha.txt"));
+
+        // Modify the archive on disk (new content, size, and mtime): cache misses
+        // and bsdtar refreshes the listing.
+        QDir(dir.path()).mkpath("v2");
+        write(dir.filePath("v2/beta-longer-name.txt"), "two-updated-content");
+        pack(archive, dir.filePath("v2"), {"beta-longer-name.txt"});
+        QFile f(archive);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        QVERIFY(f.setFileTime(archiveV1.value("modified").toDateTime().addSecs(5), QFileDevice::FileModificationTime));
+        f.close();
+
+        const QVariantMap archiveV2 = makeArchiveItem();
+        QVERIFY(archiveV2.value("modified") != archiveV1.value("modified")
+                || archiveV2.value("size") != archiveV1.value("size"));
+        backend.describe(archiveV2);
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("beta-longer-name.txt"));
+
+        // If an archive is cached with an empty listing (e.g. stepping away after
+        // Worker 1 before bsdtar finishes), revisiting retries archiveNames().
+        QDir(dir.path()).mkpath("v3");
+        write(dir.filePath("v3/gamma.txt"), "three");
+        const QString retryArchive = dir.filePath("retry.tar");
+        pack(retryArchive, dir.filePath("v3"), {"gamma.txt"});
+        QCOMPARE(::chmod(QFile::encodeName(retryArchive).constData(), 0644), 0);
+        const QFileInfo retryInfo(retryArchive);
+        const QVariantMap retryItem{{"path", retryArchive}, {"name", retryInfo.fileName()}, {"isDir", false},
+                                    {"kind", "archive"}, {"mime", "application/x-tar"},
+                                    {"size", retryInfo.size()}, {"modified", retryInfo.lastModified()}};
+        bool steppedAway = false;
+        QMetaObject::Connection abortBeforeListing;
+        abortBeforeListing = connect(&backend, &Backend::detailsChanged, &backend, [&] {
+            if (!steppedAway && backend.details().contains("permissions")
+                && backend.details().value("text").toString().isEmpty()) {
+                steppedAway = true;
+                disconnect(abortBeforeListing);
+                backend.describe(otherItem);
+            }
+        });
+        backend.describe(retryItem);
+        QTRY_VERIFY(steppedAway);
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("hello"));
+
+        // Cache hit has permissions but empty text -> retries bsdtar and populates listing.
+        backend.describe(retryItem);
+        QCOMPARE(backend.details().value("permissions").toString(), QString("rw-r--r--"));
+        QVERIFY(backend.details().value("text").toString().isEmpty());
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("gamma.txt"));
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)
