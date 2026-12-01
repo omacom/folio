@@ -6524,6 +6524,265 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(menu, "close"));
     }
 
+    void sidebarMenusSurviveDelegateRebuildAndPositionInLtrAndRtl()
+    {
+        QTemporaryDir home;
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent placesComponent(&engine);
+        placesComponent.setData(R"(
+            import QtQuick
+            QtObject {
+                property string home: "/tmp/home"
+                property var places: []
+                property var pinned: []
+                property var views: []
+                property var devices: []
+                signal failed(string message)
+                function unpin(path) {}
+                function hideFromHome(path) {}
+                function pin(path) { return "" }
+                function eject(path) {}
+                function reset() {
+                    places = [{ name: "Documents", path: "/tmp/home/Documents", icon: "folder" }]
+                    pinned = [{ name: "Work", path: "/tmp/work", icon: "folder" }]
+                    devices = [{ name: "USB Drive", path: "/mnt/usb", icon: "drive", release: "eject", free: 1024 }]
+                }
+                function rebuild() {
+                    places = [
+                        { name: "Documents", path: "/tmp/home/Documents", icon: "folder" },
+                        { name: "Downloads", path: "/tmp/home/Downloads", icon: "folder" }
+                    ]
+                    pinned = [
+                        { name: "Work", path: "/tmp/work", icon: "folder" },
+                        { name: "Notes", path: "/tmp/notes", icon: "folder" }
+                    ]
+                    devices = [
+                        { name: "USB Drive", path: "/mnt/usb", icon: "drive", release: "eject", free: 2048 }
+                    ]
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/MockPlaces.qml"));
+        std::unique_ptr<QObject> mockPlaces(placesComponent.create());
+        QVERIFY2(mockPlaces, qPrintable(placesComponent.errorString()));
+        engine.rootContext()->setContextProperty("places", mockPlaces.get());
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Layouts
+            Window {
+                id: win
+                property bool mirrored: false
+                width: 800; height: 600; visible: true
+                LayoutMirroring.enabled: mirrored
+                LayoutMirroring.childrenInherit: true
+
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 0
+                    Sidebar {
+                        id: sidebar
+                        objectName: "sidebar"
+                        Layout.preferredWidth: 190
+                        Layout.fillHeight: true
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                    }
+                }
+
+                function loaderFor(suffix) {
+                    return Array.from(sidebar.children).find(c => c.source && String(c.source).endsWith(suffix))
+                }
+                function rowNamed(label) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === label && item.clicked)
+                            return item
+                        for (let i = 0; i < item.children.length; ++i)
+                            stack.push(item.children[i])
+                    }
+                    return null
+                }
+                function menuBounds(menu) {
+                    const bg = menu.background
+                    const topLeft = bg.mapToItem(null, 0, 0)
+                    return Qt.rect(topLeft.x, topLeft.y, bg.width, bg.height)
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarMenuTest.qml"));
+
+        for (const bool mirrored : {false, true}) {
+            QVERIFY(QMetaObject::invokeMethod(mockPlaces.get(), "reset"));
+            std::unique_ptr<QObject> root(component.createWithInitialProperties({{"mirrored", mirrored}}));
+            QVERIFY2(root, qPrintable(component.errorString()));
+            auto *window = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            auto *sidebar = root->findChild<QQuickItem *>("sidebar");
+            QVERIFY(sidebar);
+            const qreal sidebarX = sidebar->mapToItem(nullptr, QPointF(0, 0)).x();
+            if (mirrored)
+                QTRY_VERIFY(sidebarX >= window->width() - sidebar->width() - 1.0);
+            else
+                QTRY_COMPARE(sidebarX, 0.0);
+
+            auto loaderFor = [&](const QString &suffix) -> QQuickItem * {
+                QVariant out;
+                QMetaObject::invokeMethod(root.get(), "loaderFor", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, suffix));
+                return out.value<QQuickItem *>();
+            };
+            auto rowNamed = [&](const QString &label) -> QQuickItem * {
+                QVariant out;
+                QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, label));
+                return out.value<QQuickItem *>();
+            };
+            auto menuBounds = [&](QObject *menu) -> QRectF {
+                QVariant out;
+                QMetaObject::invokeMethod(root.get(), "menuBounds", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, QVariant::fromValue(menu)));
+                return out.toRectF();
+            };
+            auto verifyBounds = [&](const char *label, QObject *menu) {
+                const QRectF r = menuBounds(menu);
+                QVERIFY2(r.width() > 0 && r.height() > 0,
+                         qPrintable(QString("%1 (mirrored=%2): empty rect").arg(label).arg(mirrored)));
+                QVERIFY2(r.left() >= 0.0 && r.right() <= window->width() && r.top() >= 0.0 && r.bottom() <= window->height(),
+                         qPrintable(QString("%1 (mirrored=%2): rect [%3,%4 %5x%6] outside [0,0 %7x%8]")
+                                        .arg(label).arg(mirrored)
+                                        .arg(r.left()).arg(r.top()).arg(r.width()).arg(r.height())
+                                        .arg(window->width()).arg(window->height())));
+                if (mirrored)
+                    QVERIFY2(r.left() < sidebarX,
+                             qPrintable(QString("%1 RTL: expected menu to extend leftward (left=%2, sidebarX=%3)")
+                                            .arg(label).arg(r.left()).arg(sidebarX)));
+                else
+                    QVERIFY2(r.right() > sidebar->width(),
+                             qPrintable(QString("%1 LTR: expected menu to extend rightward (right=%2, sidebarW=%3)")
+                                            .arg(label).arg(r.right()).arg(sidebar->width())));
+            };
+            auto rightClickRow = [&](QQuickItem *row) {
+                const qreal localX = mirrored ? row->width() - 50.0 : 50.0;
+                const QPointF pt = row->mapToItem(nullptr, QPointF(localX, row->height() / 2.0));
+                QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, pt.toPoint());
+                return pt;
+            };
+
+            QQuickItem *placeLoader = loaderFor("PlaceMenu.qml");
+            QQuickItem *driveLoader = loaderFor("DriveMenu.qml");
+            QPointer<QQuickItem> oldHomeRow = rowNamed("Documents");
+            QPointer<QQuickItem> oldPinRow = rowNamed("Work");
+            QPointer<QQuickItem> oldDriveRow = rowNamed("USB Drive");
+            QVERIFY(placeLoader && driveLoader && oldHomeRow && oldPinRow && oldDriveRow);
+            QTRY_VERIFY(oldHomeRow->y() > 0 && oldDriveRow->y() > oldHomeRow->y());
+
+            // 1. Open PlaceMenu (Home & Pinned) and DriveMenu via keyboard (Alt+Return);
+            //    verify neither reparents onto the Repeater delegate and both stay in bounds.
+            QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+            sidebar->setProperty("cursor", 0);
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(placeLoader->property("active").toBool());
+            QPointer<QObject> placeMenu = placeLoader->property("item").value<QObject *>();
+            QVERIFY(placeMenu);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            QVERIFY(placeMenu->property("parent").value<QQuickItem *>() != oldHomeRow.data());
+            verifyBounds("PlaceMenu keyboard (home)", placeMenu);
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            sidebar->setProperty("cursor", sidebar->property("pinnedAt").toInt());
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            QVERIFY(placeMenu->property("parent").value<QQuickItem *>() != oldPinRow.data());
+            verifyBounds("PlaceMenu keyboard (pinned)", placeMenu);
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            sidebar->setProperty("cursor", sidebar->property("devicesAt").toInt());
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(driveLoader->property("active").toBool());
+            QPointer<QObject> driveMenu = driveLoader->property("item").value<QObject *>();
+            QVERIFY(driveMenu);
+            QTRY_VERIFY(driveMenu->property("visible").toBool());
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+            QVERIFY(driveMenu->property("parent").value<QQuickItem *>() != oldDriveRow.data());
+            verifyBounds("DriveMenu keyboard", driveMenu);
+            QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
+            QTRY_VERIFY(!driveMenu->property("visible").toBool());
+
+            // 2. Rebuild all three Repeaters (as Places::refresh() does) and verify old
+            //    delegates are destroyed while both menus survive with Loader parents intact.
+            QVERIFY(QMetaObject::invokeMethod(mockPlaces.get(), "rebuild"));
+            QTRY_VERIFY(oldHomeRow.isNull());
+            QTRY_VERIFY(oldPinRow.isNull());
+            QTRY_VERIFY(oldDriveRow.isNull());
+            QVERIFY(!placeMenu.isNull() && !driveMenu.isNull());
+            QCOMPARE(placeLoader->property("item").value<QObject *>(), placeMenu.data());
+            QCOMPARE(driveLoader->property("item").value<QObject *>(), driveMenu.data());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+
+            // 3. Re-open both menus on the rebuilt rows via keyboard and right-click.
+            sidebar->setProperty("cursor", 0);
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            verifyBounds("PlaceMenu keyboard after rebuild", placeMenu);
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            sidebar->setProperty("cursor", sidebar->property("devicesAt").toInt());
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(driveMenu->property("visible").toBool());
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+            verifyBounds("DriveMenu keyboard after rebuild", driveMenu);
+            QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
+            QTRY_VERIFY(!driveMenu->property("visible").toBool());
+
+            QQuickItem *rebuiltHomeRow = rowNamed("Documents");
+            QQuickItem *rebuiltDriveRow = rowNamed("USB Drive");
+            QVERIFY(rebuiltHomeRow && rebuiltDriveRow);
+            QTRY_VERIFY(rebuiltHomeRow->y() > 0 && rebuiltDriveRow->y() > rebuiltHomeRow->y());
+
+            const QPointF placeClick = rightClickRow(rebuiltHomeRow);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            verifyBounds("PlaceMenu right-click after rebuild", placeMenu);
+            const QRectF placeRect = menuBounds(placeMenu);
+            QVERIFY2(std::abs((mirrored ? placeRect.right() : placeRect.left()) - placeClick.x()) <= 2.0,
+                     qPrintable(QString("PlaceMenu mirrored=%1 edge=%2 clickX=%3")
+                                    .arg(mirrored).arg(mirrored ? placeRect.right() : placeRect.left()).arg(placeClick.x())));
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            const QPointF driveClick = rightClickRow(rebuiltDriveRow);
+            QTRY_VERIFY(driveMenu->property("visible").toBool());
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+            verifyBounds("DriveMenu right-click after rebuild", driveMenu);
+            const QRectF driveRect = menuBounds(driveMenu);
+            QVERIFY2(std::abs((mirrored ? driveRect.right() : driveRect.left()) - driveClick.x()) <= 2.0,
+                     qPrintable(QString("DriveMenu mirrored=%1 edge=%2 clickX=%3")
+                                    .arg(mirrored).arg(mirrored ? driveRect.right() : driveRect.left()).arg(driveClick.x())));
+            QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
+            QTRY_VERIFY(!driveMenu->property("visible").toBool());
+        }
+    }
+
     void pluginDetailsAreAskedForOnceAndKept()
     {
         QTemporaryDir folder, files;
