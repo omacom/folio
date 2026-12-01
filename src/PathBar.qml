@@ -22,6 +22,9 @@ Rectangle {
     signal editDone()
 
     function editPath() {
+        searchDelay.stop()
+        if (backend.folder.query.length === 0)
+            searchField.text = ""
         if (!editing) {
             pathField.text = backend.typedPath()
             editing = true

@@ -10924,16 +10924,29 @@ private slots:
         QTRY_COMPARE(backend->path(), dir.path());
         QTRY_VERIFY(!pane->property("editingPath").toBool());
 
-        // 3) Ctrl+L also switches cleanly from the search field to the path bar.
+        // 3) Ctrl+L switches cleanly from search to the path bar and cancels
+        // any pending debounced search so it cannot fire in the next folder.
         QTest::keyClick(window, Qt::Key_Slash);
         QTRY_VERIFY(window->activeFocusItem() && !pane->property("editingPath").toBool());
+        type("alpha");
         QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
         QTRY_VERIFY(pane->property("editingPath").toBool() && pathField());
         QCOMPARE(pathField()->property("selectedText").toString(), pathField()->property("text").toString());
-        QTest::keyClick(window, Qt::Key_Escape);
+        type(beta);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend->path(), beta);
         QTRY_VERIFY(!pane->property("editingPath").toBool());
+        QTest::qWait(220);
+        QCOMPARE(backend->folder()->query(), QString());
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(window->activeFocusItem());
+        QCOMPARE(window->activeFocusItem()->property("text").toString(), QString());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCoreApplication::processEvents();
 
         // 4) Ctrl+L does not fire while a modal dialog (asking) is open.
+        backend->navigate(dir.path());
+        QTRY_COMPARE(backend->folder()->count(), 3);
         QMetaObject::invokeMethod(pane, "openRename", Q_ARG(QVariant, backend->folder()->get(0)));
         QTRY_VERIFY(pane->property("asking").toBool());
         QQuickItem *renameField = window->activeFocusItem();
