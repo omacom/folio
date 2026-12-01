@@ -6,12 +6,29 @@ import Folio
 // root (~, another machine, or /), the current folder, and what's inside
 // the selected subfolder. → goes into the selected folder, ← back out;
 // clicking anywhere to the left jumps there.
-Item {
+// FocusScope keeps view.activeFocus while focus is in detailsColumn, so
+// unloading detailsColumn on resize can restore focus to `here`.
+FocusScope {
     id: view
 
     property alias currentIndex: here.currentIndex
     readonly property int columnWidth: Math.round(260 * theme.textScale)
+    readonly property int columnStep: columnWidth + 1
     readonly property int rowHeight: Math.round(32 * theme.textScale)
+    // PreviewPane's minimum readable width, scaled with the font so scaled
+    // labels and controls stay legible.
+    readonly property int minDetailsWidth: Math.round(300 * theme.textScale)
+    // Only show the details column when the active column and a readable
+    // preview both fit in the viewport.
+    readonly property bool detailsFit: flick.width >= columnStep + minDetailsWidth
+    // When showing a file's details, let the flexible details column absorb
+    // the room right of as many whole visible columns (ancestors + here) as
+    // fit beside minDetailsWidth, aligning the viewport to whole column
+    // boundaries without clipping an ancestor or leaving blank space.
+    readonly property int detailsWidth: {
+        const cols = Math.max(1, Math.min(trail.count - hidden + 1, Math.floor((flick.width - minDetailsWidth) / columnStep)))
+        return Math.max(minDetailsWidth, flick.width - cols * columnStep)
+    }
     // The pane whose selected file the details column describes.
     property var detailsPane: null
     readonly property var details: detailsColumn.item
@@ -93,11 +110,13 @@ Item {
 
     // Where the first column shown starts, from the side the columns grow
     // from: past the hidden ones and their separators.
-    readonly property int hiddenWidth: hidden * (columnWidth + 1)
+    readonly property int hiddenWidth: hidden * columnStep
     // Keeps the newest columns in view as the trail grows, and the hidden
-    // ones out of it: on the left, when mirrored.
+    // ones out of it: on the left, when mirrored. Never pushes the active
+    // column past the leading edge in a narrow viewport.
     function revealEnd() {
-        const from = Math.max(view.hiddenWidth, row.width - flick.width)
+        const hereStart = trail.count * columnStep
+        const from = Math.min(hereStart, Math.max(view.hiddenWidth, row.width - flick.width))
         const most = Math.max(0, flick.contentWidth - flick.width)
         flick.contentX = view.LayoutMirroring.enabled ? most - from : from
         Qt.callLater(view.loadColumns)
@@ -300,19 +319,20 @@ Item {
 
             // The selected file's details, where a folder would show what's
             // inside, filling the rest of the width. Loaded by URL so
-            // PreviewPane isn't compiled until a file is selected.
+            // PreviewPane isn't compiled until a file is selected, and
+            // omitted when the viewport can't fit both the active column and
+            // a readable preview.
             Loader {
                 id: detailsColumn
-                active: !!view.detailsPane && view.selected.path !== undefined && view.selected.isDir !== true
+                active: view.detailsFit && !!view.detailsPane && view.selected.path !== undefined && view.selected.isDir !== true
                 visible: active
+                width: view.detailsWidth
+                height: row.height
                 source: "PreviewPane.qml"
-                onLoaded: {
-                    // All the room right of the columns in sight, and no
-                    // narrower than it reads well.
-                    item.width = Qt.binding(() => Math.max(300, flick.width - (trail.count - view.hidden + 1) * (view.columnWidth + 1)))
-                    item.height = Qt.binding(() => row.height)
-                    item.folderPane = Qt.binding(() => view.detailsPane)
-                }
+                onLoaded: item.folderPane = Qt.binding(() => view.detailsPane)
+                // Unloading while `opensWith` has focus leaves activeFocus on
+                // this FocusScope; hand it back to the active column.
+                onActiveChanged: if (!active && view.activeFocus && !here.activeFocus) view.focusView()
             }
             Connections {
                 target: detailsColumn.item

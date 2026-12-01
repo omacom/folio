@@ -10836,6 +10836,301 @@ private slots:
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2").arg(bottomRight.y()).arg(pane->height())));
     }
 
+    void columnsKeepActiveColumnVisibleInNarrowAndMediumViewports_data()
+    {
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("ltr") << false;
+        QTest::newRow("rtl") << true;
+    }
+
+    void columnsKeepActiveColumnVisibleInNarrowAndMediumViewports()
+    {
+        QFETCH(bool, mirrored);
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Pictures/sub"));
+        write(home.filePath("Pictures/sub/nested.txt"), "x");
+        write(home.filePath("Pictures/photo.png"), "x");
+        Backend backend(home.path());
+        backend.navigate(home.filePath("Pictures"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                property bool mirrored
+                width: 315; height: 500; visible: true
+                property alias cursor: columns.currentIndex
+                QtObject {
+                    id: mockPane
+                    readonly property var current: columns.selected
+                    readonly property bool inTrash: false
+                    readonly property int currentIndex: columns.currentIndex
+                    readonly property var paneBackend: backend
+                    readonly property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [{ name: "Media Viewer", id: "mv", isDefault: true }, { name: "Other", id: "o", isDefault: false }] }
+                        function defaultAppName() { return "Media Viewer" }
+                    }
+                }
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: win.mirrored
+                    LayoutMirroring.childrenInherit: true
+                    FolderColumns {
+                        id: columns
+                        objectName: "columns"
+                        anchors.fill: parent
+                        detailsPane: mockPane
+                    }
+                }
+                function scrollOldest() {
+                    const flick = Array.from(columns.children).find(c => c.contentX !== undefined)
+                    flick.contentX = win.mirrored ? flick.contentWidth - flick.width : 0
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsViewportTest.qml"));
+        std::unique_ptr<QObject> root(component.createWithInitialProperties({{"mirrored", mirrored}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *columns = window->findChild<QQuickItem *>("columns");
+        QVERIFY(columns);
+
+        const auto findList = [&](const QString &path) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (found)
+                    return;
+                if (item->inherits("QQuickListView")) {
+                    auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                    if (model && model->path() == path) {
+                        found = item;
+                        return;
+                    }
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(columns);
+            return found;
+        };
+        const auto detailsItem = [&]() -> QQuickItem * {
+            return columns->property("details").value<QQuickItem *>();
+        };
+        const auto xInColumns = [&](QQuickItem *item) {
+            return item->mapToItem(columns, QPointF(0, 0)).x();
+        };
+
+        QQuickItem *here = findList(home.filePath("Pictures"));
+        QVERIFY(here);
+        const int fileRow = backend.folder()->indexOf("photo.png");
+        const int dirRow = backend.folder()->indexOf("sub");
+        QVERIFY(fileRow >= 0 && dirRow >= 0);
+
+        // 1. Narrow viewport (~315 px, e.g. 511 px tiled window minus sidebar):
+        // selecting a file hides detailsColumn so `here` stays fully visible;
+        // selecting a subfolder never pushes `here` past the leading edge.
+        root->setProperty("cursor", fileRow);
+        QCoreApplication::processEvents();
+        QVERIFY(!detailsItem());
+        QTRY_VERIFY2(xInColumns(here) >= 0.0 && xInColumns(here) + here->width() <= columns->width() + 0.5,
+                     qPrintable(QString("narrow file: here=[%1,%2] in [0,%3]")
+                                    .arg(xInColumns(here)).arg(xInColumns(here) + here->width()).arg(columns->width())));
+
+        root->setProperty("cursor", dirRow);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY2(xInColumns(here) >= 0.0 && xInColumns(here) + here->width() <= columns->width() + 0.5,
+                     qPrintable(QString("narrow folder: here=[%1,%2] in [0,%3]")
+                                    .arg(xInColumns(here)).arg(xInColumns(here) + here->width()).arg(columns->width())));
+
+        // 2. Medium viewport (~684 px, default 875x600 chooser minus sidebar):
+        // detailsColumn fits beside `here`, fills the remaining width, and
+        // scrolls past the ancestor column completely instead of leaving a
+        // half-clipped fragment beside the sidebar.
+        window->resize(684, 500);
+        root->setProperty("cursor", fileRow);
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        QTRY_COMPARE(detailsItem()->width(), 684.0 - 261.0);
+        QTRY_VERIFY2(mirrored ? qAbs(xInColumns(here) + here->width() - 684.0) < 1.0
+                              : qAbs(xInColumns(here)) < 1.0,
+                     qPrintable(QString("medium: here=[%1,%2]").arg(xInColumns(here)).arg(xInColumns(here) + here->width())));
+        QQuickItem *ancestor = nullptr;
+        QTRY_VERIFY((ancestor = findList(home.path())) != nullptr);
+        if (mirrored)
+            QTRY_VERIFY2(xInColumns(ancestor) >= 684.0 - 0.5,
+                         qPrintable(QString("medium rtl ancestor clipped at x=%1").arg(xInColumns(ancestor))));
+        else
+            QTRY_VERIFY2(xInColumns(ancestor) + ancestor->width() <= 0.5,
+                         qPrintable(QString("medium ltr ancestor clipped at right=%1").arg(xInColumns(ancestor) + ancestor->width())));
+
+        // Scrolling back to the oldest ancestor still brings it fully into view.
+        QMetaObject::invokeMethod(root.get(), "scrollOldest");
+        QTRY_VERIFY2(xInColumns(ancestor) >= -0.5 && xInColumns(ancestor) + ancestor->width() <= 684.5,
+                     qPrintable(QString("scrolled ancestor=[%1,%2]").arg(xInColumns(ancestor)).arg(xInColumns(ancestor) + ancestor->width())));
+
+        // 3. Wide viewport (~1089 px, default 1280 window minus sidebar):
+        // ancestor + here + detailsColumn all fit whole without clipping.
+        window->resize(1089, 500);
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        QTRY_COMPARE(detailsItem()->width(), 1089.0 - 2.0 * 261.0);
+        QTRY_VERIFY2(xInColumns(ancestor) >= -0.5 && xInColumns(ancestor) + ancestor->width() <= 1089.5,
+                     qPrintable(QString("wide ancestor=[%1,%2]").arg(xInColumns(ancestor)).arg(xInColumns(ancestor) + ancestor->width())));
+
+        // 4. Shrinking back to narrow while `Opens with` in detailsColumn has
+        // keyboard focus unloads detailsColumn and returns focus to `here`.
+        window->resize(684, 500);
+        QTRY_VERIFY(detailsItem() && detailsItem()->property("takesKeyboard").toBool());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QMetaObject::invokeMethod(detailsItem(), "focusKeyboard");
+        QTRY_VERIFY(detailsItem()->property("hasKeyboard").toBool());
+        QVERIFY(!here->hasActiveFocus());
+        window->resize(315, 500);
+        QTRY_VERIFY(!detailsItem());
+        QTRY_VERIFY(here->hasActiveFocus());
+    }
+
+    void columnsScaleDetailsMinimumWidthWithTextScale()
+    {
+        QTemporaryDir home, config;
+        QVERIFY(home.isValid() && config.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Pictures"));
+        const QString imgPath = home.filePath("Pictures/landscape-gradient.png");
+        QImage img(320, 240, QImage::Format_RGB32);
+        img.fill(Qt::darkCyan);
+        QVERIFY(img.save(imgPath, "PNG"));
+
+        const QByteArray wasConfig = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+        const QFont appFont = QGuiApplication::font();
+        const auto restore = qScopeGuard([&] {
+            if (wasConfig.isEmpty())
+                qunsetenv("XDG_CONFIG_HOME");
+            else
+                qputenv("XDG_CONFIG_HOME", wasConfig);
+            QGuiApplication::setFont(appFont);
+        });
+        QVERIFY(QDir(config.path()).mkpath("omarchy"));
+        write(config.filePath("omarchy/shell.toml"), "[font]\nbase-size = 16\n");
+
+        Theme theme(config.filePath("theme"));
+        theme.followSystemFont();
+        QTRY_VERIFY(qFuzzyCompare(theme.textScale(), 16.0 / 12.0));
+
+        Backend backend(home.path());
+        backend.navigate(home.filePath("Pictures"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 1);
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 700; height: 600; visible: true
+                property alias cursor: columns.currentIndex
+                QtObject {
+                    id: mockPane
+                    readonly property var current: columns.selected
+                    readonly property bool inTrash: false
+                    readonly property int currentIndex: columns.currentIndex
+                    readonly property var paneBackend: backend
+                    readonly property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [{ name: "Media Viewer", id: "mv", isDefault: true }, { name: "Other", id: "o", isDefault: false }] }
+                        function defaultAppName() { return "Media Viewer" }
+                    }
+                }
+                FolderColumns {
+                    id: columns
+                    objectName: "columns"
+                    anchors.fill: parent
+                    detailsPane: mockPane
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsScaledTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *columns = window->findChild<QQuickItem *>("columns");
+        QVERIFY(columns);
+
+        const int expectedCol = qRound(260 * theme.textScale());
+        const int expectedStep = expectedCol + 1;
+        const int expectedMinDetails = qRound(300 * theme.textScale());
+        QCOMPARE(columns->property("columnWidth").toInt(), expectedCol);
+        QCOMPARE(columns->property("minDetailsWidth").toInt(), expectedMinDetails);
+
+        const auto detailsItem = [&]() -> QQuickItem * {
+            return columns->property("details").value<QQuickItem *>();
+        };
+
+        // At 700 px (< columnStep + minDetailsWidth = 748 at 16 px text size),
+        // details stay hidden so the active column isn't crowded out.
+        root->setProperty("cursor", 0);
+        QCoreApplication::processEvents();
+        QVERIFY(!detailsItem());
+
+        // At exact threshold (columnStep + minDetailsWidth), details appear at
+        // the scaled minimum width and its controls read without truncation.
+        window->resize(expectedStep + expectedMinDetails, 600);
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        QTRY_COMPARE(detailsItem()->width(), qreal(expectedMinDetails));
+
+        QQuickItem *nameLabel = nullptr;
+        QQuickItem *opensWithLabel = nullptr;
+        QQuickItem *openBtnLabel = nullptr;
+        for (QQuickItem *child : detailsItem()->findChildren<QQuickItem *>()) {
+            const QString text = child->property("text").toString();
+            if (child->inherits("QQuickText")) {
+                if (text == "landscape-gradient.png")
+                    nameLabel = child;
+                else if (text == "Media Viewer")
+                    opensWithLabel = child;
+                else if (text == "Open with Media Viewer")
+                    openBtnLabel = child;
+            }
+        }
+        QVERIFY(nameLabel && opensWithLabel && openBtnLabel);
+        QTRY_VERIFY2(!nameLabel->property("truncated").toBool(),
+                     qPrintable(QString("name w=%1 imp=%2").arg(nameLabel->width()).arg(nameLabel->implicitWidth())));
+        QTRY_VERIFY2(!opensWithLabel->property("truncated").toBool(),
+                     qPrintable(QString("opensWith w=%1 imp=%2 detailsW=%3")
+                                    .arg(opensWithLabel->width()).arg(opensWithLabel->implicitWidth())
+                                    .arg(detailsItem()->width())));
+        QTRY_VERIFY2(!openBtnLabel->property("truncated").toBool(),
+                     qPrintable(QString("openBtn w=%1 imp=%2").arg(openBtnLabel->width()).arg(openBtnLabel->implicitWidth())));
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)

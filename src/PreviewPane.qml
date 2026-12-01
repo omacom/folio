@@ -69,7 +69,7 @@ Rectangle {
     // It takes all the room right of the columns. The facts and the button
     // keep to a width that still reads as one block, centered under the
     // picture.
-    readonly property int textWidth: 480
+    readonly property int textWidth: Math.round(480 * theme.textScale)
 
     ColumnLayout {
         anchors.fill: parent
@@ -309,7 +309,7 @@ Rectangle {
                 color: theme.brightForeground
                 size: 15
                 font.weight: Font.DemiBold
-                wrapMode: Text.WrapAnywhere
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                 maximumLineCount: 3
                 elide: Text.ElideRight
             }
@@ -418,21 +418,22 @@ Rectangle {
                 Layout.alignment: Qt.AlignRight
                 Layout.fillWidth: true
                 Layout.maximumWidth: implicitWidth
-                leftPadding: 16
-                rightPadding: 16
-                implicitWidth: Math.max(88, appName.implicitWidth + arrow.implicitWidth + 8 + leftPadding + rightPadding)
-                implicitHeight: 28
+                leftPadding: 12
+                rightPadding: 12
+                implicitWidth: Math.max(Math.round(88 * theme.textScale), Math.ceil(appName.implicitWidth) + Math.ceil(arrow.implicitWidth) + 6 + leftPadding + rightPadding)
+                implicitHeight: Math.round(28 * theme.textScale)
                 text: current ? current.name : qsTr("Choose")
                 contentItem: RowLayout {
-                    spacing: 8
-                    FolioText { id: appName; Layout.fillWidth: true; text: opensWith.text; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.foreground; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                    FolioText { id: arrow; text: "▾"; color: theme.foreground; verticalAlignment: Text.AlignVCenter }
+                    spacing: 6
+                    FolioText { id: appName; Layout.fillWidth: true; size: 12; text: opensWith.text; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.foreground; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    FolioText { id: arrow; size: 12; text: "▾"; color: theme.foreground; verticalAlignment: Text.AlignVCenter }
                 }
                 // A second click closes it again.
                 onClicked: appsMenu.visible ? appsMenu.close() : appsMenu.popup(opensWith, 0, opensWith.height + 4)
                 Keys.onEscapePressed: pane.finished()
-                // Gone with the keyboard on it (another item selected, or the
-                // details hidden), it hands the keyboard back.
+                // Gone with the keyboard on it (another item selected with no
+                // second app to pick), it hands the keyboard back. Unloading
+                // the pane itself is handled by FolderColumns' FocusScope.
                 onVisibleChanged: if (!visible && activeFocus) pane.finished()
                 FolioMenu {
                     id: appsMenu
@@ -490,7 +491,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.maximumWidth: pane.textWidth
             Layout.alignment: Qt.AlignHCenter
-            implicitHeight: 40
+            implicitHeight: Math.round(40 * theme.textScale)
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
             enabled: !pane.noting
