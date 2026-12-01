@@ -10991,8 +10991,9 @@ private slots:
         QTRY_VERIFY(thumb->isVisible());
 
         // A single-group overlay (like PreviewWindow) never creates empty
-        // columns even on a wide window.
-        window->resize(1100, 760);
+        // columns even on a window wide enough for multiple columns.
+        window->resize(1600, 760);
+        QTRY_COMPARE(overlay->property("columnCount").toInt(), 2);
         QVariantList singleGroup{
             QVariantMap{
                 {"title", "Preview"},
