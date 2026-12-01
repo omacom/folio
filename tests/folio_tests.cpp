@@ -12926,6 +12926,378 @@ private slots:
         }
     }
 
+    void previewWindowHelpOverlayGatesShortcuts()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("a.txt"), "alpha\n");
+        write(dir.filePath("b.txt"), "bravo\n");
+        write(dir.filePath("c.txt"), "charlie\n");
+
+        QStringList opened;
+        Previewer previewer([&](const QString &path) { opened << path; return QString(); });
+        previewer.start(dir.filePath("b.txt"), false, "name");
+        QTRY_COMPARE(previewer.viewer(), QString("text"));
+        QTRY_COMPARE(previewer.count(), 3);
+        QTRY_COMPARE(previewer.index(), 1);
+
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"), dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        QQmlApplicationEngine engine;
+        QSignalSpy quitSpy(&engine, &QQmlEngine::quit);
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("previewer", &previewer);
+        engine.load(QUrl("qrc:/FolioUI/PreviewWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        // Short window so HelpOverlay's Flickable overflows and can scroll.
+        window->setMinimumHeight(220);
+        window->resize(520, 240);
+        window->show();
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Open HelpOverlay via `?`.
+        QTest::keyClick(window, Qt::Key_Question);
+        QTRY_VERIFY(window->property("helpVisible").toBool());
+
+        // Find the Flickable parented under HelpOverlay itself (not textView's).
+        QQuickItem *helpFlick = nullptr;
+        QTRY_VERIFY(([&] {
+            for (QQuickItem *item : window->findChildren<QQuickItem *>()) {
+                if (!QString::fromLatin1(item->metaObject()->className()).startsWith("HelpOverlay"))
+                    continue;
+                for (QQuickItem *child : item->findChildren<QQuickItem *>()) {
+                    if (child->inherits("QQuickFlickable")
+                        && child->property("contentHeight").toReal() > child->height() + 10) {
+                        helpFlick = child;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }()));
+        QCOMPARE(helpFlick->property("contentY").toReal(), 0.0);
+
+        // Arrows, PageDown, Return, and thumb buttons must NOT step items or
+        // open the file behind HelpOverlay; Down / PageDown scroll HelpOverlay.
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Enter);
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+        QVERIFY(opened.isEmpty());
+
+        QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier, QPoint(window->width() / 2, window->height() / 2));
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+
+        QTest::keyClick(window, Qt::Key_Down);
+        QCoreApplication::processEvents();
+        const qreal afterDown = helpFlick->property("contentY").toReal();
+        QVERIFY2(afterDown > 0.0, "Down should scroll HelpOverlay instead of being preempted by PreviewWindow");
+        QCOMPARE(previewer.index(), 1);
+
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QCoreApplication::processEvents();
+        const qreal afterPageDown = helpFlick->property("contentY").toReal();
+        QVERIFY2(afterPageDown >= afterDown, "PageDown should scroll HelpOverlay");
+        QCOMPARE(previewer.index(), 1);
+
+        // Escape dismisses HelpOverlay without quitting the preview window.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("helpVisible").toBool());
+        QCOMPARE(quitSpy.count(), 0);
+
+        // Once HelpOverlay is closed, navigation shortcuts work normally again.
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(previewer.index(), 2);
+
+        window->close();
+    }
+
+    void modalAndChooserTypingGateWindowAndPaneShortcuts()
+    {
+        QTemporaryDir home, pluginsDir;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkdir("sub"));
+        write(home.filePath("a.txt"), "alpha");
+        write(home.filePath("b.png"), "png");
+        write(home.filePath("note.txt"), "note");
+        write(home.filePath("sub/inside.txt"), "inside");
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+
+        QStringList bindingWarnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &list) {
+            for (const QQmlError &w : list) {
+                const QString msg = w.toString();
+                if (msg.contains("Binding loop") || msg.contains("TypeError")
+                    || msg.contains("ReferenceError") || msg.contains("Unable to assign"))
+                    bindingWarnings << msg;
+            }
+        });
+
+        Windows windows(&engine, &plugins, &places);
+
+        const auto filterMenuOf = [](QQuickWindow *w) -> QObject * {
+            for (QObject *obj : w->findChildren<QObject *>()) {
+                if (obj->inherits("QQuickMenu") && obj->parent()
+                    && obj->parent()->property("glyph").toString() == "filter")
+                    return obj;
+            }
+            return nullptr;
+        };
+
+        // 1) Save chooser: typing `/` and `Ctrl+Z` in ChooserBar's name field
+        //    must NOT open FolderPane search or undo files on disk, and modals
+        //    / HelpOverlay must gate Ctrl+F and view/navigation shortcuts.
+        {
+            ChooserRequest req;
+            req.mode = ChooserRequest::Save;
+            req.title = "Save gating check";
+            req.folder = home.path();
+            req.name = "draft.txt";
+            req.filters = {{"Pictures", {{1, "image/*"}}}, {"Text", {{0, "*.txt"}}}};
+            req.filter = 1;
+
+            auto *dialog = new ChooserDialog(req, ":1.1", [](uint, const QVariantMap &) {});
+            Backend *backend = windows.open(req.folder, {}, dialog);
+            QVERIFY(backend);
+            dialog->setParent(backend);
+
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->title() == req.title)
+                    window = qobject_cast<QQuickWindow *>(each);
+            QVERIFY(window);
+            window->requestActivate();
+            QVERIFY(QTest::qWaitForWindowFocused(window));
+            QTRY_VERIFY(window->property("settled").toBool());
+
+            auto *pane = window->property("activePane").value<QQuickItem *>();
+            QVERIFY(pane);
+            auto *fileOps = pane->property("paneFileOps").value<FileOps *>();
+            QVERIFY(fileOps);
+
+            // Create an undoable rename on disk so Ctrl+Z would revert it if leaked.
+            QCOMPARE(fileOps->rename(home.filePath("note.txt"), "renamed.txt"), QString());
+            QVERIFY(QFileInfo::exists(home.filePath("renamed.txt")));
+            QVERIFY(!QFileInfo::exists(home.filePath("note.txt")));
+
+            // Wait for Save chooser's name field to hold focus.
+            QTRY_VERIFY(window->activeFocusItem()
+                        && window->activeFocusItem()->property("placeholderText").toString() == "Name");
+            QQuickItem *nameField = window->activeFocusItem();
+            QVERIFY(window->property("chooserTyping").toBool());
+            QVERIFY(pane->property("typing").toBool());
+            QVERIFY(!pane->property("paneKeys").toBool());
+
+            // Typing `/` into the name field stays inside nameField (does NOT open search).
+            // focusName() selects the stem before ".txt", so typing "sub/new" produces "sub/new.txt".
+            for (const char ch : QByteArray("sub/new"))
+                QTest::keyClick(window, ch);
+            QCoreApplication::processEvents();
+            QCOMPARE(window->activeFocusItem(), nameField);
+            QCOMPARE(nameField->property("text").toString(), QString("sub/new.txt"));
+            QVERIFY(!pane->property("editingPath").toBool());
+
+            // Ctrl+Z and Ctrl+Shift+Z / Ctrl+Y in nameField must NOT undo the file rename on disk.
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+            QTest::keyClick(window, Qt::Key_Y, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY2(QFileInfo::exists(home.filePath("renamed.txt")), "Ctrl+Z leaked out of ChooserBar nameField to FileOps::undo()");
+            QVERIFY(!QFileInfo::exists(home.filePath("note.txt")));
+
+            // Open ChooserBar's Replace confirmation modal and verify Ctrl+F,
+            // Ctrl+1/2/3, zoom, and Alt+Home do not fire behind it.
+            nameField->setProperty("text", "a.txt");
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_VERIFY(window->property("chooserAsking").toBool());
+            QVERIFY(pane->property("modalOpen").toBool());
+
+            QObject *filterMenu = filterMenuOf(window);
+            QVERIFY(filterMenu);
+            const QString modeBefore = pane->property("viewMode").toString();
+            const QString otherMode = modeBefore == "list" ? "grid" : "list";
+            const Qt::Key otherModeKey = otherMode == "list" ? Qt::Key_2 : Qt::Key_3;
+
+            QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(!filterMenu->property("visible").toBool());
+            QCOMPARE(pane->property("viewMode").toString(), modeBefore);
+            QCOMPARE(pane->property("zoom").toReal(), 1.0);
+
+            // Escape closes Replace confirm.
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!window->property("chooserAsking").toBool());
+
+            // HelpOverlay also blocks Ctrl+F and Ctrl+1/2/3.
+            window->setProperty("helpVisible", true);
+            QTRY_VERIFY(window->property("helpVisible").toBool());
+            QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(!filterMenu->property("visible").toBool());
+            QCOMPARE(pane->property("viewMode").toString(), modeBefore);
+            window->setProperty("helpVisible", false);
+            QTRY_VERIFY(!window->property("helpVisible").toBool());
+
+            // Pane modal (RenameDialog) also blocks Ctrl+F and Ctrl+1/2/3.
+            const QVariantMap renameTarget{{"path", home.filePath("a.txt")}, {"isDir", false}};
+            QMetaObject::invokeMethod(pane, "openRename", Q_ARG(QVariant, renameTarget));
+            QTRY_VERIFY(pane->property("asking").toBool());
+            QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(!filterMenu->property("visible").toBool());
+            QCOMPARE(pane->property("viewMode").toString(), modeBefore);
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!pane->property("asking").toBool());
+
+            QPointer<QQuickWindow> closing(window);
+            window->close();
+            QTRY_VERIFY(!closing);
+        }
+
+        // 2) Normal window with split pane: Ctrl+W, Ctrl+1/2/3, zoom,
+        //    Alt+Left/Home, thumb BackButton, and view.onLoaded focus must
+        //    all respect modal dialogs and HelpOverlay.
+        {
+            const QWindowList before = QGuiApplication::topLevelWindows();
+            Backend *leftBackend = windows.open(home.path());
+            QVERIFY(leftBackend);
+            QTRY_VERIFY(leftBackend->folder()->count() > 0);
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows()) {
+                if (!before.contains(each) && qmlContext(each)
+                    && qmlContext(each)->contextProperty("backend").value<Backend *>() == leftBackend) {
+                    window = qobject_cast<QQuickWindow *>(each);
+                    break;
+                }
+            }
+            QVERIFY(window);
+            window->setProperty("settled", true);
+            window->resize(1000, 620);
+            window->show();
+            window->requestActivate();
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+            QVERIFY(QTest::qWaitForWindowActive(window));
+
+            // Navigate into sub so Back history exists.
+            leftBackend->navigate(home.filePath("sub"));
+            QTRY_COMPARE(leftBackend->path(), home.filePath("sub"));
+
+            // Split into two panes.
+            QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+            QTRY_VERIFY(window->property("split").toBool());
+            auto *rightPane = window->property("rightPane").value<QQuickItem *>();
+            QVERIFY(rightPane);
+            auto *rightBackend = rightPane->property("paneBackend").value<Backend *>();
+            auto *rightFileOps = rightPane->property("paneFileOps").value<FileOps *>();
+            QVERIFY(rightBackend && rightFileOps);
+            rightBackend->navigate(home.path());
+            QTRY_COMPARE(rightBackend->path(), home.path());
+            rightBackend->navigate(home.filePath("sub"));
+            QTRY_COMPARE(rightBackend->path(), home.filePath("sub"));
+
+            // Create a new folder in rightPane -> opens RenameDialog with created=true.
+            rightFileOps->newFolder(home.filePath("sub"));
+            QTRY_VERIFY(rightPane->property("asking").toBool());
+            QVERIFY(QFileInfo(home.filePath("sub/Untitled Folder")).isDir());
+            QQuickItem *renameField = window->activeFocusItem();
+            QVERIFY(renameField);
+
+            const QString modeBefore = rightPane->property("viewMode").toString();
+            const QString otherMode = modeBefore == "list" ? "grid" : "list";
+            const Qt::Key otherModeKey = otherMode == "list" ? Qt::Key_2 : Qt::Key_3;
+
+            // Ctrl+W, view switch, zoom, navigation, and thumb BackButton must NOT fire while RenameDialog is open.
+            QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+            QTest::keyClick(window, Qt::Key_Home, Qt::AltModifier);
+            QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier,
+                              rightPane->mapToScene(QPointF(rightPane->width() / 2, rightPane->height() / 2)).toPoint());
+            QCoreApplication::processEvents();
+            QVERIFY2(window->property("split").toBool(), "Ctrl+W closed split pane while RenameDialog was open");
+            QVERIFY(rightPane->property("asking").toBool());
+            QCOMPARE(rightPane->property("viewMode").toString(), modeBefore);
+            QCOMPARE(rightPane->property("zoom").toReal(), 1.0);
+            QCOMPARE(rightBackend->path(), home.filePath("sub"));
+
+            // Reloading the view while a modal is open must not steal focus from the modal.
+            rightPane->setProperty("viewMode", otherMode);
+            QCoreApplication::processEvents();
+            QCOMPARE(window->activeFocusItem(), renameField);
+            rightPane->setProperty("viewMode", modeBefore);
+            QCoreApplication::processEvents();
+            QCOMPARE(window->activeFocusItem(), renameField);
+
+            // Escape cancels RenameDialog and discards the empty new folder.
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!rightPane->property("asking").toBool());
+            QVERIFY(!QFileInfo::exists(home.filePath("sub/Untitled Folder")));
+
+            // HelpOverlay must also gate Ctrl+W, Ctrl+1/2/3, zoom, Alt+Left/Home, and BackButton.
+            window->setProperty("helpVisible", true);
+            QTRY_VERIFY(window->property("helpVisible").toBool());
+            QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+            QTest::keyClick(window, Qt::Key_Home, Qt::AltModifier);
+            QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier,
+                              rightPane->mapToScene(QPointF(rightPane->width() / 2, rightPane->height() / 2)).toPoint());
+            QCoreApplication::processEvents();
+            QVERIFY(window->property("split").toBool());
+            QCOMPARE(rightPane->property("viewMode").toString(), modeBefore);
+            QCOMPARE(rightPane->property("zoom").toReal(), 1.0);
+            QCOMPARE(rightBackend->path(), home.filePath("sub"));
+
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!window->property("helpVisible").toBool());
+
+            // With no modal active, Ctrl+W closes the split pane — even from the path bar.
+            QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(rightPane->property("editingPath").toBool());
+            QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+            QTRY_VERIFY(!window->property("split").toBool());
+
+            QPointer<QQuickWindow> closing(window);
+            window->close();
+            QTRY_VERIFY(!closing);
+        }
+
+        // Verify no circular binding or QML type/reference errors were emitted.
+        QVERIFY2(bindingWarnings.isEmpty(), qPrintable(bindingWarnings.join("\n")));
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)
