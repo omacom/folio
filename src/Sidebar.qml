@@ -124,9 +124,9 @@ Rectangle {
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) && (keyedDrive !== null || keyedPlace !== null)
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
-    function showPlaceMenu(row, isPinned, near, at) {
+    function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
         placeMenuLoader.active = true
-        placeMenuLoader.item.show(row, isPinned, near, at)
+        placeMenuLoader.item.show(row, isPinned, near, at, openedWithShift === true)
     }
     function showDriveMenu(row, near, at) {
         driveMenuLoader.active = true
@@ -138,7 +138,8 @@ Rectangle {
         if (keyedDrive)
             showDriveMenu(keyedDrive.modelData, keyedDrive)
         else if (keyedPlace)
-            showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace)
+            showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
+                          event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else
             return false
         return true

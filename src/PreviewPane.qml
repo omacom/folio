@@ -517,13 +517,16 @@ Rectangle {
             hoverEnabled: true
             enabled: !pane.noting
             // Opening an archive extracts it (as Backend::open does), so the
-            // button says Extract rather than naming an archive app.
+            // button says Extract rather than naming an archive app. Uses the
+            // already-collected item metadata and extension-only matching so
+            // selection changes never stat the filesystem on the UI thread.
             readonly property bool extractsOnOpen: {
                 const ops = pane.folderPane ? pane.folderPane.paneFileOps : null
                 return pane.hasItem && !pane.isDir && !pane.pluginItem && !pane.invalidLink
-                    && !pane.trashed && !pane.noting && !(typeof chooser !== "undefined" && !!chooser) && !!ops
-                    && typeof ops.canExtract === "function" && ops.canExtract([pane.item.path])
-                    && !(typeof ops.inTrash === "function" && ops.inTrash(pane.item.path))
+                    && !pane.trashed && !pane.noting && !(typeof chooser !== "undefined" && !!chooser)
+                    && !!pane.folderPane && !pane.folderPane.inTrash
+                    && backend.extractsArchive(pane.item.path)
+                    && !(ops && typeof ops.inTrash === "function" && ops.inTrash(pane.item.path))
             }
             // Names the app the file opens in: "Open with Plain", read again
             // when Opens with picks another.

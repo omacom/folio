@@ -832,6 +832,10 @@ QString Backend::typeName(const QString &mime) {
     return comment;
 }
 
+bool Backend::extractsArchive(const QString &path) {
+    return FileOps::isExtractableName(path);
+}
+
 Backend::~Backend() {
     if (s_working == this)
         s_working = nullptr;

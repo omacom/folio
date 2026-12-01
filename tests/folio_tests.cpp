@@ -15060,6 +15060,113 @@ private slots:
         QTRY_COMPARE(lastItem()->property("text").toString(), QStringLiteral("Trash"));
         QVERIFY(QMetaObject::invokeMethod(menu, "close"));
         QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // 4. Opening PlaceMenu via Shift+F10 on a sidebar place ignores the Shift key that
+        //    opened the menu until Shift is released and pressed again.
+        {
+            QQmlEngine sideEngine;
+            sideEngine.rootContext()->setContextProperty("theme", &theme);
+            sideEngine.rootContext()->setContextProperty("translator", &translator);
+            sideEngine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+            QQmlComponent sideComp(&sideEngine);
+            sideComp.setData(R"(
+                import QtQuick
+                Window {
+                    id: win
+                    width: 480; height: 360; visible: true
+                    property bool shiftDown: false
+                    property string docsPath: ""
+                    property QtObject fileOps: QtObject {
+                        function shiftHeld() { return win.shiftDown }
+                    }
+                    property QtObject backend: QtObject {
+                        property string path: ""
+                        property var folder: ({ sortMode: "name" })
+                        function navigate(p) {}
+                        function showMessage(m) {}
+                    }
+                    property QtObject places: QtObject {
+                        signal failed(string message)
+                        property string home: "/tmp"
+                        property var places: [{ name: "Docs", path: win.docsPath, icon: "folder" }]
+                        property var pinned: []
+                        property var views: []
+                        property var devices: []
+                        function unpin(p) {}
+                        function hideFromHome(p) {}
+                    }
+                    property QtObject plugins: QtObject {
+                        property var sections: []
+                        property var marks: ({})
+                    }
+                    Sidebar {
+                        id: sidebar
+                        objectName: "sidebar"
+                        width: 220; height: parent.height
+                        target: win.backend
+                    }
+                }
+            )", QUrl::fromLocalFile(sourceFolder() + "/SidebarShiftF10Test.qml"));
+            QVERIFY2(sideComp.isReady(), qPrintable(sideComp.errorString()));
+            std::unique_ptr<QObject> sideRoot(sideComp.create());
+            QVERIFY(sideRoot);
+            auto *sideWin = qobject_cast<QQuickWindow *>(sideRoot.get());
+            QVERIFY(sideWin);
+            sideWin->setProperty("docsPath", dir.filePath("Docs"));
+            sideWin->requestActivate();
+            QVERIFY(QTest::qWaitForWindowExposed(sideWin));
+            QVERIFY(QTest::qWaitForWindowFocused(sideWin));
+
+            auto *sidebar = sideWin->findChild<QQuickItem *>("sidebar");
+            QVERIFY(sidebar);
+            QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+            sidebar->setProperty("cursor", 0);
+
+            // Shift is still physically held when Shift+F10 opens PlaceMenu.
+            sideWin->setProperty("shiftDown", true);
+            QTest::keyClick(sideWin, Qt::Key_F10, Qt::ShiftModifier);
+
+            QQuickItem *placeLoader = nullptr;
+            for (QQuickItem *child : sidebar->findChildren<QQuickItem *>()) {
+                if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml")) {
+                    placeLoader = child;
+                    break;
+                }
+            }
+            QVERIFY(placeLoader);
+            QTRY_VERIFY(placeLoader->property("active").toBool());
+            QObject *sideMenu = placeLoader->property("item").value<QObject *>();
+            QVERIFY(sideMenu);
+            QTRY_VERIFY(sideMenu->property("visible").toBool());
+
+            auto sideLastItem = [&]() -> QQuickItem * {
+                QQuickItem *item = nullptr;
+                const int idx = sideMenu->property("count").toInt() - 1;
+                QMetaObject::invokeMethod(sideMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, idx));
+                return item;
+            };
+
+            QCOMPARE(sideMenu->property("waitingForShiftRelease").toBool(), true);
+            QCOMPARE(sideMenu->property("shifted").toBool(), false);
+            QCOMPARE(sideLastItem()->property("text").toString(), QStringLiteral("Trash"));
+
+            // Holding Shift past the 50ms poll interval must still keep "Trash".
+            QTest::qWait(120);
+            QCOMPARE(sideMenu->property("waitingForShiftRelease").toBool(), true);
+            QCOMPARE(sideMenu->property("shifted").toBool(), false);
+            QCOMPARE(sideLastItem()->property("text").toString(), QStringLiteral("Trash"));
+
+            // Releasing Shift clears the guard while staying "Trash".
+            sideWin->setProperty("shiftDown", false);
+            QTRY_COMPARE(sideMenu->property("waitingForShiftRelease").toBool(), false);
+            QCOMPARE(sideLastItem()->property("text").toString(), QStringLiteral("Trash"));
+
+            // Pressing Shift again flips to "Delete…".
+            sideWin->setProperty("shiftDown", true);
+            QTRY_COMPARE(sideLastItem()->property("text").toString(), QStringLiteral("Delete…"));
+            QVERIFY(QMetaObject::invokeMethod(sideMenu, "close"));
+            QTRY_VERIFY(!sideMenu->property("visible").toBool());
+        }
     }
 
     // M7: Sidebar PlaceRow drag-and-drop routes through the active pane's FileOps in split view.
@@ -15246,18 +15353,22 @@ private slots:
                 id: host
                 width: 360; height: 640
                 property bool pretendInTrash: false
+                property bool paneInTrash: false
+                property int canExtractCalls: 0
                 property var currentItem: ({})
                 property QtObject fakePane: QtObject {
                     property var current: host.currentItem
-                    property bool inTrash: false
+                    property bool inTrash: host.paneInTrash
                     property var paneBackend: backend
                     property QtObject paneFileOps: QtObject {
                         signal modesChanged(var paths)
                         function appsFor(path, mime) { return [] }
-                        function canExtract(paths) { return realFileOps.canExtract(paths) }
+                        function canExtract(paths) { host.canExtractCalls++; return realFileOps.canExtract(paths) }
                         function inTrash(path) { return host.pretendInTrash || realFileOps.inTrash(path) }
                         function defaultAppName(mime) {
-                            if (mime === "application/zip") return "Archive Manager"
+                            if (mime === "application/zip" || mime === "application/x-compressed-tar") return "Archive Manager"
+                            if (mime === "application/gzip") return "Gzip Viewer"
+                            if (mime === "application/vnd.efi.iso" || mime === "application/x-cd-image") return "Disk Image Mounter"
                             if (mime === "text/plain") return "Plain"
                             return ""
                         }
@@ -15278,10 +15389,10 @@ private slots:
         QObject *openButton = host->findChild<QObject *>("openButton");
         QVERIFY(openButton);
 
-        const auto select = [&](const QString &path, const QString &kind, const QString &mime) {
+        const auto select = [&](const QString &path, const QString &kind, const QString &mime, bool isDir = false) {
             const QFileInfo fi(path);
             host->setProperty("currentItem", QVariantMap{
-                {"path", path}, {"name", fi.fileName()}, {"isDir", false},
+                {"path", path}, {"name", fi.fileName()}, {"isDir", isDir},
                 {"kind", kind}, {"mime", mime}, {"size", fi.size()}, {"modified", fi.lastModified()}
             });
         };
@@ -15290,17 +15401,51 @@ private slots:
         select(notePath, "text", "text/plain");
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Plain"));
 
-        // 2. Archive shows "Extract" (not "Open with Archive Manager") and clicking extracts it.
+        // 2. Archive shows "Extract" (not "Open with Archive Manager") without calling
+        //    paneFileOps.canExtract() on the UI thread, and clicking extracts it.
         select(archivePath, "archive", "application/zip");
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
+        QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QVERIFY(QMetaObject::invokeMethod(openButton, "clicked"));
         QTRY_VERIFY(QFileInfo::exists(dir.filePath("inside.txt")));
         QCOMPARE(contents(dir.filePath("inside.txt")), QByteArray("extracted payload"));
 
-        // 3. Archive inside a trashed folder is not extracted by Backend::open, so it keeps "Open with Archive Manager".
+        // 3. Parity with FileOps::canExtract() without statting disk on the UI thread:
+        //    - Non-existent remote-style archive path still labels "Extract" (canExtract would stat and return false).
+        //    - ISO and lone .txt.gz streams are NOT extractable by Backend::open, so they keep "Open with <app>".
+        //    - A directory named "*.zip" keeps "Open folder".
+        const QString remoteZip = dir.filePath("does-not-exist/remote.tar.gz");
+        QVERIFY(!fileOps.canExtract({remoteZip}));
+        select(remoteZip, "archive", "application/x-compressed-tar");
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
+
+        const QString isoPath = dir.filePath("disc.iso");
+        write(isoPath, "iso");
+        QVERIFY(!fileOps.canExtract({isoPath}));
+        select(isoPath, "disk", "application/x-cd-image");
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Disk Image Mounter"));
+
+        const QString gzPath = dir.filePath("notes.txt.gz");
+        write(gzPath, "gz");
+        QVERIFY(!fileOps.canExtract({gzPath}));
+        select(gzPath, "archive", "application/gzip");
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Gzip Viewer"));
+
+        select(dir.filePath("folder.zip"), "folder", "inode/directory", true);
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open folder"));
+        QCOMPARE(host->property("canExtractCalls").toInt(), 0);
+
+        // 4. Archive inside a trashed folder is not extracted by Backend::open, so it keeps "Open with Archive Manager".
         host->setProperty("pretendInTrash", true);
         select(archivePath, "archive", "application/zip");
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
+        host->setProperty("pretendInTrash", false);
+        host->setProperty("paneInTrash", true);
+        select(archivePath, "archive", "application/zip");
+        // Wait for Backend::describe() to finish checking the trash note (info.origin === ""),
+        // clearing `noting` so the button settles on "Open with Archive Manager".
+        QTRY_COMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
+        QCOMPARE(host->property("canExtractCalls").toInt(), 0);
     }
 
     // M9: Dynamic ConfirmDialog, FolioToolTip, and FolioText (including MediaPreview) use

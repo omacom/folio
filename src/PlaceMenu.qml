@@ -17,11 +17,14 @@ FolioMenu {
     signal deleteRequested(string path)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
-    // beside the row, with its first entry already highlighted.
-    function show(row, isPinned, near, at) {
+    // beside the row, with its first entry already highlighted. When opened
+    // via Shift+F10, ignore the Shift key that opened the menu until it is
+    // released and pressed again.
+    function show(row, isPinned, near, at, ignoreInitialShift) {
         place = row
         pinned = isPinned
-        shifted = fileOps.shiftHeld()
+        waitingForShiftRelease = ignoreInitialShift === true && fileOps.shiftHeld()
+        shifted = !waitingForShiftRelease && fileOps.shiftHeld()
         openAt(near, at)
         currentIndex = 0
     }
@@ -29,11 +32,21 @@ FolioMenu {
     // Shift can go down or up anywhere while the menu's open, so it's checked
     // a few times a second rather than through key events.
     property bool shifted: false
+    property bool waitingForShiftRelease: false
     Timer {
         interval: 50
         repeat: true
         running: menu.visible
-        onTriggered: menu.shifted = fileOps.shiftHeld()
+        onTriggered: {
+            const down = fileOps.shiftHeld()
+            if (menu.waitingForShiftRelease) {
+                if (!down)
+                    menu.waitingForShiftRelease = false
+                menu.shifted = false
+            } else {
+                menu.shifted = down
+            }
+        }
     }
 
     FolioMenuItem {

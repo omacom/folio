@@ -1142,20 +1142,21 @@ void FileOps::setExecutable(const QStringList &paths, bool on) {
                         .arg(QLocale().createSeparatedList(failures)));
 }
 
-bool FileOps::canExtract(const QStringList &paths) const {
+bool FileOps::isExtractableName(const QString &path) {
     // Only multi-file archives: kindForMime != "archive" excludes ISOs (which
     // listsArchive accepts for previewing, but canExtract does not unpack),
     // and listsArchive rejects lone compressed streams like notes.txt.gz.
+    // Extension-only matching keeps UI bindings, context menus and double-click
+    // Backend::open() calls from reading file bytes or statting on the UI thread.
+    const QString mime = QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchExtension).name();
+    return FolderModel::kindForMime(mime) == "archive" && Previewer::listsArchive(mime);
+}
+
+bool FileOps::canExtract(const QStringList &paths) const {
     // A folder is inode/directory, never an archive, whatever its name.
-    // Extension-only matching keeps context menus and double-click
-    // Backend::open() calls from reading file bytes synchronously on the UI thread.
-    const QMimeDatabase mimes;
     for (const QString &path : paths) {
         const QFileInfo info(path);
-        if (!info.isFile())
-            return false;
-        const QString mime = mimes.mimeTypeForFile(info, QMimeDatabase::MatchExtension).name();
-        if (FolderModel::kindForMime(mime) != "archive" || !Previewer::listsArchive(mime))
+        if (!info.isFile() || !isExtractableName(path))
             return false;
     }
     return !paths.isEmpty();

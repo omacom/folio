@@ -119,6 +119,9 @@ public:
     // Whether these are all archives bsdtar can unpack (zip, tar and its
     // compressed forms, 7z, rar), never a disk image, which is for burning.
     Q_INVOKABLE bool canExtract(const QStringList &paths) const;
+    // Pure extension-only archive check (no filesystem stat): matches the
+    // archive types canExtract() unpacks, for UI bindings like PreviewPane.
+    Q_INVOKABLE static bool isExtractableName(const QString &path);
     // Unpacks each archive beside itself: an archive of one item gives
     // that item, one of several a folder named after the archive.
     Q_INVOKABLE void extract(const QStringList &paths);

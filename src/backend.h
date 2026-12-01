@@ -109,6 +109,9 @@ public:
     Q_INVOKABLE static QString typeName(const QString &mime);
     // Whether the details list an archive of this type's names.
     Q_INVOKABLE static bool listsArchive(const QString &mime) { return Previewer::listsArchive(mime); }
+    // Whether a regular file at `path` is an extractable archive by name,
+    // matching FileOps::canExtract() without statting the filesystem on the UI thread.
+    Q_INVOKABLE static bool extractsArchive(const QString &path);
     // Whether the details show a file's opening text lines.
     Q_INVOKABLE static bool readsAsText(const QString &kind, const QString &mime) {
         return Previewer::readsAsText(kind, mime);
