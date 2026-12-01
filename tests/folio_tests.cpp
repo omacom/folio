@@ -13361,8 +13361,11 @@ private slots:
         }
         // Leading Qt flags before `chooser` still enter chooser mode instead of
         // opening a main window with "chooser" as a path, and explicit
-        // `-platformtheme` cannot bypass `QT_QPA_PLATFORMTHEME=generic`.
-        {
+        // `-platformtheme` cannot bypass `QT_QPA_PLATFORMTHEME=generic` even after `--`.
+        for (const QStringList &chooserArgs : {
+                 QStringList{"-platform", "offscreen", "-platformtheme", "xdgdesktopportal", "chooser"},
+                 QStringList{"-platform", "offscreen", "chooser", "--", "-platformtheme", "xdgdesktopportal"},
+             }) {
             QProcess proc;
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             env.remove("DISPLAY");
@@ -13372,12 +13375,19 @@ private slots:
             env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-folio-dbus");
             env.insert("QT_DEBUG_PLUGINS", "1");
             proc.setProcessEnvironment(env);
-            proc.start(folio, {"-platform", "offscreen", "-platformtheme", "xdgdesktopportal", "chooser"});
+            proc.start(folio, chooserArgs);
             QVERIFY2(proc.waitForFinished(5000), "chooser with leading Qt flags opened a window instead of exiting");
             QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
             QCOMPARE(proc.exitCode(), 1);
             const QByteArray err = proc.readAllStandardError();
             QVERIFY2(!err.contains("libqxdgdesktopportal.so\" loaded"), err.constData());
+        }
+        // Other Qt option operands named `-platformtheme` are preserved intact.
+        {
+            const auto r = run({"-platform", "offscreen", "-qwindowtitle", "-platformtheme", "chooser", "--unknown"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
         }
         {
             const auto r = run({"-platform", "offscreen", "chooser", "--unknown"}, true);
@@ -15150,16 +15160,29 @@ private slots:
         fm.ShowFolders({subUri + "/"}, {});
         QCOMPARE(backend->path(), dir.filePath("sub"));
 
-        // Root `/` URI must not be stripped to empty in ShowItems or ShowFolders,
-        // and ShowItems(`file:///`) clears any earlier pending item selection.
-        fm.ShowItems({subUri + "/"}, {});
-        QCOMPARE(backend->path(), dir.path());
+        // Root `/` URI must not be stripped to empty in ShowItems or ShowFolders.
         fm.ShowItems({QStringLiteral("file:///")}, {});
         QCOMPARE(backend->path(), QString("/"));
         QCOMPARE(backend->takeSelection(), QString());
 
         fm.ShowFolders({QStringLiteral("file:///")}, {});
         QCOMPARE(backend->path(), QString("/"));
+
+        // A failed showFolder preserves pending item selection; a successful
+        // showFolder (including root `/`) clears it.
+        Backend pending(dir.filePath("sub"));
+        pending.showItem(dir.filePath("sub"));
+        QCOMPARE(pending.path(), dir.path());
+        pending.showFolder(dir.filePath("nonexistent-folder"));
+        QCOMPARE(pending.path(), dir.path());
+        QCOMPARE(pending.takeSelection(), QString("sub"));
+
+        pending.navigate(dir.filePath("sub"));
+        pending.showItem(dir.filePath("sub"));
+        QCOMPARE(pending.path(), dir.path());
+        pending.showFolder(QStringLiteral("/"));
+        QCOMPARE(pending.path(), QString("/"));
+        QCOMPARE(pending.takeSelection(), QString());
 
         // Cold ShowItems for root `/` opens `/` directly without an empty-path error.
         window->close();

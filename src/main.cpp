@@ -302,11 +302,6 @@ int main(int argc, char *argv[]) {
         filteredArgv.reserve(size_t(argc) + 1);
         filteredArgv.push_back(argv[0]);
         for (int i = 1; i < argc; ++i) {
-            if (qstrcmp(argv[i], "--") == 0) {
-                for (int j = i; j < argc; ++j)
-                    filteredArgv.push_back(argv[j]);
-                break;
-            }
             bool takesValue = false;
             if (isPlatformThemeFlag(argv[i], &takesValue)) {
                 if (takesValue && i + 1 < argc && qstrcmp(argv[i + 1], "--") != 0)
@@ -314,6 +309,8 @@ int main(int argc, char *argv[]) {
                 continue;
             }
             filteredArgv.push_back(argv[i]);
+            if (qtFlagTakesValue(argv[i]) && i + 1 < argc)
+                filteredArgv.push_back(argv[++i]);
         }
         appArgc = int(filteredArgv.size());
         filteredArgv.push_back(nullptr);
