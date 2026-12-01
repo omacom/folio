@@ -87,6 +87,7 @@ public:
         QString name;
         int count = 0;
         QList<Step> steps;
+        quint64 id = 0;
     };
 
     // The clipboard holds files the way GNOME and KDE apps expect

@@ -15081,6 +15081,69 @@ private slots:
         QCOMPARE(notice.count(), 1);
         QVERIFY(QFileInfo::exists(dir.filePath("r2.txt")));
         QVERIFY(!QFileInfo::exists(dir.filePath("r3.txt")));
+
+        // 5. Evicting an older MakingFolder with the same path matches by
+        // history ID, not path, so a newer pending folder keeps its state.
+        FileOps::forgetHistory();
+        QTemporaryDir reuse;
+        QVERIFY(reuse.isValid());
+        opsA.newFolder(reuse.path());
+        QVERIFY(QDir().rmdir(reuse.filePath("Untitled Folder")));
+        QString seq = reuse.filePath("f-0.txt");
+        write(seq, "x");
+        for (int i = 1; i <= 49; ++i) {
+            const QString nextName = QString("f-%1.txt").arg(i);
+            QCOMPARE(opsA.rename(seq, nextName), QString());
+            seq = reuse.filePath(nextName);
+        }
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(reuse.filePath("f-48.txt")) && opsA.busy().isEmpty());
+
+        opsA.newFolder(reuse.path()); // Reuses "Untitled Folder" with a new history ID.
+        opsB.newFolder(reuse.path()); // Evicts the old externally-deleted "Untitled Folder".
+        QCOMPARE(opsA.discardNewFolder(reuse.filePath("Untitled Folder")), QString());
+        QCOMPARE(opsB.discardNewFolder(reuse.filePath("Untitled Folder 2")), QString());
+        opsA.redo();
+        QTRY_VERIFY(QFileInfo::exists(reuse.filePath("f-49.txt")) && opsA.busy().isEmpty());
+
+        // 6. When a pending folder ages out of the 50-entry undo history, it
+        // is kept on disk and clears savedRedo so cancelling later pending
+        // folders cannot resurrect the old redo branch.
+        FileOps::forgetHistory();
+        QTemporaryDir age;
+        QVERIFY(age.isValid());
+        write(age.filePath("x1.txt"), "x");
+        QCOMPARE(opsA.rename(age.filePath("x1.txt"), "x2.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(age.filePath("x1.txt")) && opsA.busy().isEmpty());
+        for (int i = 0; i < 51; ++i)
+            opsA.newFolder(age.path());
+        for (int i = 2; i <= 51; ++i)
+            QCOMPARE(opsA.discardNewFolder(age.filePath(QString("Untitled Folder %1").arg(i))), QString());
+        QVERIFY(QFileInfo(age.filePath("Untitled Folder")).isDir());
+        notice.clear();
+        opsA.redo();
+        QCOMPARE(notice.count(), 1);
+        QVERIFY(QFileInfo::exists(age.filePath("x1.txt")));
+        QVERIFY(!QFileInfo::exists(age.filePath("x2.txt")));
+
+        // 7. If the parent directory loses search permission (EACCES),
+        // discardNewFolder preserves the MakingFolder undo entry rather than
+        // misclassifying the unreadable path as externally deleted.
+        if (::geteuid() != 0) {
+            FileOps::forgetHistory();
+            QTemporaryDir locked;
+            QVERIFY(locked.isValid());
+            const QByteArray lockedPath = QFile::encodeName(locked.path());
+            auto restorePerms = qScopeGuard([lockedPath] { ::chmod(lockedPath.constData(), 0700); });
+            opsA.newFolder(locked.path());
+            QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
+            QCOMPARE(::chmod(lockedPath.constData(), 0600), 0);
+            QCOMPARE(opsA.discardNewFolder(locked.filePath("Untitled Folder")), QString());
+            QCOMPARE(::chmod(lockedPath.constData(), 0700), 0);
+            QVERIFY(QFileInfo(locked.filePath("Untitled Folder")).isDir());
+            QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
+        }
     }
 
     void backendDestructionCancelsQueuedPluginDescribe()
@@ -15097,17 +15160,19 @@ private slots:
         QVERIFY(ready.wait(5000));
 
         const QDateTime when = QFileInfo(file).lastModified();
-        QSemaphore entered, release;
+        auto entered = std::make_shared<QSemaphore>();
+        auto release = std::make_shared<QSemaphore>();
+        auto unblock = qScopeGuard([release] { release->release(); });
         // Hold the key in m_asking while a Backend queues behind this waiter.
         QVERIFY(plugins.describe(
             file, "text/plain", when,
-            [&] {
-                entered.release();
-                release.acquire();
+            [entered, release] {
+                entered->release();
+                release->acquire();
                 return false;
             },
             [] {}));
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered->tryAcquire(1, 5000));
 
         {
             Backend backend(files.path());
@@ -15118,17 +15183,17 @@ private slots:
         // A sentinel waiter queued behind the destroyed Backend only has its
         // `wanted` callback invoked if the Backend waiter was skipped rather
         // than running the details command.
-        std::atomic<bool> sentinelReached{false};
+        auto sentinelReached = std::make_shared<std::atomic<bool>>(false);
         QVERIFY(plugins.describe(
             file, "text/plain", when,
-            [&] {
-                sentinelReached.store(true);
+            [sentinelReached] {
+                sentinelReached->store(true);
                 return false;
             },
             [] {}));
 
-        release.release();
-        QTRY_VERIFY(sentinelReached.load());
+        release->release();
+        QTRY_VERIFY(sentinelReached->load());
         QVERIFY(!QFileInfo::exists(folder.filePath("notes/asked")));
         QVERIFY(plugins.details(file, when).isEmpty());
     }
@@ -15147,20 +15212,22 @@ private slots:
         QVERIFY(changed.wait(5000));
 
         const QDateTime when = QFileInfo(file).lastModified();
-        QSemaphore entered, release;
+        auto entered = std::make_shared<QSemaphore>();
+        auto release = std::make_shared<QSemaphore>();
+        auto unblock = qScopeGuard([release] { release->release(); });
         int staleDone = 0;
         // First waiter blocks before running; second waiter queues behind it.
         QVERIFY(plugins.describe(
             file, "text/plain", when,
-            [&] {
-                entered.release();
-                release.acquire();
+            [entered, release] {
+                entered->release();
+                release->acquire();
                 return false;
             },
             [&] { ++staleDone; }));
         QVERIFY(plugins.describe(
             file, "text/plain", when, [] { return true; }, [&] { ++staleDone; }));
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered->tryAcquire(1, 5000));
 
         // Remove the plugin and reload via setLanguage (which does not call
         // refresh()'s global forgetDetails). The queued waiters must not leak
@@ -15169,7 +15236,7 @@ private slots:
         changed.clear();
         plugins.setLanguage("da");
         QVERIFY(changed.wait(5000));
-        release.release();
+        release->release();
         QCoreApplication::processEvents();
         QCOMPARE(staleDone, 0);
 
