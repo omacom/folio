@@ -32,9 +32,10 @@ Rectangle {
         target.navigate(path)
     }
     property int cursor: 0
-    // The pane the sidebar acts on, the one used last, and its backend.
+    // The pane the sidebar acts on, the one used last, its backend and its file work.
     property var pane
     property var target: backend
+    readonly property var targetFileOps: pane && pane.paneFileOps ? pane.paneFileOps : fileOps
 
     // Something is being dragged over the sidebar (anywhere on it, rows
     // included), so the pin box shows.
@@ -123,9 +124,9 @@ Rectangle {
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) && (keyedDrive !== null || keyedPlace !== null)
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
-    function showPlaceMenu(row, isPinned, near, at) {
+    function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
         placeMenuLoader.active = true
-        placeMenuLoader.item.show(row, isPinned, near, at)
+        placeMenuLoader.item.show(row, isPinned, near, at, openedWithShift === true)
     }
     function showDriveMenu(row, near, at) {
         driveMenuLoader.active = true
@@ -137,7 +138,8 @@ Rectangle {
         if (keyedDrive)
             showDriveMenu(keyedDrive.modelData, keyedDrive)
         else if (keyedPlace)
-            showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace)
+            showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
+                          event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else
             return false
         return true
@@ -244,14 +246,19 @@ Rectangle {
             anchors.fill: parent
             enabled: row.dropPath.length > 0 || row.dropTrashes
             keys: ["text/uri-list"]
-            onEntered: (drag) => { drag.accepted = row.dropTrashes ? drag.hasUrls : fileOps.canDrop(drag.urls, row.dropPath) }
+            onEntered: (drag) => { drag.accepted = row.dropTrashes ? drag.hasUrls : sidebar.targetFileOps.canDrop(drag.urls, row.dropPath) }
             onDropped: (drop) => {
+                const ops = sidebar.targetFileOps
                 if (row.dropTrashes) {
-                    fileOps.trash(fileOps.localPaths(drop.urls))
+                    if (!drop.hasUrls)
+                        return
+                    ops.trash(ops.localPaths(drop.urls))
                 } else {
-                    fileOps.dropInto(drop.urls, row.dropPath)
+                    if (!ops.canDrop(drop.urls, row.dropPath))
+                        return
+                    ops.dropInto(drop.urls, row.dropPath)
                 }
-                drop.accept(Qt.MoveAction)
+                drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
             }
             // The trash only takes what's dropped on it.
             SpringOpen { id: spring; held: rowDrop.containsDrag && !row.dropTrashes; onOpened: row.clicked() }
@@ -444,7 +451,7 @@ Rectangle {
                             if (problem.length > 0)
                                 sidebar.target.showMessage(problem)
                         }
-                        drop.accept(Qt.LinkAction)
+                        drop.accept(drop.supportedActions & Qt.LinkAction ? Qt.LinkAction : drop.proposedAction)
                     }
                 }
             }

@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 ධාවකයක නමේ %1 තිබිය නොහැකියි.",
   "Files": "ගොනු",
   "Files can't be pasted here.": "මෙහි ගොනු ඇලවිය නොහැකියි.",
+  "First or last item": "පළමු හෝ අවසාන අයිතමය",
   "Fit to the window": "කවුළුවට ගළපන්න",
   "Folder": "ෆෝල්ඩරය",
   "Folder · %Ln items": {

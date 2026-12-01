@@ -502,7 +502,11 @@ QImage Thumbnails::generate(const QString &path, const QString &mime, int pixels
         if (reader.canRead()) {
             attempted = true;
             const QSize full = reader.size();
-            if (full.isValid())
+            const QByteArray format = reader.format();
+            // Render vectors (SVG/SVGZ) crisp at the target size, but never
+            // upscale small raster pictures past their native pixels.
+            const bool vector = format == "svg" || format == "svgz" || mime.startsWith("image/svg");
+            if (full.isValid() && (vector || full.width() > pixels || full.height() > pixels))
                 reader.setScaledSize(full.scaled(pixels, pixels, Qt::KeepAspectRatio));
             const QImage image = reader.read();
             if (!image.isNull())
@@ -604,6 +608,11 @@ QImage Thumbnails::pdfPage(const QString &path, int pixels, int patience, const 
     if (!scratch.isValid())
         return {};
     QProcess process;
+    // pdftoppm writes its image to a file; discard stdio so verbose Poppler
+    // warnings never cause unbounded buffering or pipe backpressure/deadlock.
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.setStandardOutputFile(QProcess::nullDevice());
+    process.setStandardErrorFile(QProcess::nullDevice());
     if (!run(process, "pdftoppm", {"-f", "1", "-l", "1", "-singlefile", "-png", "-scale-to",
                                    QString::number(pixels), path, scratch.filePath("page")}, patience, stop))
         return {};

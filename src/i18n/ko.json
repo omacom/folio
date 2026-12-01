@@ -190,6 +190,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 드라이브 이름에는 %1을(를) 사용할 수 없습니다.",
   "Files": "파일",
   "Files can't be pasted here.": "여기에 파일을 붙여넣을 수 없습니다.",
+  "First or last item": "첫 번째 또는 마지막 항목",
   "Fit to the window": "창에 맞추기",
   "Folder": "폴더",
   "Folder · %Ln items": {

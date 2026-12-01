@@ -97,7 +97,7 @@ FolioDialog {
                         required property int index
                         text: modelData.name
                         tip: modelData.detail
-                        keys: dialog.choice === index ? "✓" : ""
+                        checked: dialog.choice === index
                         onTriggered: dialog.choice = index
                     }
                 }

@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 ne dopušta %1 u nazivu pogona.",
   "Files": "Datoteke",
   "Files can't be pasted here.": "Ovdje nije moguće zalijepiti datoteke.",
+  "First or last item": "Prva ili zadnja stavka",
   "Fit to the window": "Prilagodi prozoru",
   "Folder": "Mapa",
   "Folder · %Ln items": {

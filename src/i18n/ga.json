@@ -246,6 +246,7 @@
   "FAT32 can't have %1 in a drive's name.": "Ní cheadaíonn FAT32 %1 in ainm tiomántáin.",
   "Files": "Comhaid",
   "Files can't be pasted here.": "Ní féidir comhaid a ghreamú anseo.",
+  "First or last item": "An chéad mhír nó an mhír dheireanach",
   "Fit to the window": "Oiriúnaigh don fhuinneog",
   "Folder": "Fillteán",
   "Folder · %Ln items": {

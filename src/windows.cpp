@@ -6,6 +6,7 @@
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QUrl>
+#include <utility>
 
 #include "backend.h"
 #include "fileops.h"
@@ -39,6 +40,25 @@ Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *
     engine->rootContext()->setContextProperty("windows", this);
     // Only a file chooser's windows have one.
     engine->rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+}
+
+Windows::~Windows() {
+    // Destroy panes queued via deleteLater() and any still-open windows while
+    // their contexts, backends, and the QQmlEngine are still alive.
+    const QList<QPointer<QObject>> releasing = std::exchange(m_releasing, {});
+    for (const QPointer<QObject> &item : releasing) {
+        if (item) {
+            item->disconnect(this);
+            delete item.data();
+        }
+    }
+    const QList<Window> open = std::exchange(m_windows, {});
+    for (const Window &w : open) {
+        if (w.main.item)
+            w.main.item->disconnect(this);
+        delete w.split.item.data();
+        delete w.main.item.data();
+    }
 }
 
 Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser) {
@@ -145,8 +165,11 @@ void Windows::closeSplit(QObject *window) {
 void Windows::release(Pane &pane) {
     // The pane goes first, then what its QML was bound to. Its file work
     // goes once it's done, so what that changes can still be undone.
-    if (pane.item)
+    if (pane.item) {
+        m_releasing.removeIf([](const QPointer<QObject> &p) { return p.isNull(); });
+        m_releasing.append(pane.item);
         pane.item->deleteLater();
+    }
     if (pane.backend)
         pane.backend->deleteLater();
     if (pane.fileOps)

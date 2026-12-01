@@ -150,12 +150,6 @@ function itemGlyph(item, kind) {
     return kindGlyph(k)
 }
 
-// Whether previews show the file's opening text lines (plain text, code, CSV/TSV).
-function readsAsText(kind, mime) {
-    return kind === "text" || kind === "code"
-        || mime === "text/csv" || mime === "text/tab-separated-values"
-}
-
 // A key combination as people read it: "Ctrl + C", not "Ctrl+C".
 function keys(text) {
     return text.replace(/(\S)\+(?=\S)/g, "$1 + ")

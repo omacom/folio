@@ -232,6 +232,7 @@
   "FAT32 can't have %1 in a drive's name.": "W nazwie dysku FAT32 nie może występować %1.",
   "Files": "Pliki",
   "Files can't be pasted here.": "Nie można wkleić plików w tym miejscu.",
+  "First or last item": "Pierwszy lub ostatni element",
   "Fit to the window": "Dopasuj do okna",
   "Folder": "Folder",
   "Folder · %Ln items": {

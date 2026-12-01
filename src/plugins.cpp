@@ -552,10 +552,19 @@ void Plugins::reload(bool pollAll) {
 }
 
 void Plugins::apply(const QList<Manifest> &manifests) {
-    QSet<QString> before;
+    QHash<QString, Manifest> before;
     for (const Manifest &m : std::as_const(m_manifests))
-        before.insert(m.id);
+        before.insert(m.id, m);
     m_manifests = manifests;
+
+    // Plugins that went away, or whose details command or scope changed,
+    // drop their cached rows and in-flight waiters before detailsChanged().
+    for (auto it = before.cbegin(); it != before.cend(); ++it) {
+        const Manifest *now = manifest(it.key());
+        if (!now || now->dir != it->dir || now->details != it->details || now->detailsUnder != it->detailsUnder
+            || now->detailsTypes != it->detailsTypes)
+            forgetDetails(it.key());
+    }
 
     qDeleteAll(m_timers);
     m_timers.clear();
@@ -842,24 +851,37 @@ bool Plugins::describe(const QString &path, const QString &mime, const QDateTime
     return asking;
 }
 
+std::shared_ptr<std::atomic<quint64>> Plugins::detailsGeneration(const QString &plugin) {
+    auto &token = m_detailsGeneration[plugin];
+    if (!token)
+        token = std::make_shared<std::atomic<quint64>>(0);
+    return token;
+}
+
 void Plugins::ask(const Manifest &plugin, const QString &path, const QString &key) {
+    const auto generationToken = detailsGeneration(plugin.id);
+    const quint64 generation = generationToken->load();
     auto *watcher = new QFutureWatcher<std::optional<Run>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, id = plugin.id, path, key, generation = m_detailsGeneration[plugin.id]] {
+            [this, watcher, id = plugin.id, path, key, generationToken, generation] {
         watcher->deleteLater();
         // What was said is forgotten meanwhile, so this answer may be
         // older than the one that replaces it.
-        if (generation != m_detailsGeneration.value(id))
+        if (generation != generationToken->load())
             return;
         const std::optional<Run> run = watcher->result();
         if (!run) {
             // Its first caller moved on before its turn; the next, if any,
             // has it run for them.
-            QList<Asker> &askers = m_asking[key];
-            askers.removeFirst();
-            if (askers.isEmpty())
-                m_asking.remove(key);
-            else if (const Manifest *m = manifest(id))
+            auto it = m_asking.find(key);
+            if (it == m_asking.end())
+                return;
+            if (!it->isEmpty())
+                it->removeFirst();
+            const Manifest *m = manifest(id);
+            if (it->isEmpty() || !m || m->details.isEmpty())
+                m_asking.erase(it);
+            else
                 ask(*m, path, key);
             return;
         }
@@ -886,8 +908,9 @@ void Plugins::ask(const Manifest &plugin, const QString &path, const QString &ke
     watcher->setFuture(QtConcurrent::run(&m_pool, [plugin, command = plugin.details + QStringList{path},
                                                    environment = environment(plugin),
                                                    wanted = m_asking.value(key).first().wanted,
+                                                   generationToken, generation,
                                                    stop = m_stop]() -> std::optional<Run> {
-        if (!wanted())
+        if (generationToken->load() != generation || !wanted() || generationToken->load() != generation)
             return {};
         return execute(plugin, command, environment, detailsTimeout, stop.get());
     }));
@@ -900,14 +923,14 @@ void Plugins::forgetDetails(const QString &plugin) {
     if (plugin.isEmpty()) {
         m_details.clear();
         m_asking.clear();
-        for (quint64 &generation : m_detailsGeneration)
-            ++generation;
+        for (const auto &generation : std::as_const(m_detailsGeneration))
+            ++*generation;
         return;
     }
     const auto its = [&](const auto &it) { return it.key().startsWith(plugin + '\n'); };
     m_details.removeIf(its);
     m_asking.removeIf(its);
-    ++m_detailsGeneration[plugin];
+    ++*detailsGeneration(plugin);
 }
 
 void Plugins::run(const QString &itemPath, const Done &done) {

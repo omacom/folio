@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 nemůže mít %1 v názvu disku.",
   "Files": "Soubory",
   "Files can't be pasted here.": "Soubory sem nelze vložit.",
+  "First or last item": "První nebo poslední položka",
   "Fit to the window": "Přizpůsobit oknu",
   "Folder": "Složka",
   "Folder · %Ln items": {

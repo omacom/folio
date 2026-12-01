@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 diska nosaukumā nevar būt %1.",
   "Files": "Faili",
   "Files can't be pasted here.": "Failus šeit nevar ielīmēt.",
+  "First or last item": "Pirmais vai pēdējais vienums",
   "Fit to the window": "Ietilpināt logā",
   "Folder": "Mape",
   "Folder · %Ln items": {

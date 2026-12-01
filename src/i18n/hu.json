@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 esetén a meghajtó neve nem tartalmazhatja a következőt: %1",
   "Files": "Fájlok",
   "Files can't be pasted here.": "Ide nem illeszthetők be fájlok.",
+  "First or last item": "Első vagy utolsó elem",
   "Fit to the window": "Ablakhoz igazítás",
   "Folder": "Mappa",
   "Folder · %Ln items": {

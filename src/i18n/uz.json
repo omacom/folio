@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 disk nomida %1 boʻlishi mumkin emas.",
   "Files": "Fayllar",
   "Files can't be pasted here.": "Fayllarni bu yerga qoʻyib boʻlmaydi.",
+  "First or last item": "Birinchi yoki oxirgi element",
   "Fit to the window": "Oynaga sigʻdirish",
   "Folder": "Papka",
   "Folder · %Ln items": {

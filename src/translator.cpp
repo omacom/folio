@@ -1,6 +1,5 @@
 #include "translator.h"
 
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -8,6 +7,7 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <cstring>
 
 namespace {
@@ -107,7 +107,9 @@ QString Translator::pluralCategory(const QString &code, long long count) {
 
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
-      m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
+      m_languageFile(languageFile.isEmpty()
+                         ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/omarchy/language"
+                         : languageFile),
       m_catalogDirectory(catalogDirectory) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
@@ -176,17 +178,39 @@ QHash<QString, QPair<QString, QJsonValue>> Translator::catalog(const QString &di
 }
 
 void Translator::reload() {
-    const auto paths = m_watcher.files() + m_watcher.directories();
-    if (!paths.isEmpty())
-        m_watcher.removePaths(paths);
+    const QString directory = QFileInfo(m_languageFile).absolutePath();
+    const auto nearestAncestor = [&]() {
+        QString ancestor = directory;
+        while (!QFileInfo::exists(ancestor)) {
+            const QString parent = QFileInfo(ancestor).absolutePath();
+            if (parent == ancestor)
+                break;
+            ancestor = parent;
+        }
+        return ancestor;
+    };
 
     // omarchy-language replaces the file, which drops it from the watch, and a
-    // first pick creates it; watch its directory too and re-arm every time.
-    const QString directory = QFileInfo(m_languageFile).absolutePath();
-    if (QFileInfo::exists(directory))
-        m_watcher.addPath(directory);
-    if (QFileInfo::exists(m_languageFile))
-        m_watcher.addPath(m_languageFile);
+    // first pick creates it; watch its nearest existing ancestor too and re-arm
+    // every time so creating ~/.config/omarchy later works without restarting.
+    // Re-check after arming watches in case a deeper ancestor or the file was
+    // created in the window between the existence walk and addPath().
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const auto paths = m_watcher.files() + m_watcher.directories();
+        if (!paths.isEmpty())
+            m_watcher.removePaths(paths);
+
+        const QString ancestor = nearestAncestor();
+        const bool hadFile = QFileInfo::exists(m_languageFile);
+        QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), directory, m_languageFile};
+        candidates.removeDuplicates();
+        for (const auto &path : candidates)
+            if (QFileInfo::exists(path))
+                m_watcher.addPath(path);
+
+        if (nearestAncestor() == ancestor && QFileInfo::exists(m_languageFile) == hadFile)
+            break;
+    }
 
     // Catalogs are compiled in, so only a different language needs a reload.
     const QString language = readLanguage(m_languageFile);

@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 getur ekki haft %1 í nafni drifs.",
   "Files": "Skrár",
   "Files can't be pasted here.": "Ekki er hægt að líma skrár hér.",
+  "First or last item": "Fyrsta eða síðasta atriði",
   "Fit to the window": "Aðlaga að glugganum",
   "Folder": "Mappa",
   "Folder · %Ln items": {

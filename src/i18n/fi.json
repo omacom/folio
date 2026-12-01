@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32-aseman nimessä ei voi olla %1:tä.",
   "Files": "Tiedostot",
   "Files can't be pasted here.": "Tiedostoja ei voi liittää tänne.",
+  "First or last item": "Ensimmäinen tai viimeinen kohde",
   "Fit to the window": "Sovita ikkunaan",
   "Folder": "Kansio",
   "Folder · %Ln items": {

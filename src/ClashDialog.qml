@@ -44,37 +44,10 @@ FolioDialog {
         wrapMode: Text.Wrap
     }
 
-    AbstractButton {
+    FolioCheckBox {
         id: forAll
         visible: dialog.others > 0
-        checkable: true
         text: qsTr("Do this for the other %Ln clashes", "", dialog.others)
-        Accessible.name: text
-        Keys.onReturnPressed: toggle()
-        Keys.onEnterPressed: toggle()
-        contentItem: RowLayout {
-            spacing: 10
-            Rectangle {
-                implicitWidth: 18
-                implicitHeight: 18
-                radius: Math.min(3, theme.radius)
-                color: forAll.checked ? theme.accent : "transparent"
-                border.width: forAll.checked ? 0 : 1
-                border.color: forAll.visualFocus ? theme.accent : Qt.alpha(theme.foreground, 0.4)
-                Glyph {
-                    anchors.centerIn: parent
-                    visible: forAll.checked
-                    name: "check"
-                    size: 14
-                    stroke: 2
-                    color: theme.accentForeground
-                }
-            }
-            FolioText {
-                text: forAll.text
-                color: forAll.visualFocus ? theme.brightForeground : theme.foreground
-            }
-        }
     }
 
     RowLayout {

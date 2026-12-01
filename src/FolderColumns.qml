@@ -59,6 +59,7 @@ FocusScope {
     // shows what's above again.
     property int hidden: 0
     property string startingAt: ""
+    property string lastPath: ""
     function startAt(path) {
         startingAt = path
         if (backend.path === path)
@@ -76,6 +77,8 @@ FocusScope {
         let same = 0
         while (same < trail.count && same < want.length && trail.get(same).path === want[same].path)
             ++same
+        const navigated = same !== trail.count || same !== want.length || lastPath !== backend.path
+        lastPath = backend.path
         // Somewhere else altogether (another drive, /) starts from its top.
         if (same === 0)
             hidden = 0
@@ -90,6 +93,8 @@ FocusScope {
         hidden = Math.min(hidden, trail.count)
         if (startingAt.length > 0 && backend.path === startingAt)
             started()
+        else if (navigated)
+            revealEnd()
     }
     onCrumbsChanged: syncTrail()
     Component.onCompleted: syncTrail()
@@ -117,9 +122,11 @@ FocusScope {
     function revealEnd() {
         const hereStart = trail.count * columnStep
         const from = Math.min(hereStart, Math.max(view.hiddenWidth, row.width - flick.width))
-        const most = Math.max(0, flick.contentWidth - flick.width)
+        const contentWidth = Math.max(flick.width, row.width, view.hiddenWidth + flick.width)
+        const most = Math.max(0, contentWidth - flick.width)
         flick.contentX = view.LayoutMirroring.enabled ? most - from : from
-        Qt.callLater(view.loadColumns)
+        if (typeof view.loadColumns === "function")
+            Qt.callLater(view.loadColumns)
     }
     LayoutMirroring.onEnabledChanged: revealEnd()
     function enter() {
@@ -157,6 +164,9 @@ FocusScope {
             // edge by hand when mirrored.
             x: LayoutMirroring.enabled ? parent.width - width : 0
             height: flick.height
+            // Keep revealing the newest column even when flick.contentWidth is
+            // clamped to width or hiddenWidth + width and doesn't change.
+            onWidthChanged: view.revealEnd()
 
             // The folders on the way here, each showing which way the trail goes.
             Repeater {
@@ -267,9 +277,15 @@ FocusScope {
                     readonly property int nameInset: 14 + Math.round(20 * theme.textScale) + 12
                     x: LayoutMirroring.enabled ? here.width - width - nameInset : nameInset
                     y: 8
+                    width: here.width - nameInset - 14
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
                     readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
                     visible: here.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
-                    text: searching ? qsTr("Searching…") : backend.folder.query ? qsTr("No matches") : qsTr("No items")
+                    text: searching ? qsTr("Searching…")
+                        : backend.folder.query ? qsTr("No matches")
+                        : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("No items")
+                    textFormat: Text.PlainText
                     color: theme.secondaryForeground
                 }
             }
