@@ -833,6 +833,9 @@ QString Backend::typeName(const QString &mime) {
 }
 
 Backend::~Backend() {
+    // Cancel any queued details reads, archive listings, or plugin details
+    // commands before they start work for a window that is going away.
+    ++*m_describing;
     if (s_working == this)
         s_working = nullptr;
     // The preview follows this window; it closes with it.

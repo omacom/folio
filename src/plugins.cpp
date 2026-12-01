@@ -552,10 +552,19 @@ void Plugins::reload(bool pollAll) {
 }
 
 void Plugins::apply(const QList<Manifest> &manifests) {
-    QSet<QString> before;
+    QHash<QString, Manifest> before;
     for (const Manifest &m : std::as_const(m_manifests))
-        before.insert(m.id);
+        before.insert(m.id, m);
     m_manifests = manifests;
+
+    // Plugins that went away, or whose details command or scope changed,
+    // drop their cached rows and in-flight waiters before detailsChanged().
+    for (auto it = before.cbegin(); it != before.cend(); ++it) {
+        const Manifest *now = manifest(it.key());
+        if (!now || now->dir != it->dir || now->details != it->details || now->detailsUnder != it->detailsUnder
+            || now->detailsTypes != it->detailsTypes)
+            forgetDetails(it.key());
+    }
 
     qDeleteAll(m_timers);
     m_timers.clear();
@@ -855,11 +864,15 @@ void Plugins::ask(const Manifest &plugin, const QString &path, const QString &ke
         if (!run) {
             // Its first caller moved on before its turn; the next, if any,
             // has it run for them.
-            QList<Asker> &askers = m_asking[key];
-            askers.removeFirst();
-            if (askers.isEmpty())
-                m_asking.remove(key);
-            else if (const Manifest *m = manifest(id))
+            auto it = m_asking.find(key);
+            if (it == m_asking.end())
+                return;
+            if (!it->isEmpty())
+                it->removeFirst();
+            const Manifest *m = manifest(id);
+            if (it->isEmpty() || !m || m->details.isEmpty())
+                m_asking.erase(it);
+            else
                 ask(*m, path, key);
             return;
         }
