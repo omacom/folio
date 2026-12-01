@@ -964,6 +964,40 @@ private slots:
         QCOMPARE(Backend::sortFor(monkey), QString("name"));
     }
 
+    void foldersRememberOrderWhenSettingsDirDoesNotExist()
+    {
+        QTemporaryDir home, freshSettings;
+        QVERIFY(home.isValid());
+        QVERIFY(freshSettings.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Downloads"));
+        const QString downloads = home.filePath("Downloads");
+        const QString previousSettings = settings.filePath("folio.conf");
+        const QString missingDirSettings = freshSettings.filePath("missing/nested/folio.conf");
+        QVERIFY(!QFileInfo::exists(QFileInfo(missingDirSettings).absolutePath()));
+
+        Backend::setSettingsFile(missingDirSettings);
+        const auto restore = qScopeGuard([previousSettings] {
+            Backend::setSettingsFile(previousSettings);
+        });
+
+        Backend backend(home.path());
+        backend.navigate(downloads);
+        QCOMPARE(backend.folder()->sortMode(), QString("name"));
+        backend.chooseSort("modified");
+        QVERIFY(QFileInfo::exists(missingDirSettings));
+        QCOMPARE(Backend::sortFor(downloads), QString("modified"));
+
+        // Flush the in-memory sorts cache by querying another file, then reload
+        // from disk in a fresh Backend instance.
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::sortFor(downloads);
+        Backend::setSettingsFile(missingDirSettings);
+
+        Backend other(home.path());
+        other.navigate(downloads);
+        QCOMPARE(other.folder()->sortMode(), QString("modified"));
+    }
+
     void columnsShowEachFolderInItsOwnOrder()
     {
         QTemporaryDir home;
