@@ -14981,6 +14981,8 @@ private slots:
         write(deep + "/sub/leaf.txt", "x");
 
         Backend backend(home.path());
+        Places places(home.path());
+        backend.setPlaces(&places);
         Theme theme(home.filePath("theme"));
         FileOps fileOps;
         Translator translator(home.filePath("language"), home.path());
@@ -15048,10 +15050,18 @@ private slots:
         QCOMPARE(readReal("contentWidth"), clampedWidth);
         QTRY_COMPARE(readReal("contentX"), revealedX);
 
-        // Scroll oldest again, then navigate into `sub` (still within the
-        // clamped contentWidth) and verify revealEnd() still brings `here` back.
+        // Scroll oldest again, then verify a breadcrumb-only refresh (e.g. from
+        // Places::changed on a drive rename/mount update) preserves contentX
+        // instead of snapping back to the newest column.
         QMetaObject::invokeMethod(root.get(), "scrollOldest");
-        QTRY_COMPARE(readReal("contentX"), mirrored ? 3 * 261.0 : 0.0);
+        const qreal oldestX = mirrored ? 3 * 261.0 : 0.0;
+        QTRY_COMPARE(readReal("contentX"), oldestX);
+        emit places.changed();
+        QCoreApplication::processEvents();
+        QCOMPARE(readReal("contentX"), oldestX);
+
+        // Navigating into `sub` (still within the clamped contentWidth) does
+        // call revealEnd() and brings `here` back into view.
         backend.navigate(deep + "/sub");
         QTRY_COMPARE(backend.folder()->rowCount(), 1);
         QTRY_COMPARE(readReal("contentWidth"), clampedWidth);
@@ -15205,9 +15215,11 @@ private slots:
         QVERIFY(enterEmpty.isAccepted());
         QVERIFY(highlight->isVisible());
 
-        // 2. Moving onto the refusing subfolder clears the backdrop highlight.
+        // 2. Moving onto the refusing subfolder rejects the move (forbidden cursor)
+        // and clears the backdrop highlight.
         QDragMoveEvent moveOverRefusing(QPointF(100, 20), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
         QGuiApplication::sendEvent(window, &moveOverRefusing);
+        QVERIFY(!moveOverRefusing.isAccepted());
         QVERIFY(!highlight->isVisible());
 
         // 3. Moving onto an accepting subfolder activates that subfolder while keeping backdrop unlit.
@@ -15217,7 +15229,7 @@ private slots:
         QVERIFY(root->property("otherContains").toBool());
         QVERIFY(!highlight->isVisible());
 
-        // 4. Moving back to empty space restores the backdrop highlight, and leaving clears it.
+        // 4. Moving back to empty space restores drag acceptance and the backdrop highlight.
         QDragMoveEvent moveBackEmpty(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
         QGuiApplication::sendEvent(window, &moveBackEmpty);
         QVERIFY(moveBackEmpty.isAccepted());
@@ -15228,7 +15240,23 @@ private slots:
         QGuiApplication::sendEvent(window, &leave);
         QVERIFY(!highlight->isVisible());
 
-        // 5. Null `items` (e.g. while a Loader is switching views) safely rejects without error.
+        // 5. Entering directly over the refusing subfolder rejects (forbidden cursor),
+        // and moving off it onto empty space then accepts and lights up the backdrop.
+        QDragEnterEvent enterRefusing(QPointF(100, 20), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &enterRefusing);
+        QVERIFY(!enterRefusing.isAccepted());
+        QVERIFY(!highlight->isVisible());
+
+        QDragMoveEvent moveToEmpty(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &moveToEmpty);
+        QVERIFY(moveToEmpty.isAccepted());
+        QVERIFY(highlight->isVisible());
+
+        QDragLeaveEvent leave2;
+        QGuiApplication::sendEvent(window, &leave2);
+        QVERIFY(!highlight->isVisible());
+
+        // 6. Null `items` (e.g. while a Loader is switching views) safely rejects without error.
         root->setProperty("detachItems", true);
         QDragEnterEvent enterDetached(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
         QGuiApplication::sendEvent(window, &enterDetached);

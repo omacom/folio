@@ -59,6 +59,7 @@ FocusScope {
     // shows what's above again.
     property int hidden: 0
     property string startingAt: ""
+    property string lastPath: ""
     function startAt(path) {
         startingAt = path
         if (backend.path === path)
@@ -76,6 +77,8 @@ FocusScope {
         let same = 0
         while (same < trail.count && same < want.length && trail.get(same).path === want[same].path)
             ++same
+        const navigated = same !== trail.count || same !== want.length || lastPath !== backend.path
+        lastPath = backend.path
         // Somewhere else altogether (another drive, /) starts from its top.
         if (same === 0)
             hidden = 0
@@ -90,7 +93,7 @@ FocusScope {
         hidden = Math.min(hidden, trail.count)
         if (startingAt.length > 0 && backend.path === startingAt)
             started()
-        else
+        else if (navigated)
             revealEnd()
     }
     onCrumbsChanged: syncTrail()

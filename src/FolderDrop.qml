@@ -11,37 +11,35 @@ DropArea {
     property string folder
     // The list or grid whose items lie over this area.
     property Item items
-    // Keep the drop area registered while dragging over this folder so moving
-    // across a subfolder doesn't make Qt ignore the backdrop for the rest of
-    // the drag; `acceptable` tracks whether the pointer itself is on empty
-    // space and drives the highlight.
-    property bool acceptable: false
 
-    function canDropHere(drag) {
-        return !!drag && !!items && !!items.contentItem && typeof items.itemAt === "function"
-            && fileOps.canDrop(drag.urls, folder)
-    }
-
-    function overFolder(drag) {
-        const at = area.mapToItem(items.contentItem, drag.x, drag.y)
+    function overEmptySpace(x, y) {
+        if (!items || !items.contentItem || typeof items.itemAt !== "function")
+            return false
+        const at = area.mapToItem(items.contentItem, x, y)
         const item = items.itemAt(at.x, at.y)
-        return !!(item && item.isDir)
+        return !(item && item.isDir)
     }
 
-    function updateDrag(drag) {
-        const can = canDropHere(drag)
-        acceptable = can && !overFolder(drag)
-        drag.accepted = can
+    function takes(drag) {
+        return !!drag && overEmptySpace(drag.x, drag.y) && fileOps.canDrop(drag.urls, folder)
+    }
+
+    // Exclude folder items from hit-testing so Qt leaves this backdrop cleanly
+    // over a refusing subfolder (clearing containsDrag and showing a forbidden
+    // cursor) without putting the backdrop on its drag ignore list when the
+    // pointer moves back to empty space.
+    containmentMask: QtObject {
+        function contains(point: point) : bool {
+            return point.x >= 0 && point.y >= 0 && point.x < area.width && point.y < area.height
+                && area.overEmptySpace(point.x, point.y)
+        }
     }
 
     keys: ["text/uri-list"]
-    onContainsDragChanged: if (!containsDrag) acceptable = false
-    onEntered: (drag) => updateDrag(drag)
-    onPositionChanged: (drag) => updateDrag(drag)
-    onExited: acceptable = false
+    onEntered: (drag) => { drag.accepted = takes(drag) }
+    onPositionChanged: (drag) => { drag.accepted = takes(drag) }
     onDropped: (drop) => {
-        acceptable = false
-        if (!canDropHere(drop) || overFolder(drop))
+        if (!takes(drop))
             return
         fileOps.dropInto(drop.urls, folder)
         drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
@@ -50,7 +48,7 @@ DropArea {
     Rectangle {
         anchors.fill: parent
         anchors.margins: 2
-        visible: area.containsDrag && area.acceptable
+        visible: area.containsDrag
         color: Qt.alpha(theme.accent, 0.05)
         border.width: 2
         border.color: theme.accent
