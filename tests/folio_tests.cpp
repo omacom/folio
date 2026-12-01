@@ -20,6 +20,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -495,7 +496,10 @@ static bool ended(pid_t pid)
     if (::kill(pid, 0) != 0 || !stat.open(QIODevice::ReadOnly))
         return true;
     const QByteArray line = stat.readAll();
-    return line.mid(line.lastIndexOf(')') + 2, 1) == "Z";
+    if (line.isEmpty())
+        return true;
+    const QByteArray state = line.mid(line.lastIndexOf(')') + 2, 1);
+    return state == "Z" || state == "X" || state == "x";
 }
 
 // The plugins that come with Folio, as their checkout has them.
@@ -570,10 +574,29 @@ static ChooserRequest chooserRequest(ChooserRequest::Mode mode, const QVariantMa
 
 class FolioTests : public QObject {
     Q_OBJECT
-    // Where the tests' folders keep their orders, away from the real ones.
+    // Where the tests' folders keep their orders and baseline config, away from the real ones.
     QTemporaryDir settings;
+    // Per-slot XDG_CONFIG_HOME / QSettings directory so slots never read real
+    // ~/.config/omarchy or leak QSettings between slots.
+    std::unique_ptr<QTemporaryDir> slotConfig;
+    // Process-global state captured once in initTestCase() and restored in cleanupTestCase().
+    QByteArray initialXdgConfigHome;
+    QString initialConfigDir;
+    QLocale initialLocale;
+    Qt::LayoutDirection initialLayoutDirection = Qt::LeftToRight;
+    QFont initialFont;
+    QString initialOrgName;
+    QString initialOrgDomain;
+    QString initialCwd;
+    QString lastSlotSettingsPath;
     // The notifications burning would have shown, newest last.
     QList<Notifications::Note> notes;
+
+    static void setUserSettingsDir(const QString &path)
+    {
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, path);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, path);
+    }
 
 private slots:
     void initTestCase()
@@ -581,6 +604,21 @@ private slots:
         qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
         qmlRegisterType<DragPicture>("Folio", 1, 0, "DragPicture");
         qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
+        // Capture host state once and isolate XDG_CONFIG_HOME before any test
+        // can construct Theme, Translator, or QSettings.
+        initialXdgConfigHome = qgetenv("XDG_CONFIG_HOME");
+        initialConfigDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+        initialLocale = QLocale();
+        initialLayoutDirection = QGuiApplication::layoutDirection();
+        initialFont = QGuiApplication::font();
+        initialOrgName = QCoreApplication::organizationName();
+        initialOrgDomain = QCoreApplication::organizationDomain();
+        initialCwd = QDir::currentPath();
+        QVERIFY(settings.isValid());
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+        setUserSettingsDir(settings.path());
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         // No test ever reaches the real udisks, which would change real disks.
         fakeDisks({});
         Backend::setSettingsFile(settings.filePath("folio.conf"));
@@ -594,6 +632,52 @@ private slots:
     void init()
     {
         notes.clear();
+        slotConfig = std::make_unique<QTemporaryDir>();
+        QVERIFY(slotConfig->isValid());
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(slotConfig->path()));
+        setUserSettingsDir(slotConfig->path());
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
+        Backend::setSettingsFile(slotConfig->filePath("folio.conf"));
+        const QString settingsPath = QSettings().fileName();
+        QVERIFY2(settingsPath.startsWith(slotConfig->path() + '/'), qPrintable(settingsPath));
+        QVERIFY(settingsPath != lastSlotSettingsPath);
+        lastSlotSettingsPath = settingsPath;
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+        QGuiApplication::setFont(initialFont);
+        QDir::setCurrent(initialCwd);
+    }
+
+    void cleanup()
+    {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+        QGuiApplication::setFont(initialFont);
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
+        QDir::setCurrent(initialCwd);
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+        setUserSettingsDir(settings.path());
+        Backend::setSettingsFile(settings.filePath("folio.conf"));
+        slotConfig.reset();
+    }
+
+    void cleanupTestCase()
+    {
+        if (initialXdgConfigHome.isNull())
+            qunsetenv("XDG_CONFIG_HOME");
+        else
+            qputenv("XDG_CONFIG_HOME", initialXdgConfigHome);
+        setUserSettingsDir(initialConfigDir);
+        QLocale::setDefault(initialLocale);
+        QGuiApplication::setLayoutDirection(initialLayoutDirection);
+        QGuiApplication::setFont(initialFont);
+        QCoreApplication::setOrganizationName(initialOrgName);
+        QCoreApplication::setOrganizationDomain(initialOrgDomain);
+        QDir::setCurrent(initialCwd);
     }
 
     void dragPicturesKeepTheLatestImage()
@@ -971,7 +1055,7 @@ private slots:
         QVERIFY(freshSettings.isValid());
         QVERIFY(QDir(home.path()).mkpath("Downloads"));
         const QString downloads = home.filePath("Downloads");
-        const QString previousSettings = settings.filePath("folio.conf");
+        const QString previousSettings = slotConfig->filePath("folio.conf");
         const QString missingDirSettings = freshSettings.filePath("missing/nested/folio.conf");
         QVERIFY(!QFileInfo::exists(QFileInfo(missingDirSettings).absolutePath()));
 
@@ -8450,7 +8534,7 @@ private slots:
             const bool shown = image && QTest::qWaitFor([&] { return image->property("implicitWidth").toInt() > 0; }, 5000);
             return shown ? image->property("implicitWidth").toInt() : -1;
         };
-        QCOMPARE(shownWidth(then), 128);
+        QCOMPARE(shownWidth(then), 64);
 
         // Saved over twice within one second, as an editor's quick saves
         // can be: the spec's whole seconds can't tell them apart.
@@ -8462,9 +8546,9 @@ private slots:
             QVERIFY(saved.setFileTime(when, QFileDevice::FileModificationTime));
         };
         saveAt({32, 64}, second.addMSecs(100));
-        QCOMPARE(shownWidth(second.addMSecs(100)), 64);
+        QCOMPARE(shownWidth(second.addMSecs(100)), 32);
         saveAt({64, 32}, second.addMSecs(600));
-        QCOMPARE(shownWidth(second.addMSecs(600)), 128);
+        QCOMPARE(shownWidth(second.addMSecs(600)), 64);
     }
 
     void thumbnailsReadInstalledThumbnailers()
@@ -8650,6 +8734,80 @@ private slots:
         QVERIFY(qGray(page.pixel(page.width() - 3, page.height() - 3)) > 200);
     }
 
+    void thumbnailsKeepSmallRastersNativeAndRenderSvgsSharp()
+    {
+        QTemporaryDir dir;
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+
+        // A small raster PNG must not be upscaled past its native dimensions.
+        QImage small(32, 16, QImage::Format_RGB32);
+        small.fill(Qt::green);
+        const QString smallPng = dir.filePath("small.png");
+        QVERIFY(small.save(smallPng));
+        const QImage smallThumb = thumbnails.load(smallPng, "image/png", 256);
+        QCOMPARE(smallThumb.size(), QSize(32, 16));
+        QCOMPARE(smallThumb.pixelColor(0, 0), QColor(Qt::green));
+
+        // A large raster PNG is still downscaled to fit the target bucket.
+        QImage large(400, 200, QImage::Format_RGB32);
+        large.fill(Qt::blue);
+        const QString largePng = dir.filePath("large.png");
+        QVERIFY(large.save(largePng));
+        QCOMPARE(thumbnails.load(largePng, "image/png", 128).size(), QSize(128, 64));
+
+        // A small vector SVG still rasterizes crisp at the requested target size.
+        if (QImageReader::supportedImageFormats().contains("svg")) {
+            const QString smallSvg = dir.filePath("icon.svg");
+            write(smallSvg,
+                  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"12\" viewBox=\"0 0 24 12\">"
+                  "<rect width=\"24\" height=\"12\" fill=\"#ff0000\"/></svg>");
+            const QImage svgThumb = thumbnails.load(smallSvg, "image/svg+xml", 256);
+            QCOMPARE(svgThumb.size(), QSize(256, 128));
+            QCOMPARE(svgThumb.pixelColor(10, 10), QColor(Qt::red));
+        }
+    }
+
+    void thumbnailsPdfPageDoesNotDeadlockOnLargeStderr()
+    {
+        QTemporaryDir dir;
+        QImage frame(48, 64, QImage::Format_RGB32);
+        frame.fill(Qt::darkGreen);
+        const QString framePath = dir.filePath("frame.png");
+        QVERIFY(frame.save(framePath));
+
+        const QString binDir = dir.filePath("bin");
+        QDir().mkpath(binDir);
+        const QString fdsFile = dir.filePath("pdftoppm_fds.txt");
+        const QString fakePdftoppm = binDir + "/pdftoppm";
+        // Verify stdin/stdout/stderr are redirected to /dev/null (avoiding
+        // unbounded buffering or pipe deadlock) and large writes succeed.
+        write(fakePdftoppm,
+              "#!/bin/sh\n"
+              "fd0=$(readlink /proc/$$/fd/0)\n"
+              "fd1=$(readlink /proc/$$/fd/1)\n"
+              "fd2=$(readlink /proc/$$/fd/2)\n"
+              "printf '%s\\n%s\\n%s\\n' \"$fd0\" \"$fd1\" \"$fd2\" > \"" + fdsFile.toUtf8() + "\"\n"
+              "head -c 131072 /dev/zero | tr '\\0' 'e' >&2\n"
+              "head -c 131072 /dev/zero | tr '\\0' 'o'\n"
+              "for out; do :; done\n"
+              "cp \"" + framePath.toUtf8() + "\" \"${out}.png\"\n");
+        QVERIFY(QFile::setPermissions(fakePdftoppm, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        const QString pdf = dir.filePath("noisy.pdf");
+        write(pdf, "%PDF-1.4\n");
+
+        const auto restorePath = pathAt(binDir + ":" + QString::fromLocal8Bit(qgetenv("PATH")));
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")}, {}, 2000);
+        QElapsedTimer timer;
+        timer.start();
+        const QImage page = thumbnails.load(pdf, "application/pdf", 128);
+        QVERIFY2(timer.elapsed() < 1500, qPrintable(QString("pdftoppm stalled for %1 ms").arg(timer.elapsed())));
+        QCOMPARE(page.size(), QSize(48, 64));
+        QCOMPARE(page.pixelColor(4, 4), QColor(Qt::darkGreen));
+        const QStringList fds = QString::fromUtf8(contents(fdsFile)).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(fds, QStringList({"/dev/null", "/dev/null", "/dev/null"}));
+    }
+
     void thumbnailsFollowWhatAFileHoldsWhenItsNameSaysNothing()
     {
         // A picture or a PDF whose name gives no type is thumbnailed as what it holds, and a name that gives one is believed.
@@ -8669,9 +8827,9 @@ private slots:
         Thumbnails thumbnails(dir.filePath("cache"), {dir.path()});
         const QString unnamed = "application/octet-stream";
 
-        // Qt's own reader draws the picture at the size asked for; the thumbnailer's frame comes as it was made.
-        QCOMPARE(thumbnails.load(bare, unnamed, 128).size(), QSize(128, 64));
-        QCOMPARE(thumbnails.load(odd, unnamed, 128).size(), QSize(128, 64));
+        // Qt's own reader keeps small raster pictures at their native size; the thumbnailer's frame comes as it was made.
+        QCOMPARE(thumbnails.load(bare, unnamed, 128).size(), QSize(64, 32));
+        QCOMPARE(thumbnails.load(odd, unnamed, 128).size(), QSize(64, 32));
         QCOMPARE(thumbnails.load(dir.filePath("report.download"), unnamed, 128).size(), QSize(40, 20));
         // The name said a type: the file isn't read to doubt it.
         QVERIFY(thumbnails.load(zip, "application/zip", 128).isNull());
@@ -9115,7 +9273,7 @@ private slots:
         picture.fill(Qt::red);
         QVERIFY(picture.save(path));
         Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
-        QCOMPARE(thumbnails.load(path, "image/png", 256).size(), QSize(256, 128));
+        QCOMPARE(thumbnails.load(path, "image/png", 256).size(), QSize(200, 100));
         Theme theme(home.filePath("theme"));
         QQmlEngine engine;
         auto *images = new GatedImages;
@@ -10215,6 +10373,106 @@ private slots:
         Previewer previewer;
         previewer.start(dir.filePath("notes.zip"), false, "name");
         QTRY_COMPARE(previewer.text(), sentence);
+    }
+
+    void archiveNamesCancelsDrainsStderrAndPassesPassphrase()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("src");
+        write(dir.filePath("src/a.txt"), "hello");
+        const QString tar = dir.filePath("ok.tar");
+        QCOMPARE(QProcess::execute("bsdtar", {"-cf", tar, "-C", dir.filePath("src"), "a.txt"}), 0);
+
+        // Preserve `ok` semantics for valid, invalid, encrypted, and pre-cancelled calls.
+        bool ok = false;
+        QCOMPARE(Previewer::archiveNames(tar, 500, &ok), QString("a.txt"));
+        QVERIFY(ok);
+
+        const QString encZip = dir.filePath("enc.zip");
+        QCOMPARE(QProcess::execute("bsdtar", {"--options", "zip:encryption=aes256", "--passphrase", "secret",
+                                              "-acf", encZip, "-C", dir.filePath("src"), "a.txt"}), 0);
+        ok = false;
+        QCOMPARE(Previewer::archiveNames(encZip, 500, &ok), QString("a.txt"));
+        QVERIFY(ok);
+
+        const QString bad = dir.filePath("bad.zip");
+        write(bad, "not an archive\n");
+        ok = true;
+        QCOMPARE(Previewer::archiveNames(bad, 500, &ok), QString("Couldn't list this archive."));
+        QVERIFY(!ok);
+
+        ok = true;
+        QCOMPARE(Previewer::archiveNames(tar, 500, &ok, [] { return true; }), QString());
+        QVERIFY(!ok);
+
+        // Verify stdin/stderr are redirected to /dev/null (avoiding unbounded
+        // buffering or pipe deadlock), large stderr writes succeed, and
+        // --passphrase is passed so encrypted archives never prompt on /dev/tty.
+        const QString noisyBin = dir.filePath("noisy_bin");
+        QDir().mkpath(noisyBin);
+        const QString argsFile = dir.filePath("bsdtar_args.txt");
+        const QString fdsFile = dir.filePath("bsdtar_fds.txt");
+        const QString noisyTar = noisyBin + "/bsdtar";
+        write(noisyTar,
+              "#!/bin/sh\n"
+              "fd0=$(readlink /proc/$$/fd/0)\n"
+              "fd2=$(readlink /proc/$$/fd/2)\n"
+              "printf '%s\\n%s\\n' \"$fd0\" \"$fd2\" > \"" + fdsFile.toUtf8() + "\"\n"
+              "printf '%s\\n' \"$@\" > \"" + argsFile.toUtf8() + "\"\n"
+              "head -c 131072 /dev/zero | tr '\\0' 'w' >&2\n"
+              "printf 'alpha.txt\\nbeta.txt\\n'\n");
+        QVERIFY(QFile::setPermissions(noisyTar, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        {
+            const auto restorePath = pathAt(noisyBin + ":" + QString::fromLocal8Bit(qgetenv("PATH")));
+            QElapsedTimer timer;
+            timer.start();
+            ok = false;
+            const QString listed = Previewer::archiveNames(tar, 500, &ok);
+            QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("bsdtar stalled for %1 ms").arg(timer.elapsed())));
+            QVERIFY(ok);
+            QCOMPARE(listed, QString("alpha.txt\nbeta.txt"));
+            const QStringList args = QString::fromUtf8(contents(argsFile)).split('\n', Qt::SkipEmptyParts);
+            QVERIFY2(args.contains("--passphrase"), qPrintable(args.join(' ')));
+            const QStringList fds = QString::fromUtf8(contents(fdsFile)).split('\n', Qt::SkipEmptyParts);
+            QCOMPARE(fds, QStringList({"/dev/null", "/dev/null"}));
+        }
+
+        // Mid-flight cancellation kills the running bsdtar process promptly.
+        const QString hangBin = dir.filePath("hang_bin");
+        QDir().mkpath(hangBin);
+        const QString pidFile = dir.filePath("bsdtar.pid");
+        const QString hangTar = hangBin + "/bsdtar";
+        write(hangTar,
+              "#!/bin/sh\n"
+              "sleep 300 &\n"
+              "echo $! > \"" + pidFile.toUtf8() + "\"\n"
+              "wait\n");
+        QVERIFY(QFile::setPermissions(hangTar, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        {
+            const auto restorePath = pathAt(hangBin + ":" + QString::fromLocal8Bit(qgetenv("PATH")));
+            std::atomic<bool> cancel{false};
+            bool cancelOk = true;
+            QString cancelResult;
+            QElapsedTimer stopTimer;
+            std::thread worker([&] {
+                cancelResult = Previewer::archiveNames(tar, 500, &cancelOk, [&] { return cancel.load(); });
+            });
+            const auto joinWorker = qScopeGuard([&] {
+                cancel.store(true);
+                if (worker.joinable())
+                    worker.join();
+            });
+            QTRY_VERIFY(QFile::exists(pidFile) && !contents(pidFile).trimmed().isEmpty());
+            const int childPid = QString::fromLatin1(contents(pidFile)).trimmed().toInt();
+            QVERIFY(childPid > 0);
+            stopTimer.start();
+            cancel.store(true);
+            worker.join();
+            QVERIFY2(stopTimer.elapsed() < 1500, qPrintable(QString("cancel took %1 ms").arg(stopTimer.elapsed())));
+            QVERIFY(!cancelOk);
+            QVERIFY(cancelResult.isEmpty());
+            QTRY_VERIFY(ended(childPid));
+        }
     }
 
     void previewStepsPastAOnePagePdf()
@@ -11528,6 +11786,7 @@ private slots:
         closing = window;
         window->close();
         QTRY_VERIFY(!closing);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
     }
 
@@ -11572,8 +11831,8 @@ private slots:
     {
         QTemporaryDir dir;
         write(dir.filePath("note.txt"), "hello\n");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Thumbnails thumbnails(dir.filePath("cache"));
         Previewer previewer;
         previewer.start(dir.filePath("note.txt"), false, "name");
@@ -11602,8 +11861,8 @@ private slots:
         QTemporaryDir dir;
         for (int i = 0; i < 12; ++i)
             write(dir.filePath(QString("file_%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -11626,7 +11885,9 @@ private slots:
         window->setProperty("viewMode", "grid");
         window->resize(900, 640);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -11662,7 +11923,7 @@ private slots:
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(gridView->isEnabled());
         QTRY_VERIFY(gridView->hasActiveFocus());
-        window->close();
+        closeAndFlush(window);
     }
 
     void fileManager1ServiceAndShowItemWhileLoading()
@@ -11809,8 +12070,8 @@ private slots:
         write(dir.filePath("a.txt"), "x");
         write(dir.filePath("b.txt"), "x");
         write(dir.filePath("c.txt"), "x");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -11831,7 +12092,9 @@ private slots:
         window->setProperty("viewMode", "columns");
         window->resize(900, 500);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -11862,7 +12125,7 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, bottom);
         QCoreApplication::processEvents();
         QCOMPARE(backend->folder()->selectedCount(), 0);
-        window->close();
+        closeAndFlush(window);
     }
 
     void previewPaneSwapsImagesWithoutBlankFlashOrLayoutJump()
@@ -12238,8 +12501,8 @@ private slots:
         QDir(dir.path()).mkdir("alpha");
         QDir(dir.path()).mkdir("beta");
         write(dir.filePath("note.txt"), "x");
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -12259,7 +12522,9 @@ private slots:
         window->setProperty("settled", true);
         window->resize(900, 600);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -12363,7 +12628,7 @@ private slots:
         window->setProperty("helpVisible", false);
         QTRY_VERIFY(!window->property("helpVisible").toBool());
 
-        window->close();
+        closeAndFlush(window);
     }
 
     void columnsKeepActiveColumnVisibleInNarrowAndMediumViewports_data()
@@ -13110,8 +13375,8 @@ private slots:
         QVERIFY(QDir(dir.path()).mkdir("created-dir"));
         FileOps::forgetHistory();
 
-        Translator translator;
-        Theme theme;
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
         Places places(dir.path());
         Thumbnails thumbnails(dir.filePath("cache"));
         Plugins plugins(QStringLiteral("en"), {});
@@ -13133,7 +13398,9 @@ private slots:
         window->setProperty("settled", true);
         window->resize(900, 640);
         window->show();
+        window->requestActivate();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
         QCoreApplication::processEvents();
 
         auto *pane = window->property("activePane").value<QQuickItem *>();
@@ -13234,7 +13501,7 @@ private slots:
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2/keep.txt")).exists());
 
-        window->close();
+        closeAndFlush(window);
 
         // 6. Concurrent pending new folders (two windows) preserve redo even
         // when canceled in non-LIFO order, and a full 50-entry undo stack does
@@ -13672,11 +13939,14 @@ private slots:
         const QString wasOrg = QCoreApplication::organizationName();
         const QString wasDomain = QCoreApplication::organizationDomain();
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+        setUserSettingsDir(config.path());
         QCoreApplication::setOrganizationName(QStringLiteral("folio-test"));
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-test.local"));
-        const auto restore = qScopeGuard([wasConfig, wasOrg, wasDomain] {
+        const QString prevSettingsDir = slotConfig->path();
+        const auto restore = qScopeGuard([wasConfig, wasOrg, wasDomain, prevSettingsDir] {
             QCoreApplication::setOrganizationName(wasOrg);
             QCoreApplication::setOrganizationDomain(wasDomain);
+            setUserSettingsDir(prevSettingsDir);
             if (wasConfig.isNull())
                 qunsetenv("XDG_CONFIG_HOME");
             else
@@ -13689,7 +13959,7 @@ private slots:
         }
 
         Backend backend(dir.path());
-        Theme theme;
+        Theme theme(config.filePath("theme"));
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("theme", &theme);
@@ -13790,7 +14060,7 @@ private slots:
         write(to.filePath("b.txt"), "old-b");
 
         FileOps fileOps;
-        Theme theme;
+        Theme theme(slotConfig->filePath("theme"));
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("theme", &theme);
@@ -14110,9 +14380,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!pane->property("asking").toBool());
 
-            QPointer<QQuickWindow> closing(window);
-            window->close();
-            QTRY_VERIFY(!closing);
+            closeAndFlush(window);
         }
 
         // 2) Normal window with split pane: Ctrl+W, Ctrl+1/2/3, zoom,
@@ -14220,9 +14488,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
             QTRY_VERIFY(!window->property("split").toBool());
 
-            QPointer<QQuickWindow> closing(window);
-            window->close();
-            QTRY_VERIFY(!closing);
+            closeAndFlush(window);
         }
 
         // Verify no circular binding or QML type/reference errors were emitted.
@@ -15622,7 +15888,486 @@ private slots:
         }
     }
 
+    void extractAllFailedSkipsEmptyPlacementJob()
+    {
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Extracting needs bsdtar.");
+        FileOps::forgetHistory();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("bad1.zip"), QByteArray(128, 'a'));
+        write(dir.filePath("bad2.zip"), QByteArray(128, 'b'));
+
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QSignalSpy done(&ops, &FileOps::done);
+        bool wasBusy = false;
+        int busyStarts = 0;
+        connect(&ops, &FileOps::busyChanged, &ops, [&] {
+            const bool nowBusy = !ops.busy().isEmpty();
+            if (!wasBusy && nowBusy)
+                ++busyStarts;
+            wasBusy = nowBusy;
+        });
+
+        ops.extract({dir.filePath("bad1.zip"), dir.filePath("bad2.zip")});
+        QVERIFY(failed.wait(5000));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCoreApplication::processEvents();
+
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(done.count(), 0);
+        // Only the unpack job should run; no redundant second placement job.
+        QCOMPARE(busyStarts, 1);
+        QCOMPARE(ops.undoName(), QString());
+        QCOMPARE(everything(dir.path()), QStringList({"bad1.zip", "bad2.zip"}));
+    }
+
+    void pendingNewFolderCancelPreservesUndoOrderAndSettlesLeaks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // 1. FIFO cancel of two concurrent pending folders at a full 50-entry
+        // undo stack restores both evicted entries in their original order.
+        FileOps::forgetHistory();
+        FileOps opsA, opsB;
+        QString cur = dir.filePath("c-0.txt");
+        write(cur, "x");
+        for (int i = 1; i <= 50; ++i) {
+            const QString nextName = QString("c-%1.txt").arg(i);
+            QCOMPARE(opsA.rename(cur, nextName), QString());
+            cur = dir.filePath(nextName);
+        }
+        opsA.newFolder(dir.path());
+        opsB.newFolder(dir.path());
+        QCOMPARE(opsA.discardNewFolder(dir.filePath("Untitled Folder")), QString());
+        QCOMPARE(opsB.discardNewFolder(dir.filePath("Untitled Folder 2")), QString());
+        for (int i = 50; i >= 1; --i) {
+            QCOMPARE(opsA.undoName(), QString("Undo Rename"));
+            opsA.undo();
+            QTRY_VERIFY(QFileInfo::exists(dir.filePath(QString("c-%1.txt").arg(i - 1))) && opsA.busy().isEmpty());
+        }
+        QCOMPARE(opsA.undoName(), QString());
+
+        // 2. Cancelling a non-empty pending folder keeps it, settles its
+        // pending state, and does not let another cancel restore savedRedo.
+        FileOps::forgetHistory();
+        write(dir.filePath("r1.txt"), "x");
+        QCOMPARE(opsA.rename(dir.filePath("r1.txt"), "r2.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r1.txt")) && opsA.busy().isEmpty());
+
+        opsA.newFolder(dir.path());
+        opsB.newFolder(dir.path());
+        write(dir.filePath("Untitled Folder/keep.txt"), "k");
+        QCOMPARE(opsA.discardNewFolder(dir.filePath("Untitled Folder")), QString());
+        QVERIFY(QFileInfo(dir.filePath("Untitled Folder/keep.txt")).exists());
+        QCOMPARE(opsB.discardNewFolder(dir.filePath("Untitled Folder 2")), QString());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
+
+        QSignalSpy notice(&opsA, &FileOps::notice);
+        opsA.redo();
+        QCOMPARE(notice.count(), 1);
+        QVERIFY(QFileInfo::exists(dir.filePath("r1.txt")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("r2.txt")));
+
+        // 3. Cancelling a pending folder that was already removed externally
+        // drops its bogus MakingFolder undo entry and restores savedRedo.
+        FileOps::forgetHistory();
+        QVERIFY(QDir(dir.filePath("Untitled Folder")).removeRecursively());
+        QCOMPARE(opsA.rename(dir.filePath("r1.txt"), "r2.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r1.txt")) && opsA.busy().isEmpty());
+
+        opsA.newFolder(dir.path());
+        QVERIFY(QDir().rmdir(dir.filePath("Untitled Folder")));
+        QCOMPARE(opsA.discardNewFolder(dir.filePath("Untitled Folder")), QString());
+        QCOMPARE(opsA.undoName(), QString());
+        opsA.redo();
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r2.txt")) && opsA.busy().isEmpty());
+
+        // 4. Destroying a FileOps settles its abandoned pending folder so
+        // savedRedo is not leaked to another pane's cancel.
+        FileOps::forgetHistory();
+        QCOMPARE(opsA.rename(dir.filePath("r2.txt"), "r3.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r2.txt")) && opsA.busy().isEmpty());
+
+        {
+            FileOps transient;
+            transient.newFolder(dir.path());
+            QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
+            opsB.newFolder(dir.path());
+            QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2")).isDir());
+        }
+        QCOMPARE(opsB.discardNewFolder(dir.filePath("Untitled Folder 2")), QString());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
+        notice.clear();
+        opsA.redo();
+        QCOMPARE(notice.count(), 1);
+        QVERIFY(QFileInfo::exists(dir.filePath("r2.txt")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("r3.txt")));
+
+        // 5. Evicting an older MakingFolder with the same path matches by
+        // history ID, not path, so a newer pending folder keeps its state.
+        FileOps::forgetHistory();
+        QTemporaryDir reuse;
+        QVERIFY(reuse.isValid());
+        opsA.newFolder(reuse.path());
+        QVERIFY(QDir().rmdir(reuse.filePath("Untitled Folder")));
+        QString seq = reuse.filePath("f-0.txt");
+        write(seq, "x");
+        for (int i = 1; i <= 49; ++i) {
+            const QString nextName = QString("f-%1.txt").arg(i);
+            QCOMPARE(opsA.rename(seq, nextName), QString());
+            seq = reuse.filePath(nextName);
+        }
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(reuse.filePath("f-48.txt")) && opsA.busy().isEmpty());
+
+        opsA.newFolder(reuse.path()); // Reuses "Untitled Folder" with a new history ID.
+        opsB.newFolder(reuse.path()); // Evicts the old externally-deleted "Untitled Folder".
+        QCOMPARE(opsA.discardNewFolder(reuse.filePath("Untitled Folder")), QString());
+        QCOMPARE(opsB.discardNewFolder(reuse.filePath("Untitled Folder 2")), QString());
+        opsA.redo();
+        QTRY_VERIFY(QFileInfo::exists(reuse.filePath("f-49.txt")) && opsA.busy().isEmpty());
+
+        // 6. When a pending folder ages out of the 50-entry undo history, it
+        // is kept on disk and clears savedRedo so cancelling later pending
+        // folders cannot resurrect the old redo branch.
+        FileOps::forgetHistory();
+        QTemporaryDir age;
+        QVERIFY(age.isValid());
+        write(age.filePath("x1.txt"), "x");
+        QCOMPARE(opsA.rename(age.filePath("x1.txt"), "x2.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(age.filePath("x1.txt")) && opsA.busy().isEmpty());
+        for (int i = 0; i < 51; ++i)
+            opsA.newFolder(age.path());
+        for (int i = 2; i <= 51; ++i)
+            QCOMPARE(opsA.discardNewFolder(age.filePath(QString("Untitled Folder %1").arg(i))), QString());
+        QVERIFY(QFileInfo(age.filePath("Untitled Folder")).isDir());
+        notice.clear();
+        opsA.redo();
+        QCOMPARE(notice.count(), 1);
+        QVERIFY(QFileInfo::exists(age.filePath("x1.txt")));
+        QVERIFY(!QFileInfo::exists(age.filePath("x2.txt")));
+
+        // 7. If the parent directory loses search permission (EACCES),
+        // discardNewFolder preserves the MakingFolder undo entry rather than
+        // misclassifying the unreadable path as externally deleted.
+        if (::geteuid() != 0) {
+            FileOps::forgetHistory();
+            QTemporaryDir locked;
+            QVERIFY(locked.isValid());
+            const QByteArray lockedPath = QFile::encodeName(locked.path());
+            auto restorePerms = qScopeGuard([lockedPath] { ::chmod(lockedPath.constData(), 0700); });
+            opsA.newFolder(locked.path());
+            QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
+            QCOMPARE(::chmod(lockedPath.constData(), 0600), 0);
+            QCOMPARE(opsA.discardNewFolder(locked.filePath("Untitled Folder")), QString());
+            QCOMPARE(::chmod(lockedPath.constData(), 0700), 0);
+            QVERIFY(QFileInfo(locked.filePath("Untitled Folder")).isDir());
+            QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
+        }
+
+        // 8. When two panes created folders at the same path (after an
+        // external move), cancelling resolves the matching entry and keeps
+        // searching past a newer mismatched entry without settling the wrong
+        // pane's pending record.
+        FileOps::forgetHistory();
+        QTemporaryDir samePath;
+        QVERIFY(samePath.isValid());
+        write(samePath.filePath("p1.txt"), "x");
+        QCOMPARE(opsA.rename(samePath.filePath("p1.txt"), "p2.txt"), QString());
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo::exists(samePath.filePath("p1.txt")) && opsA.busy().isEmpty());
+
+        opsA.newFolder(samePath.path());
+        QVERIFY(QFile::rename(samePath.filePath("Untitled Folder"), samePath.filePath("saved")));
+        opsB.newFolder(samePath.path());
+        QVERIFY(QDir().rmdir(samePath.filePath("Untitled Folder")));
+        QVERIFY(QFile::rename(samePath.filePath("saved"), samePath.filePath("Untitled Folder")));
+
+        // opsA owns the older inode currently at "Untitled Folder"; cancelling
+        // removes it and drops opsA's entry without settling opsB's record.
+        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        QVERIFY(!QFileInfo::exists(samePath.filePath("Untitled Folder")));
+        // Cancelling opsB now finds its entry gone (ENOENT), drops it, and
+        // restores savedRedo since both pending folders were cancelled.
+        QCOMPARE(opsB.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        opsA.redo();
+        QTRY_VERIFY(QFileInfo::exists(samePath.filePath("p2.txt")) && opsA.busy().isEmpty());
+
+        // Even with no owned pending record (e.g. another op cleared
+        // s_pending), scanning past a newer mismatched entry still finds and
+        // removes the older entry whose inode matches.
+        FileOps::forgetHistory();
+        opsA.newFolder(samePath.path());
+        QVERIFY(QFile::rename(samePath.filePath("Untitled Folder"), samePath.filePath("saved")));
+        opsB.newFolder(samePath.path());
+        QVERIFY(QDir().rmdir(samePath.filePath("Untitled Folder")));
+        QVERIFY(QFile::rename(samePath.filePath("saved"), samePath.filePath("Untitled Folder")));
+        QCOMPARE(opsA.rename(samePath.filePath("p2.txt"), "p3.txt"), QString()); // clears s_pending
+        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        QVERIFY(!QFileInfo::exists(samePath.filePath("Untitled Folder")));
+
+        // 9. If another pane renames the freshly created folder while the
+        // naming dialog is open, cancelling must preserve both the Renaming
+        // and MakingFolder undo entries instead of pruning MakingFolder.
+        FileOps::forgetHistory();
+        opsA.newFolder(samePath.path());
+        QCOMPARE(opsB.rename(samePath.filePath("Untitled Folder"), "renamed-elsewhere"), QString());
+        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
+        QCOMPARE(opsA.undoName(), QString("Undo Rename"));
+        opsA.undo();
+        QTRY_VERIFY(QFileInfo(samePath.filePath("Untitled Folder")).isDir() && opsA.busy().isEmpty());
+        QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
+    }
+
+    void backendDestructionCancelsQueuedPluginDescribe()
+    {
+        QTemporaryDir folder, files;
+        QVERIFY(folder.isValid() && files.isValid());
+        const QString file = files.filePath("note.txt");
+        write(file, "hello");
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe"]}})",
+                    {{"describe", "#!/bin/sh\necho \"$1\" >> asked\necho '[[\"Seen\", \"yes\"]]'\n"}});
+
+        Plugins plugins("en", {folder.path()}, files.filePath("folio.conf"));
+        QSignalSpy ready(&plugins, &Plugins::detailsChanged);
+        QVERIFY(ready.wait(5000));
+
+        const QDateTime when = QFileInfo(file).lastModified();
+        auto entered = std::make_shared<QSemaphore>();
+        auto release = std::make_shared<QSemaphore>();
+        auto unblock = qScopeGuard([release] { release->release(); });
+        // Hold the key in m_asking while a Backend queues behind this waiter.
+        QVERIFY(plugins.describe(
+            file, "text/plain", when,
+            [entered, release] {
+                entered->release();
+                release->acquire();
+                return false;
+            },
+            [] {}));
+        QVERIFY(entered->tryAcquire(1, 5000));
+
+        {
+            Backend backend(files.path());
+            backend.setPlugins(&plugins);
+            backend.describe(QVariantMap{{"path", file}, {"kind", "text"}, {"mime", "text/plain"}, {"modified", when}});
+        } // ~Backend() must bump *m_describing so the queued waiter is skipped.
+
+        // A sentinel waiter queued behind the destroyed Backend only has its
+        // `wanted` callback invoked if the Backend waiter was skipped rather
+        // than running the details command.
+        auto sentinelReached = std::make_shared<std::atomic<bool>>(false);
+        QVERIFY(plugins.describe(
+            file, "text/plain", when,
+            [sentinelReached] {
+                sentinelReached->store(true);
+                return false;
+            },
+            [] {}));
+
+        release->release();
+        QTRY_VERIFY(sentinelReached->load());
+        QVERIFY(!QFileInfo::exists(folder.filePath("notes/asked")));
+        QVERIFY(plugins.details(file, when).isEmpty());
+    }
+
+    void pluginsReloadClearsAskingWaitersWithoutLeaking()
+    {
+        QTemporaryDir folder, files;
+        QVERIFY(folder.isValid() && files.isValid());
+        const QString file = files.filePath("doc.txt");
+        write(file, "hello");
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe"]}})",
+                    {{"describe", "#!/bin/sh\necho '[[\"Mark\", \"v1\"]]'\n"}});
+
+        Plugins plugins("en", {folder.path()}, files.filePath("folio.conf"));
+        QSignalSpy changed(&plugins, &Plugins::detailsChanged);
+        QVERIFY(changed.wait(5000));
+
+        const QDateTime when = QFileInfo(file).lastModified();
+        auto entered = std::make_shared<QSemaphore>();
+        auto release = std::make_shared<QSemaphore>();
+        auto unblock = qScopeGuard([release] { release->release(); });
+        int staleDone = 0;
+        // First waiter blocks before running; second waiter queues behind it.
+        QVERIFY(plugins.describe(
+            file, "text/plain", when,
+            [entered, release] {
+                entered->release();
+                release->acquire();
+                return false;
+            },
+            [&] { ++staleDone; }));
+        QVERIFY(plugins.describe(
+            file, "text/plain", when, [] { return true; }, [&] { ++staleDone; }));
+        QVERIFY(entered->tryAcquire(1, 5000));
+
+        // Remove the plugin and reload via setLanguage (which does not call
+        // refresh()'s global forgetDetails). The queued waiters must not leak
+        // or block future describe() calls once the plugin returns.
+        QVERIFY(QDir(folder.filePath("notes")).removeRecursively());
+        changed.clear();
+        plugins.setLanguage("da");
+        QVERIFY(changed.wait(5000));
+        release->release();
+        QCoreApplication::processEvents();
+        QCOMPARE(staleDone, 0);
+
+        // Restore the plugin with a new details output and reload again.
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe"]}})",
+                    {{"describe", "#!/bin/sh\necho '[[\"Mark\", \"v2\"]]'\n"}});
+        changed.clear();
+        plugins.setLanguage("en");
+        QVERIFY(changed.wait(5000));
+
+        int doneCount = 0;
+        QVERIFY(plugins.describe(
+            file, "text/plain", when, [] { return true; }, [&] { ++doneCount; }));
+        QTRY_COMPARE(doneCount, 1);
+        QCOMPARE(plugins.details(file, when), QVariantList({QVariantList{"Mark", "v2"}}));
+
+        // Changing a plugin's details command on reload drops its stale cache
+        // and serves the new command's answer. Also verify that an obsolete
+        // queued worker whose wanted() still returns true does not launch the
+        // old command once reload bumps the plugin's details generation.
+        const QString marker = files.filePath("old-ran");
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe_old"]}})",
+                    {{"describe_old", "#!/bin/sh\necho ran > \"" + marker.toUtf8() + "\"\necho '[[\"Mark\", \"old\"]]'\n"}});
+        changed.clear();
+        plugins.setLanguage("da");
+        QVERIFY(changed.wait(5000));
+        QVERIFY(plugins.details(file, when).isEmpty());
+
+        auto entered2 = std::make_shared<QSemaphore>();
+        auto release2 = std::make_shared<QSemaphore>();
+        auto unblock2 = qScopeGuard([release2] { release2->release(); });
+        auto obsoleteWorkerDone = std::make_shared<std::atomic<bool>>(false);
+        auto onWorkerFinish = std::shared_ptr<void>(nullptr, [obsoleteWorkerDone](void *) {
+            obsoleteWorkerDone->store(true);
+        });
+        QVERIFY(plugins.describe(
+            file, "text/plain", when,
+            [entered2, release2, onWorkerFinish] {
+                entered2->release();
+                release2->acquire();
+                return true; // Same file is still selected, but generation changed.
+            },
+            [&] { ++staleDone; }));
+        onWorkerFinish.reset();
+        QVERIFY(entered2->tryAcquire(1, 5000));
+
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "details": {"command": ["./describe2"]}})",
+                    {{"describe2", "#!/bin/sh\necho '[[\"Mark\", \"v3\"]]'\n"}});
+        changed.clear();
+        plugins.setLanguage("en");
+        QVERIFY(changed.wait(5000));
+        QVERIFY(plugins.details(file, when).isEmpty());
+        release2->release();
+        QTRY_VERIFY(obsoleteWorkerDone->load());
+
+        QVERIFY(plugins.describe(
+            file, "text/plain", when, [] { return true; }, [&] { ++doneCount; }));
+        QTRY_COMPARE(doneCount, 2);
+        QCOMPARE(plugins.details(file, when), QVariantList({QVariantList{"Mark", "v3"}}));
+        QCoreApplication::processEvents();
+        QVERIFY(!QFileInfo::exists(marker));
+        QCOMPARE(staleDone, 0);
+    }
+
+    void windowsDestroysPendingAndOpenWindowsOnTeardown()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("a.txt"), "x");
+
+        Translator translator(dir.filePath("language"), dir.path());
+        Theme theme(dir.filePath("theme"));
+        Places places(dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"));
+        Plugins plugins(QStringLiteral("en"), {}, dir.filePath("folio.conf"));
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+
+        QPointer<QQuickWindow> closedWindow;
+        QPointer<QObject> closedSplit;
+        QPointer<QQuickWindow> openWindow;
+        QPointer<QObject> openSplit;
+        {
+            Windows windows(&engine, &plugins, &places);
+            const QWindowList beforeFirst = QGuiApplication::topLevelWindows();
+            QVERIFY(windows.open(dir.path()));
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (!beforeFirst.contains(w))
+                    closedWindow = qobject_cast<QQuickWindow *>(w);
+            QVERIFY(closedWindow);
+            closedSplit = windows.openSplit(closedWindow, dir.path());
+            QVERIFY(closedSplit);
+
+            const QWindowList beforeSecond = QGuiApplication::topLevelWindows();
+            QVERIFY(windows.open(dir.path()));
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (!beforeSecond.contains(w))
+                    openWindow = qobject_cast<QQuickWindow *>(w);
+            QVERIFY(openWindow);
+            openSplit = windows.openSplit(openWindow, dir.path());
+            QVERIFY(openSplit);
+
+            // Close the first window without flushing DeferredDelete, and leave
+            // the second window open; ~Windows() must destroy all four panes
+            // before QQmlEngine unwinds.
+            closedWindow->close();
+            QVERIFY(closedWindow);
+        }
+        QVERIFY(!closedWindow);
+        QVERIFY(!closedSplit);
+        QVERIFY(!openWindow);
+        QVERIFY(!openSplit);
+    }
+
+    void qSettingsPathIsIsolatedPerSlot()
+    {
+        const QString firstPath = QSettings().fileName();
+        QVERIFY2(firstPath.startsWith(slotConfig->path() + '/'), qPrintable(firstPath));
+        {
+            QSettings first;
+            first.setValue("viewMode", QStringLiteral("grid"));
+            first.sync();
+        }
+        QCOMPARE(QSettings().value("viewMode").toString(), QStringLiteral("grid"));
+
+        cleanup();
+        init();
+
+        QSettings second;
+        const QString secondPath = second.fileName();
+        QVERIFY2(secondPath.startsWith(slotConfig->path() + '/'), qPrintable(secondPath));
+        QVERIFY2(secondPath != firstPath, qPrintable(secondPath));
+        QVERIFY(!second.contains("viewMode"));
+    }
+
 private:
+    static void closeAndFlush(QQuickWindow *window)
+    {
+        if (!window)
+            return;
+        QPointer<QQuickWindow> guard(window);
+        window->close();
+        QTRY_VERIFY(!guard);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+
     static QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
     {
         if (!root || !root->isVisible())
@@ -15636,14 +16381,15 @@ private:
     }
 
     struct SplitFixture {
+        QTemporaryDir config;
         Translator translator;
         Theme theme;
         Places places;
         Thumbnails thumbnails;
-        Plugins plugins{QStringLiteral("en"), {}};
+        Plugins plugins;
         QQmlEngine engine;
         std::unique_ptr<Windows> windows;
-        QQuickWindow *window = nullptr;
+        QPointer<QQuickWindow> window;
         QQuickItem *leftPane = nullptr;
         QQuickItem *rightPane = nullptr;
         QQuickItem *sidebar = nullptr;
@@ -15653,7 +16399,11 @@ private:
 
         SplitFixture(const QString &homeDir, const QString &startDir, const QString &viewMode,
                      const QSize &size, int expectedCount, int minRightWidth)
-            : places(homeDir), thumbnails(homeDir + "/cache")
+            : translator(config.filePath("language"), config.path()),
+              theme(config.filePath("theme")),
+              places(homeDir),
+              thumbnails(config.filePath("cache")),
+              plugins(QStringLiteral("en"), {}, config.filePath("folio.conf"))
         {
             engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
             engine.addImageProvider("plugin-icon", new PluginIconProvider);
@@ -15698,9 +16448,9 @@ private:
         ~SplitFixture()
         {
             if (window) {
-                window->setProperty("viewMode", QStringLiteral("columns"));
                 window->close();
-                QCoreApplication::processEvents();
+                [[maybe_unused]] const bool closed = QTest::qWaitFor([&] { return !window; });
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             }
         }
 
@@ -15750,7 +16500,8 @@ private:
         if (!host.window)
             return host;
         host.window->show();
-        if (!QTest::qWaitForWindowExposed(host.window))
+        host.window->requestActivate();
+        if (!QTest::qWaitForWindowExposed(host.window) || !QTest::qWaitForWindowActive(host.window))
             return {};
         QCoreApplication::processEvents();
         host.loader = host.window->findChild<QQuickItem *>("loader");
