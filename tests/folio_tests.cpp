@@ -11100,17 +11100,21 @@ private slots:
         QCoreApplication::processEvents();
         QVERIFY(!detailsItem());
 
-        // At exact threshold (columnStep + minDetailsWidth), details appear at
-        // the scaled minimum width and its controls read without truncation.
-        window->resize(expectedStep + expectedMinDetails, 600);
+        // At exact threshold (columnStep + minDetailsWidth) and a realistic pane
+        // height (600 px window minus surrounding chrome), details appear at
+        // the scaled minimum width and its controls fit without truncation or clipping.
+        window->resize(expectedStep + expectedMinDetails, 540);
         QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
         QTRY_COMPARE(detailsItem()->width(), qreal(expectedMinDetails));
 
         QQuickItem *nameLabel = nullptr;
         QQuickItem *opensWithLabel = nullptr;
         QQuickItem *openBtnLabel = nullptr;
+        QQuickItem *openBtn = nullptr;
         for (QQuickItem *child : detailsItem()->findChildren<QQuickItem *>()) {
             const QString text = child->property("text").toString();
+            if (child->inherits("QQuickAbstractButton") && text == "Open with Media Viewer")
+                openBtn = child;
             if (child->inherits("QQuickText")) {
                 if (text == "landscape-gradient.png")
                     nameLabel = child;
@@ -11120,7 +11124,7 @@ private slots:
                     openBtnLabel = child;
             }
         }
-        QVERIFY(nameLabel && opensWithLabel && openBtnLabel);
+        QVERIFY(nameLabel && opensWithLabel && openBtnLabel && openBtn);
         QTRY_VERIFY2(!nameLabel->property("truncated").toBool(),
                      qPrintable(QString("name w=%1 imp=%2").arg(nameLabel->width()).arg(nameLabel->implicitWidth())));
         QTRY_VERIFY2(!opensWithLabel->property("truncated").toBool(),
@@ -11129,6 +11133,10 @@ private slots:
                                     .arg(detailsItem()->width())));
         QTRY_VERIFY2(!openBtnLabel->property("truncated").toBool(),
                      qPrintable(QString("openBtn w=%1 imp=%2").arg(openBtnLabel->width()).arg(openBtnLabel->implicitWidth())));
+        const QPointF bottomRight = openBtn->mapToItem(detailsItem(), QPointF(openBtn->width(), openBtn->height()));
+        QVERIFY2(bottomRight.y() <= detailsItem()->height(),
+                 qPrintable(QString("openButton bottom %1 exceeds pane height %2")
+                                .arg(bottomRight.y()).arg(detailsItem()->height())));
     }
 
 private:
