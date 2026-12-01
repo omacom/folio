@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "ב־FAT32 לא ניתן לכלול %1 בשם כונן.",
   "Files": "קבצים",
   "Files can't be pasted here.": "לא ניתן להדביק כאן קבצים.",
+  "First or last item": "פריט ראשון או אחרון",
   "Fit to the window": "התאמה לחלון",
   "Folder": "תיקייה",
   "Folder · %Ln items": {

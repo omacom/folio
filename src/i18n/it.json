@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 non consente %1 nel nome di un'unità.",
   "Files": "File",
   "Files can't be pasted here.": "Impossibile incollare file qui.",
+  "First or last item": "Primo o ultimo elemento",
   "Fit to the window": "Adatta alla finestra",
   "Folder": "Cartella",
   "Folder · %Ln items": {

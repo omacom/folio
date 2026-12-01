@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "Hindi puwedeng may %1 sa pangalan ng drive ang FAT32.",
   "Files": "Mga File",
   "Files can't be pasted here.": "Hindi mai-paste ang mga file dito.",
+  "First or last item": "Una o huling item",
   "Fit to the window": "Pagkasyahin sa window",
   "Folder": "Folder",
   "Folder · %Ln items": {

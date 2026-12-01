@@ -190,6 +190,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 的磁碟機名稱不能包含 %1。",
   "Files": "檔案",
   "Files can't be pasted here.": "無法在此貼上檔案。",
+  "First or last item": "第一個或最後一個項目",
   "Fit to the window": "符合視窗大小",
   "Folder": "資料夾",
   "Folder · %Ln items": {

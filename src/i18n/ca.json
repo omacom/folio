@@ -218,6 +218,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 no permet %1 en el nom d'una unitat.",
   "Files": "Fitxers",
   "Files can't be pasted here.": "No es poden enganxar fitxers aquí.",
+  "First or last item": "Primer o darrer element",
   "Fit to the window": "Ajusta a la finestra",
   "Folder": "Carpeta",
   "Folder · %Ln items": {

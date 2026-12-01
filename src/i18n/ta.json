@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 இயக்ககப் பெயரில் %1 இருக்க முடியாது.",
   "Files": "கோப்புகள்",
   "Files can't be pasted here.": "கோப்புகளை இங்கே ஒட்ட முடியாது.",
+  "First or last item": "முதல் அல்லது கடைசி உருப்படி",
   "Fit to the window": "சாளரத்திற்குப் பொருத்து",
   "Folder": "கோப்புறை",
   "Folder · %Ln items": {

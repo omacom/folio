@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "نام درایو در FAT32 نمی‌تواند شامل %1 باشد.",
   "Files": "پرونده‌ها",
   "Files can't be pasted here.": "پرونده‌ها را نمی‌توان اینجا چسباند.",
+  "First or last item": "اولین یا آخرین مورد",
   "Fit to the window": "متناسب با پنجره",
   "Folder": "پوشه",
   "Folder · %Ln items": {

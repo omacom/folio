@@ -190,6 +190,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 的驱动器名称中不能包含 %1。",
   "Files": "文件",
   "Files can't be pasted here.": "无法在此处粘贴文件。",
+  "First or last item": "首个或末个项目",
   "Fit to the window": "适应窗口",
   "Folder": "文件夹",
   "Folder · %Ln items": {

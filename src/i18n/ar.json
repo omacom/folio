@@ -260,6 +260,7 @@
   "FAT32 can't have %1 in a drive's name.": "لا يمكن أن يحتوي اسم محرك أقراص FAT32 على %1.",
   "Files": "الملفات",
   "Files can't be pasted here.": "لا يمكن لصق الملفات هنا.",
+  "First or last item": "العنصر الأول أو الأخير",
   "Fit to the window": "ملاءمة النافذة",
   "Folder": "مجلد",
   "Folder · %Ln items": {

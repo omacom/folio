@@ -190,6 +190,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 ใช้ %1 ในชื่อไดรฟ์ไม่ได้",
   "Files": "ไฟล์",
   "Files can't be pasted here.": "วางไฟล์ที่นี่ไม่ได้",
+  "First or last item": "รายการแรกหรือรายการสุดท้าย",
   "Fit to the window": "พอดีหน้าต่าง",
   "Folder": "โฟลเดอร์",
   "Folder · %Ln items": {

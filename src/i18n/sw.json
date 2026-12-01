@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 hairuhusu %1 kwenye jina la kiendeshi.",
   "Files": "Faili",
   "Files can't be pasted here.": "Faili haziwezi kubandikwa hapa.",
+  "First or last item": "Kipengee cha kwanza au cha mwisho",
   "Fit to the window": "Tosha dirishani",
   "Folder": "Folda",
   "Folder · %Ln items": {

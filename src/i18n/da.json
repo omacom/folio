@@ -204,6 +204,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 kan ikke indeholde %1 i et drevnavn.",
   "Files": "Filer",
   "Files can't be pasted here.": "Filer kan ikke indsættes her.",
+  "First or last item": "Første eller sidste element",
   "Fit to the window": "Tilpas til vinduet",
   "Folder": "Mappe",
   "Folder · %Ln items": {
