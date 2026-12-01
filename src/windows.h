@@ -2,6 +2,7 @@
 
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QQmlComponent>
 
 class Backend;
@@ -21,6 +22,7 @@ class Windows : public QObject {
 
 public:
     explicit Windows(QQmlEngine *engine, Plugins *plugins, Places *places = nullptr, QObject *parent = nullptr);
+    ~Windows() override;
 
     // Accepts a path, a file:// URI (how launchers and xdg-open pass folders),
     // or nothing for home. A file (or dangling symlink) opens its folder with
@@ -45,7 +47,7 @@ public:
 
 private:
     struct Pane {
-        QObject *item = nullptr;
+        QPointer<QObject> item;
         Backend *backend = nullptr;
         FileOps *fileOps = nullptr;
         QQmlContext *context = nullptr;
@@ -58,7 +60,7 @@ private:
     };
     Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr);
     Window *find(QObject *window);
-    static void release(Pane &pane);
+    void release(Pane &pane);
     void close(QObject *window);
 
     QQmlEngine *m_engine;
@@ -68,4 +70,7 @@ private:
     QQmlComponent m_pane;
     // Most recently used first.
     QList<Window> m_windows;
+    // Panes queued for deleteLater(), tracked so ~Windows() can destroy any
+    // still alive before the QQmlEngine unwinds.
+    QList<QPointer<QObject>> m_releasing;
 };

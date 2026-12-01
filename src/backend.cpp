@@ -672,10 +672,11 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             emit detailsChanged();
         });
         names->setFuture(QtConcurrent::run(listing, [path, latest = m_describing, generation] {
-            if (*latest != generation)
+            const auto cancelled = [&] { return *latest != generation; };
+            if (cancelled() || !QFileInfo(path).isFile())
                 return qMakePair(QString(), false);
             bool ok = false;
-            const QString text = Previewer::archiveNames(path, 500, &ok);
+            const QString text = Previewer::archiveNames(path, 500, &ok, cancelled);
             return qMakePair(text, ok);
         }));
     });
@@ -697,6 +698,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         QVariantMap read;
         if (*latest != generation)
             return read;
+        read.insert("path", path);
         const QByteArray encoded = QFile::encodeName(path);
         struct statx stx{};
         bool haveStat = false;
@@ -739,6 +741,12 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         }
         if (invalidLink)
             return read;
+        // Whether opening this item unpacks it (matching Backend::open()):
+        // a regular file whose name is an extractable archive and not in any trash.
+        if (haveStat && S_ISREG(stx.stx_mode) && !inTrash
+            && FileOps::isExtractableName(path) && !FileOps::inTrash(path)) {
+            read.insert("extractable", true);
+        }
         // The type read is this file's alone: the pane believes it only for the path it was read from.
         const bool isDir = resolvedKind == "folder" || (haveStat && S_ISDIR(stx.stx_mode));
         if (!isDir && (resolvedMime.isEmpty() || resolvedMime == "application/octet-stream")) {
@@ -833,6 +841,9 @@ QString Backend::typeName(const QString &mime) {
 }
 
 Backend::~Backend() {
+    // Cancel any queued details reads, archive listings, or plugin details
+    // commands before they start work for a window that is going away.
+    ++*m_describing;
     if (s_working == this)
         s_working = nullptr;
     // The preview follows this window; it closes with it.
