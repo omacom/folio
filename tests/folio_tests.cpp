@@ -12926,7 +12926,232 @@ private slots:
         }
     }
 
+    void clickingColumnsAncestorOrInsideFocusesPane()
+    {
+        QTemporaryDir dir;
+        const QString parentDir = dir.filePath("parent");
+        const QString childDir = dir.filePath("parent/child");
+        QVERIFY(QDir(dir.path()).mkpath("parent/child"));
+        write(dir.filePath("other.txt"), "o");
+        write(dir.filePath("parent/sibling.txt"), "s");
+        write(dir.filePath("parent/child/leaf.txt"), "l");
+
+        SplitFixture f(dir.path(), parentDir, QStringLiteral("columns"), QSize(2100, 640), 2, 900);
+        QVERIFY(f.ready);
+
+        const auto findRowInColumn = [&](const QString &folderPath, const QString &itemPath) -> QQuickItem * {
+            QQuickItem *column = findVisibleItem(f.rightPane, [&](QQuickItem *item) {
+                auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                return model && model->path() == folderPath;
+            });
+            return column ? findVisibleItem(column, [&](QQuickItem *item) {
+                return item->property("path").toString() == itemPath;
+            }) : nullptr;
+        };
+
+        // 1. Clicking an item in the inactive pane's inside preview column focuses that pane.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QTRY_VERIFY(f.leftPane->hasActiveFocus());
+        QVERIFY(!f.rightPane->hasActiveFocus());
+
+        QQuickItem *leafRow = nullptr;
+        QTRY_VERIFY((leafRow = findRowInColumn(childDir, dir.filePath("parent/child/leaf.txt"))) != nullptr);
+        f.clickInPane(f.rightPane, leafRow);
+        QTRY_COMPARE(f.rightBackend->path(), childDir);
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QTRY_VERIFY(f.rightPane->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+
+        // 2. Clicking a file in the inactive pane's ancestor column focuses that pane.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QTRY_VERIFY(f.leftPane->hasActiveFocus());
+        QVERIFY(!f.rightPane->hasActiveFocus());
+
+        QQuickItem *siblingRow = nullptr;
+        QTRY_VERIFY((siblingRow = findRowInColumn(parentDir, dir.filePath("parent/sibling.txt"))) != nullptr);
+        f.clickInPane(f.rightPane, siblingRow);
+        QTRY_COMPARE(f.rightBackend->path(), parentDir);
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QTRY_VERIFY(f.rightPane->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+
+        // 3. Clicking a directory in an ancestor column moves focus out of the sidebar back to the pane.
+        f.rightBackend->navigate(childDir);
+        QTRY_COMPARE(f.rightBackend->folder()->count(), 1);
+        QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QVERIFY(!f.rightPane->hasActiveFocus());
+
+        QQuickItem *parentRow = nullptr;
+        QTRY_VERIFY((parentRow = findRowInColumn(dir.path(), parentDir)) != nullptr);
+        f.clickInPane(f.rightPane, parentRow);
+        QTRY_COMPARE(f.rightBackend->path(), parentDir);
+        QTRY_VERIFY(!f.sidebar->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+
+        // 4. Right-clicking an ancestor column in the inactive pane focuses that pane before opening the menu.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QTRY_VERIFY(f.leftPane->hasActiveFocus());
+        QVERIFY(!f.rightPane->hasActiveFocus());
+        QSignalSpy rightFocused(f.rightPane, &QQuickItem::activeFocusChanged);
+        QQuickItem *otherRow = nullptr;
+        QTRY_VERIFY((otherRow = findRowInColumn(dir.path(), dir.filePath("other.txt"))) != nullptr);
+        f.clickInPane(f.rightPane, otherRow, Qt::RightButton);
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QVERIFY(!rightFocused.isEmpty() && rightFocused.first().first().toBool());
+        QVERIFY(!f.leftPane->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(f.rightPane->hasActiveFocus());
+    }
+
+    void togglingListExpandArrowFocusesList()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("sub"));
+        write(dir.filePath("sub/inner.txt"), "i");
+
+        SplitFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1200, 640), 1, 400);
+        QVERIFY(f.ready);
+
+        QQuickItem *rightList = nullptr;
+        QTRY_VERIFY((rightList = findVisibleItem(f.rightPane, [&](QQuickItem *item) {
+            return item->property("model").value<QObject *>() == f.rightBackend->folder();
+        })) != nullptr);
+        QTRY_VERIFY(rightList->width() >= 300);
+
+        const auto findArrow = [&](const QString &itemPath) -> QQuickItem * {
+            QQuickItem *row = findVisibleItem(rightList, [&](QQuickItem *item) {
+                return item->property("path").toString() == itemPath && item->property("tree").toBool();
+            });
+            return row ? findVisibleItem(row, [](QQuickItem *item) {
+                return item->property("name").toString() == "forward";
+            }) : nullptr;
+        };
+
+        // 1. Expanding a folder in the inactive split pane focuses its list and switches activePane.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QTRY_VERIFY(f.leftPane->hasActiveFocus());
+        QVERIFY(!rightList->hasActiveFocus());
+
+        QQuickItem *arrow = nullptr;
+        QTRY_VERIFY((arrow = findArrow(dir.filePath("sub"))) != nullptr);
+        QTRY_VERIFY(arrow->width() > 0 && arrow->height() > 0);
+        f.clickInPane(f.rightPane, arrow);
+        QTRY_COMPARE(f.rightBackend->folder()->count(), 2);
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QTRY_VERIFY(rightList->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+
+        // 2. Collapsing a folder while focus is in the sidebar returns focus to the list.
+        QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QVERIFY(!rightList->hasActiveFocus());
+
+        QTRY_VERIFY((arrow = findArrow(dir.filePath("sub"))) != nullptr);
+        f.clickInPane(f.rightPane, arrow);
+        QTRY_COMPARE(f.rightBackend->folder()->count(), 1);
+        QTRY_VERIFY(!f.sidebar->hasActiveFocus());
+        QTRY_VERIFY(rightList->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+    }
+
 private:
+    static QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
+    {
+        if (!root || !root->isVisible())
+            return nullptr;
+        if (match(root))
+            return root;
+        for (QQuickItem *child : root->childItems())
+            if (QQuickItem *found = findVisibleItem(child, match))
+                return found;
+        return nullptr;
+    }
+
+    struct SplitFixture {
+        Translator translator;
+        Theme theme;
+        Places places;
+        Thumbnails thumbnails;
+        Plugins plugins{QStringLiteral("en"), {}};
+        QQmlEngine engine;
+        std::unique_ptr<Windows> windows;
+        QQuickWindow *window = nullptr;
+        QQuickItem *leftPane = nullptr;
+        QQuickItem *rightPane = nullptr;
+        QQuickItem *sidebar = nullptr;
+        Backend *leftBackend = nullptr;
+        Backend *rightBackend = nullptr;
+        bool ready = false;
+
+        SplitFixture(const QString &homeDir, const QString &startDir, const QString &viewMode,
+                     const QSize &size, int expectedCount, int minRightWidth)
+            : places(homeDir), thumbnails(homeDir + "/cache")
+        {
+            engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+            engine.addImageProvider("plugin-icon", new PluginIconProvider);
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("places", &places);
+            engine.rootContext()->setContextProperty("plugins", &plugins);
+            windows = std::make_unique<Windows>(&engine, &plugins);
+            leftBackend = windows->open(startDir);
+            if (!leftBackend || !QTest::qWaitFor([&] { return leftBackend->folder()->count() == expectedCount; }))
+                return;
+            window = qobject_cast<QQuickWindow *>(windows->findChildren<QQuickWindow *>().isEmpty()
+                                                  ? QGuiApplication::topLevelWindows().last()
+                                                  : windows->findChildren<QQuickWindow *>().first());
+            if (!window)
+                return;
+            window->setProperty("viewMode", viewMode);
+            window->setProperty("settled", true);
+            window->resize(size);
+            window->show();
+            window->requestActivate();
+            if (!QTest::qWaitForWindowExposed(window) || !QTest::qWaitForWindowFocused(window))
+                return;
+            leftPane = window->property("activePane").value<QQuickItem *>();
+            if (!leftPane)
+                return;
+            QMetaObject::invokeMethod(window, "openSplit");
+            rightPane = window->property("rightPane").value<QQuickItem *>();
+            if (!rightPane)
+                return;
+            rightBackend = rightPane->property("paneBackend").value<Backend *>();
+            if (!rightBackend || !QTest::qWaitFor([&] {
+                    return rightBackend->folder()->count() == expectedCount && rightPane->width() >= minRightWidth;
+                }))
+                return;
+            sidebar = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+                return item->metaObject()->indexOfMethod("focusSidebar()") >= 0;
+            });
+            ready = sidebar != nullptr;
+        }
+
+        ~SplitFixture()
+        {
+            if (window) {
+                window->setProperty("viewMode", QStringLiteral("columns"));
+                window->close();
+                QCoreApplication::processEvents();
+            }
+        }
+
+        void clickInPane(QQuickItem *pane, QQuickItem *target, Qt::MouseButton button = Qt::LeftButton) const
+        {
+            const QPointF origin = pane->mapToScene(QPointF(0, 0));
+            const QPointF center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2));
+            QVERIFY2(center.x() >= origin.x() && center.x() <= origin.x() + pane->width(),
+                     qPrintable(QString("target center x=%1 outside pane [%2, %3]")
+                                    .arg(center.x()).arg(origin.x()).arg(origin.x() + pane->width())));
+            QTest::mouseClick(window, button, Qt::NoModifier, center.toPoint());
+        }
+    };
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)
     {

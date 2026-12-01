@@ -283,7 +283,7 @@ FocusScope {
 
     Connections {
         target: view.item
-        function onContextMenu(item, folder, at) { pane.showFileMenu(item, folder, null, at) }
+        function onContextMenu(item, folder, at) { pane.focusView(); pane.showFileMenu(item, folder, null, at) }
         function onCursorLetGo() { pane.cursorLetGo = true }
         // The cursor's item is remembered as the cursor moves, and once the
         // folder's loaded has placed it. Not when a re-read leaves the cursor
