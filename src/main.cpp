@@ -58,16 +58,38 @@ static bool isHelp(const QString &arg) {
 }
 
 // Qt's own flags (`QGuiApplication` accepts both `-flag` and `--flag`), split
-// into those QGuiApplication unconditionally consumes with a separate argument
-// and those standing alone or carrying `=`.
+// into Pass 1 (`createPlatformIntegration`: `-platform`, `-platformpluginpath`,
+// `-platformtheme`) and Pass 2 (`processCommandLine`).
+static bool isQtPlatformPassFlag(const char *arg) {
+    if (!arg || arg[0] != '-')
+        return false;
+    const char *name = arg + (arg[1] == '-' ? 2 : 1);
+    return qstrcmp(name, "platform") == 0
+           || qstrcmp(name, "platformpluginpath") == 0;
+}
+
+static bool isPlatformThemeFlag(const char *arg, bool *takesValue) {
+    if (!arg || arg[0] != '-')
+        return false;
+    const char *name = arg + (arg[1] == '-' ? 2 : 1);
+    if (qstrcmp(name, "platformtheme") == 0) {
+        *takesValue = true;
+        return true;
+    }
+    if (std::strncmp(name, "platformtheme=", 14) == 0) {
+        *takesValue = false;
+        return true;
+    }
+    return false;
+}
+
 static bool qtFlagTakesValue(const char *arg) {
     if (!arg || arg[0] != '-')
         return false;
     const char *name = arg + (arg[1] == '-' ? 2 : 1);
     static constexpr const char *const valued[] = {
-        "platform", "platformpluginpath", "platformtheme", "plugin",
-        "qmljsdebugger", "qwindowgeometry", "qwindowicon", "qwindowtitle",
-        "session", "style",
+        "plugin", "qmljsdebugger", "qwindowgeometry", "qwindowicon",
+        "qwindowtitle", "session", "style",
     };
     for (const char *flag : valued)
         if (qstrcmp(name, flag) == 0)
@@ -87,56 +109,73 @@ static bool isQtFlag(const char *arg) {
            || std::strncmp(name, "qmljsdebugger=", 14) == 0;
 }
 
-static bool isPlatformThemeFlag(const char *arg, bool *takesValue) {
-    if (!arg || arg[0] != '-')
-        return false;
-    const char *name = arg + (arg[1] == '-' ? 2 : 1);
-    if (qstrcmp(name, "platformtheme") == 0) {
-        *takesValue = true;
-        return true;
-    }
-    if (std::strncmp(name, "platformtheme=", 14) == 0) {
-        *takesValue = false;
-        return true;
-    }
-    return false;
-}
-
-// Index of the first non-Qt argument before QGuiApplication strips Qt's flags,
-// or argc when none precedes `--` or the end of argv.
-static int firstAppArg(int argc, char *argv[]) {
+// Mirror Qt's Pass 1 scan (which runs over all of argv, even after `--`):
+// either strip only `-platformtheme` (preserving other Pass-1 operands) or
+// strip all Pass-1 flags before scanning Pass 2.
+static std::vector<char *> filterQtPass1(int argc, char *argv[], bool platformThemeOnly) {
+    std::vector<char *> out;
+    out.reserve(size_t(argc) + 1);
+    out.push_back(argv[0]);
     for (int i = 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--") == 0)
-            return argc;
-        if (qtFlagTakesValue(argv[i])) {
-            if (i + 1 < argc && qstrcmp(argv[i + 1], "--") != 0)
+        bool takesValue = false;
+        if (isPlatformThemeFlag(argv[i], &takesValue)) {
+            if (takesValue && i + 1 < argc)
                 ++i;
             continue;
         }
-        if (isQtFlag(argv[i]))
+        if (isQtPlatformPassFlag(argv[i])) {
+            if (!platformThemeOnly) {
+                if (i + 1 < argc)
+                    ++i;
+                continue;
+            }
+            out.push_back(argv[i]);
+            if (i + 1 < argc)
+                out.push_back(argv[++i]);
+            continue;
+        }
+        out.push_back(argv[i]);
+    }
+    return out;
+}
+
+// Index of the first non-Qt argument in a Pass-1-filtered argv vector, or
+// args.size() when none precedes `--` or the end of args.
+static size_t firstAppArg(const std::vector<char *> &args) {
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (qstrcmp(args[i], "--") == 0)
+            return args.size();
+        if (qtFlagTakesValue(args[i])) {
+            ++i;
+            continue;
+        }
+        if (isQtFlag(args[i]))
             continue;
         return i;
     }
-    return argc;
+    return args.size();
 }
 
 // Recognize -h/--help before constructing QGuiApplication so help works even
 // without a display server, while respecting `--`, Qt flags, and option values.
 static int checkHeadlessHelp(int argc, char *argv[]) {
-    const int first = firstAppArg(argc, argv);
-    if (first >= argc)
+    const std::vector<char *> pass2 = filterQtPass1(argc, argv, false);
+    const size_t first = firstAppArg(pass2);
+    if (first >= pass2.size())
         return -1;
-    const bool isPreview = qstrcmp(argv[first], "preview") == 0;
-    const bool isChooser = qstrcmp(argv[first], "chooser") == 0;
-    for (int i = (isPreview || isChooser) ? first + 1 : first; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--") == 0)
+    const bool isPreview = qstrcmp(pass2[first], "preview") == 0;
+    const bool isChooser = qstrcmp(pass2[first], "chooser") == 0;
+    for (size_t i = (isPreview || isChooser) ? first + 1 : first; i < pass2.size(); ++i) {
+        if (qstrcmp(pass2[i], "--") == 0)
             return -1;
-        if (isHelp(argv[i])) {
+        if (isHelp(pass2[i])) {
             isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
             return 0;
         }
-        if (qtFlagTakesValue(argv[i]) || (isPreview && qstrcmp(argv[i], "--sort") == 0)) {
-            if (i + 1 < argc && qstrcmp(argv[i + 1], "--") != 0)
+        if (qtFlagTakesValue(pass2[i])) {
+            ++i;
+        } else if (isPreview && qstrcmp(pass2[i], "--sort") == 0) {
+            if (i + 1 < pass2.size() && qstrcmp(pass2[i + 1], "--") != 0)
                 ++i;
         }
     }
@@ -292,26 +331,15 @@ int main(int argc, char *argv[]) {
     // as Omarchy's platform theme does; Folio sets its own look anyway.
     // Strip explicit `-platformtheme` flags too, since CLI flags override
     // `QT_QPA_PLATFORMTHEME`.
-    const int first = firstAppArg(argc, argv);
-    const bool chooserHint = first < argc && qstrcmp(argv[first], "chooser") == 0;
+    const std::vector<char *> pass2 = filterQtPass1(argc, argv, false);
+    const size_t first = firstAppArg(pass2);
+    const bool chooserHint = first < pass2.size() && qstrcmp(pass2[first], "chooser") == 0;
     std::vector<char *> filteredArgv;
     int appArgc = argc;
     char **appArgv = argv;
     if (chooserHint) {
         qputenv("QT_QPA_PLATFORMTHEME", "generic");
-        filteredArgv.reserve(size_t(argc) + 1);
-        filteredArgv.push_back(argv[0]);
-        for (int i = 1; i < argc; ++i) {
-            bool takesValue = false;
-            if (isPlatformThemeFlag(argv[i], &takesValue)) {
-                if (takesValue && i + 1 < argc && qstrcmp(argv[i + 1], "--") != 0)
-                    ++i;
-                continue;
-            }
-            filteredArgv.push_back(argv[i]);
-            if (qtFlagTakesValue(argv[i]) && i + 1 < argc)
-                filteredArgv.push_back(argv[++i]);
-        }
+        filteredArgv = filterQtPass1(argc, argv, true);
         appArgc = int(filteredArgv.size());
         filteredArgv.push_back(nullptr);
         appArgv = filteredArgv.data();

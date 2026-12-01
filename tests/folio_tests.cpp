@@ -13361,10 +13361,12 @@ private slots:
         }
         // Leading Qt flags before `chooser` still enter chooser mode instead of
         // opening a main window with "chooser" as a path, and explicit
-        // `-platformtheme` cannot bypass `QT_QPA_PLATFORMTHEME=generic` even after `--`.
+        // `-platformtheme` cannot bypass `QT_QPA_PLATFORMTHEME=generic` even
+        // after `--` or when nested inside a Pass-2 flag like `-style`.
         for (const QStringList &chooserArgs : {
                  QStringList{"-platform", "offscreen", "-platformtheme", "xdgdesktopportal", "chooser"},
                  QStringList{"-platform", "offscreen", "chooser", "--", "-platformtheme", "xdgdesktopportal"},
+                 QStringList{"-platform", "offscreen", "-style", "-platformtheme", "xdgdesktopportal", "fusion", "chooser"},
              }) {
             QProcess proc;
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -13374,20 +13376,30 @@ private slots:
             env.remove("QT_QPA_PLATFORMTHEME");
             env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-folio-dbus");
             env.insert("QT_DEBUG_PLUGINS", "1");
+            env.insert("QT_FORCE_STDERR_LOGGING", "1");
             proc.setProcessEnvironment(env);
             proc.start(folio, chooserArgs);
             QVERIFY2(proc.waitForFinished(5000), "chooser with leading Qt flags opened a window instead of exiting");
             QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
             QCOMPARE(proc.exitCode(), 1);
             const QByteArray err = proc.readAllStandardError();
+            QVERIFY2(err.contains("libqoffscreen.so\" loaded") || err.contains("loaded library"), err.constData());
             QVERIFY2(!err.contains("libqxdgdesktopportal.so\" loaded"), err.constData());
         }
-        // Other Qt option operands named `-platformtheme` are preserved intact.
+        // Pass-1 Qt option operands named `-platformtheme` are preserved intact,
+        // and `--` consumed as an operand of an unconditional Qt flag still reaches subcommands.
         {
-            const auto r = run({"-platform", "offscreen", "-qwindowtitle", "-platformtheme", "chooser", "--unknown"}, true);
+            const auto r = run({"-platform", "offscreen", "-platformpluginpath", "-platformtheme", "chooser", "--unknown"}, true);
             QVERIFY(r.finished);
             QCOMPARE(r.code, 1);
             QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
+        }
+        {
+            const auto r = run({"-platform", "offscreen", "-qwindowtitle", "--", "preview", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio preview"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
         }
         {
             const auto r = run({"-platform", "offscreen", "chooser", "--unknown"}, true);
