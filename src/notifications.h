@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QString>
 #include <functional>
+#include <optional>
 
 // Desktop notifications, through org.freedesktop.Notifications, for work
 // that ends while no Folio window is in use (a burn takes minutes, long
@@ -26,13 +27,24 @@ public:
     // `clicked`, as long as `receiver` is still there.
     void send(const Note &note, QObject *receiver, std::function<void()> clicked);
 
-    // Tests take what would go to the desktop instead.
-    static void setSender(std::function<void(const Note &)> sender) { s_sender = std::move(sender); }
+    // Tests take what would go to the desktop instead, answering with the
+    // id the desktop would give it.
+    static void setSender(std::function<uint(const Note &)> sender) { s_sender = std::move(sender); }
+
+    // The body as it's sent: where the desktop reads markup, a drive named
+    // "Tom & Jerry" or an error quoting <a path> stays as written.
+    static QString body(const QString &text, bool markup);
+
+    // From the desktop: a notification was clicked (action "default"), or
+    // went away.
+    Q_SLOT void actionInvoked(uint id, const QString &action);
+    Q_SLOT void closed(uint id, uint reason);
 
 private:
     Notifications();
-    Q_SLOT void actionInvoked(uint id, const QString &action);
-    Q_SLOT void closed(uint id, uint reason);
+    // Whether the desktop reads markup in bodies, asked once.
+    bool markup();
+    std::optional<bool> m_markup;
 
     struct Click {
         QPointer<QObject> receiver;
@@ -40,5 +52,5 @@ private:
     };
     // By the id the notification server gave each one still showing.
     QHash<uint, Click> m_clicks;
-    static std::function<void(const Note &)> s_sender;
+    static std::function<uint(const Note &)> s_sender;
 };

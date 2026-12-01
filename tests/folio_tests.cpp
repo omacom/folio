@@ -585,7 +585,10 @@ private slots:
         fakeDisks({});
         Backend::setSettingsFile(settings.filePath("folio.conf"));
         // Nor the desktop's notifications: what would be shown is kept.
-        Notifications::setSender([this](const Notifications::Note &note) { notes << note; });
+        Notifications::setSender([this](const Notifications::Note &note) {
+            notes << note;
+            return uint(notes.size());
+        });
     }
 
     void init()
@@ -7061,6 +7064,39 @@ private slots:
         QSignalSpy formatted(&formatting, &FileOps::notice);
         formatting.format(sanDisk().identity, "Photos");
         QTRY_COMPARE(formatted.count(), 1);
+    }
+
+    void notificationClicksReachTheirOwnWindow()
+    {
+        // Each click goes to what sent that notification, and only while
+        // it's still there; one that went away unclicked goes nowhere.
+        QStringList clicked;
+        Notifications *notifications = Notifications::instance();
+        QObject first, third;
+        auto second = std::make_unique<QObject>();
+        notifications->send({"one", {}, false}, &first, [&] { clicked << "one"; });
+        notifications->send({"two", {}, false}, second.get(), [&] { clicked << "two"; });
+        notifications->send({"three", {}, false}, &third, [&] { clicked << "three"; });
+        QCOMPARE(notes.size(), 3);
+        second.reset();
+        notifications->closed(3, 2);
+        notifications->actionInvoked(2, "default");
+        notifications->actionInvoked(3, "default");
+        QVERIFY(clicked.isEmpty());
+        notifications->actionInvoked(1, "default");
+        QCOMPARE(clicked, QStringList{"one"});
+        // Once is all: it's gone after the click.
+        notifications->actionInvoked(1, "default");
+        QCOMPARE(clicked, QStringList{"one"});
+    }
+
+    void notificationBodiesStayAsWritten()
+    {
+        // A desktop that reads markup is sent it escaped; one that doesn't,
+        // the text itself.
+        const QString text = "Tom & Jerry <USB> &amp;";
+        QCOMPARE(Notifications::body(text, true), QString("Tom &amp; Jerry &lt;USB&gt; &amp;amp;"));
+        QCOMPARE(Notifications::body(text, false), text);
     }
 
     void burningLocksWhatsUnlockedOnTheDrive()
