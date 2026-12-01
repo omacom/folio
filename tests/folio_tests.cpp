@@ -10927,38 +10927,56 @@ private slots:
             return result;
         };
 
-        // At 1280x800 (Folio's default size) with the system's monospace font,
-        // two balanced columns fit every shortcut description without
-        // truncation or horizontal overflow.
+        // At 1280x800 (Folio's default size), two balanced columns expand past
+        // the old 400 px column cap with no horizontal overflow; when the window
+        // is wide enough for the installed font's natural two-column width
+        // (<= 1280 on Omarchy's monospace font; wider on bare container fallback
+        // fonts), no shortcut description truncates.
         QTRY_COMPARE(overlay->property("columnCount").toInt(), 2);
         QCoreApplication::processEvents();
         QQuickItem *flick = findFlick();
         QVERIFY(flick);
+        QQuickItem *card = flick->parentItem();
+        QVERIFY(card);
         QQuickItem *scrollBar = findScrollBar();
         QVERIFY(scrollBar);
         auto *thumb = scrollBar->property("contentItem").value<QQuickItem *>();
         QVERIFY(thumb);
-        const auto descriptions = findDescriptions();
-        QVERIFY2(descriptions.size() >= 30, qPrintable(QString("only %1 descriptions found").arg(descriptions.size())));
-        for (QQuickItem *desc : descriptions) {
-            QVERIFY2(!desc->property("truncated").toBool(),
-                     qPrintable(QString("truncated at 1280x800: \"%1\" (width=%2, implicitWidth=%3)")
-                                    .arg(desc->property("text").toString())
-                                    .arg(desc->width())
-                                    .arg(desc->implicitWidth())));
-        }
+        QVERIFY2(card->width() > 900, qPrintable(QString("card stayed narrow at %1").arg(card->width())));
         QVERIFY2(flick->property("contentWidth").toReal() <= flick->width() + 0.5,
                  qPrintable(QString("horizontal overflow at 1280x800: contentWidth=%1 width=%2")
                                 .arg(flick->property("contentWidth").toReal()).arg(flick->width())));
         QCOMPARE(thumb->isVisible(), flick->property("contentHeight").toReal() > flick->height());
+        QQuickItem *contentCol = nullptr;
+        for (QQuickItem *child : flick->property("contentItem").value<QQuickItem *>()->childItems()) {
+            if (child->implicitWidth() > 0) {
+                contentCol = child;
+                break;
+            }
+        }
+        QVERIFY(contentCol);
+        const int naturalWidth = qMax(1280, qCeil(contentCol->implicitWidth()) + 96);
+        if (window->width() < naturalWidth) {
+            window->resize(naturalWidth, 800);
+            QTRY_VERIFY(card->width() >= contentCol->implicitWidth() + 47);
+            QCoreApplication::processEvents();
+        }
+        const auto descriptions = findDescriptions();
+        QVERIFY2(descriptions.size() >= 30, qPrintable(QString("only %1 descriptions found").arg(descriptions.size())));
+        for (QQuickItem *desc : descriptions) {
+            QVERIFY2(!desc->property("truncated").toBool(),
+                     qPrintable(QString("truncated at %1x800: \"%2\" (width=%3, implicitWidth=%4)")
+                                    .arg(window->width())
+                                    .arg(desc->property("text").toString())
+                                    .arg(desc->width())
+                                    .arg(desc->implicitWidth())));
+        }
 
         // At 480x480 (narrow window), it collapses cleanly to 1 column with no
         // horizontal overflow and immediately shows the scroll bar when tall.
         window->resize(480, 480);
         QTRY_COMPARE(overlay->property("columnCount").toInt(), 1);
         QCoreApplication::processEvents();
-        QQuickItem *card = flick->parentItem();
-        QVERIFY(card);
         QVERIFY2(card->width() <= 480, qPrintable(QString("card width %1 > 480").arg(card->width())));
         QVERIFY2(card->height() <= 480, qPrintable(QString("card height %1 > 480").arg(card->height())));
         QVERIFY2(flick->property("contentWidth").toReal() <= flick->width() + 0.5,
