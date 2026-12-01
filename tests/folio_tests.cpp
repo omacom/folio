@@ -964,6 +964,40 @@ private slots:
         QCOMPARE(Backend::sortFor(monkey), QString("name"));
     }
 
+    void foldersRememberOrderWhenSettingsDirDoesNotExist()
+    {
+        QTemporaryDir home, freshSettings;
+        QVERIFY(home.isValid());
+        QVERIFY(freshSettings.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Downloads"));
+        const QString downloads = home.filePath("Downloads");
+        const QString previousSettings = settings.filePath("folio.conf");
+        const QString missingDirSettings = freshSettings.filePath("missing/nested/folio.conf");
+        QVERIFY(!QFileInfo::exists(QFileInfo(missingDirSettings).absolutePath()));
+
+        Backend::setSettingsFile(missingDirSettings);
+        const auto restore = qScopeGuard([previousSettings] {
+            Backend::setSettingsFile(previousSettings);
+        });
+
+        Backend backend(home.path());
+        backend.navigate(downloads);
+        QCOMPARE(backend.folder()->sortMode(), QString("name"));
+        backend.chooseSort("modified");
+        QVERIFY(QFileInfo::exists(missingDirSettings));
+        QCOMPARE(Backend::sortFor(downloads), QString("modified"));
+
+        // Flush the in-memory sorts cache by querying another file, then reload
+        // from disk in a fresh Backend instance.
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::sortFor(downloads);
+        Backend::setSettingsFile(missingDirSettings);
+
+        Backend other(home.path());
+        other.navigate(downloads);
+        QCOMPARE(other.folder()->sortMode(), QString("modified"));
+    }
+
     void columnsShowEachFolderInItsOwnOrder()
     {
         QTemporaryDir home;
@@ -6524,6 +6558,265 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(menu, "close"));
     }
 
+    void sidebarMenusSurviveDelegateRebuildAndPositionInLtrAndRtl()
+    {
+        QTemporaryDir home;
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent placesComponent(&engine);
+        placesComponent.setData(R"(
+            import QtQuick
+            QtObject {
+                property string home: "/tmp/home"
+                property var places: []
+                property var pinned: []
+                property var views: []
+                property var devices: []
+                signal failed(string message)
+                function unpin(path) {}
+                function hideFromHome(path) {}
+                function pin(path) { return "" }
+                function eject(path) {}
+                function reset() {
+                    places = [{ name: "Documents", path: "/tmp/home/Documents", icon: "folder" }]
+                    pinned = [{ name: "Work", path: "/tmp/work", icon: "folder" }]
+                    devices = [{ name: "USB Drive", path: "/mnt/usb", icon: "drive", release: "eject", free: 1024 }]
+                }
+                function rebuild() {
+                    places = [
+                        { name: "Documents", path: "/tmp/home/Documents", icon: "folder" },
+                        { name: "Downloads", path: "/tmp/home/Downloads", icon: "folder" }
+                    ]
+                    pinned = [
+                        { name: "Work", path: "/tmp/work", icon: "folder" },
+                        { name: "Notes", path: "/tmp/notes", icon: "folder" }
+                    ]
+                    devices = [
+                        { name: "USB Drive", path: "/mnt/usb", icon: "drive", release: "eject", free: 2048 }
+                    ]
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/MockPlaces.qml"));
+        std::unique_ptr<QObject> mockPlaces(placesComponent.create());
+        QVERIFY2(mockPlaces, qPrintable(placesComponent.errorString()));
+        engine.rootContext()->setContextProperty("places", mockPlaces.get());
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Layouts
+            Window {
+                id: win
+                property bool mirrored: false
+                width: 800; height: 600; visible: true
+                LayoutMirroring.enabled: mirrored
+                LayoutMirroring.childrenInherit: true
+
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 0
+                    Sidebar {
+                        id: sidebar
+                        objectName: "sidebar"
+                        Layout.preferredWidth: 190
+                        Layout.fillHeight: true
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                    }
+                }
+
+                function loaderFor(suffix) {
+                    return Array.from(sidebar.children).find(c => c.source && String(c.source).endsWith(suffix))
+                }
+                function rowNamed(label) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === label && item.clicked)
+                            return item
+                        for (let i = 0; i < item.children.length; ++i)
+                            stack.push(item.children[i])
+                    }
+                    return null
+                }
+                function menuBounds(menu) {
+                    const bg = menu.background
+                    const topLeft = bg.mapToItem(null, 0, 0)
+                    return Qt.rect(topLeft.x, topLeft.y, bg.width, bg.height)
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarMenuTest.qml"));
+
+        for (const bool mirrored : {false, true}) {
+            QVERIFY(QMetaObject::invokeMethod(mockPlaces.get(), "reset"));
+            std::unique_ptr<QObject> root(component.createWithInitialProperties({{"mirrored", mirrored}}));
+            QVERIFY2(root, qPrintable(component.errorString()));
+            auto *window = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            auto *sidebar = root->findChild<QQuickItem *>("sidebar");
+            QVERIFY(sidebar);
+            const qreal sidebarX = sidebar->mapToItem(nullptr, QPointF(0, 0)).x();
+            if (mirrored)
+                QTRY_VERIFY(sidebarX >= window->width() - sidebar->width() - 1.0);
+            else
+                QTRY_COMPARE(sidebarX, 0.0);
+
+            auto loaderFor = [&](const QString &suffix) -> QQuickItem * {
+                QVariant out;
+                QMetaObject::invokeMethod(root.get(), "loaderFor", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, suffix));
+                return out.value<QQuickItem *>();
+            };
+            auto rowNamed = [&](const QString &label) -> QQuickItem * {
+                QVariant out;
+                QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, label));
+                return out.value<QQuickItem *>();
+            };
+            auto menuBounds = [&](QObject *menu) -> QRectF {
+                QVariant out;
+                QMetaObject::invokeMethod(root.get(), "menuBounds", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, QVariant::fromValue(menu)));
+                return out.toRectF();
+            };
+            auto verifyBounds = [&](const char *label, QObject *menu) {
+                const QRectF r = menuBounds(menu);
+                QVERIFY2(r.width() > 0 && r.height() > 0,
+                         qPrintable(QString("%1 (mirrored=%2): empty rect").arg(label).arg(mirrored)));
+                QVERIFY2(r.left() >= 0.0 && r.right() <= window->width() && r.top() >= 0.0 && r.bottom() <= window->height(),
+                         qPrintable(QString("%1 (mirrored=%2): rect [%3,%4 %5x%6] outside [0,0 %7x%8]")
+                                        .arg(label).arg(mirrored)
+                                        .arg(r.left()).arg(r.top()).arg(r.width()).arg(r.height())
+                                        .arg(window->width()).arg(window->height())));
+                if (mirrored)
+                    QVERIFY2(r.left() < sidebarX,
+                             qPrintable(QString("%1 RTL: expected menu to extend leftward (left=%2, sidebarX=%3)")
+                                            .arg(label).arg(r.left()).arg(sidebarX)));
+                else
+                    QVERIFY2(r.right() > sidebar->width(),
+                             qPrintable(QString("%1 LTR: expected menu to extend rightward (right=%2, sidebarW=%3)")
+                                            .arg(label).arg(r.right()).arg(sidebar->width())));
+            };
+            auto rightClickRow = [&](QQuickItem *row) {
+                const qreal localX = mirrored ? row->width() - 50.0 : 50.0;
+                const QPointF pt = row->mapToItem(nullptr, QPointF(localX, row->height() / 2.0));
+                QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, pt.toPoint());
+                return pt;
+            };
+
+            QQuickItem *placeLoader = loaderFor("PlaceMenu.qml");
+            QQuickItem *driveLoader = loaderFor("DriveMenu.qml");
+            QPointer<QQuickItem> oldHomeRow = rowNamed("Documents");
+            QPointer<QQuickItem> oldPinRow = rowNamed("Work");
+            QPointer<QQuickItem> oldDriveRow = rowNamed("USB Drive");
+            QVERIFY(placeLoader && driveLoader && oldHomeRow && oldPinRow && oldDriveRow);
+            QTRY_VERIFY(oldHomeRow->y() > 0 && oldDriveRow->y() > oldHomeRow->y());
+
+            // 1. Open PlaceMenu (Home & Pinned) and DriveMenu via keyboard (Alt+Return);
+            //    verify neither reparents onto the Repeater delegate and both stay in bounds.
+            QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+            sidebar->setProperty("cursor", 0);
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(placeLoader->property("active").toBool());
+            QPointer<QObject> placeMenu = placeLoader->property("item").value<QObject *>();
+            QVERIFY(placeMenu);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            QVERIFY(placeMenu->property("parent").value<QQuickItem *>() != oldHomeRow.data());
+            verifyBounds("PlaceMenu keyboard (home)", placeMenu);
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            sidebar->setProperty("cursor", sidebar->property("pinnedAt").toInt());
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            QVERIFY(placeMenu->property("parent").value<QQuickItem *>() != oldPinRow.data());
+            verifyBounds("PlaceMenu keyboard (pinned)", placeMenu);
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            sidebar->setProperty("cursor", sidebar->property("devicesAt").toInt());
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(driveLoader->property("active").toBool());
+            QPointer<QObject> driveMenu = driveLoader->property("item").value<QObject *>();
+            QVERIFY(driveMenu);
+            QTRY_VERIFY(driveMenu->property("visible").toBool());
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+            QVERIFY(driveMenu->property("parent").value<QQuickItem *>() != oldDriveRow.data());
+            verifyBounds("DriveMenu keyboard", driveMenu);
+            QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
+            QTRY_VERIFY(!driveMenu->property("visible").toBool());
+
+            // 2. Rebuild all three Repeaters (as Places::refresh() does) and verify old
+            //    delegates are destroyed while both menus survive with Loader parents intact.
+            QVERIFY(QMetaObject::invokeMethod(mockPlaces.get(), "rebuild"));
+            QTRY_VERIFY(oldHomeRow.isNull());
+            QTRY_VERIFY(oldPinRow.isNull());
+            QTRY_VERIFY(oldDriveRow.isNull());
+            QVERIFY(!placeMenu.isNull() && !driveMenu.isNull());
+            QCOMPARE(placeLoader->property("item").value<QObject *>(), placeMenu.data());
+            QCOMPARE(driveLoader->property("item").value<QObject *>(), driveMenu.data());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+
+            // 3. Re-open both menus on the rebuilt rows via keyboard and right-click.
+            sidebar->setProperty("cursor", 0);
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            verifyBounds("PlaceMenu keyboard after rebuild", placeMenu);
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            sidebar->setProperty("cursor", sidebar->property("devicesAt").toInt());
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(driveMenu->property("visible").toBool());
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+            verifyBounds("DriveMenu keyboard after rebuild", driveMenu);
+            QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
+            QTRY_VERIFY(!driveMenu->property("visible").toBool());
+
+            QQuickItem *rebuiltHomeRow = rowNamed("Documents");
+            QQuickItem *rebuiltDriveRow = rowNamed("USB Drive");
+            QVERIFY(rebuiltHomeRow && rebuiltDriveRow);
+            QTRY_VERIFY(rebuiltHomeRow->y() > 0 && rebuiltDriveRow->y() > rebuiltHomeRow->y());
+
+            const QPointF placeClick = rightClickRow(rebuiltHomeRow);
+            QTRY_VERIFY(placeMenu->property("visible").toBool());
+            QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
+            verifyBounds("PlaceMenu right-click after rebuild", placeMenu);
+            const QRectF placeRect = menuBounds(placeMenu);
+            QVERIFY2(std::abs((mirrored ? placeRect.right() : placeRect.left()) - placeClick.x()) <= 2.0,
+                     qPrintable(QString("PlaceMenu mirrored=%1 edge=%2 clickX=%3")
+                                    .arg(mirrored).arg(mirrored ? placeRect.right() : placeRect.left()).arg(placeClick.x())));
+            QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+            QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+            const QPointF driveClick = rightClickRow(rebuiltDriveRow);
+            QTRY_VERIFY(driveMenu->property("visible").toBool());
+            QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
+            verifyBounds("DriveMenu right-click after rebuild", driveMenu);
+            const QRectF driveRect = menuBounds(driveMenu);
+            QVERIFY2(std::abs((mirrored ? driveRect.right() : driveRect.left()) - driveClick.x()) <= 2.0,
+                     qPrintable(QString("DriveMenu mirrored=%1 edge=%2 clickX=%3")
+                                    .arg(mirrored).arg(mirrored ? driveRect.right() : driveRect.left()).arg(driveClick.x())));
+            QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
+            QTRY_VERIFY(!driveMenu->property("visible").toBool());
+        }
+    }
+
     void pluginDetailsAreAskedForOnceAndKept()
     {
         QTemporaryDir folder, files;
@@ -6824,6 +7117,170 @@ private slots:
         QCOMPARE(names(), QStringList({"new"}));
         // What the plugins show changed, so the place's names may have too.
         QVERIFY(place.count() > 0);
+    }
+
+    void pluginPerformHandlesMissingAndValidActionsSafely()
+    {
+        QTemporaryDir folder, files;
+        const QString targetFile = files.filePath("note.txt");
+        write(targetFile, "hello");
+        writePlugin(folder.path(), "demo", R"({"folio": 1, "actions": [
+            {"id": "first", "label": "First", "command": ["./act"]},
+            {"id": "second", "label": "Second", "command": ["./act"], "busy": "Working on %1…"}]})",
+                    {{"act", "#!/bin/sh\nprintf '%s' \"$1\" > ran\necho '{\"notice\": \"Done.\"}'\n"}});
+
+        Plugins plugins("en", {folder.path()}, files.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({targetFile}).size(), 2);
+
+        // Executing a valid action reads from the manifest's actions list safely.
+        std::optional<Plugins::Result> result;
+        const QString busy = plugins.perform("demo", "second", {targetFile}, {}, [&](const Plugins::Result &r) { result = r; });
+        QCOMPARE(busy, QString("Working on note.txt…"));
+        QTRY_VERIFY(result);
+        QCOMPARE(result->notice, QString("Done."));
+        QVERIFY(result->error.isEmpty());
+        QFile ran(folder.filePath("demo/ran"));
+        QVERIFY(ran.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(ran.readAll()), targetFile);
+
+        // Missing action and missing plugin finish cleanly with an empty result.
+        result.reset();
+        QCOMPARE(plugins.perform("demo", "missing", {targetFile}, {}, [&](const Plugins::Result &r) { result = r; }), QString());
+        QTRY_VERIFY(result);
+        QVERIFY(result->error.isEmpty() && result->notice.isEmpty() && result->copy.isEmpty() && result->path.isEmpty());
+
+        result.reset();
+        QCOMPARE(plugins.perform("no-such-plugin", "second", {targetFile}, {}, [&](const Plugins::Result &r) { result = r; }), QString());
+        QTRY_VERIFY(result);
+        QVERIFY(result->error.isEmpty() && result->notice.isEmpty() && result->copy.isEmpty() && result->path.isEmpty());
+    }
+
+    void pluginSymlinkEscapesAndUntrustedAbsoluteCommandsAreRejected()
+    {
+        QTemporaryDir folder, outside, home;
+        const QString outsideCmd = outside.filePath("escape");
+        {
+            QFile f(outsideCmd);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/bin/sh\necho '{}'\n");
+            f.close();
+            QVERIFY(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+        const QString outsideSvg = outside.filePath("secret.svg");
+        write(outsideSvg, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M0 0h24v24H0z'/></svg>");
+
+        writePlugin(folder.path(), "confined", R"({"folio": 1,
+            "poll": {"command": ["./poll"], "every": 86400},
+            "section": {"title": "Confined"}})",
+                    {{"good", "#!/bin/sh\necho '{}'\n"},
+                     {"nested/run", "#!/bin/sh\necho '{}'\n"},
+                     {"icon.svg", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M0 0h24v24H0z'/></svg>"},
+                     {"artwork", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M0 0h24v24H0z'/></svg>"},
+                     {"poll", "#!/bin/sh\ncat <<'EOF'\n"
+                              "{\"items\": ["
+                              "{\"id\": \"ok\", \"name\": \"ok\", \"icon\": \"icon.svg\"},"
+                              "{\"id\": \"alias\", \"name\": \"alias\", \"icon\": \"alias.svg\"},"
+                              "{\"id\": \"sym\", \"name\": \"sym\", \"icon\": \"escape.svg\"},"
+                              "{\"id\": \"dirsym\", \"name\": \"dirsym\", \"icon\": \"sub/secret.svg\"},"
+                              "{\"id\": \"dotdot\", \"name\": \"dotdot\", \"icon\": \"../secret.svg\"}"
+                              "]}\nEOF\n"}});
+        const QString dir = folder.filePath("confined");
+        QVERIFY(QDir(dir).mkpath("nested/deep"));
+        QVERIFY(QFile::link(dir + "/nested/deep", dir + "/hop"));
+        QVERIFY(QFile::link(outsideCmd, dir + "/run"));
+        QVERIFY(QFile::link(outsideCmd, dir + "/escape-cmd"));
+        QVERIFY(QFile::link(outside.path(), dir + "/sub"));
+        QVERIFY(QFile::link(outsideSvg, dir + "/escape.svg"));
+        QVERIFY(QFile::link(dir + "/artwork", dir + "/alias.svg"));
+        QVERIFY(QFile::link(dir + "/good", dir + "/internal-link"));
+
+        const auto plugin = Plugins::read({folder.path()}, "en").value(0);
+        QCOMPARE(plugin.id, QString("confined"));
+        const auto env = QProcessEnvironment::systemEnvironment();
+
+        // Commands inside the plugin folder (including internal symlinks) run.
+        QVERIFY(Plugins::execute(plugin, {"./good"}, env, 5000).ok());
+        QVERIFY(Plugins::execute(plugin, {"./internal-link"}, env, 5000).ok());
+
+        // Symlinks escaping the plugin folder are rejected, including mixed
+        // symlink + ".." paths whose cleaned target escapes.
+        QVERIFY(!Plugins::execute(plugin, {"./escape-cmd"}, env, 5000).started);
+        QVERIFY(!Plugins::execute(plugin, {"sub/escape"}, env, 5000).started);
+        QVERIFY(!Plugins::execute(plugin, {"./hop/../run"}, env, 5000).started);
+
+        // Absolute commands under untrusted/world-writable locations are rejected,
+        // including symlinks pointing from an untrusted directory to a trusted binary.
+        QVERIFY(QFile::setPermissions(outside.path(), QFile::permissions(outside.path()) | QFileDevice::WriteOther));
+        QVERIFY(!Plugins::execute(plugin, {outsideCmd}, env, 5000).started);
+        QVERIFY(QFile::setPermissions(outsideCmd, QFile::permissions(outsideCmd) | QFileDevice::WriteOther));
+        QVERIFY(!Plugins::execute(plugin, {outsideCmd}, env, 5000).started);
+
+        const QString trueBin = QStandardPaths::findExecutable("true");
+        QVERIFY(!trueBin.isEmpty() && QDir::isAbsolutePath(trueBin));
+        const QString untrustedLink = outside.filePath("true-link");
+        QVERIFY(QFile::link(trueBin, untrustedLink));
+        QVERIFY(!Plugins::execute(plugin, {untrustedLink}, env, 5000).started);
+
+        // Trusted absolute system executables still work.
+        QVERIFY(Plugins::execute(plugin, {trueBin}, env, 5000).ok());
+        const QString envBin = QStandardPaths::findExecutable("env");
+        QVERIFY(!envBin.isEmpty() && QDir::isAbsolutePath(envBin));
+        QVERIFY(Plugins::execute(plugin, {envBin, trueBin}, env, 5000).ok());
+
+        // SVG icon confinement rejects symlink escapes while keeping valid local icons
+        // (including local symlinks whose target has no .svg suffix).
+        Plugins plugins("en", {folder.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.sections().size(), 1);
+        const QVariantList rows = plugins.sections().at(0).toMap().value("rows").toList();
+        QCOMPARE(rows.size(), 5);
+        QCOMPARE(rows[0].toMap().value("icon").toString(), dir + "/icon.svg");
+        QCOMPARE(rows[1].toMap().value("icon").toString(), dir + "/alias.svg");
+        QCOMPARE(rows[2].toMap().value("icon").toString(), QString("file"));
+        QCOMPARE(rows[3].toMap().value("icon").toString(), QString("file"));
+        QCOMPARE(rows[4].toMap().value("icon").toString(), QString("file"));
+    }
+
+    void pluginExecuteRespectsEarlyStopAndNormalExitSafely()
+    {
+        QTemporaryDir folder;
+        writePlugin(folder.path(), "runner", R"({"folio": 1})",
+                    {{"quick", "#!/bin/sh\necho ok\n"},
+                     {"wait", "#!/bin/sh\ntouch \"$1\"\nsleep 30\n"}});
+        const auto plugin = Plugins::read({folder.path()}, "en").value(0);
+        QCOMPARE(plugin.id, QString("runner"));
+        const auto env = QProcessEnvironment::systemEnvironment();
+
+        // Already-stopped execution does not spawn the command at all.
+        std::atomic<bool> stop{true};
+        const QString neverMarker = folder.filePath("never-started");
+        const Plugins::Run skipped = Plugins::execute(plugin, {"./wait", neverMarker}, env, 5000, &stop);
+        QVERIFY(!skipped.started);
+        QVERIFY(!QFileInfo::exists(neverMarker));
+
+        // Setting stop while running terminates the command promptly.
+        stop = false;
+        const QString startedMarker = folder.filePath("started");
+        std::thread stopper([&] {
+            for (int i = 0; i < 200 && !QFileInfo::exists(startedMarker); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            stop = true;
+        });
+        QElapsedTimer clock;
+        clock.start();
+        const Plugins::Run stopped = Plugins::execute(plugin, {"./wait", startedMarker}, env, 5000, &stop);
+        stopper.join();
+        QVERIFY(stopped.started);
+        QVERIFY(!stopped.ok());
+        QVERIFY(!stopped.timedOut);
+        QVERIFY(clock.elapsed() < 3000);
+
+        // Rapid normal exits succeed without affecting the caller's process group.
+        stop = false;
+        for (int i = 0; i < 10; ++i) {
+            const Plugins::Run run = Plugins::execute(plugin, {"./quick"}, env, 5000, &stop);
+            QVERIFY(run.ok());
+            QCOMPARE(run.out.trimmed(), QByteArray("ok"));
+        }
     }
 
     void tailscalePluginListsOnlineDesktopsByName()
@@ -12926,6 +13383,570 @@ private slots:
         }
     }
 
+    void lazyMountPromptInitializesAndFocuses()
+    {
+        QTemporaryDir dir, config;
+        const QByteArray wasConfig = qgetenv("XDG_CONFIG_HOME");
+        const QString wasOrg = QCoreApplication::organizationName();
+        const QString wasDomain = QCoreApplication::organizationDomain();
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+        QCoreApplication::setOrganizationName(QStringLiteral("folio-test"));
+        QCoreApplication::setOrganizationDomain(QStringLiteral("folio-test.local"));
+        const auto restore = qScopeGuard([wasConfig, wasOrg, wasDomain] {
+            QCoreApplication::setOrganizationName(wasOrg);
+            QCoreApplication::setOrganizationDomain(wasDomain);
+            if (wasConfig.isNull())
+                qunsetenv("XDG_CONFIG_HOME");
+            else
+                qputenv("XDG_CONFIG_HOME", wasConfig);
+        });
+        {
+            QSettings s;
+            s.setValue("connect/rememberPassword", true);
+            s.sync();
+        }
+
+        Backend backend(dir.path());
+        Theme theme;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+
+        Mounter *mounter = backend.mounter();
+        mounter->m_operation = g_mount_operation_new();
+        GMountOperation *op = mounter->m_operation;
+        g_object_ref(op);
+        const auto releaseOp = qScopeGuard([&] { g_object_unref(op); });
+
+        auto askPassword = [&](const QString &user, const QString &domain) {
+            mounter->m_prompt = QStringLiteral("Sign in");
+            mounter->m_user = user;
+            mounter->m_needsDomain = !domain.isEmpty();
+            mounter->m_domain = domain;
+            mounter->m_guestAllowed = false;
+            mounter->m_canRemember = true;
+            mounter->m_choices.clear();
+            mounter->setAsking(true);
+        };
+
+        auto checkOpen = [&](const LazyDialogHost &host, const QString &user, const QString &domain) {
+            QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
+            QCoreApplication::processEvents();
+            auto *dialog = host.loader->property("item").value<QQuickItem *>();
+            QVERIFY(dialog);
+            auto *userField = findChildProp(dialog, "placeholderText", QStringLiteral("User"));
+            auto *domainField = findChildProp(dialog, "placeholderText", QStringLiteral("Domain or workgroup"));
+            auto *passwordField = findChildProp(dialog, "placeholderText", QStringLiteral("Password"));
+            auto *rememberBox = findChildProp(dialog, "text", QStringLiteral("Remember the password in the keyring"), true);
+            QVERIFY(userField && domainField && passwordField && rememberBox);
+            QCOMPARE(userField->property("text").toString(), user);
+            QCOMPARE(domainField->property("text").toString(), domain);
+            QCOMPARE(passwordField->property("text").toString(), QString());
+            QVERIFY(rememberBox->property("checked").toBool());
+            QVERIFY(passwordField->hasActiveFocus());
+        };
+
+        // 1) FolderPane.qml pattern: Loader { active: backend.mounter.asking; visible: active }.
+        {
+            auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/MountPrompt.qml"),
+                                             QStringLiteral("backend.mounter.asking"), true);
+            QVERIFY(host.window && host.fallback->hasActiveFocus());
+
+            askPassword(QStringLiteral("alice"), QStringLiteral("CORP"));
+            checkOpen(host, QStringLiteral("alice"), QStringLiteral("CORP"));
+            for (const char ch : QByteArrayLiteral("s3cr3t"))
+                QTest::keyClick(host.window, ch);
+            QTest::keyClick(host.window, Qt::Key_Return);
+            QTRY_VERIFY(!mounter->asking());
+            QCOMPARE(QString::fromUtf8(g_mount_operation_get_username(op)), QStringLiteral("alice"));
+            QCOMPARE(QString::fromUtf8(g_mount_operation_get_domain(op)), QStringLiteral("CORP"));
+            QCOMPARE(QString::fromUtf8(g_mount_operation_get_password(op)), QStringLiteral("s3cr3t"));
+            QCOMPARE(g_mount_operation_get_password_save(op), G_PASSWORD_SAVE_PERMANENTLY);
+            QTRY_VERIFY(host.fallback->hasActiveFocus());
+
+            // Subsequent open starts fresh and cancels on Escape.
+            askPassword(QStringLiteral("bob"), QStringLiteral("STUDIO"));
+            checkOpen(host, QStringLiteral("bob"), QStringLiteral("STUDIO"));
+            QTest::keyClick(host.window, Qt::Key_Escape);
+            QTRY_VERIFY(!mounter->asking());
+            QTRY_VERIFY(host.fallback->hasActiveFocus());
+
+            // Server question takes focus without pre-selecting an answer.
+            mounter->m_prompt = QStringLiteral("Verify host key?");
+            mounter->m_choices = {QStringLiteral("Log In Anyway"), QStringLiteral("Cancel")};
+            mounter->setAsking(true);
+            QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
+            QCoreApplication::processEvents();
+            QVERIFY(host.loader->property("item").value<QQuickItem *>()->hasActiveFocus());
+            QTest::keyClick(host.window, Qt::Key_Return);
+            QCoreApplication::processEvents();
+            QVERIFY(mounter->asking());
+            QTest::keyClick(host.window, Qt::Key_Escape);
+            QTRY_VERIFY(!mounter->asking());
+            host.window->close();
+        }
+
+        // 2) Already-visible Loader (no visible: active): Component.onCompleted still initializes.
+        {
+            auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/MountPrompt.qml"),
+                                             QStringLiteral("backend.mounter.asking"), false);
+            QVERIFY(host.window && host.fallback->hasActiveFocus());
+            askPassword(QStringLiteral("carol"), QStringLiteral("LAB"));
+            checkOpen(host, QStringLiteral("carol"), QStringLiteral("LAB"));
+            QTest::keyClick(host.window, Qt::Key_Escape);
+            QTRY_VERIFY(!mounter->asking());
+            host.window->close();
+        }
+    }
+
+    void lazyClashDialogFocusesAndHandlesKeyboard()
+    {
+        QTemporaryDir from, to;
+        write(from.filePath("a.txt"), "new-a");
+        write(from.filePath("b.txt"), "new-b");
+        write(to.filePath("a.txt"), "old-a");
+        write(to.filePath("b.txt"), "old-b");
+
+        FileOps fileOps;
+        Theme theme;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("theme", &theme);
+
+        auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/ClashDialog.qml"),
+                                         QStringLiteral("!!fileOps.clash.name"), true);
+        QVERIFY(host.window && host.fallback->hasActiveFocus());
+
+        auto triggerClash = [&] {
+            fileOps.copy({from.filePath("a.txt"), from.filePath("b.txt")});
+            fileOps.paste(to.path());
+            QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
+            QCoreApplication::processEvents();
+        };
+
+        auto focusedText = [&] {
+            return host.window->activeFocusItem() ? host.window->activeFocusItem()->property("text").toString() : QString();
+        };
+
+        // First open: Keep Both is focused immediately and Escape cancels without clicking.
+        triggerClash();
+        auto *dialog = host.loader->property("item").value<QQuickItem *>();
+        QVERIFY(dialog);
+        QVERIFY(dialog->hasActiveFocus());
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+        QTest::keyClick(host.window, Qt::Key_Escape);
+        QTRY_VERIFY(fileOps.clash().isEmpty());
+        QTRY_VERIFY(host.fallback->hasActiveFocus());
+
+        // Subsequent open: Tab / Shift+Tab stay inside the dialog and Return answers each clash.
+        triggerClash();
+        dialog = host.loader->property("item").value<QQuickItem *>();
+        QVERIFY(dialog);
+        QVERIFY(dialog->hasActiveFocus());
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+
+        QTest::keyClick(host.window, Qt::Key_Tab);
+        QCoreApplication::processEvents();
+        QVERIFY(dialog->hasActiveFocus());
+        QVERIFY(focusedText() != QStringLiteral("Keep Both"));
+
+        QTest::keyClick(host.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+
+        QTest::keyClick(host.window, Qt::Key_Return);
+        QTRY_COMPARE(fileOps.clash().value("name").toString(), QStringLiteral("b.txt"));
+        QCoreApplication::processEvents();
+        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
+
+        QSignalSpy done(&fileOps, &FileOps::done);
+        QTest::keyClick(host.window, Qt::Key_Return);
+        QTRY_VERIFY(fileOps.clash().isEmpty());
+        QTRY_VERIFY(done.count() >= 1);
+        QTRY_VERIFY(host.fallback->hasActiveFocus());
+        QVERIFY(QFileInfo::exists(to.filePath("a (copy).txt")));
+        QVERIFY(QFileInfo::exists(to.filePath("b (copy).txt")));
+        host.window->close();
+    }
+
+    void previewWindowHelpOverlayGatesShortcuts()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("a.txt"), "alpha\n");
+        write(dir.filePath("b.txt"), "bravo\n");
+        write(dir.filePath("c.txt"), "charlie\n");
+
+        QStringList opened;
+        Previewer previewer([&](const QString &path) { opened << path; return QString(); });
+        previewer.start(dir.filePath("b.txt"), false, "name");
+        QTRY_COMPARE(previewer.viewer(), QString("text"));
+        QTRY_COMPARE(previewer.count(), 3);
+        QTRY_COMPARE(previewer.index(), 1);
+
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"), dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        QQmlApplicationEngine engine;
+        QSignalSpy quitSpy(&engine, &QQmlEngine::quit);
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("previewer", &previewer);
+        engine.load(QUrl("qrc:/FolioUI/PreviewWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        // Short window so HelpOverlay's Flickable overflows and can scroll.
+        window->setMinimumHeight(220);
+        window->resize(520, 240);
+        window->show();
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Open HelpOverlay via `?`.
+        QTest::keyClick(window, Qt::Key_Question);
+        QTRY_VERIFY(window->property("helpVisible").toBool());
+
+        // Find the Flickable parented under HelpOverlay itself (not textView's).
+        QQuickItem *helpFlick = nullptr;
+        QTRY_VERIFY(([&] {
+            for (QQuickItem *item : window->findChildren<QQuickItem *>()) {
+                if (!QString::fromLatin1(item->metaObject()->className()).startsWith("HelpOverlay"))
+                    continue;
+                for (QQuickItem *child : item->findChildren<QQuickItem *>()) {
+                    if (child->inherits("QQuickFlickable")
+                        && child->property("contentHeight").toReal() > child->height() + 10) {
+                        helpFlick = child;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }()));
+        QCOMPARE(helpFlick->property("contentY").toReal(), 0.0);
+
+        // Arrows, PageDown, Return, and thumb buttons must NOT step items or
+        // open the file behind HelpOverlay; Down / PageDown scroll HelpOverlay.
+        QTest::keyClick(window, Qt::Key_Right);
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+
+        QTest::keyClick(window, Qt::Key_Left);
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Enter);
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+        QVERIFY(opened.isEmpty());
+
+        QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier, QPoint(window->width() / 2, window->height() / 2));
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.index(), 1);
+
+        QTest::keyClick(window, Qt::Key_Down);
+        QCoreApplication::processEvents();
+        const qreal afterDown = helpFlick->property("contentY").toReal();
+        QVERIFY2(afterDown > 0.0, "Down should scroll HelpOverlay instead of being preempted by PreviewWindow");
+        QCOMPARE(previewer.index(), 1);
+
+        const qreal maxScrollY = helpFlick->property("contentHeight").toReal() - helpFlick->height();
+        QVERIFY2(afterDown < maxScrollY, "HelpOverlay must have remaining scroll room before testing PageDown");
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QTRY_VERIFY2(helpFlick->property("contentY").toReal() > afterDown, "PageDown should scroll HelpOverlay further");
+        QCOMPARE(previewer.index(), 1);
+
+        // Escape dismisses HelpOverlay without quitting the preview window.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("helpVisible").toBool());
+        QCOMPARE(quitSpy.count(), 0);
+
+        // Once HelpOverlay is closed, navigation shortcuts work normally again.
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(previewer.index(), 2);
+
+        window->close();
+    }
+
+    void modalAndChooserTypingGateWindowAndPaneShortcuts()
+    {
+        QTemporaryDir home, pluginsDir;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkdir("sub"));
+        write(home.filePath("a.txt"), "alpha");
+        write(home.filePath("b.png"), "png");
+        write(home.filePath("note.txt"), "note");
+        write(home.filePath("sub/inside.txt"), "inside");
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+
+        QStringList bindingWarnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &list) {
+            for (const QQmlError &w : list) {
+                const QString msg = w.toString();
+                if (msg.contains("Binding loop") || msg.contains("TypeError")
+                    || msg.contains("ReferenceError") || msg.contains("Unable to assign"))
+                    bindingWarnings << msg;
+            }
+        });
+
+        Windows windows(&engine, &plugins, &places);
+
+        const auto filterMenuOf = [](QQuickWindow *w) -> QObject * {
+            for (QObject *obj : w->findChildren<QObject *>()) {
+                if (obj->inherits("QQuickMenu") && obj->parent()
+                    && obj->parent()->property("glyph").toString() == "filter")
+                    return obj;
+            }
+            return nullptr;
+        };
+
+        // 1) Save chooser: typing `/` and `Ctrl+Z` in ChooserBar's name field
+        //    must NOT open FolderPane search or undo files on disk, and modals
+        //    / HelpOverlay must gate Ctrl+F and view/navigation shortcuts.
+        {
+            ChooserRequest req;
+            req.mode = ChooserRequest::Save;
+            req.title = "Save gating check";
+            req.folder = home.path();
+            req.name = "draft.txt";
+            req.filters = {{"Pictures", {{1, "image/*"}}}, {"Text", {{0, "*.txt"}}}};
+            req.filter = 1;
+
+            auto *dialog = new ChooserDialog(req, ":1.1", [](uint, const QVariantMap &) {});
+            Backend *backend = windows.open(req.folder, {}, dialog);
+            QVERIFY(backend);
+            dialog->setParent(backend);
+
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->title() == req.title)
+                    window = qobject_cast<QQuickWindow *>(each);
+            QVERIFY(window);
+            window->requestActivate();
+            QVERIFY(QTest::qWaitForWindowFocused(window));
+            QTRY_VERIFY(window->property("settled").toBool());
+
+            auto *pane = window->property("activePane").value<QQuickItem *>();
+            QVERIFY(pane);
+            auto *fileOps = pane->property("paneFileOps").value<FileOps *>();
+            QVERIFY(fileOps);
+
+            // Create an undoable rename on disk so Ctrl+Z would revert it if leaked.
+            QCOMPARE(fileOps->rename(home.filePath("note.txt"), "renamed.txt"), QString());
+            QVERIFY(QFileInfo::exists(home.filePath("renamed.txt")));
+            QVERIFY(!QFileInfo::exists(home.filePath("note.txt")));
+
+            // Wait for Save chooser's name field to hold focus.
+            QTRY_VERIFY(window->activeFocusItem()
+                        && window->activeFocusItem()->property("placeholderText").toString() == "Name");
+            QQuickItem *nameField = window->activeFocusItem();
+            QVERIFY(window->property("chooserTyping").toBool());
+            QVERIFY(pane->property("typing").toBool());
+            QVERIFY(!pane->property("paneKeys").toBool());
+
+            // Typing `/` into the name field stays inside nameField (does NOT open search).
+            // focusName() selects the stem before ".txt", so typing "sub/new" produces "sub/new.txt".
+            for (const char ch : QByteArray("sub/new"))
+                QTest::keyClick(window, ch);
+            QCoreApplication::processEvents();
+            QCOMPARE(window->activeFocusItem(), nameField);
+            QCOMPARE(nameField->property("text").toString(), QString("sub/new.txt"));
+            QVERIFY(!pane->property("editingPath").toBool());
+
+            // Ctrl+Z and Ctrl+Shift+Z / Ctrl+Y in nameField must NOT undo the file rename on disk.
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+            QTest::keyClick(window, Qt::Key_Y, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY2(QFileInfo::exists(home.filePath("renamed.txt")), "Ctrl+Z leaked out of ChooserBar nameField to FileOps::undo()");
+            QVERIFY(!QFileInfo::exists(home.filePath("note.txt")));
+
+            // Open ChooserBar's Replace confirmation modal and verify Ctrl+F,
+            // Ctrl+1/2/3, zoom, and Alt+Home do not fire behind it.
+            nameField->setProperty("text", "a.txt");
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_VERIFY(window->property("chooserAsking").toBool());
+            QVERIFY(pane->property("modalOpen").toBool());
+
+            QObject *filterMenu = filterMenuOf(window);
+            QVERIFY(filterMenu);
+            const QString modeBefore = pane->property("viewMode").toString();
+            const QString otherMode = modeBefore == "list" ? "grid" : "list";
+            const Qt::Key otherModeKey = otherMode == "list" ? Qt::Key_2 : Qt::Key_3;
+
+            QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(!filterMenu->property("visible").toBool());
+            QCOMPARE(pane->property("viewMode").toString(), modeBefore);
+            QCOMPARE(pane->property("zoom").toReal(), 1.0);
+
+            // Escape closes Replace confirm.
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!window->property("chooserAsking").toBool());
+
+            // HelpOverlay also blocks Ctrl+F and Ctrl+1/2/3.
+            window->setProperty("helpVisible", true);
+            QTRY_VERIFY(window->property("helpVisible").toBool());
+            QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(!filterMenu->property("visible").toBool());
+            QCOMPARE(pane->property("viewMode").toString(), modeBefore);
+            window->setProperty("helpVisible", false);
+            QTRY_VERIFY(!window->property("helpVisible").toBool());
+
+            // Pane modal (RenameDialog) also blocks Ctrl+F and Ctrl+1/2/3.
+            const QVariantMap renameTarget{{"path", home.filePath("a.txt")}, {"isDir", false}};
+            QMetaObject::invokeMethod(pane, "openRename", Q_ARG(QVariant, renameTarget));
+            QTRY_VERIFY(pane->property("asking").toBool());
+            QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(!filterMenu->property("visible").toBool());
+            QCOMPARE(pane->property("viewMode").toString(), modeBefore);
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!pane->property("asking").toBool());
+
+            QPointer<QQuickWindow> closing(window);
+            window->close();
+            QTRY_VERIFY(!closing);
+        }
+
+        // 2) Normal window with split pane: Ctrl+W, Ctrl+1/2/3, zoom,
+        //    Alt+Left/Home, thumb BackButton, and view.onLoaded focus must
+        //    all respect modal dialogs and HelpOverlay.
+        {
+            const QWindowList before = QGuiApplication::topLevelWindows();
+            Backend *leftBackend = windows.open(home.path());
+            QVERIFY(leftBackend);
+            QTRY_VERIFY(leftBackend->folder()->count() > 0);
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows()) {
+                if (!before.contains(each) && qmlContext(each)
+                    && qmlContext(each)->contextProperty("backend").value<Backend *>() == leftBackend) {
+                    window = qobject_cast<QQuickWindow *>(each);
+                    break;
+                }
+            }
+            QVERIFY(window);
+            window->setProperty("settled", true);
+            window->resize(1000, 620);
+            window->show();
+            window->requestActivate();
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+            QVERIFY(QTest::qWaitForWindowActive(window));
+
+            // Navigate into sub so Back history exists.
+            leftBackend->navigate(home.filePath("sub"));
+            QTRY_COMPARE(leftBackend->path(), home.filePath("sub"));
+
+            // Split into two panes.
+            QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+            QTRY_VERIFY(window->property("split").toBool());
+            auto *rightPane = window->property("rightPane").value<QQuickItem *>();
+            QVERIFY(rightPane);
+            auto *rightBackend = rightPane->property("paneBackend").value<Backend *>();
+            auto *rightFileOps = rightPane->property("paneFileOps").value<FileOps *>();
+            QVERIFY(rightBackend && rightFileOps);
+            rightBackend->navigate(home.path());
+            QTRY_COMPARE(rightBackend->path(), home.path());
+            rightBackend->navigate(home.filePath("sub"));
+            QTRY_COMPARE(rightBackend->path(), home.filePath("sub"));
+
+            // Create a new folder in rightPane -> opens RenameDialog with created=true.
+            rightFileOps->newFolder(home.filePath("sub"));
+            QTRY_VERIFY(rightPane->property("asking").toBool());
+            QVERIFY(QFileInfo(home.filePath("sub/Untitled Folder")).isDir());
+            QQuickItem *renameField = window->activeFocusItem();
+            QVERIFY(renameField);
+
+            const QString modeBefore = rightPane->property("viewMode").toString();
+            const QString otherMode = modeBefore == "list" ? "grid" : "list";
+            const Qt::Key otherModeKey = otherMode == "list" ? Qt::Key_2 : Qt::Key_3;
+
+            // Ctrl+W, view switch, zoom, navigation, and thumb BackButton must NOT fire while RenameDialog is open.
+            QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+            QTest::keyClick(window, Qt::Key_Home, Qt::AltModifier);
+            QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier,
+                              rightPane->mapToScene(QPointF(rightPane->width() / 2, rightPane->height() / 2)).toPoint());
+            QCoreApplication::processEvents();
+            QVERIFY2(window->property("split").toBool(), "Ctrl+W closed split pane while RenameDialog was open");
+            QVERIFY(rightPane->property("asking").toBool());
+            QCOMPARE(rightPane->property("viewMode").toString(), modeBefore);
+            QCOMPARE(rightPane->property("zoom").toReal(), 1.0);
+            QCOMPARE(rightBackend->path(), home.filePath("sub"));
+
+            // Reloading the view while a modal is open must not steal focus from the modal.
+            rightPane->setProperty("viewMode", otherMode);
+            QCoreApplication::processEvents();
+            QCOMPARE(window->activeFocusItem(), renameField);
+            rightPane->setProperty("viewMode", modeBefore);
+            QCoreApplication::processEvents();
+            QCOMPARE(window->activeFocusItem(), renameField);
+
+            // Escape cancels RenameDialog and discards the empty new folder.
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!rightPane->property("asking").toBool());
+            QVERIFY(!QFileInfo::exists(home.filePath("sub/Untitled Folder")));
+
+            // HelpOverlay must also gate Ctrl+W, Ctrl+1/2/3, zoom, Alt+Left/Home, and BackButton.
+            window->setProperty("helpVisible", true);
+            QTRY_VERIFY(window->property("helpVisible").toBool());
+            QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+            QTest::keyClick(window, otherModeKey, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+            QTest::keyClick(window, Qt::Key_Home, Qt::AltModifier);
+            QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier,
+                              rightPane->mapToScene(QPointF(rightPane->width() / 2, rightPane->height() / 2)).toPoint());
+            QCoreApplication::processEvents();
+            QVERIFY(window->property("split").toBool());
+            QCOMPARE(rightPane->property("viewMode").toString(), modeBefore);
+            QCOMPARE(rightPane->property("zoom").toReal(), 1.0);
+            QCOMPARE(rightBackend->path(), home.filePath("sub"));
+
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!window->property("helpVisible").toBool());
+
+            // With no modal active, Ctrl+W closes the split pane — even from the path bar.
+            QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(rightPane->property("editingPath").toBool());
+            QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+            QTRY_VERIFY(!window->property("split").toBool());
+
+            QPointer<QQuickWindow> closing(window);
+            window->close();
+            QTRY_VERIFY(!closing);
+        }
+
+        // Verify no circular binding or QML type/reference errors were emitted.
+        QVERIFY2(bindingWarnings.isEmpty(), qPrintable(bindingWarnings.join("\n")));
+    }
+
     void describeSniffsExtensionlessMediaAndRepairedSymlinks()
     {
         QTemporaryDir dir;
@@ -13258,6 +14279,57 @@ private slots:
     }
 
 private:
+    struct LazyDialogHost {
+        std::unique_ptr<QObject> root;
+        QQuickWindow *window = nullptr;
+        QQuickItem *loader = nullptr;
+        QQuickItem *fallback = nullptr;
+    };
+
+    static LazyDialogHost createLazyDialogHost(QQmlEngine &engine, const QString &source,
+                                               const QString &activeExpr, bool bindVisible)
+    {
+        LazyDialogHost host;
+        QQmlComponent component(&engine);
+        const QString qml = QStringLiteral(R"(
+            import QtQuick
+            Window {
+                width: 720; height: 520; visible: true
+                Item { id: fallback; objectName: "fallback"; anchors.fill: parent; focus: true }
+                Loader {
+                    objectName: "loader"
+                    anchors.fill: parent
+                    active: %1
+                    %2
+                    source: "%3"
+                    onActiveChanged: if (!active) fallback.forceActiveFocus()
+                }
+            }
+        )").arg(activeExpr, bindVisible ? QStringLiteral("visible: active") : QString(), source);
+        component.setData(qml.toUtf8(), QUrl("qrc:/FolioUI/LazyDialogHost.qml"));
+        if (!component.isReady())
+            return host;
+        host.root.reset(component.create());
+        host.window = qobject_cast<QQuickWindow *>(host.root.get());
+        if (!host.window)
+            return host;
+        host.window->show();
+        if (!QTest::qWaitForWindowExposed(host.window))
+            return {};
+        QCoreApplication::processEvents();
+        host.loader = host.window->findChild<QQuickItem *>("loader");
+        host.fallback = host.window->findChild<QQuickItem *>("fallback");
+        return host;
+    }
+
+    static QQuickItem *findChildProp(QQuickItem *parent, const char *prop, const QString &value, bool checkableOnly = false)
+    {
+        for (QQuickItem *child : parent->findChildren<QQuickItem *>()) {
+            if (child->property(prop).toString() == value && (!checkableOnly || child->property("checkable").toBool()))
+                return child;
+        }
+        return nullptr;
+    }
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)
     {

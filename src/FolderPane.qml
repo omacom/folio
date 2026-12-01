@@ -70,8 +70,9 @@ FocusScope {
     // and clipboard shortcuts stand aside so typing works.
     // Whether a path is being typed in the pane's bar.
     readonly property bool editingPath: pathBar.editing
-    readonly property bool helpOpen: !!host && host.helpVisible
-    readonly property bool typing: asking || pathBar.editing || pathBar.searchFocused || helpOpen
+    // Whether a modal dialog or the shortcuts overlay covers the pane.
+    readonly property bool modalOpen: asking || (!!host && (!!host.helpVisible || !!host.chooserAsking))
+    readonly property bool typing: modalOpen || pathBar.editing || pathBar.searchFocused || (!!host && !!host.chooserTyping)
     // Whether one of the pane's dialogs is up, waiting on an answer.
     readonly property bool asking: (!!renameLoader.item && renameLoader.item.visible)
                                 || (!!confirmLoader.item && confirmLoader.item.visible)
@@ -94,10 +95,13 @@ FocusScope {
         formatLoader.active = true
         formatLoader.item.open(disk)
     }
-    // Keys for the pane as a whole (undo, a new window, typing a path) work
-    // wherever the keyboard is; keys for its files only while the files
-    // have it, not while Tab has put it in the sidebar or the details, where
-    // Delete or Space would act on files out of the keyboard's sight.
+    // View and navigation shortcuts work from the path and search bars too,
+    // standing aside only while a modal dialog or the shortcuts overlay is up.
+    readonly property bool viewKeys: active && !modalOpen
+    // Keys for the pane as a whole (undo, a new window, searching) work
+    // wherever the keyboard is, except while typing; keys for its files only
+    // while the files have it, not while Tab has put it in the sidebar or the
+    // details, where Delete or Space would act on files out of the keyboard's sight.
     readonly property bool paneKeys: active && !typing
     // The details column is inside the pane, so the pane keeps the keyboard
     // while Tab has put it there.
@@ -233,26 +237,26 @@ FocusScope {
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: fileOps.newFolder(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
-    Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.active && !pane.asking && !pane.helpOpen; onActivated: pathBar.editPath() }
+    Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
-    Shortcut { sequence: "Ctrl+P"; enabled: pane.active && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
-    Shortcut { sequence: "Ctrl+1"; enabled: pane.active; onActivated: pane.viewMode = "columns" }
-    Shortcut { sequence: "Ctrl+2"; enabled: pane.active; onActivated: pane.viewMode = "list" }
-    Shortcut { sequence: "Ctrl+3"; enabled: pane.active; onActivated: pane.viewMode = "grid" }
-    Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; enabled: pane.active; onActivated: pane.zoomBy(1) }
-    Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.active; onActivated: pane.zoomBy(-1) }
-    Shortcut { sequence: "Ctrl+0"; enabled: pane.active; onActivated: pane.zoom = 1 }
+    Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
+    Shortcut { sequence: "Ctrl+1"; enabled: pane.viewKeys; onActivated: pane.viewMode = "columns" }
+    Shortcut { sequence: "Ctrl+2"; enabled: pane.viewKeys; onActivated: pane.viewMode = "list" }
+    Shortcut { sequence: "Ctrl+3"; enabled: pane.viewKeys; onActivated: pane.viewMode = "grid" }
+    Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; enabled: pane.viewKeys; onActivated: pane.zoomBy(1) }
+    Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.viewKeys; onActivated: pane.zoomBy(-1) }
+    Shortcut { sequence: "Ctrl+0"; enabled: pane.viewKeys; onActivated: pane.zoom = 1 }
     Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path) }
     Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: pane.keys; onActivated: backend.goUp() }
-    Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.active; onActivated: backend.back() }
-    Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.active; onActivated: backend.forward() }
-    Shortcut { sequence: "Alt+Home"; enabled: pane.active; onActivated: backend.navigate(places.home) }
-    Shortcut { sequence: "Ctrl+H"; enabled: pane.active; onActivated: backend.folder.showHidden = !backend.folder.showHidden }
+    Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
+    Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
+    Shortcut { sequence: "Alt+Home"; enabled: pane.viewKeys; onActivated: backend.navigate(places.home) }
+    Shortcut { sequence: "Ctrl+H"; enabled: pane.viewKeys; onActivated: backend.folder.showHidden = !backend.folder.showHidden }
     // S steps through the sort orders, Shift+S back.
     Shortcut { sequence: "S"; enabled: pane.keys; onActivated: pane.stepSort(1) }
     Shortcut { sequence: "Shift+S"; enabled: pane.keys; onActivated: pane.stepSort(-1) }
-    Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.active; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
+    Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.viewKeys; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
 
     // A drive being ejected can't be in use: a pane showing a folder on it
     // goes home, and its preview closes.
@@ -522,7 +526,8 @@ FocusScope {
                     item.letGo()
                 else
                     item.select(backend.folder.indexOfPath(pane.lastPath), true)
-                item.focusView()
+                if (!pane.modalOpen && !(pane.host && pane.host.chooserTyping))
+                    item.focusView()
             }
 
             // Files dropped on empty space land in this folder. The columns
@@ -540,7 +545,7 @@ FocusScope {
             // view scrolls.
             WheelHandler {
                 parent: view.item
-                enabled: pane.viewMode !== "columns"
+                enabled: pane.viewMode !== "columns" && !pane.modalOpen
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 acceptedModifiers: Qt.ControlModifier
                 // A touchpad sends many small deltas: a step per notch's worth
@@ -585,6 +590,7 @@ FocusScope {
     // through to what's underneath.
     MouseArea {
         anchors.fill: parent
+        enabled: !pane.modalOpen
         acceptedButtons: Qt.BackButton | Qt.ForwardButton
         onPressed: mouse => mouse.button === Qt.BackButton ? backend.back() : backend.forward()
     }

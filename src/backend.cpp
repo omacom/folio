@@ -227,9 +227,14 @@ QString Backend::sortFor(const QString &path) {
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
     QSettings settings = sortSettings(s_settingsFile);
+    const QString filePath = settings.fileName();
+    // QLockFile does not create missing parent folders, so ensure the
+    // settings directory exists before taking the lock (for example on a
+    // fresh profile before folio.conf has been written).
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
     // The list is read and rewritten whole: another Folio (a file chooser,
     // say) doing the same at once would otherwise undo this one's choice.
-    QLockFile lock(settings.fileName() + ".sorts.lock");
+    QLockFile lock(filePath + ".sorts.lock");
     if (!lock.lock())
         return;
     settings.sync();
@@ -253,7 +258,6 @@ void Backend::rememberSort(const QString &path, const QString &sort) {
     settings.endArray();
     settings.sync();
     // Update the in-memory cache to match what we just wrote.
-    const QString filePath = settings.fileName();
     struct stat st{};
     const bool exists = ::stat(QFile::encodeName(filePath).constData(), &st) == 0;
     auto &cache = sortsCache();

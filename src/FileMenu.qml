@@ -87,20 +87,7 @@ FolioMenu {
                             : entry.subMenu === burnMenu ? canBurn
                             : entry.subMenu === openWithMenu ? canOpenWith : true
         }
-        // The menu's own `mirrored` is only set once it's open. Map `near`
-        // into our own parent rather than calling popup(near, ...), which
-        // would reparent the menu to a view delegate that disappears on reload.
-        const rtl = Qt.application.layoutDirection === Qt.RightToLeft
-        if (near) {
-            const x = Math.min(near.width / 2, 120)
-            const p = parent.mapFromItem(near, rtl ? near.width - x : x, near.height / 2)
-            popup(rtl ? p.x - width : p.x, p.y)
-        } else if (at) {
-            const p = parent.mapFromItem(null, at.x, at.y)
-            popup(rtl ? p.x - width : p.x, p.y)
-        } else {
-            popup()
-        }
+        openAt(near, at)
     }
 
     // Names the change it undoes ("Undo Rename"), whichever window made it.

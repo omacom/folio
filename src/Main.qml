@@ -76,9 +76,13 @@ ApplicationWindow {
     // The right pane while the window is split.
     property var rightPane: null
     readonly property bool split: rightPane !== null
+    // Exposed separately from `typing` so FolderPane can read chooser state
+    // without a circular binding back through `activePane.typing`.
+    readonly property bool chooserTyping: !!chooserBar.item && chooserBar.item.typing
+    readonly property bool chooserAsking: !!chooserBar.item && chooserBar.item.asking
     // Whether keys are going into a text field. The right pane can go before
     // the window does when it closes, leaving activePane null.
-    readonly property bool typing: (!!activePane && activePane.typing) || (!!chooserBar.item && chooserBar.item.typing)
+    readonly property bool typing: (!!activePane && activePane.typing) || chooserTyping
 
     // The process works in the folder the window used last shows, in the
     // pane used last, for Omarchy's terminal key to open there.
@@ -120,7 +124,7 @@ ApplicationWindow {
     Shortcut { sequence: "Escape"; enabled: win.helpVisible; onActivated: win.helpVisible = false }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+Alt+N"; enabled: !win.typing; onActivated: win.openSplit() }
-    Shortcut { sequence: "Ctrl+W"; enabled: win.split; onActivated: win.closeSplit() }
+    Shortcut { sequence: "Ctrl+W"; enabled: win.split && !win.rightPane.modalOpen && !(win.activePane && win.activePane.modalOpen); onActivated: win.closeSplit() }
     // Tab moves the keyboard: sidebar, left pane and its details column
     // (while there's an app to pick there), right pane and its details, and
     // around. Shift+Tab goes back.
