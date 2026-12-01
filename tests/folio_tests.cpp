@@ -577,14 +577,22 @@ class FolioTests : public QObject {
     std::unique_ptr<QTemporaryDir> slotConfig;
     // Process-global state captured once in initTestCase() and restored in cleanupTestCase().
     QByteArray initialXdgConfigHome;
+    QString initialConfigDir;
     QLocale initialLocale;
     Qt::LayoutDirection initialLayoutDirection = Qt::LeftToRight;
     QFont initialFont;
     QString initialOrgName;
     QString initialOrgDomain;
     QString initialCwd;
+    QString lastSlotSettingsPath;
     // The notifications burning would have shown, newest last.
     QList<Notifications::Note> notes;
+
+    static void setUserSettingsDir(const QString &path)
+    {
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, path);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, path);
+    }
 
 private slots:
     void initTestCase()
@@ -595,6 +603,7 @@ private slots:
         // Capture host state once and isolate XDG_CONFIG_HOME before any test
         // can construct Theme, Translator, or QSettings.
         initialXdgConfigHome = qgetenv("XDG_CONFIG_HOME");
+        initialConfigDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
         initialLocale = QLocale();
         initialLayoutDirection = QGuiApplication::layoutDirection();
         initialFont = QGuiApplication::font();
@@ -603,6 +612,7 @@ private slots:
         initialCwd = QDir::currentPath();
         QVERIFY(settings.isValid());
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+        setUserSettingsDir(settings.path());
         QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         // No test ever reaches the real udisks, which would change real disks.
@@ -621,9 +631,14 @@ private slots:
         slotConfig = std::make_unique<QTemporaryDir>();
         QVERIFY(slotConfig->isValid());
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(slotConfig->path()));
+        setUserSettingsDir(slotConfig->path());
         QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         Backend::setSettingsFile(slotConfig->filePath("folio.conf"));
+        const QString settingsPath = QSettings().fileName();
+        QVERIFY2(settingsPath.startsWith(slotConfig->path() + '/'), qPrintable(settingsPath));
+        QVERIFY(settingsPath != lastSlotSettingsPath);
+        lastSlotSettingsPath = settingsPath;
         QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
         QGuiApplication::setLayoutDirection(Qt::LeftToRight);
         QGuiApplication::setFont(initialFont);
@@ -641,6 +656,7 @@ private slots:
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         QDir::setCurrent(initialCwd);
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+        setUserSettingsDir(settings.path());
         Backend::setSettingsFile(settings.filePath("folio.conf"));
         slotConfig.reset();
     }
@@ -651,6 +667,7 @@ private slots:
             qunsetenv("XDG_CONFIG_HOME");
         else
             qputenv("XDG_CONFIG_HOME", initialXdgConfigHome);
+        setUserSettingsDir(initialConfigDir);
         QLocale::setDefault(initialLocale);
         QGuiApplication::setLayoutDirection(initialLayoutDirection);
         QGuiApplication::setFont(initialFont);
@@ -13743,11 +13760,14 @@ private slots:
         const QString wasOrg = QCoreApplication::organizationName();
         const QString wasDomain = QCoreApplication::organizationDomain();
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+        setUserSettingsDir(config.path());
         QCoreApplication::setOrganizationName(QStringLiteral("folio-test"));
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-test.local"));
-        const auto restore = qScopeGuard([wasConfig, wasOrg, wasDomain] {
+        const QString prevSettingsDir = slotConfig->path();
+        const auto restore = qScopeGuard([wasConfig, wasOrg, wasDomain, prevSettingsDir] {
             QCoreApplication::setOrganizationName(wasOrg);
             QCoreApplication::setOrganizationDomain(wasDomain);
+            setUserSettingsDir(prevSettingsDir);
             if (wasConfig.isNull())
                 qunsetenv("XDG_CONFIG_HOME");
             else
@@ -15085,6 +15105,32 @@ private slots:
         QVERIFY(!closedSplit);
         QVERIFY(!openWindow);
         QVERIFY(!openSplit);
+    }
+
+    void qSettingsPathIsIsolatedPerSlot_data()
+    {
+        QTest::addColumn<int>("step");
+        QTest::newRow("first") << 1;
+        QTest::newRow("second") << 2;
+    }
+
+    void qSettingsPathIsIsolatedPerSlot()
+    {
+        QFETCH(int, step);
+        static QString firstPath;
+        QSettings s;
+        const QString currentPath = s.fileName();
+        QVERIFY2(currentPath.startsWith(slotConfig->path() + '/'), qPrintable(currentPath));
+        if (step == 1) {
+            firstPath = currentPath;
+            s.setValue("viewMode", QStringLiteral("grid"));
+            s.sync();
+            QCOMPARE(QSettings().value("viewMode").toString(), QStringLiteral("grid"));
+        } else {
+            QVERIFY(!firstPath.isEmpty());
+            QVERIFY2(currentPath != firstPath, qPrintable(currentPath));
+            QVERIFY(!s.contains("viewMode"));
+        }
     }
 
 private:
