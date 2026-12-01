@@ -22,8 +22,10 @@ Rectangle {
     signal editDone()
 
     function editPath() {
-        pathField.text = backend.typedPath()
-        editing = true
+        if (!editing) {
+            pathField.text = backend.typedPath()
+            editing = true
+        }
         pathField.forceActiveFocus()
         pathField.selectAll()
     }

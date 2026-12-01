@@ -55,7 +55,8 @@ FocusScope {
     // and clipboard shortcuts stand aside so typing works.
     // Whether a path is being typed in the pane's bar.
     readonly property bool editingPath: pathBar.editing
-    readonly property bool typing: asking || pathBar.editing || pathBar.searchFocused || (!!host && host.helpVisible)
+    readonly property bool helpOpen: !!host && host.helpVisible
+    readonly property bool typing: asking || pathBar.editing || pathBar.searchFocused || helpOpen
     // Whether one of the pane's dialogs is up, waiting on an answer.
     readonly property bool asking: (!!renameLoader.item && renameLoader.item.visible)
                                 || (!!confirmLoader.item && confirmLoader.item.visible)
@@ -216,7 +217,8 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: fileOps.newFolder(backend.path) }
-    Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.paneKeys; onActivated: pathBar.editPath() }
+    // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
+    Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.active && !pane.asking && !pane.helpOpen; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
     Shortcut { sequence: "Ctrl+P"; enabled: pane.active && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }

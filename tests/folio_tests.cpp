@@ -10836,6 +10836,127 @@ private slots:
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2").arg(bottomRight.y()).arg(pane->height())));
     }
 
+    void ctrlLReselectsOpenPathBarAndRespectsModals()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkdir("alpha");
+        QDir(dir.path()).mkdir("beta");
+        write(dir.filePath("note.txt"), "x");
+        Translator translator;
+        Theme theme;
+        Places places(dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"));
+        Plugins plugins(QStringLiteral("en"), {});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins);
+        Backend *backend = windows.open(dir.path());
+        QVERIFY(backend);
+        QTRY_COMPARE(backend->folder()->count(), 3);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        window->setProperty("settled", true);
+        window->resize(900, 600);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QCoreApplication::processEvents();
+
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        const auto type = [&](const QString &text) {
+            for (const char ch : text.toUtf8())
+                QTest::keyClick(window, ch);
+        };
+        const auto pathField = [&]() -> QQuickItem * {
+            QQuickItem *focused = window->activeFocusItem();
+            if (focused && focused->property("placeholderText").toString().startsWith("A folder"))
+                return focused;
+            return nullptr;
+        };
+
+        // After entering an invalid path, the path bar stays open with no
+        // selection; pressing Ctrl+L selects all text so typing replaces it.
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pane->property("editingPath").toBool() && pathField());
+        QCOMPARE(pathField()->property("selectedText").toString(), pathField()->property("text").toString());
+
+        const QString bogus = dir.filePath("does-not-exist");
+        type(bogus);
+        QCOMPARE(pathField()->property("text").toString(), bogus);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(pane->property("editingPath").toBool());
+        QCOMPARE(pathField()->property("selectedText").toString(), QString());
+
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(pane->property("editingPath").toBool());
+        QCOMPARE(pathField()->property("selectedText").toString(), bogus);
+
+        const QString beta = dir.filePath("beta");
+        type(beta);
+        QCOMPARE(pathField()->property("text").toString(), beta);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend->path(), beta);
+        QTRY_VERIFY(!pane->property("editingPath").toBool());
+
+        // 2) After Tab-completing in the open path bar, Alt+D / Ctrl+L selects
+        // all text so typing a replacement path replaces instead of appending.
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pane->property("editingPath").toBool() && pathField());
+        type(dir.filePath("al"));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCoreApplication::processEvents();
+        QCOMPARE(pathField()->property("text").toString(), dir.filePath("alpha") + "/");
+        QCOMPARE(pathField()->property("selectedText").toString(), QString());
+
+        QTest::keyClick(window, Qt::Key_D, Qt::AltModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(pathField()->property("selectedText").toString(), dir.filePath("alpha") + "/");
+        type(dir.path());
+        QCOMPARE(pathField()->property("text").toString(), dir.path());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend->path(), dir.path());
+        QTRY_VERIFY(!pane->property("editingPath").toBool());
+
+        // 3) Ctrl+L also switches cleanly from the search field to the path bar.
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(window->activeFocusItem() && !pane->property("editingPath").toBool());
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pane->property("editingPath").toBool() && pathField());
+        QCOMPARE(pathField()->property("selectedText").toString(), pathField()->property("text").toString());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("editingPath").toBool());
+
+        // 4) Ctrl+L does not fire while a modal dialog (asking) is open.
+        QMetaObject::invokeMethod(pane, "openRename", Q_ARG(QVariant, backend->folder()->get(0)));
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QQuickItem *renameField = window->activeFocusItem();
+        QVERIFY(renameField);
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!pane->property("editingPath").toBool());
+        QCOMPARE(window->activeFocusItem(), renameField);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+
+        // 5) Ctrl+L does not fire while HelpOverlay (helpVisible) is open.
+        window->setProperty("helpVisible", true);
+        QTRY_VERIFY(window->property("helpVisible").toBool());
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!pane->property("editingPath").toBool());
+        window->setProperty("helpVisible", false);
+        QTRY_VERIFY(!window->property("helpVisible").toBool());
+
+        window->close();
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)
