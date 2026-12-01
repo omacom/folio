@@ -6826,6 +6826,159 @@ private slots:
         QVERIFY(place.count() > 0);
     }
 
+    void pluginPerformHandlesMissingAndValidActionsSafely()
+    {
+        QTemporaryDir folder, files;
+        const QString targetFile = files.filePath("note.txt");
+        write(targetFile, "hello");
+        writePlugin(folder.path(), "demo", R"({"folio": 1, "actions": [
+            {"id": "first", "label": "First", "command": ["./act"]},
+            {"id": "second", "label": "Second", "command": ["./act"], "busy": "Working on %1…"}]})",
+                    {{"act", "#!/bin/sh\nprintf '%s' \"$1\" > ran\necho '{\"notice\": \"Done.\"}'\n"}});
+
+        Plugins plugins("en", {folder.path()}, files.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({targetFile}).size(), 2);
+
+        // Executing a valid action reads from the manifest's actions list safely.
+        std::optional<Plugins::Result> result;
+        const QString busy = plugins.perform("demo", "second", {targetFile}, {}, [&](const Plugins::Result &r) { result = r; });
+        QCOMPARE(busy, QString("Working on note.txt…"));
+        QTRY_VERIFY(result);
+        QCOMPARE(result->notice, QString("Done."));
+        QVERIFY(result->error.isEmpty());
+        QFile ran(folder.filePath("demo/ran"));
+        QVERIFY(ran.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(ran.readAll()), targetFile);
+
+        // Missing action and missing plugin finish cleanly with an empty result.
+        result.reset();
+        QCOMPARE(plugins.perform("demo", "missing", {targetFile}, {}, [&](const Plugins::Result &r) { result = r; }), QString());
+        QTRY_VERIFY(result);
+        QVERIFY(result->error.isEmpty() && result->notice.isEmpty() && result->copy.isEmpty() && result->path.isEmpty());
+
+        result.reset();
+        QCOMPARE(plugins.perform("no-such-plugin", "second", {targetFile}, {}, [&](const Plugins::Result &r) { result = r; }), QString());
+        QTRY_VERIFY(result);
+        QVERIFY(result->error.isEmpty() && result->notice.isEmpty() && result->copy.isEmpty() && result->path.isEmpty());
+    }
+
+    void pluginSymlinkEscapesAndUntrustedAbsoluteCommandsAreRejected()
+    {
+        QTemporaryDir folder, outside, home;
+        const QString outsideCmd = outside.filePath("escape");
+        {
+            QFile f(outsideCmd);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/bin/sh\necho '{}'\n");
+            f.close();
+            QVERIFY(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+        const QString outsideSvg = outside.filePath("secret.svg");
+        write(outsideSvg, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M0 0h24v24H0z'/></svg>");
+
+        writePlugin(folder.path(), "confined", R"({"folio": 1,
+            "poll": {"command": ["./poll"], "every": 86400},
+            "section": {"title": "Confined"}})",
+                    {{"good", "#!/bin/sh\necho '{}'\n"},
+                     {"icon.svg", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M0 0h24v24H0z'/></svg>"},
+                     {"poll", "#!/bin/sh\ncat <<'EOF'\n"
+                              "{\"items\": ["
+                              "{\"id\": \"ok\", \"name\": \"ok\", \"icon\": \"icon.svg\"},"
+                              "{\"id\": \"sym\", \"name\": \"sym\", \"icon\": \"escape.svg\"},"
+                              "{\"id\": \"dirsym\", \"name\": \"dirsym\", \"icon\": \"sub/secret.svg\"},"
+                              "{\"id\": \"dotdot\", \"name\": \"dotdot\", \"icon\": \"../secret.svg\"}"
+                              "]}\nEOF\n"}});
+        const QString dir = folder.filePath("confined");
+        QVERIFY(QFile::link(outsideCmd, dir + "/escape-cmd"));
+        QVERIFY(QFile::link(outside.path(), dir + "/sub"));
+        QVERIFY(QFile::link(outsideSvg, dir + "/escape.svg"));
+        QVERIFY(QFile::link(dir + "/good", dir + "/internal-link"));
+
+        const auto plugin = Plugins::read({folder.path()}, "en").value(0);
+        QCOMPARE(plugin.id, QString("confined"));
+        const auto env = QProcessEnvironment::systemEnvironment();
+
+        // Commands inside the plugin folder (including internal symlinks) run.
+        QVERIFY(Plugins::execute(plugin, {"./good"}, env, 5000).ok());
+        QVERIFY(Plugins::execute(plugin, {"./internal-link"}, env, 5000).ok());
+
+        // Symlinks escaping the plugin folder are rejected.
+        QVERIFY(!Plugins::execute(plugin, {"./escape-cmd"}, env, 5000).started);
+        QVERIFY(!Plugins::execute(plugin, {"sub/escape"}, env, 5000).started);
+
+        // Absolute commands under untrusted/world-writable locations are rejected,
+        // including symlinks pointing from an untrusted directory to a trusted binary.
+        QVERIFY(QFile::setPermissions(outside.path(), QFile::permissions(outside.path()) | QFileDevice::WriteOther));
+        QVERIFY(!Plugins::execute(plugin, {outsideCmd}, env, 5000).started);
+        QVERIFY(QFile::setPermissions(outsideCmd, QFile::permissions(outsideCmd) | QFileDevice::WriteOther));
+        QVERIFY(!Plugins::execute(plugin, {outsideCmd}, env, 5000).started);
+
+        const QString trueBin = QStandardPaths::findExecutable("true");
+        QVERIFY(!trueBin.isEmpty() && QDir::isAbsolutePath(trueBin));
+        const QString untrustedLink = outside.filePath("true-link");
+        QVERIFY(QFile::link(trueBin, untrustedLink));
+        QVERIFY(!Plugins::execute(plugin, {untrustedLink}, env, 5000).started);
+
+        // Trusted absolute system executables still work.
+        QVERIFY(Plugins::execute(plugin, {trueBin}, env, 5000).ok());
+        const QString envBin = QStandardPaths::findExecutable("env");
+        QVERIFY(!envBin.isEmpty() && QDir::isAbsolutePath(envBin));
+        QVERIFY(Plugins::execute(plugin, {envBin, trueBin}, env, 5000).ok());
+
+        // SVG icon confinement rejects symlink escapes while keeping valid local icons.
+        Plugins plugins("en", {folder.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.sections().size(), 1);
+        const QVariantList rows = plugins.sections().at(0).toMap().value("rows").toList();
+        QCOMPARE(rows.size(), 4);
+        QCOMPARE(rows[0].toMap().value("icon").toString(), QFileInfo(dir + "/icon.svg").canonicalFilePath());
+        QCOMPARE(rows[1].toMap().value("icon").toString(), QString("file"));
+        QCOMPARE(rows[2].toMap().value("icon").toString(), QString("file"));
+        QCOMPARE(rows[3].toMap().value("icon").toString(), QString("file"));
+    }
+
+    void pluginExecuteRespectsEarlyStopAndNormalExitSafely()
+    {
+        QTemporaryDir folder;
+        writePlugin(folder.path(), "runner", R"({"folio": 1})",
+                    {{"quick", "#!/bin/sh\necho ok\n"},
+                     {"wait", "#!/bin/sh\ntouch \"$1\"\nsleep 30\n"}});
+        const auto plugin = Plugins::read({folder.path()}, "en").value(0);
+        QCOMPARE(plugin.id, QString("runner"));
+        const auto env = QProcessEnvironment::systemEnvironment();
+
+        // Already-stopped execution does not spawn the command at all.
+        std::atomic<bool> stop{true};
+        const QString neverMarker = folder.filePath("never-started");
+        const Plugins::Run skipped = Plugins::execute(plugin, {"./wait", neverMarker}, env, 5000, &stop);
+        QVERIFY(!skipped.started);
+        QVERIFY(!QFileInfo::exists(neverMarker));
+
+        // Setting stop while running terminates the command promptly.
+        stop = false;
+        const QString startedMarker = folder.filePath("started");
+        std::thread stopper([&] {
+            for (int i = 0; i < 200 && !QFileInfo::exists(startedMarker); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            stop = true;
+        });
+        QElapsedTimer clock;
+        clock.start();
+        const Plugins::Run stopped = Plugins::execute(plugin, {"./wait", startedMarker}, env, 5000, &stop);
+        stopper.join();
+        QVERIFY(stopped.started);
+        QVERIFY(!stopped.ok());
+        QVERIFY(!stopped.timedOut);
+        QVERIFY(clock.elapsed() < 3000);
+
+        // Rapid normal exits succeed without affecting the caller's process group.
+        stop = false;
+        for (int i = 0; i < 10; ++i) {
+            const Plugins::Run run = Plugins::execute(plugin, {"./quick"}, env, 5000, &stop);
+            QVERIFY(run.ok());
+            QCOMPARE(run.out.trimmed(), QByteArray("ok"));
+        }
+    }
+
     void tailscalePluginListsOnlineDesktopsByName()
     {
         QTemporaryDir dir;
