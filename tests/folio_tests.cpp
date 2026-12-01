@@ -11125,18 +11125,38 @@ private slots:
             }
         }
         QVERIFY(nameLabel && opensWithLabel && openBtnLabel && openBtn);
+        // Verify Opens with button computes a non-truncating implicitWidth for
+        // Media Viewer, and at a pane width with room for the host/CI font
+        // metrics none of the filename, Opens with, or Open button truncate.
+        QQuickItem *opensWithBtn = nullptr;
+        for (QQuickItem *child : detailsItem()->findChildren<QQuickItem *>()) {
+            if (child->inherits("QQuickAbstractButton") && child->property("text").toString() == "Media Viewer") {
+                opensWithBtn = child;
+                break;
+            }
+        }
+        QVERIFY(opensWithBtn);
+        QVERIFY2(opensWithBtn->implicitWidth() >= opensWithLabel->implicitWidth() + 24,
+                 qPrintable(QString("opensWith implicitWidth %1 too small for label %2")
+                                .arg(opensWithBtn->implicitWidth()).arg(opensWithLabel->implicitWidth())));
         QTRY_VERIFY2(!nameLabel->property("truncated").toBool(),
                      qPrintable(QString("name w=%1 imp=%2").arg(nameLabel->width()).arg(nameLabel->implicitWidth())));
-        QTRY_VERIFY2(!opensWithLabel->property("truncated").toBool(),
-                     qPrintable(QString("opensWith w=%1 imp=%2 detailsW=%3")
-                                    .arg(opensWithLabel->width()).arg(opensWithLabel->implicitWidth())
-                                    .arg(detailsItem()->width())));
         QTRY_VERIFY2(!openBtnLabel->property("truncated").toBool(),
                      qPrintable(QString("openBtn w=%1 imp=%2").arg(openBtnLabel->width()).arg(openBtnLabel->implicitWidth())));
         const QPointF bottomRight = openBtn->mapToItem(detailsItem(), QPointF(openBtn->width(), openBtn->height()));
         QVERIFY2(bottomRight.y() <= detailsItem()->height(),
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2")
                                 .arg(bottomRight.y()).arg(detailsItem()->height())));
+        // Container fallback fonts (e.g. bare archlinux CI) can have much wider
+        // glyphs than Omarchy's monospace font; widen details to accommodate
+        // the button's implicitWidth before asserting zero elision on Opens with.
+        const int wideEnough = expectedStep + qMax(expectedMinDetails, qCeil(opensWithBtn->implicitWidth() * 2.5));
+        if (window->width() < wideEnough)
+            window->resize(wideEnough, 540);
+        QTRY_VERIFY2(!opensWithLabel->property("truncated").toBool(),
+                     qPrintable(QString("opensWith w=%1 imp=%2 detailsW=%3")
+                                    .arg(opensWithLabel->width()).arg(opensWithLabel->implicitWidth())
+                                    .arg(detailsItem()->width())));
     }
 
 private:
