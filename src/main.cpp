@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 #include "chooser.h"
 #include "dragpicture.h"
@@ -57,15 +58,16 @@ static bool isHelp(const QString &arg) {
 }
 
 // Qt's own flags (`QGuiApplication` accepts both `-flag` and `--flag`), split
-// into those taking a separate argument and those standing alone or carrying `=`.
+// into those QGuiApplication unconditionally consumes with a separate argument
+// and those standing alone or carrying `=`.
 static bool qtFlagTakesValue(const char *arg) {
     if (!arg || arg[0] != '-')
         return false;
     const char *name = arg + (arg[1] == '-' ? 2 : 1);
     static constexpr const char *const valued[] = {
-        "display", "geometry", "platform", "platformpluginpath", "platformtheme",
-        "plugin", "qmljsdebugger", "qwindowgeometry", "qwindowicon", "qwindowtitle",
-        "session", "style", "title",
+        "platform", "platformpluginpath", "platformtheme", "plugin",
+        "qmljsdebugger", "qwindowgeometry", "qwindowicon", "qwindowtitle",
+        "session", "style",
     };
     for (const char *flag : valued)
         if (qstrcmp(name, flag) == 0)
@@ -85,6 +87,21 @@ static bool isQtFlag(const char *arg) {
            || std::strncmp(name, "qmljsdebugger=", 14) == 0;
 }
 
+static bool isPlatformThemeFlag(const char *arg, bool *takesValue) {
+    if (!arg || arg[0] != '-')
+        return false;
+    const char *name = arg + (arg[1] == '-' ? 2 : 1);
+    if (qstrcmp(name, "platformtheme") == 0) {
+        *takesValue = true;
+        return true;
+    }
+    if (std::strncmp(name, "platformtheme=", 14) == 0) {
+        *takesValue = false;
+        return true;
+    }
+    return false;
+}
+
 // Index of the first non-Qt argument before QGuiApplication strips Qt's flags,
 // or argc when none precedes `--` or the end of argv.
 static int firstAppArg(int argc, char *argv[]) {
@@ -92,7 +109,8 @@ static int firstAppArg(int argc, char *argv[]) {
         if (qstrcmp(argv[i], "--") == 0)
             return argc;
         if (qtFlagTakesValue(argv[i])) {
-            ++i;
+            if (i + 1 < argc && qstrcmp(argv[i + 1], "--") != 0)
+                ++i;
             continue;
         }
         if (isQtFlag(argv[i]))
@@ -117,8 +135,10 @@ static int checkHeadlessHelp(int argc, char *argv[]) {
             isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
             return 0;
         }
-        if (qtFlagTakesValue(argv[i]) || (isPreview && qstrcmp(argv[i], "--sort") == 0))
-            ++i;
+        if (qtFlagTakesValue(argv[i]) || (isPreview && qstrcmp(argv[i], "--sort") == 0)) {
+            if (i + 1 < argc && qstrcmp(argv[i + 1], "--") != 0)
+                ++i;
+        }
     }
     return -1;
 }
@@ -270,10 +290,36 @@ int main(int argc, char *argv[]) {
     // `folio chooser`: other apps' Open and Save dialogs. xdg-desktop-portal
     // waits for it as the portal starts, so it mustn't wait on the portal,
     // as Omarchy's platform theme does; Folio sets its own look anyway.
+    // Strip explicit `-platformtheme` flags too, since CLI flags override
+    // `QT_QPA_PLATFORMTHEME`.
     const int first = firstAppArg(argc, argv);
-    if (first < argc && qstrcmp(argv[first], "chooser") == 0)
+    const bool chooserHint = first < argc && qstrcmp(argv[first], "chooser") == 0;
+    std::vector<char *> filteredArgv;
+    int appArgc = argc;
+    char **appArgv = argv;
+    if (chooserHint) {
         qputenv("QT_QPA_PLATFORMTHEME", "generic");
-    QGuiApplication app(argc, argv);
+        filteredArgv.reserve(size_t(argc) + 1);
+        filteredArgv.push_back(argv[0]);
+        for (int i = 1; i < argc; ++i) {
+            if (qstrcmp(argv[i], "--") == 0) {
+                for (int j = i; j < argc; ++j)
+                    filteredArgv.push_back(argv[j]);
+                break;
+            }
+            bool takesValue = false;
+            if (isPlatformThemeFlag(argv[i], &takesValue)) {
+                if (takesValue && i + 1 < argc && qstrcmp(argv[i + 1], "--") != 0)
+                    ++i;
+                continue;
+            }
+            filteredArgv.push_back(argv[i]);
+        }
+        appArgc = int(filteredArgv.size());
+        filteredArgv.push_back(nullptr);
+        appArgv = filteredArgv.data();
+    }
+    QGuiApplication app(appArgc, appArgv);
 
     // Inspect arguments after QGuiApplication has stripped Qt's own flags
     // (`-platform`, `-reverse`, etc.).

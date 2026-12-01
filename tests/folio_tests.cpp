@@ -13360,7 +13360,8 @@ private slots:
             QVERIFY2(r.err.isEmpty(), r.err.constData());
         }
         // Leading Qt flags before `chooser` still enter chooser mode instead of
-        // opening a main window with "chooser" as a path.
+        // opening a main window with "chooser" as a path, and explicit
+        // `-platformtheme` cannot bypass `QT_QPA_PLATFORMTHEME=generic`.
         {
             QProcess proc;
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -13369,17 +13370,36 @@ private slots:
             env.remove("QT_QPA_PLATFORM");
             env.remove("QT_QPA_PLATFORMTHEME");
             env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-folio-dbus");
+            env.insert("QT_DEBUG_PLUGINS", "1");
             proc.setProcessEnvironment(env);
-            proc.start(folio, {"-platform", "offscreen", "chooser"});
+            proc.start(folio, {"-platform", "offscreen", "-platformtheme", "xdgdesktopportal", "chooser"});
             QVERIFY2(proc.waitForFinished(5000), "chooser with leading Qt flags opened a window instead of exiting");
             QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
             QCOMPARE(proc.exitCode(), 1);
+            const QByteArray err = proc.readAllStandardError();
+            QVERIFY2(!err.contains("libqxdgdesktopportal.so\" loaded"), err.constData());
         }
         {
             const auto r = run({"-platform", "offscreen", "chooser", "--unknown"}, true);
             QVERIFY(r.finished);
             QCOMPARE(r.code, 1);
             QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
+        }
+        // Non-universal Qt flags like `-geometry` and `--` separators are not
+        // swallowed as option operands during headless help scanning.
+        {
+            const auto r = run({"-platform", "offscreen", "-geometry", "--", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("unknown option: -geometry"), r.err.constData());
+        }
+        {
+            const auto r = run({"-platform", "offscreen", "preview", "--sort", "--", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("invalid sort mode: --"), r.err.constData());
         }
 
         // Unknown flags fail fast with exit code 1 and an error on stderr instead of opening a window.
@@ -15130,7 +15150,10 @@ private slots:
         fm.ShowFolders({subUri + "/"}, {});
         QCOMPARE(backend->path(), dir.filePath("sub"));
 
-        // Root `/` URI must not be stripped to empty in ShowItems or ShowFolders.
+        // Root `/` URI must not be stripped to empty in ShowItems or ShowFolders,
+        // and ShowItems(`file:///`) clears any earlier pending item selection.
+        fm.ShowItems({subUri + "/"}, {});
+        QCOMPARE(backend->path(), dir.path());
         fm.ShowItems({QStringLiteral("file:///")}, {});
         QCOMPARE(backend->path(), QString("/"));
         QCOMPARE(backend->takeSelection(), QString());

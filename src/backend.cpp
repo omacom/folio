@@ -960,6 +960,8 @@ void Backend::followSelection(const QString &path) {
 }
 
 void Backend::showFolder(const QString &path) {
+    m_pendingSelection.clear();
+    m_leftBehind = false;
     navigate(path);
     emit activateRequested();
 }
