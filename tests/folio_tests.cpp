@@ -8830,6 +8830,13 @@ private slots:
 
         ThumbnailProvider provider(&thumbnails);
         QList<QQuickImageResponse *> busy;
+        const auto cancelBusy = qScopeGuard([&] {
+            // Cancel slow jobs on any exit so teardown finishes immediately.
+            for (auto *r : busy) {
+                r->cancel();
+                QObject::connect(r, &QQuickImageResponse::finished, r, &QObject::deleteLater);
+            }
+        });
         for (int i = 0; i < 6; ++i) {
             const QString clip = dir.filePath(QString("busy_%1.bin").arg(i));
             write(clip, "x");
@@ -8849,12 +8856,6 @@ private slots:
         QVERIFY2(timer.elapsed() < 500, qPrintable(QString("cached hit took %1 ms").arg(timer.elapsed())));
         QVERIFY(hit->errorString().isEmpty());
         hit->deleteLater();
-
-        // Cancel slow jobs so teardown finishes immediately.
-        for (auto *r : busy) {
-            r->cancel();
-            QObject::connect(r, &QQuickImageResponse::finished, r, &QObject::deleteLater);
-        }
     }
 
     void previewerPicksAViewerForEachType()
@@ -10677,6 +10678,7 @@ private slots:
         // A reload while a read is still running may come after hyprctl
         // answered, so the answer can be old: it's read once more.
         QTemporaryDir dir, state;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
         const QString response = state.filePath("response.json"), command = state.filePath("hyprctl"),
                       reading = state.filePath("reading"), release = state.filePath("release");
         write(command, "#!/bin/sh\n"
@@ -10694,11 +10696,17 @@ private slots:
         QLocalServer hyprland;
         QVERIFY(hyprland.listen(state.filePath("events.sock")));
 
-        Theme theme(dir.path(), nullptr, command, hyprland.fullServerName());
+        Theme theme(dir.filePath("theme"), nullptr, command, hyprland.fullServerName());
         QTRY_VERIFY(hyprland.hasPendingConnections());
         QLocalSocket *events = hyprland.nextPendingConnection();
         QTRY_COMPARE(theme.radius(), 1);
 
+        QList<int> seenRadii;
+        QObject::connect(&theme, &Theme::changed, &theme, [&] { seenRadii << theme.radius(); });
+
+        // Give the in-flight stale read a distinct value (7) from both initial (1)
+        // and post-reload (5) so we can prove the stale read is discarded.
+        write(response, "{\"int\":7}");
         QFile::remove(reading);
         QFile::remove(release);
         const auto unblock = qScopeGuard([&] { write(release, "1"); });
@@ -10708,9 +10716,10 @@ private slots:
         events->write("configreloaded>>\n");
         events->flush();
         QTRY_COMPARE(events->bytesToWrite(), qint64(0));
-        QCoreApplication::processEvents();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         write(release, "1");
         QTRY_COMPARE(theme.radius(), 5);
+        QVERIFY2(!seenRadii.contains(7), "stale mid-read radius 7 should have been discarded");
     }
 
     void themeLeavesHyprctlAloneUntilSomethingChanges()
@@ -15206,8 +15215,11 @@ private slots:
         // Re-open to verify active checked indicator moved to Size.
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
-        QVERIFY(!menuItemAt(sortMenu, 0)->property("checked").toBool());
-        QVERIFY(menuItemAt(sortMenu, 4)->property("checked").toBool());
+        QQuickItem *nameItem = menuItemAt(sortMenu, 0);
+        QQuickItem *sizeItem = menuItemAt(sortMenu, 4);
+        QVERIFY(nameItem && sizeItem);
+        QVERIFY(!nameItem->property("checked").toBool());
+        QVERIFY(sizeItem->property("checked").toBool());
         QTest::keyClick(f.window, Qt::Key_Escape);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
 
@@ -15338,8 +15350,11 @@ private slots:
 
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
-        QVERIFY(menuItemAt(sortMenu, 0)->property("checked").toBool());
-        QVERIFY(!menuItemAt(sortMenu, 4)->property("checked").toBool());
+        QQuickItem *rightNameItem = menuItemAt(sortMenu, 0);
+        QQuickItem *rightSizeItem = menuItemAt(sortMenu, 4);
+        QVERIFY(rightNameItem && rightSizeItem);
+        QVERIFY(rightNameItem->property("checked").toBool());
+        QVERIFY(!rightSizeItem->property("checked").toBool());
         clickItem(f.window, menuItemAt(sortMenu, 2)); // Newest
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_COMPARE(f.rightBackend->folder()->sortMode(), QStringLiteral("modified"));
@@ -15497,10 +15512,13 @@ private slots:
         clickItem(win, filterBtn);
         QTRY_VERIFY(filterMenu->property("visible").toBool());
         QVERIFY(filterBtn->property("active").toBool());
-        QVERIFY(menuItemAt(filterMenu, 0)->property("checked").toBool());
-        QVERIFY(!menuItemAt(filterMenu, 1)->property("checked").toBool());
+        QQuickItem *picturesItem = menuItemAt(filterMenu, 0);
+        QQuickItem *textItem = menuItemAt(filterMenu, 1);
+        QVERIFY(picturesItem && textItem);
+        QVERIFY(picturesItem->property("checked").toBool());
+        QVERIFY(!textItem->property("checked").toBool());
 
-        clickItem(win, menuItemAt(filterMenu, 1)); // Text
+        clickItem(win, textItem); // Text
         QTRY_VERIFY(!filterMenu->property("visible").toBool());
         QCOMPARE(filterBtn->property("text").toString(), QStringLiteral("Text"));
         QTRY_VERIFY(backend->folder()->count() == 1
