@@ -489,6 +489,15 @@ bool statEntry(int dfd, const char *name, struct stat *st, int *linkError) {
     return ::fstatat(dfd, name, st, AT_SYMLINK_NOFOLLOW) == 0;
 }
 
+// A name says nothing about a downloaded program or one you just built,
+// and reading its header would make big folders crawl, but a file with no
+// type of its own and the executable bit set is a program. One its
+// extension already names (an executable main.zig is code) keeps that kind.
+QString kindForProgram(const QString &mime, const QString &kind) {
+    return mime == QLatin1String("application/octet-stream") && kind == QLatin1String("other")
+               ? QStringLiteral("executable") : kind;
+}
+
 FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, const struct stat *st,
                                  const QMimeDatabase &mimes, int linkError = 0) {
     FolderModel::Entry e;
@@ -513,6 +522,8 @@ FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, c
         const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
         const QString ext = dot >= 0 ? name.mid(dot + 1) : QString();
         auto [mime, kind] = mimeAndKindForName(name, mimes, dot, ext);
+        if (st && S_ISREG(st->st_mode) && (st->st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)))
+            kind = kindForProgram(mime, kind);
         e.mime = std::move(mime);
         e.kind = std::move(kind);
         e.extension = ext.toUpper();
@@ -851,6 +862,8 @@ FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatab
     e.mime = e.isDir ? QStringLiteral("inode/directory")
                      : mimes.mimeTypeForFile(info, QMimeDatabase::MatchExtension).name();
     e.kind = kindForMime(e.mime, e.isDir ? QString() : info.suffix());
+    if (info.isFile() && (info.permissions() & (QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther)))
+        e.kind = kindForProgram(e.mime, e.kind);
     e.extension = e.isDir ? QString() : info.suffix().toUpper();
     return e;
 }

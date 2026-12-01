@@ -38,23 +38,9 @@ Item {
     readonly property real iconRadius: Math.min(10, theme.radius)
 
     // The badge and stand-in color for each kind, from the theme's palette.
-    readonly property color kindColor: kind === "pdf" ? theme.red
-                                     : kind === "text" || kind === "document" ? theme.blue
-                                     : kind === "code" || kind === "image" || kind === "disc" || kind === "database" ? theme.cyan
-                                     : kind === "audio" || kind === "font" ? theme.magenta
-                                     : kind === "video" || kind === "presentation" ? theme.orange
-                                     : kind === "archive" || kind === "package" ? theme.yellow
-                                     : kind === "spreadsheet" || kind === "executable" ? theme.green
-                                     : theme.secondaryForeground
+    readonly property color kindColor: Format.kindColor(kind, theme)
 
     readonly property bool textPage: Format.readsAsText(kind, mime)
-
-    // Non-document kinds without a real thumbnail show their own glyph card
-    // instead of mock text lines; text-readable spreadsheets (CSV/TSV) keep text pages.
-    readonly property bool symbolStandIn: !textPage && (kind === "archive" || kind === "spreadsheet"
-                                       || kind === "presentation" || kind === "font"
-                                       || kind === "database" || kind === "package"
-                                       || kind === "executable")
 
     // The art is drawn at 128×92 and scaled, so a zoom keeps its shapes;
     // the box around it takes the scaled size for the layout.
@@ -283,10 +269,20 @@ Item {
                 anchors.fill: parent
                 active: thumb.status !== Image.Ready
                 sourceComponent: tile.kind === "audio" ? waveArt
-                               : tile.kind === "video" ? reelArt
                                : tile.kind === "disc" ? discArt
-                               : tile.symbolStandIn ? symbolArt
-                               : pageArt
+                               : symbolArt
+            }
+
+            // A text's opening lines don't say what it is, so its page wears
+            // the extension like the drawn cards do.
+            Rectangle {
+                visible: tile.textPage && thumb.status === Image.Ready && tile.extension.length > 0
+                x: thumb.x
+                y: thumb.y + thumb.height - height - 6
+                width: pageBadge.implicitWidth + 8
+                height: pageBadge.implicitHeight + 2
+                color: tile.kindColor
+                Text { id: pageBadge; anchors.centerIn: parent; text: tile.extension.slice(0, 4); textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; font.bold: true; color: theme.background }
             }
 
             // Selection is a border on what's drawn, hugging it: the
@@ -296,13 +292,11 @@ Item {
                 const w = width, h = height
                 if (thumb.status === Image.Ready)
                     return Qt.rect(thumb.x, thumb.y, thumb.width, thumb.height)
-                if (tile.kind === "audio" || tile.kind === "video")
+                if (tile.kind === "audio")
                     return Qt.rect(0, 0, w, h)
                 if (tile.kind === "disc")
                     return Qt.rect((w - 88) / 2, (h - 88) / 2, 88, 88)
-                if (tile.symbolStandIn)
-                    return Qt.rect((w - 84) / 2, 0, 84, h)
-                return Qt.rect((w - 66) / 2, 0, 66, h)
+                return Qt.rect((w - 76) / 2, 0, 76, h)
             }
             Rectangle {
                 objectName: "selectionFrame"
@@ -345,39 +339,6 @@ Item {
     }
 
     Component {
-        id: pageArt
-
-        Item {
-            Rectangle {
-                id: page
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 66; height: 92
-                color: theme.lighterBackground
-                border.width: 1
-                border.color: Qt.alpha(theme.foreground, 0.16)
-                radius: tile.iconRadius
-                // A heading and five lines of text, each placed by hand: a Column and a Repeater cost more to make than the six bars.
-                Rectangle { x: 9; y: 11; width: 34; height: 4; color: tile.kindColor }
-                Rectangle { x: 9; y: 21; width: 48; height: 2; color: Qt.alpha(theme.foreground, 0.3) }
-                Rectangle { x: 9; y: 29; width: 48; height: 2; color: Qt.alpha(theme.foreground, 0.3) }
-                Rectangle { x: 9; y: 37; width: 40; height: 2; color: Qt.alpha(theme.foreground, 0.3) }
-                Rectangle { x: 9; y: 45; width: 48; height: 2; color: Qt.alpha(theme.foreground, 0.3) }
-                Rectangle { x: 9; y: 53; width: 30; height: 2; color: Qt.alpha(theme.foreground, 0.3) }
-            }
-            Rectangle {
-                visible: tile.extension.length > 0
-                anchors.left: page.left
-                anchors.bottom: page.bottom
-                anchors.bottomMargin: 6
-                width: badge.implicitWidth + 8
-                height: badge.implicitHeight + 2
-                color: tile.kindColor
-                Text { id: badge; anchors.centerIn: parent; text: tile.extension.slice(0, 4); textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; font.bold: true; color: theme.background }
-            }
-        }
-    }
-
-    Component {
         id: waveArt
 
         // Decorative, not the real waveform: bars seeded from the name so each
@@ -404,16 +365,6 @@ Item {
                 }
             }
             Text { anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 5; text: tile.extension; textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; color: theme.secondaryForeground }
-        }
-    }
-
-    Component {
-        id: reelArt
-
-        Rectangle {
-            color: theme.darkBackground
-            radius: tile.iconRadius
-            Glyph { anchors.centerIn: parent; name: "play"; size: 22; scaled: false; color: tile.kindColor }
         }
     }
 
@@ -475,29 +426,46 @@ Item {
         }
     }
 
-    // A framed symbol card with the kind's glyph and extension badge, for
-    // archives, spreadsheets, presentations, fonts, databases, packages and binaries.
+    // A file's outline: a page with its top corner folded down, rounded
+    // like the folders on themes that round windows.
+    function pagePath(r) {
+        if (r <= 0)
+            return "M0.5 0.5H55.5L75.5 20.5V91.5H0.5ZM55.5 0.5V20.5H75.5"
+        const t = Math.min(r, 4)
+        return "M" + (0.5 + t) + " 0.5H55.5L75.5 20.5V" + (91.5 - t) + "Q75.5 91.5 " + (75.5 - t) + " 91.5"
+             + "H" + (0.5 + t) + "Q0.5 91.5 0.5 " + (91.5 - t) + "V" + (0.5 + t) + "Q0.5 0.5 " + (0.5 + t) + " 0.5Z"
+             + "M55.5 0.5V" + (20.5 - t) + "Q55.5 20.5 " + (55.5 + t) + " 20.5H75.5"
+    }
+
+    // A file with no picture of its own is a page in its kind's color with
+    // the kind's glyph and the extension on it: one shape for every format,
+    // so the grid reads evenly and the glyph says what each one is.
     Component {
         id: symbolArt
 
         Item {
-            objectName: "symbolStandIn"
-            Rectangle {
+            objectName: tile.textPage ? "pageStandIn" : "symbolStandIn"
+            Shape {
                 id: card
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 84; height: 92
-                color: theme.lighterBackground
-                border.width: 1
-                border.color: Qt.alpha(theme.foreground, 0.16)
-                radius: tile.iconRadius
+                width: 76; height: 92
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    fillColor: Qt.tint(theme.lighterBackground, Qt.alpha(tile.kindColor, 0.06))
+                    strokeColor: Qt.alpha(tile.kindColor, 0.45)
+                    strokeWidth: 1
+                    joinStyle: tile.iconRadius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin
+                    PathSvg { path: tile.pagePath(tile.iconRadius) }
+                }
                 Glyph {
+                    visible: name.length > 0
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.verticalCenterOffset: tile.extension.length > 0 ? -8 : 0
-                    name: Format.kindGlyph(tile.kind)
-                    size: 40
+                    anchors.verticalCenterOffset: -2
+                    name: Format.cardGlyph(tile.kind)
+                    size: 52
                     scaled: false
-                    stroke: 1.4
+                    stroke: 1.6
                     color: tile.kindColor
                 }
             }

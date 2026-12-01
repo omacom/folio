@@ -146,8 +146,13 @@ Item {
                 anchors.centerIn: parent
                 visible: !thumb.visible
                 name: row.glyph
-                size: Math.round(16 * row.zoom)
-                color: row.isDir && !row.cut ? theme.accent : theme.secondaryForeground
+                size: Math.round(18 * row.zoom)
+                // In its kind's color, as the grid draws it, so a glance
+                // down the list tells pictures from archives.
+                color: row.cut ? theme.secondaryForeground
+                     : row.isDir ? theme.accent
+                     : row.kind === "item" ? theme.secondaryForeground
+                     : Format.kindColor(row.kind, theme)
             }
         }
         // The name and the date are aligned explicitly, so that they're

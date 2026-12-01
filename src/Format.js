@@ -122,8 +122,8 @@ function kindGlyph(kind) {
     case "image": return "pictures"
     case "video": return "videos"
     case "audio": return "music"
-    case "pdf":
-    case "text":
+    case "pdf": return "pdf"
+    case "text": return "text"
     case "document": return "documents"
     case "code": return "code"
     case "archive": return "archive"
@@ -135,6 +135,43 @@ function kindGlyph(kind) {
     case "package": return "package"
     case "executable": return "executable"
     default: return "file"
+    }
+}
+
+// The glyph on a file's paper stand-in in the grid: a page's own kinds show
+// what's written on it rather than a page within the page, and a file of
+// no known kind is the blank page with its extension.
+function cardGlyph(kind) {
+    switch (kind) {
+    case "pdf": return "page-pdf"
+    case "text": return "page-text"
+    case "document": return "page-document"
+    case "other": return ""
+    default: return kindGlyph(kind)
+    }
+}
+
+// The color a file's kind is drawn in, from the theme's palette, so rows,
+// tiles and previews tell kinds apart the same way. A library can't see
+// context properties, so callers pass the theme.
+function kindColor(kind, theme) {
+    switch (kind) {
+    case "pdf": return theme.red
+    case "text":
+    case "document": return theme.blue
+    case "code":
+    case "image":
+    case "disc":
+    case "database": return theme.cyan
+    case "audio":
+    case "font": return theme.magenta
+    case "video":
+    case "presentation": return theme.orange
+    case "archive":
+    case "package": return theme.yellow
+    case "spreadsheet":
+    case "executable": return theme.green
+    default: return theme.secondaryForeground
     }
 }
 

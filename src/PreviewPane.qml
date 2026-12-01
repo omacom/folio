@@ -293,7 +293,10 @@ Rectangle {
                 size: 72
                 scaled: false
                 stroke: 1.2
-                color: pane.hasItem && pane.item.isDir ? theme.accent : theme.secondaryForeground
+                color: !pane.hasItem ? theme.secondaryForeground
+                     : pane.item.isDir ? theme.accent
+                     : pane.item.kind === "item" ? theme.secondaryForeground
+                     : Format.kindColor(pane.item.kind, theme)
             }
         }
 

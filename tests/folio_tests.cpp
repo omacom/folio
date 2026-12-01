@@ -1521,6 +1521,35 @@ private slots:
         QCOMPARE(FolderModel::list(dir.path(), true, "name", &error).size(), 5);
     }
 
+    void folderListsProgramsWithNoTypeAsPrograms()
+    {
+        // A downloaded binary has no extension to name it, but its
+        // executable bit says it runs. A script, a source file or a picture
+        // keeps its own kind, and a file with no type and no bit stays a
+        // plain file.
+        QTemporaryDir dir;
+        for (const char *name : {"v2rayN", "notes", "run.sh", "main.zig", "photo.png"})
+            write(dir.filePath(name), "x");
+        for (const char *name : {"v2rayN", "run.sh", "main.zig", "photo.png"})
+            QVERIFY(QFile::setPermissions(dir.filePath(name), QFile::permissions(dir.filePath(name)) | QFile::ExeOwner));
+
+        QString error;
+        QHash<QString, QString> kinds;
+        for (const auto &e : FolderModel::list(dir.path(), false, "name", &error))
+            kinds.insert(e.name, e.kind);
+        QVERIFY(error.isEmpty());
+        QCOMPARE(kinds.value("v2rayN"), QString("executable"));
+        QCOMPARE(kinds.value("notes"), QString("other"));
+        QCOMPARE(kinds.value("run.sh"), QString("code"));
+        QCOMPARE(kinds.value("main.zig"), QString("code"));
+        QCOMPARE(kinds.value("photo.png"), QString("image"));
+
+        const QMimeDatabase mimes;
+        QCOMPARE(FolderModel::entryFor(QFileInfo(dir.filePath("v2rayN")), mimes).kind, QString("executable"));
+        QCOMPARE(FolderModel::entryFor(QFileInfo(dir.filePath("notes")), mimes).kind, QString("other"));
+        QCOMPARE(FolderModel::entryFor(QFileInfo(dir.filePath("main.zig")), mimes).kind, QString("code"));
+    }
+
     void folderListMatchesEntryForMimeExceptions()
     {
         // Fast extension-cached listing in list() must produce the exact same
@@ -11703,6 +11732,20 @@ private slots:
                 }
                 QVERIFY2(foundGlyph, qPrintable(c.kind + " symbolStandIn missing glyph " + c.glyph));
             }
+        }
+
+        // A document is drawn as the same paper card, showing what's on its
+        // page rather than a page within the page.
+        for (const Case &c : cases) {
+            if (c.kind != "document")
+                continue;
+            const auto tile = makeTile(c);
+            QObject *standIn = tile->findChild<QObject *>("symbolStandIn");
+            QVERIFY2(standIn != nullptr, "document missing symbolStandIn");
+            bool foundGlyph = false;
+            for (QQuickItem *child : standIn->findChildren<QQuickItem *>())
+                foundGlyph = foundGlyph || child->property("name").toString() == "page-document";
+            QVERIFY(foundGlyph);
         }
 
         // 3. Backend::describe() and PreviewPane still preview code and CSV as text,

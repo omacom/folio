@@ -58,11 +58,20 @@ Item {
     readonly property string path: {
         switch (name) {
         case "documents": return page() + "M9 12h6M9 16h6"
+        case "text": return page() + "M9 11h6M9 14h6M9 17h3.5"
+        // A page with a picture set in it: laid out, ready to print.
+        case "pdf": return page() + box(9, 11, 6, 6, r / 2) + "M9 15.5l2-2 1.5 1.5 1-1 1.5 1.5"
         case "downloads": return "M12 4v11M7 10l5 5 5-5M4 20h16"
         case "pictures": return box(3, 5, 18, 14, r) + "M3 16l5-5 4 4 3-3 6 6" + circle(16, 9, 1.5)
         case "music": return "M9 17V5l11-2v12" + circle(6.5, 17, 2.5) + circle(17.5, 15, 2.5)
         case "videos": return box(3, 5, 18, 14, r) + "M10 9v6l5-3z"
-        case "archive": return box(3, 4, 18, 16, r) + "M3 9h18M12 9v8M9.5 12h2.5M12 15h2.5"
+        // What's on a page, without the page: drawn on the grid's paper
+        // stand-in, which is the page already.
+        case "page-text": return "M5 5h14M5 9.5h14M5 14h14M5 18.5h8"
+        case "page-document": return "M5 5h9M5 10h14M5 14h14M5 18h11"
+        case "page-pdf": return box(5, 4, 14, 9, r / 2) + "M5 10.5l4-3.5 3 2.5 2-1.5 5 3.5M5 17h14M5 20.5h9"
+        // A zipped case: the zip's teeth down the middle, its pull at the end.
+        case "archive": return box(5, 3, 14, 18, r) + "M12 3v2M10.5 6.5h3M12 8v2M10.5 11.5h3" + box(10.5, 13.5, 3, 4, r / 2)
         case "disc": return circle(12, 12, 9) + circle(12, 12, 2.5) + "M6.7 10.6A5.5 5.5 0 0 1 10.6 6.7M17.3 13.4A5.5 5.5 0 0 1 13.4 17.3"
         case "code": return "M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12"
         case "spreadsheet": return box(3, 4, 18, 16, r) + "M3 9.5h18M3 14.5h18M9 9.5v10.5M15 9.5v10.5"
@@ -70,7 +79,8 @@ Item {
         case "font": return "M5.5 20L12 4l6.5 16M7.5 15h9M4 20h3.5M16.5 20h3.5"
         case "database": return "M4.5 6.5a7.5 2.5 0 1 0 15 0a7.5 2.5 0 1 0 -15 0M4.5 6.5v11M19.5 6.5v11M4.5 12a7.5 2.5 0 0 0 15 0M4.5 17.5a7.5 2.5 0 0 0 15 0"
         case "package": return "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5"
-        case "executable": return box(3, 4, 18, 16, r) + "M7 10l3 2.5L7 15M12 15h5"
+        // An app's window: its title bar and the buttons on it.
+        case "executable": return box(3, 4, 18, 16, r) + "M3 8.5h18" + circle(6, 6.25, 0.4) + circle(8.5, 6.25, 0.4)
         case "recent": return circle(12, 12, 9) + "M12 7v5l3 2"
         case "trash": return "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"
         case "drive": return box(3, 6, 18, 12, r) + "M7 14h2"

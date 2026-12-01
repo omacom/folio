@@ -468,7 +468,9 @@ ApplicationWindow {
                     size: 120
                     scaled: false
                     stroke: 1.1
-                    color: theme.secondaryForeground
+                    color: win.item.isDir ? theme.accent
+                         : win.item.kind === "item" ? theme.secondaryForeground
+                         : Format.kindColor(win.item.kind, theme)
                 }
                 FolioText {
                     Layout.alignment: Qt.AlignHCenter
