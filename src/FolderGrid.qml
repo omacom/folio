@@ -87,7 +87,7 @@ GridView {
     onTileZoomChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, GridView.Contain) } })
     readonly property int columns: Math.max(1, Math.floor(width / (40 + 128 * tileZoom)))
     cellWidth: Math.floor(width / columns)
-    cellHeight: Math.round(70 + 30 * theme.textScale) + Math.round(92 * tileZoom)
+    cellHeight: Math.round(48 + 52 * theme.textScale) + Math.round(92 * tileZoom)
     highlightFollowsCurrentItem: false
     ScrollBar.vertical: FolioScrollBar { }
 

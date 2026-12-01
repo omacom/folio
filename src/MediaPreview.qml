@@ -107,12 +107,13 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 52
+            implicitHeight: Math.max(Math.round(52 * theme.textScale), Math.ceil(controlsRow.implicitHeight) + 8)
             color: theme.background
 
             // Time runs left to right in every language, as the seek keys
             // (Shift+← back, Shift+→ ahead) do.
             RowLayout {
+                id: controlsRow
                 anchors.fill: parent
                 anchors.leftMargin: 16
                 anchors.rightMargin: 24

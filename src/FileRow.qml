@@ -48,8 +48,8 @@ Item {
     // The name always gets room: in a narrow window the date goes first,
     // then the size. (The icon says what kind a file is; there's no column
     // for it.)
-    readonly property bool showDate: detailed && width >= 480
-    readonly property bool showSize: detailed && width >= 380
+    readonly property bool showDate: detailed && width >= Math.round(480 * theme.textScale)
+    readonly property bool showSize: detailed && width >= Math.round(380 * theme.textScale)
 
     readonly property string glyph: Format.itemGlyph(row)
 

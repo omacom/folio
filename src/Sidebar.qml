@@ -223,8 +223,9 @@ Rectangle {
         readonly property var mark: dropPath.length > 0 ? plugins.marks[dropPath] : undefined
 
         Layout.fillWidth: true
-        implicitHeight: detail.length > 0 ? Math.max(44, Math.round(40 * theme.textScale))
-                                          : Math.max(34, Math.round(28 * theme.textScale))
+        implicitHeight: detail.length > 0
+                        ? Math.max(44, Math.round(40 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
+                        : Math.max(34, Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
         leftPadding: mirrored ? endPadding : 14
         rightPadding: mirrored ? 14 : endPadding
         hoverEnabled: true
@@ -422,13 +423,14 @@ Rectangle {
             }
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: 34
+                implicitHeight: Math.max(34, Math.round(28 * theme.textScale), Math.ceil(dropPinLabel.implicitHeight) + 10)
                 visible: sidebar.dragging
                 color: Qt.alpha(theme.accent, pinDrop.containsDrag ? 0.22 : 0.08)
                 border.width: pinDrop.containsDrag ? 2 : 1
                 border.color: theme.accent
                 radius: Math.min(4, theme.radius)
                 FolioText {
+                    id: dropPinLabel
                     anchors.centerIn: parent
                     text: qsTr("Drop to pin")
                     color: theme.accent

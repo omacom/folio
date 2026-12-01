@@ -14964,6 +14964,613 @@ private slots:
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
     }
 
+    void textScaleLayoutControlsAndFileRow()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray wasConfig = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(dir.path()));
+        const QFont appFont = QGuiApplication::font();
+        const auto restore = qScopeGuard([&] {
+            if (wasConfig.isEmpty())
+                qunsetenv("XDG_CONFIG_HOME");
+            else
+                qputenv("XDG_CONFIG_HOME", wasConfig);
+            QGuiApplication::setFont(appFont);
+        });
+        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
+        const QString shellPath = dir.filePath("omarchy/shell.toml");
+        write(shellPath, "[font]\nbase-size = 12\n");
+
+        Theme theme(dir.filePath("theme"));
+        theme.followSystemFont();
+        QCOMPARE(theme.textScale(), 1.0);
+
+        Translator translator(dir.filePath("language"), dir.path());
+        FileOps fileOps;
+
+        QQmlEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &list) {
+            for (const QQmlError &w : list) {
+                const QString msg = w.toString();
+                if (!msg.contains(QStringLiteral("QML Settings:")))
+                    warnings << msg;
+            }
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+
+        QQmlComponent comp(&engine);
+        comp.setData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+            import QtQuick.Layouts
+
+            ApplicationWindow {
+                id: win
+                width: 900; height: 600; visible: true
+                property bool settled: true
+                property bool helpVisible: false
+                property alias rowWidth: fileRow.width
+                property var chooser: QtObject {
+                    readonly property string mode: "save"
+                    readonly property string name: "report.txt"
+                    readonly property string acceptLabel: ""
+                    readonly property var patterns: []
+                    signal done()
+                    function answer() { return [] }
+                    function existing() { return [] }
+                    function folders() { return [] }
+                    function cancel() {}
+                    function accept() {}
+                }
+
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    spacing: 8
+
+                    PlainButton { id: shortBtn; objectName: "shortBtn"; text: "OK" }
+                    PlainButton { id: longBtn; objectName: "longBtn"; text: "Keep Both Files" }
+                    PlainField { id: field; objectName: "field"; width: 320; text: "document.txt" }
+                    FolioMenuItem { id: menuItem; objectName: "menuItem"; width: 240; text: "Rename…"; keys: "F2" }
+                    FileRow {
+                        id: fileRow
+                        objectName: "fileRow"
+                        width: 480
+                        index: 0
+                        name: "quarterly-financial-report-2026.txt"
+                        path: "/tmp/quarterly-financial-report-2026.txt"
+                        isDir: false
+                        kind: "text"
+                        mime: "text/plain"
+                        extension: "TXT"
+                        size: 1048576
+                        modified: new Date(2026, 0, 15, 14, 30)
+                        itemCount: 0
+                        icon: ""
+                        selected: false
+                        depth: 0
+                        expanded: false
+                        detailed: true
+                        tree: true
+                    }
+                }
+
+                ChooserBar {
+                    id: chooserBar
+                    objectName: "chooserBar"
+                    anchors.fill: parent
+                    pane: null
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/TextScaleControlsTest.qml"));
+        QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+        std::unique_ptr<QObject> root(comp.create());
+        QVERIFY2(root, qPrintable(comp.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QCoreApplication::processEvents();
+
+        auto *shortBtn = window->findChild<QQuickItem *>("shortBtn");
+        auto *longBtn = window->findChild<QQuickItem *>("longBtn");
+        auto *field = window->findChild<QQuickItem *>("field");
+        auto *menuItem = window->findChild<QQuickItem *>("menuItem");
+        auto *fileRow = window->findChild<QQuickItem *>("fileRow");
+        auto *chooserBar = window->findChild<QQuickItem *>("chooserBar");
+        QVERIFY(shortBtn && longBtn && field && menuItem && fileRow && chooserBar);
+
+        auto textOf = [](QQuickItem *control) -> QQuickItem * {
+            auto *content = control->property("contentItem").value<QQuickItem *>();
+            return content && content->inherits("QQuickText") ? content : nullptr;
+        };
+
+        // 1. At textScale == 1.0, layout dimensions stay pixel-identical.
+        QCOMPARE(shortBtn->implicitWidth(), 88.0);
+        QCOMPARE(shortBtn->implicitHeight(), 36.0);
+        QCOMPARE(field->implicitHeight(), 38.0);
+        QCOMPARE(menuItem->implicitHeight(), 32.0);
+        QCOMPARE(chooserBar->property("barHeight").toInt(), 60);
+        QCOMPARE(fileRow->implicitHeight(), 32.0);
+
+        root->setProperty("rowWidth", 379);
+        QCoreApplication::processEvents();
+        QCOMPARE(fileRow->property("showSize").toBool(), false);
+        QCOMPARE(fileRow->property("showDate").toBool(), false);
+        root->setProperty("rowWidth", 380);
+        QCoreApplication::processEvents();
+        QCOMPARE(fileRow->property("showSize").toBool(), true);
+        QCOMPARE(fileRow->property("showDate").toBool(), false);
+        root->setProperty("rowWidth", 479);
+        QCoreApplication::processEvents();
+        QCOMPARE(fileRow->property("showSize").toBool(), true);
+        QCOMPARE(fileRow->property("showDate").toBool(), false);
+        root->setProperty("rowWidth", 480);
+        QCoreApplication::processEvents();
+        QCOMPARE(fileRow->property("showSize").toBool(), true);
+        QCOMPARE(fileRow->property("showDate").toBool(), true);
+
+        // 2. Switch live to textScale == 1.5 (base-size = 18).
+        const QString tmp = dir.filePath("shell.tmp");
+        write(tmp, "[font]\nbase-size = 18\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.5, 2000);
+        QCoreApplication::processEvents();
+
+        // PlainButton expands both height and width so text never clips.
+        QQuickItem *shortLabel = textOf(shortBtn);
+        QQuickItem *longLabel = textOf(longBtn);
+        QVERIFY(shortLabel && longLabel);
+        QVERIFY2(shortBtn->implicitHeight() >= 54.0, qPrintable(QString("shortBtn implicitHeight=%1").arg(shortBtn->implicitHeight())));
+        QVERIFY(shortBtn->height() >= shortBtn->implicitHeight());
+        QVERIFY(shortBtn->height() >= shortLabel->implicitHeight() + 12.0 - 0.5);
+        QVERIFY(shortBtn->width() >= shortLabel->implicitWidth() + 32.0 - 0.5);
+        QVERIFY(longBtn->height() >= longBtn->implicitHeight());
+        QVERIFY(longBtn->height() >= longLabel->implicitHeight() + 12.0 - 0.5);
+        QVERIFY(longBtn->width() >= longLabel->implicitWidth() + 32.0 - 0.5);
+
+        // PlainField and FolioMenuItem expand cleanly without clipping.
+        QVERIFY(field->implicitHeight() >= 57.0);
+        QVERIFY(field->height() >= field->implicitHeight());
+        QVERIFY(menuItem->implicitHeight() >= 42.0);
+        auto *menuContent = menuItem->property("contentItem").value<QQuickItem *>();
+        QVERIFY(menuContent && menuItem->height() >= menuContent->implicitHeight());
+
+        // FileRow scales its row height and column breakpoints (570 / 720) so
+        // columns never overflow or crush the filename at 1.5x.
+        QCOMPARE(fileRow->implicitHeight(), 48.0);
+        auto verifyFileRowFits = [&](int w, bool expectSize, bool expectDate) {
+            root->setProperty("rowWidth", w);
+            QCoreApplication::processEvents();
+            QCOMPARE(fileRow->property("showSize").toBool(), expectSize);
+            QCOMPARE(fileRow->property("showDate").toBool(), expectDate);
+            QQuickItem *rowLayout = nullptr;
+            for (QQuickItem *child : fileRow->childItems()) {
+                if (child->inherits("QQuickRowLayout")) {
+                    rowLayout = child;
+                    break;
+                }
+            }
+            QVERIFY(rowLayout);
+            for (QQuickItem *col : rowLayout->childItems()) {
+                if (!col->isVisible())
+                    continue;
+                const QPointF right = col->mapToItem(fileRow, QPointF(col->width(), col->height()));
+                QVERIFY2(right.x() <= fileRow->width() + 0.5,
+                         qPrintable(QString("FileRow child overflows at width=%1: right=%2").arg(w).arg(right.x())));
+                QVERIFY2(right.y() <= fileRow->height() + 0.5,
+                         qPrintable(QString("FileRow child overflows vertically: bottom=%1 height=%2").arg(right.y()).arg(fileRow->height())));
+                if (col->inherits("QQuickText")) {
+                    QVERIFY2(fileRow->height() >= col->implicitHeight(),
+                             qPrintable(QString("FileRow clips text: row=%1 text=%2").arg(fileRow->height()).arg(col->implicitHeight())));
+                }
+            }
+        };
+        verifyFileRowFits(480, false, false);
+        verifyFileRowFits(569, false, false);
+        verifyFileRowFits(570, true, false);
+        verifyFileRowFits(719, true, false);
+        verifyFileRowFits(720, true, true);
+
+        // ChooserBar expands to match the top bar and holds its field and buttons without clipping.
+        QVERIFY2(chooserBar->property("barHeight").toInt() >= 90,
+                 qPrintable(QString("chooserBar height=%1").arg(chooserBar->property("barHeight").toInt())));
+        QQuickItem *barRect = nullptr;
+        for (QQuickItem *child : chooserBar->childItems()) {
+            if (child->height() == chooserBar->property("barHeight").toReal() && child->width() == chooserBar->width()) {
+                barRect = child;
+                break;
+            }
+        }
+        QVERIFY(barRect);
+        QQuickItem *saveBtn = findVisibleItem(barRect, [](QQuickItem *it) {
+            return it->inherits("QQuickAbstractButton") && it->property("text").toString() == "Save";
+        });
+        QQuickItem *nameField = findVisibleItem(barRect, [](QQuickItem *it) {
+            return it->inherits("QQuickTextField");
+        });
+        QVERIFY(saveBtn && nameField);
+        QQuickItem *saveLabel = textOf(saveBtn);
+        QVERIFY(saveLabel && saveBtn->height() >= saveLabel->implicitHeight());
+        const QPointF saveTopLeft = saveBtn->mapToItem(barRect, QPointF(0, 0));
+        const QPointF fieldTopLeft = nameField->mapToItem(barRect, QPointF(0, 0));
+        QVERIFY(saveTopLeft.y() >= -0.5 && saveTopLeft.y() + saveBtn->height() <= barRect->height() + 0.5);
+        QVERIFY(fieldTopLeft.y() >= -0.5 && fieldTopLeft.y() + nameField->height() <= barRect->height() + 0.5);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+    }
+
+    void textScaleLayoutBannersAndCheckboxes()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray wasConfig = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(dir.path()));
+        const QFont appFont = QGuiApplication::font();
+        const auto restore = qScopeGuard([&] {
+            if (wasConfig.isEmpty())
+                qunsetenv("XDG_CONFIG_HOME");
+            else
+                qputenv("XDG_CONFIG_HOME", wasConfig);
+            QGuiApplication::setFont(appFont);
+        });
+        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
+        const QString shellPath = dir.filePath("omarchy/shell.toml");
+        write(shellPath, "[font]\nbase-size = 12\n");
+        QVERIFY(QDir(dir.path()).mkpath("folder"));
+        write(dir.filePath("folder/sample.txt"), "hello\n");
+
+        Theme theme(dir.filePath("theme"));
+        theme.followSystemFont();
+        QCOMPARE(theme.textScale(), 1.0);
+
+        Translator translator(dir.filePath("language"), dir.path());
+        Backend backend(dir.path());
+        backend.navigate(dir.filePath("folder"));
+        QTRY_COMPARE(backend.folder()->count(), 1);
+
+        QQmlEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &list) {
+            for (const QQmlError &w : list) {
+                const QString msg = w.toString();
+                if (!msg.contains(QStringLiteral("QML Settings:")))
+                    warnings << msg;
+            }
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        // 1. FolderPane banners (message + Dismiss, busy + Cancel, Empty Trash bar)
+        QQmlComponent paneComp(&engine);
+        paneComp.setData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+
+            ApplicationWindow {
+                id: win
+                width: 960; height: 640; visible: true
+                property string viewMode: "list"
+                property real zoom: 1
+                property var activePane: pane
+                property bool helpVisible: false
+                property bool chooserTyping: false
+                property bool chooserAsking: false
+                property bool split: false
+
+                FolderPane {
+                    id: pane
+                    objectName: "pane"
+                    anchors.fill: parent
+                    focus: true
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/TextScalePaneTest.qml"));
+        // Provide lightweight mock QObjects on the engine context so FolderPane can test
+        // message banner, busy/Cancel banner, and Empty Trash bar deterministically.
+        QQmlComponent mocksComp(&engine);
+        mocksComp.setData(R"qml(
+            import QtQuick
+            QtObject {
+                property QtObject fileOps: QtObject {
+                    property string busy: ""
+                    property bool trashFlag: true
+                    property int cutCount: 0
+                    property var clash: ({ name: "report.pdf", folder: "Documents", merge: false, others: 5 })
+                    signal renamed(string from, string to)
+                    signal done(string folder, string name)
+                    signal folderCreated(string folder, string name)
+                    signal failed(string message)
+                    signal notice(string notice)
+                    signal activateRequested()
+                    signal releasing(string root)
+                    signal drivesChanged()
+                    function inTrash() { return trashFlag }
+                    function isCut() { return false }
+                    function cancel() {}
+                    function trashCount() { return 1 }
+                    function emptyTrash() {}
+                    function canDrop() { return false }
+                    function answerClash() {}
+                    function dropClash() {}
+                }
+                property QtObject places: QtObject {
+                    property string home: "/"
+                    property var devices: []
+                    signal releasing(string root)
+                    function refresh() {}
+                    function renamed() {}
+                    function leave() {}
+                    function isPinned() { return false }
+                }
+                property QtObject plugins: QtObject {
+                    property var views: ({})
+                    function refresh() {}
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/Mocks.qml"));
+        QVERIFY2(mocksComp.isReady(), qPrintable(mocksComp.errorString()));
+        std::unique_ptr<QObject> mocks(mocksComp.create());
+        QVERIFY(mocks);
+        QObject *mockFileOps = mocks->property("fileOps").value<QObject *>();
+        QObject *mockPlaces = mocks->property("places").value<QObject *>();
+        QObject *mockPlugins = mocks->property("plugins").value<QObject *>();
+        QVERIFY(mockFileOps && mockPlaces && mockPlugins);
+        engine.rootContext()->setContextProperty("fileOps", mockFileOps);
+        engine.rootContext()->setContextProperty("places", mockPlaces);
+        engine.rootContext()->setContextProperty("plugins", mockPlugins);
+
+        QVERIFY2(paneComp.isReady(), qPrintable(paneComp.errorString()));
+        std::unique_ptr<QObject> paneRoot(paneComp.create());
+        QVERIFY2(paneRoot, qPrintable(paneComp.errorString()));
+        auto *paneWin = qobject_cast<QQuickWindow *>(paneRoot.get());
+        QVERIFY(paneWin);
+        QVERIFY(QTest::qWaitForWindowExposed(paneWin));
+        auto *pane = paneWin->findChild<QQuickItem *>("pane");
+        QVERIFY(pane);
+
+        // Show message banner + Empty Trash bar at textScale == 1.0.
+        backend.showMessage("Permission denied while opening folder");
+        QCoreApplication::processEvents();
+
+        auto findButton = [&](QQuickItem *rootItem, const QString &text) {
+            return findVisibleItem(rootItem, [&](QQuickItem *it) {
+                return it->inherits("QQuickAbstractButton") && it->property("text").toString() == text;
+            });
+        };
+        auto textOf = [](QQuickItem *control) -> QQuickItem * {
+            auto *content = control->property("contentItem").value<QQuickItem *>();
+            return content && content->inherits("QQuickText") ? content : nullptr;
+        };
+
+        QQuickItem *dismissBtn = findButton(pane, "Dismiss");
+        QQuickItem *emptyTrashBtn = findButton(pane, "Empty Trash");
+        QVERIFY(dismissBtn && emptyTrashBtn);
+        QQuickItem *statusBanner = dismissBtn->parentItem()->parentItem();
+        QQuickItem *trashBanner = emptyTrashBtn->parentItem();
+        QVERIFY(statusBanner && trashBanner);
+        QCOMPARE(statusBanner->height(), 40.0);
+        QCOMPARE(trashBanner->height(), 48.0);
+
+        // Switch to busy + Cancel banner at textScale == 1.0.
+        backend.dismissMessage();
+        mockFileOps->setProperty("busy", QStringLiteral("Copying 42 files…"));
+        backend.showNotice(QStringLiteral("Copying 42 files…"));
+        QCoreApplication::processEvents();
+        QQuickItem *cancelBtn = findButton(pane, "Cancel");
+        QVERIFY(cancelBtn);
+        QCOMPARE(cancelBtn->height(), 28.0);
+
+        // Switch live to textScale == 1.5 (base-size = 18).
+        const QString tmp = dir.filePath("shell.tmp");
+        write(tmp, "[font]\nbase-size = 18\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.5, 2000);
+        QCoreApplication::processEvents();
+
+        // Busy banner & Cancel button expand cleanly without clipping at 1.5x.
+        QQuickItem *cancelLabel = textOf(cancelBtn);
+        QVERIFY(cancelLabel);
+        QVERIFY2(cancelBtn->height() >= 42.0, qPrintable(QString("cancelBtn height=%1").arg(cancelBtn->height())));
+        QVERIFY(cancelBtn->height() >= cancelLabel->implicitHeight());
+        QVERIFY2(statusBanner->height() >= 60.0, qPrintable(QString("statusBanner height=%1").arg(statusBanner->height())));
+        const QPointF cancelPos = cancelBtn->mapToItem(statusBanner, QPointF(0, 0));
+        QVERIFY(cancelPos.y() >= -0.5 && cancelPos.y() + cancelBtn->height() <= statusBanner->height() + 0.5);
+
+        // Message banner & Dismiss IconButton (54px at 1.5x) fit inside statusBanner.
+        backend.showMessage("Permission denied while opening folder");
+        QCoreApplication::processEvents();
+        dismissBtn = findButton(pane, "Dismiss");
+        QVERIFY(dismissBtn);
+        QQuickItem *bannerText = findVisibleItem(statusBanner, [](QQuickItem *it) {
+            return it->inherits("QQuickText") && it->property("text").toString().contains("Permission denied");
+        });
+        QVERIFY(bannerText);
+        QVERIFY(statusBanner->height() >= dismissBtn->height());
+        QVERIFY(statusBanner->height() >= bannerText->implicitHeight());
+        const QPointF dismissPos = dismissBtn->mapToItem(statusBanner, QPointF(0, 0));
+        QVERIFY(dismissPos.y() >= -0.5 && dismissPos.y() + dismissBtn->height() <= statusBanner->height() + 0.5);
+
+        // Empty Trash bar expands to hold the scaled PlainButton without clipping.
+        QQuickItem *emptyLabel = textOf(emptyTrashBtn);
+        QVERIFY(emptyLabel);
+        QVERIFY(emptyTrashBtn->height() >= 54.0);
+        QVERIFY(emptyTrashBtn->height() >= emptyLabel->implicitHeight());
+        QVERIFY(trashBanner->height() >= 72.0);
+        const QPointF emptyPos = emptyTrashBtn->mapToItem(trashBanner, QPointF(0, 0));
+        QVERIFY(emptyPos.y() >= -0.5 && emptyPos.y() + emptyTrashBtn->height() <= trashBanner->height() + 0.5);
+
+        // 2. ClashDialog & MountPrompt checkboxes at 1.5x: box scales to contain Glyph, text never overflows card.
+        QQmlComponent dialogsComp(&engine);
+        dialogsComp.setData(R"qml(
+            import QtQuick
+            Window {
+                width: 960; height: 640; visible: true
+                ClashDialog {
+                    id: clashDialog
+                    objectName: "clashDialog"
+                    anchors.fill: parent
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/TextScaleClashTest.qml"));
+        QVERIFY2(dialogsComp.isReady(), qPrintable(dialogsComp.errorString()));
+        std::unique_ptr<QObject> dialogRoot(dialogsComp.create());
+        QVERIFY2(dialogRoot, qPrintable(dialogsComp.errorString()));
+        auto *dialogWin = qobject_cast<QQuickWindow *>(dialogRoot.get());
+        QVERIFY(dialogWin);
+        QVERIFY(QTest::qWaitForWindowExposed(dialogWin));
+        QCoreApplication::processEvents();
+
+        auto *clashDialog = dialogWin->findChild<QQuickItem *>("clashDialog");
+        QVERIFY(clashDialog);
+        QQuickItem *forAll = findChildProp(clashDialog, "checkable", "true", true);
+        QVERIFY(forAll);
+        forAll->setProperty("checked", true);
+        QCoreApplication::processEvents();
+
+        auto *row = forAll->property("contentItem").value<QQuickItem *>();
+        QVERIFY(row);
+        QQuickItem *checkBox = nullptr;
+        QQuickItem *checkGlyph = nullptr;
+        QQuickItem *checkLabel = nullptr;
+        for (QQuickItem *child : row->childItems()) {
+            if (child->inherits("QQuickText"))
+                checkLabel = child;
+            else if (child->inherits("QQuickRectangle")) {
+                checkBox = child;
+                for (QQuickItem *g : child->childItems())
+                    checkGlyph = g;
+            }
+        }
+        QVERIFY(checkBox && checkGlyph && checkLabel);
+        QCOMPARE(checkBox->width(), 27.0);
+        QCOMPARE(checkBox->height(), 27.0);
+        QVERIFY2(checkBox->width() >= checkGlyph->implicitWidth() && checkBox->height() >= checkGlyph->implicitHeight(),
+                 qPrintable(QString("checkbox %1x%2 clips glyph %3x%4")
+                                .arg(checkBox->width()).arg(checkBox->height())
+                                .arg(checkGlyph->implicitWidth()).arg(checkGlyph->implicitHeight())));
+        QVERIFY(forAll->height() >= checkBox->height());
+        QVERIFY(forAll->height() >= checkLabel->implicitHeight());
+        // Label stays inside the dialog card horizontally (no right-edge overflow).
+        QQuickItem *card = forAll->parentItem()->parentItem();
+        QVERIFY(card);
+        const QPointF labelRight = checkLabel->mapToItem(card, QPointF(checkLabel->width(), 0));
+        QVERIFY2(labelRight.x() <= card->width() + 0.5,
+                 qPrintable(QString("checkbox label overflows dialog card: right=%1 card=%2").arg(labelRight.x()).arg(card->width())));
+
+        // MountPrompt checkbox at 1.5x (same check on rememberBox).
+        QQmlContext mountCtx(engine.rootContext());
+        QQmlComponent mockMounterComp(&engine);
+        mockMounterComp.setData(R"qml(
+            import QtQuick
+            QtObject {
+                property QtObject mounter: QtObject {
+                    property bool asking: true
+                    property string prompt: "Enter password for server"
+                    property string user: "alice"
+                    property string domain: ""
+                    property bool needsDomain: false
+                    property bool canRemember: true
+                    property bool guestAllowed: true
+                    property var choices: []
+                    function cancel() {}
+                    function providePassword() {}
+                    function connectAsGuest() {}
+                    function choose() {}
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/MockMounter.qml"));
+        std::unique_ptr<QObject> mockMountBackend(mockMounterComp.create());
+        QVERIFY(mockMountBackend);
+        mountCtx.setContextProperty("backend", mockMountBackend.get());
+        QQmlComponent mountWinComp(&engine);
+        mountWinComp.setData(R"qml(
+            import QtQuick
+            Window {
+                width: 960; height: 640; visible: true
+                MountPrompt {
+                    id: mountPrompt
+                    objectName: "mountPrompt"
+                    anchors.fill: parent
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/TextScaleMountWin.qml"));
+        QVERIFY2(mountWinComp.isReady(), qPrintable(mountWinComp.errorString()));
+        std::unique_ptr<QObject> mountRoot(mountWinComp.create(&mountCtx));
+        QVERIFY2(mountRoot, qPrintable(mountWinComp.errorString()));
+        auto *mountWin = qobject_cast<QQuickWindow *>(mountRoot.get());
+        QVERIFY(mountWin);
+        QVERIFY(QTest::qWaitForWindowExposed(mountWin));
+        QCoreApplication::processEvents();
+
+        auto *mountPrompt = mountWin->findChild<QQuickItem *>("mountPrompt");
+        QVERIFY(mountPrompt);
+        QQuickItem *rememberBox = findChildProp(mountPrompt, "checkable", "true", true);
+        QVERIFY(rememberBox);
+        rememberBox->setProperty("checked", true);
+        QCoreApplication::processEvents();
+        auto *rememberRow = rememberBox->property("contentItem").value<QQuickItem *>();
+        QVERIFY(rememberRow);
+        QQuickItem *rememberRect = nullptr;
+        QQuickItem *rememberGlyph = nullptr;
+        QQuickItem *rememberLabel = nullptr;
+        for (QQuickItem *child : rememberRow->childItems()) {
+            if (child->inherits("QQuickText"))
+                rememberLabel = child;
+            else if (child->inherits("QQuickRectangle")) {
+                rememberRect = child;
+                for (QQuickItem *g : child->childItems())
+                    rememberGlyph = g;
+            }
+        }
+        QVERIFY(rememberRect && rememberGlyph && rememberLabel);
+        QCOMPARE(rememberRect->width(), 27.0);
+        QCOMPARE(rememberRect->height(), 27.0);
+        QVERIFY(rememberRect->width() >= rememberGlyph->implicitWidth());
+        QVERIFY(rememberRect->height() >= rememberGlyph->implicitHeight());
+        QVERIFY(rememberBox->height() >= rememberRect->height());
+        QVERIFY(rememberBox->height() >= rememberLabel->implicitHeight());
+        QQuickItem *mountCard = rememberBox->parentItem()->parentItem();
+        QVERIFY(mountCard);
+        const QPointF remRight = rememberLabel->mapToItem(mountCard, QPointF(rememberLabel->width(), 0));
+        QVERIFY(remRight.x() <= mountCard->width() + 0.5);
+
+        // 3. PreviewWindow header bar at 1.5x holds its 2-line title/summary and IconButtons without clipping.
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        Previewer previewer;
+        previewer.start(dir.filePath("folder/sample.txt"), false, "name");
+        QQmlApplicationEngine previewEngine;
+        QObject::connect(&previewEngine, &QQmlApplicationEngine::warnings, [&](const QList<QQmlError> &list) {
+            for (const QQmlError &w : list)
+                warnings << w.toString();
+        });
+        previewEngine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        previewEngine.rootContext()->setContextProperty("translator", &translator);
+        previewEngine.rootContext()->setContextProperty("theme", &theme);
+        previewEngine.rootContext()->setContextProperty("previewer", &previewer);
+        previewEngine.load(QUrl("qrc:/FolioUI/PreviewWindow.qml"));
+        QVERIFY(!previewEngine.rootObjects().isEmpty());
+        auto *previewWin = qobject_cast<QQuickWindow *>(previewEngine.rootObjects().first());
+        QVERIFY(previewWin);
+        QVERIFY(QTest::qWaitForWindowExposed(previewWin));
+        QCoreApplication::processEvents();
+        QQuickItem *openBtn = previewWin->findChild<QQuickItem *>("openButton");
+        QVERIFY(openBtn);
+        QQuickItem *headerBar = openBtn->parentItem()->parentItem();
+        QVERIFY(headerBar);
+        QVERIFY2(headerBar->height() >= 90.0, qPrintable(QString("PreviewWindow header height=%1").arg(headerBar->height())));
+        QVERIFY(headerBar->height() >= openBtn->height());
+        QQuickItem *headerRow = openBtn->parentItem();
+        QVERIFY(headerBar->height() >= headerRow->implicitHeight());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+    }
+
 private:
     static QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
     {

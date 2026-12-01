@@ -454,10 +454,11 @@ FocusScope {
         // Problems and slow work are said in the window, not swallowed.
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 40
+            implicitHeight: Math.max(Math.round(40 * theme.textScale), Math.ceil(bannerRow.implicitHeight) + 4)
             visible: bannerText.text.length > 0
             color: backend.message.length > 0 || backend.folder.error.length > 0 ? Qt.alpha(theme.red, 0.14) : Qt.alpha(theme.accent, 0.10)
             RowLayout {
+                id: bannerRow
                 anchors.fill: parent
                 anchors.leftMargin: 24
                 anchors.rightMargin: 12
@@ -475,7 +476,7 @@ FocusScope {
                 PlainButton {
                     visible: fileOps.busy.length > 0 && bannerText.text === fileOps.busy
                     focusPolicy: Qt.NoFocus
-                    implicitHeight: 28
+                    implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                     text: qsTr("Cancel")
                     onClicked: fileOps.cancel()
                 }
@@ -491,10 +492,11 @@ FocusScope {
         // The trash offers one thing: emptying it.
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 48
+            implicitHeight: Math.max(Math.round(48 * theme.textScale), Math.ceil(emptyTrashButton.implicitHeight) + 12)
             visible: pane.inTrash && backend.folder.count > 0
             color: Qt.alpha(theme.foreground, 0.04)
             PlainButton {
+                id: emptyTrashButton
                 anchors.centerIn: parent
                 text: qsTr("Empty Trash")
                 onClicked: pane.emptyTrash()

@@ -18,7 +18,7 @@ TextField {
     topPadding: 9
     bottomPadding: 9
     background: Rectangle {
-        implicitHeight: 38
+        implicitHeight: Math.round(38 * theme.textScale)
         color: theme.darkBackground
         border.width: 1
         border.color: field.activeFocus ? theme.accent : Qt.alpha(theme.foreground, 0.18)

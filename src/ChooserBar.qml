@@ -116,14 +116,16 @@ Item {
         // As tall as the bar across the top, with the buttons as far from
         // the window's edges below and beside them as the path bar's are
         // from the edges above and beside its own.
-        height: 60
+        height: Math.max(Math.round(60 * theme.textScale), Math.ceil(barRow.implicitHeight) + 16)
         color: theme.background
         enabled: !root.waiting
         Rectangle { width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
 
         RowLayout {
+            id: barRow
             anchors.fill: parent
-            anchors.margins: 12
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
             spacing: 10
 
             PlainField {

@@ -47,6 +47,7 @@ FolioDialog {
     AbstractButton {
         id: forAll
         visible: dialog.others > 0
+        Layout.fillWidth: true
         checkable: true
         text: qsTr("Do this for the other %Ln clashes", "", dialog.others)
         Accessible.name: text
@@ -55,8 +56,8 @@ FolioDialog {
         contentItem: RowLayout {
             spacing: 10
             Rectangle {
-                implicitWidth: 18
-                implicitHeight: 18
+                implicitWidth: Math.round(18 * theme.textScale)
+                implicitHeight: Math.round(18 * theme.textScale)
                 radius: Math.min(3, theme.radius)
                 color: forAll.checked ? theme.accent : "transparent"
                 border.width: forAll.checked ? 0 : 1
@@ -71,6 +72,9 @@ FolioDialog {
                 }
             }
             FolioText {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.Wrap
                 text: forAll.text
                 color: forAll.visualFocus ? theme.brightForeground : theme.foreground
             }

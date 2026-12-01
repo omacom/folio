@@ -41,7 +41,7 @@ FocusScope {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 64, dialog.cardWidth)
+        width: Math.min(parent.width - 64, Math.round(dialog.cardWidth * theme.textScale))
         height: column.implicitHeight + 56
         color: theme.background
         border.width: 1

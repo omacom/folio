@@ -97,10 +97,11 @@ ApplicationWindow {
             // What it is, where it sits in the folder, and the way out.
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: 60
+                implicitHeight: Math.max(Math.round(60 * theme.textScale), Math.ceil(headerRow.implicitHeight) + 12)
                 color: theme.background
 
                 RowLayout {
+                    id: headerRow
                     anchors.fill: parent
                     anchors.leftMargin: 24
                     anchors.rightMargin: 12

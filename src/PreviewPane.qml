@@ -439,7 +439,7 @@ Rectangle {
                 leftPadding: 12
                 rightPadding: 12
                 implicitWidth: Math.max(Math.round(88 * theme.textScale), Math.ceil(appName.implicitWidth) + Math.ceil(arrow.implicitWidth) + 6 + leftPadding + rightPadding)
-                implicitHeight: Math.round(28 * theme.textScale)
+                implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                 text: current ? current.name : qsTr("Choose")
                 contentItem: RowLayout {
                     spacing: 6
@@ -511,7 +511,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.maximumWidth: pane.textWidth
             Layout.alignment: Qt.AlignHCenter
-            implicitHeight: Math.round(40 * theme.textScale)
+            implicitHeight: Math.max(Math.round(40 * theme.textScale), Math.ceil(implicitContentHeight) + 12)
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
             enabled: !pane.noting

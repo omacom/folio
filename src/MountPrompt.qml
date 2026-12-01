@@ -91,6 +91,7 @@ FolioDialog {
     AbstractButton {
         id: rememberBox
         visible: !prompt.question && prompt.mounter.canRemember
+        Layout.fillWidth: true
         checkable: true
         text: qsTr("Remember the password in the keyring")
         Accessible.name: text
@@ -99,8 +100,8 @@ FolioDialog {
         contentItem: RowLayout {
             spacing: 10
             Rectangle {
-                implicitWidth: 18
-                implicitHeight: 18
+                implicitWidth: Math.round(18 * theme.textScale)
+                implicitHeight: Math.round(18 * theme.textScale)
                 radius: Math.min(3, theme.radius)
                 color: rememberBox.checked ? theme.accent : "transparent"
                 border.width: rememberBox.checked ? 0 : 1
@@ -115,6 +116,9 @@ FolioDialog {
                 }
             }
             FolioText {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.Wrap
                 text: rememberBox.text
                 color: rememberBox.visualFocus ? theme.brightForeground : theme.foreground
             }
