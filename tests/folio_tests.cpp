@@ -12976,6 +12976,7 @@ private slots:
             QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
             QCoreApplication::processEvents();
             auto *dialog = host.loader->property("item").value<QQuickItem *>();
+            QVERIFY(dialog);
             auto *userField = findChildProp(dialog, "placeholderText", QStringLiteral("User"));
             auto *domainField = findChildProp(dialog, "placeholderText", QStringLiteral("Domain or workgroup"));
             auto *passwordField = findChildProp(dialog, "placeholderText", QStringLiteral("Password"));
@@ -13073,6 +13074,7 @@ private slots:
         // First open: Keep Both is focused immediately and Escape cancels without clicking.
         triggerClash();
         auto *dialog = host.loader->property("item").value<QQuickItem *>();
+        QVERIFY(dialog);
         QVERIFY(dialog->hasActiveFocus());
         QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
         QTest::keyClick(host.window, Qt::Key_Escape);
@@ -13082,6 +13084,7 @@ private slots:
         // Subsequent open: Tab / Shift+Tab stay inside the dialog and Return answers each clash.
         triggerClash();
         dialog = host.loader->property("item").value<QQuickItem *>();
+        QVERIFY(dialog);
         QVERIFY(dialog->hasActiveFocus());
         QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
 
