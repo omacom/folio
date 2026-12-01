@@ -36,8 +36,9 @@
 
 // What's been done and undone in this Folio, newest last, shared by every
 // window's FileOps, each told when they change. Kept in memory only, and
-// only the latest few.
-static QList<FileOps::Change> s_undo, s_redo;
+// only the latest few. `s_savedRedo` holds redos aside while a newly created
+// folder is waiting to be named, so cancelling gives them back.
+static QList<FileOps::Change> s_undo, s_redo, s_savedRedo;
 static QList<FileOps *> s_everyone;
 static constexpr int historyLength = 50;
 static constexpr int stopCheckMs = 100;
@@ -1653,6 +1654,7 @@ void FileOps::restore(const QStringList &paths) {
 // so when they're tried.
 static void forgetRedos() {
     s_redo.clear();
+    s_savedRedo.clear();
     tellEveryone();
 }
 
@@ -1711,8 +1713,10 @@ void FileOps::emptyTrash() {
 QString FileOps::rename(const QString &path, const QString &name) {
     const QString clean = name.trimmed();
     const QFileInfo info(path);
-    if (clean.isEmpty() || clean == info.fileName())
+    if (clean.isEmpty() || clean == info.fileName()) {
+        s_savedRedo.clear();
         return {};
+    }
     if (clean.contains('/'))
         return tr("A name can't contain \"/\".");
     if (!canStart(Lane::Files))
@@ -1747,9 +1751,36 @@ void FileOps::newFolder(const QString &folder) {
         emit failed(tr("Couldn't create a folder here."));
         return;
     }
+    QList<Change> savedRedo = std::move(s_redo);
     remember({MakingFolder, name, 1, {identified({true, QDir(folder).filePath(name), {}})}});
+    s_savedRedo = std::move(savedRedo);
     emit done(folder, name);
     emit folderCreated(folder, name);
+}
+
+void FileOps::discardNewFolder(const QString &path) {
+    if (!canStart(Lane::Files)) {
+        emit failed(tr("Try again once the work under way is done."));
+        return;
+    }
+    const QString clean = QDir::cleanPath(path);
+    for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
+        const Change &change = s_undo.at(i);
+        if (change.kind != MakingFolder)
+            continue;
+        const Step &step = change.steps.first();
+        if (QDir::cleanPath(step.path) != clean || !sameAsLeft(step, clean))
+            continue;
+        if (!QDir().rmdir(clean))
+            return;
+        const bool latest = i == s_undo.size() - 1;
+        s_undo.removeAt(i);
+        if (latest && s_redo.isEmpty())
+            s_redo = std::move(s_savedRedo);
+        s_savedRedo.clear();
+        tellEveryone();
+        return;
+    }
 }
 
 // Undo and redo.
@@ -1765,6 +1796,7 @@ static void keep(QList<FileOps::Change> &list, const FileOps::Change &change) {
 void FileOps::remember(const Change &change) {
     keep(s_undo, change);
     s_redo.clear();
+    s_savedRedo.clear();
     tellEveryone();
 }
 
@@ -1793,6 +1825,7 @@ void FileOps::renumber(const Job &job) {
 void FileOps::forgetHistory() {
     s_undo.clear();
     s_redo.clear();
+    s_savedRedo.clear();
     tellEveryone();
 }
 
@@ -1979,6 +2012,7 @@ void FileOps::step(bool undoing) {
         return;
     }
     // Taken off while it runs, nothing else changing the history meanwhile.
+    s_savedRedo.clear();
     const Change change = from.takeLast();
     tellEveryone();
     inBackground(

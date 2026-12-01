@@ -10836,6 +10836,139 @@ private slots:
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2").arg(bottomRight.y()).arg(pane->height())));
     }
 
+    void newFolderCancelCleansUpEmptyFolderAndUndo()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("created-dir"));
+        FileOps::forgetHistory();
+
+        Translator translator;
+        Theme theme;
+        Places places(dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"));
+        Plugins plugins(QStringLiteral("en"), {});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins);
+        Backend *backend = windows.open(dir.path());
+        QVERIFY(backend);
+        QTRY_COMPARE(backend->folder()->count(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(windows.findChildren<QQuickWindow *>().isEmpty()
+                                                    ? QGuiApplication::topLevelWindows().last()
+                                                    : windows.findChildren<QQuickWindow *>().first());
+        QVERIFY(window);
+        window->setProperty("settled", true);
+        window->resize(900, 640);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QCoreApplication::processEvents();
+
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        auto *fileOps = pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(fileOps);
+        QMetaObject::invokeMethod(pane, "focusView");
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+
+        const auto typeText = [&](const char *text) {
+            for (const char *p = text; *p; ++p)
+                QTest::keyClick(window, *p);
+        };
+
+        // 1. Ctrl+Shift+N -> clashing name -> Enter (inline error) -> Escape:
+        // removes the temporary Untitled Folder and drops its undo entry.
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
+        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
+        QQuickItem *field = window->activeFocusItem();
+        QVERIFY(field);
+        QCOMPARE(field->property("text").toString(), QString("Untitled Folder"));
+        typeText("created-dir");
+        QCOMPARE(field->property("text").toString(), QString("created-dir"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(pane->property("asking").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
+        QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
+        QCOMPARE(fileOps->undoName(), QString());
+
+        // 2. Ctrl+Shift+N -> immediate Escape: removes Untitled Folder and
+        // leaves any earlier undo and redo history intact.
+        write(dir.filePath("a.txt"), "x");
+        QCOMPARE(fileOps->rename(dir.filePath("a.txt"), "b.txt"), QString());
+        QCOMPARE(fileOps->undoName(), QString("Undo Rename"));
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
+        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
+        QCOMPARE(fileOps->undoName(), QString("Undo Rename"));
+
+        fileOps->undo();
+        QTRY_VERIFY(fileOps->busy().isEmpty());
+        QVERIFY(QFileInfo::exists(dir.filePath("a.txt")));
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
+        fileOps->redo();
+        QTRY_VERIFY(fileOps->busy().isEmpty());
+        QVERIFY(QFileInfo::exists(dir.filePath("b.txt")));
+
+        // 3. Ctrl+Shift+N -> Enter accepts the default "Untitled Folder".
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
+        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
+
+        // 4. Ctrl+Shift+N -> type new name -> Enter renames cleanly.
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2")).isDir());
+        typeText("my-folder");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(QFileInfo(dir.filePath("my-folder")).isDir());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
+
+        // 5. Regular rename cancel never removes the folder, and discarding
+        // refuses non-empty or unrelated folders.
+        QMetaObject::invokeMethod(pane, "renameFolder", Q_ARG(QVariant, dir.filePath("created-dir")));
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
+        fileOps->discardNewFolder(dir.filePath("created-dir"));
+        QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
+
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        write(dir.filePath("Untitled Folder 2/keep.txt"), "x");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2/keep.txt")).exists());
+
+        window->close();
+    }
+
 private:
     // Packs `items`, from `folder`, into `archive`, its kind from its name.
     static void pack(const QString &archive, const QString &folder, const QStringList &items)

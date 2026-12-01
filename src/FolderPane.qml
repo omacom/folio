@@ -321,11 +321,11 @@ FocusScope {
                 backend.expectSelection(name)
         }
         // A new folder is asked a name at once, the way the rename dialog
-        // does (Escape keeps "Untitled Folder"). Each pane has its own
-        // fileOps, so it's this pane's folder wherever it was made: an
-        // earlier column, or one opened in place in the list.
+        // does; cancelling removes the empty folder it just made. Each pane
+        // has its own fileOps, so it's this pane's folder wherever it was
+        // made: an earlier column, or one opened in place in the list.
         function onFolderCreated(folder, name) {
-            pane.openRename({ path: folder + "/" + name, isDir: true })
+            pane.openRename({ path: folder + "/" + name, isDir: true, created: true })
         }
         function onFailed(message) { backend.showMessage(message) }
         function onNotice(notice) { backend.showNotice(notice) }

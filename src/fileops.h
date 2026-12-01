@@ -151,8 +151,11 @@ public:
     // ".pdf" in "Report v1.2.pdf", ".tar.gz" kept whole. -1 for folders and
     // dotfiles, which have none.
     Q_INVOKABLE static int extensionStart(const QString &name, bool isDir);
-    // Makes "New Folder" (or "New Folder 2"...); done() names it.
+    // Makes "Untitled Folder" (or "Untitled Folder 2"...); done() names it.
     Q_INVOKABLE void newFolder(const QString &folder);
+    // Removes an empty folder newFolder() just made when naming it is
+    // cancelled, and drops its MakingFolder entry from the undo history.
+    Q_INVOKABLE void discardNewFolder(const QString &path);
 
     // The apps that can open a file, from the desktop's MIME database:
     // {id, name, isDefault}, the default first. When `knownMime` is given,
