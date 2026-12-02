@@ -16608,6 +16608,139 @@ private slots:
         window->close();
     }
 
+    void previewLocalizedIntegersRetranslateLive()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("files"));
+        const QString notePath = dir.filePath("files/a.txt");
+        write(notePath, "hello");
+        const QString imgPath = dir.filePath("files/b.png");
+        QImage img(320, 240, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QVERIFY(img.save(imgPath, "PNG"));
+
+        write(dir.filePath("language"), "en\n");
+        write(dir.filePath("en.json"), R"({"%1 of %2": "%1 of %2", "%1 × %2": "%1 × %2"})");
+        write(dir.filePath("fa.json"), R"({"%1 of %2": "%1 از %2", "%1 × %2": "%1 × %2"})");
+
+        const QLocale wasLocale;
+        const Qt::LayoutDirection wasDirection = QGuiApplication::layoutDirection();
+        Translator translator(dir.filePath("language"), dir.path());
+        QCoreApplication::installTranslator(&translator);
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::removeTranslator(&translator);
+            QLocale::setDefault(wasLocale);
+            QGuiApplication::setLayoutDirection(wasDirection);
+        });
+
+        Theme theme(dir.filePath("theme"));
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        Previewer previewer;
+        previewer.start(notePath, false, "name");
+        Backend backend(dir.filePath("files"));
+
+        // Deliberately do not connect engine.retranslate() so this verifies
+        // translator.language itself drives live digit reformatting.
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("previewer", &previewer);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QStringList problems;
+        QObject::connect(&engine, &QQmlApplicationEngine::warnings, [&](const QList<QQmlError> &warnings) {
+            for (const QQmlError &warning : warnings)
+                problems << warning.toString();
+        });
+
+        engine.load(QUrl("qrc:/FolioUI/PreviewWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *previewWin = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(previewWin);
+        QVERIFY(QTest::qWaitForWindowExposed(previewWin));
+
+        QQmlComponent paneHostComp(&engine);
+        paneHostComp.setData(R"qml(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 640; visible: true
+                property var currentItem: ({})
+                QtObject {
+                    id: mockPane
+                    property var current: win.currentItem
+                    property bool inTrash: false
+                    property int currentIndex: 0
+                    property var paneBackend: backend
+                    property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [] }
+                        function defaultAppName() { return "" }
+                    }
+                }
+                PreviewPane {
+                    anchors.fill: parent
+                    folderPane: mockPane
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/PreviewPaneLocalizedIntTest.qml"));
+        QVERIFY2(paneHostComp.isReady(), qPrintable(paneHostComp.errorString()));
+        std::unique_ptr<QObject> paneRoot(paneHostComp.create());
+        QVERIFY(paneRoot);
+        auto *paneWin = qobject_cast<QQuickWindow *>(paneRoot.get());
+        QVERIFY(paneWin);
+        QVERIFY(QTest::qWaitForWindowExposed(paneWin));
+
+        const QFileInfo fi(imgPath);
+        paneRoot->setProperty("currentItem", QVariantMap{
+            {"path", imgPath}, {"name", fi.fileName()}, {"isDir", false},
+            {"kind", "image"}, {"mime", "image/png"}, {"size", fi.size()}, {"modified", fi.lastModified()}
+        });
+
+        const auto allTexts = [](QQuickWindow *w) {
+            QStringList result;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (item->isVisible() && item->property("text").isValid()) {
+                    const QString t = item->property("text").toString();
+                    if (!t.isEmpty())
+                        result << t;
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(w->contentItem());
+            return result;
+        };
+        const auto switchLanguage = [&](const QByteArray &code) {
+            const QString tmp = dir.filePath("language.tmp");
+            write(tmp, code + "\n");
+            QCOMPARE(::rename(QFile::encodeName(tmp).constData(),
+                              QFile::encodeName(dir.filePath("language")).constData()), 0);
+            QTRY_COMPARE_WITH_TIMEOUT(translator.language(), QString::fromLatin1(code), 2000);
+        };
+
+        QTRY_VERIFY(allTexts(previewWin).contains("1 of 2"));
+        QTRY_VERIFY(allTexts(paneWin).contains(QStringLiteral("320 × 240")));
+
+        switchLanguage("fa");
+        const QLocale faLocale;
+        const QString faOne = faLocale.toString(1), faTwo = faLocale.toString(2);
+        const QString faW = faLocale.toString(320), faH = faLocale.toString(240);
+        QVERIFY2(faW != QStringLiteral("320"), qPrintable(faW));
+        QTRY_VERIFY(allTexts(previewWin).contains(QStringLiteral("%1 از %2").arg(faOne, faTwo)));
+        QTRY_VERIFY(allTexts(paneWin).contains(QStringLiteral("%1 × %2").arg(faW, faH)));
+
+        switchLanguage("en");
+        QTRY_VERIFY(allTexts(previewWin).contains("1 of 2"));
+        QTRY_VERIFY(allTexts(paneWin).contains(QStringLiteral("320 × 240")));
+
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+        paneWin->close();
+        previewWin->close();
+    }
+
     void helpOverlayListsHomeEndAndAltD()
     {
         QTemporaryDir dir;

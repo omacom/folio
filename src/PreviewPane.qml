@@ -12,6 +12,7 @@ Rectangle {
     // The pane whose selected item this shows, and whose backend and file
     // work the button acts through.
     property var folderPane: null
+    readonly property bool inChooser: typeof chooser !== "undefined" && !!chooser
     // Hidden, it shows nothing, so moving through files doesn't read them,
     // look for their trash notes or make large thumbnails for nobody.
     readonly property var item: visible && folderPane ? folderPane.current : ({})
@@ -182,33 +183,33 @@ Rectangle {
                     && ((frontImage.source == targetSource && frontImage.status === Image.Error)
                         || (backImage.source == targetSource && backImage.status === Image.Error))
 
+                function clearHold() {
+                    holdTimer.stop()
+                    holdingOld = false
+                }
+
                 function syncTarget() {
                     if (!shown) {
-                        holdTimer.stop()
-                        holdingOld = false
+                        clearHold()
                         slot0.source = ""
                         slot1.source = ""
                         return
                     }
                     if (targetSource == "") {
-                        holdTimer.stop()
-                        holdingOld = false
+                        clearHold()
                         return
                     }
                     if (frontImage.source == targetSource && frontImage.status === Image.Ready) {
-                        holdTimer.stop()
-                        holdingOld = false
+                        clearHold()
                         return
                     }
                     if (backImage.source == targetSource && backImage.status === Image.Ready) {
-                        holdTimer.stop()
-                        holdingOld = false
+                        clearHold()
                         shownSlot = 1 - shownSlot
                         return
                     }
                     if (backImage.source == targetSource && backImage.status === Image.Error) {
-                        holdTimer.stop()
-                        holdingOld = false
+                        clearHold()
                         return
                     }
                     holdingOld = frontImage.status === Image.Ready && frontImage.source != ""
@@ -222,46 +223,26 @@ Rectangle {
                 onTargetSourceChanged: syncTarget()
                 onShownChanged: if (!shown) syncTarget()
 
-                Image {
-                    id: slot0
+                component ImageSlot: Image {
+                    required property int slot
                     anchors.fill: parent
                     asynchronous: true
                     fillMode: Image.PreserveAspectFit
-                    visible: big.shown && big.ready && big.shownSlot === 0 && status === Image.Ready
+                    visible: big.shown && big.ready && big.shownSlot === slot && status === Image.Ready
                              && (source == big.targetSource || big.holdingOld)
                     onStatusChanged: {
-                        if (big.shownSlot !== 0 && source == big.targetSource) {
+                        if (big.shownSlot !== slot && source == big.targetSource) {
                             if (status === Image.Ready) {
-                                holdTimer.stop()
-                                big.holdingOld = false
-                                big.shownSlot = 0
+                                big.clearHold()
+                                big.shownSlot = slot
                             } else if (status === Image.Error) {
-                                holdTimer.stop()
-                                big.holdingOld = false
+                                big.clearHold()
                             }
                         }
                     }
                 }
-                Image {
-                    id: slot1
-                    anchors.fill: parent
-                    asynchronous: true
-                    fillMode: Image.PreserveAspectFit
-                    visible: big.shown && big.ready && big.shownSlot === 1 && status === Image.Ready
-                             && (source == big.targetSource || big.holdingOld)
-                    onStatusChanged: {
-                        if (big.shownSlot !== 1 && source == big.targetSource) {
-                            if (status === Image.Ready) {
-                                holdTimer.stop()
-                                big.holdingOld = false
-                                big.shownSlot = 1
-                            } else if (status === Image.Error) {
-                                holdTimer.stop()
-                                big.holdingOld = false
-                            }
-                        }
-                    }
-                }
+                ImageSlot { id: slot0; slot: 0 }
+                ImageSlot { id: slot1; slot: 1 }
             }
 
             // Text files show their opening lines instead of a picture, archives the names inside.
@@ -279,7 +260,6 @@ Rectangle {
                     color: theme.foreground
                     size: 10
                     wrapMode: Text.WrapAnywhere
-                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
             }
@@ -311,7 +291,6 @@ Rectangle {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
                 text: pane.item.name || ""
-                textFormat: Text.PlainText
                 color: theme.brightForeground
                 size: 15
                 font.weight: Font.DemiBold
@@ -332,7 +311,19 @@ Rectangle {
             }
         }
 
+        component FactLabel: FolioText {
+            color: theme.secondaryForeground
+            size: 12
+        }
+        component FactValue: FolioText {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignRight
+            color: theme.foreground
+            size: 12
+        }
+
         GridLayout {
+            id: facts
             Layout.fillWidth: true
             Layout.maximumWidth: pane.textWidth
             Layout.alignment: Qt.AlignHCenter
@@ -340,28 +331,18 @@ Rectangle {
             rowSpacing: 12
             columnSpacing: 16
 
-            FolioText { visible: pane.trashed; text: qsTr("Original location"); color: theme.secondaryForeground; size: 12}
-            FolioText {
+            FactLabel { visible: pane.trashed; text: qsTr("Original location") }
+            FactValue {
                 visible: pane.trashed
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
                 text: pane.trashed ? pane.homeless(pane.origin.replace(/\/[^\/]*$/, "") || "/") : ""
-                textFormat: Text.PlainText
-                color: theme.foreground
-                size: 12
                 elide: Text.ElideMiddle
             }
             readonly property string linkTarget: pane.info.path === pane.item.path && pane.info.linkTarget ? pane.info.linkTarget : ""
             //: Where a symbolic link points.
-            FolioText { visible: parent.linkTarget.length > 0; text: qsTr("Target"); color: theme.secondaryForeground; size: 12 }
-            FolioText {
-                visible: parent.linkTarget.length > 0
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                text: parent.linkTarget ? pane.homeless(parent.linkTarget) : ""
-                textFormat: Text.PlainText
-                color: theme.foreground
-                size: 12
+            FactLabel { visible: facts.linkTarget.length > 0; text: qsTr("Target") }
+            FactValue {
+                visible: facts.linkTarget.length > 0
+                text: facts.linkTarget ? pane.homeless(facts.linkTarget) : ""
                 elide: Text.ElideMiddle
             }
             // When it was made, where the filesystem keeps that. Keep the row's
@@ -369,56 +350,40 @@ Rectangle {
             readonly property bool localFile: pane.hasItem && !(pane.folderPane && pane.folderPane.inTrash) && !pane.pluginItem
                                               && pane.item.path.startsWith("/")
             readonly property bool createdShown: !!pane.info.created || (backend.describing && localFile)
-            FolioText { visible: parent.createdShown; text: qsTr("Created"); color: theme.secondaryForeground; size: 12}
-            FolioText {
-                visible: parent.createdShown
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
+            FactLabel { visible: facts.createdShown; text: qsTr("Created") }
+            FactValue {
+                visible: facts.createdShown
                 text: pane.info.created ? Format.stamp(pane.info.created, translator.dateLocale) : ""
-                color: theme.foreground
-                size: 12
             }
-            FolioText { visible: !pane.pluginItem; text: pane.trashed || pane.noting ? qsTr("Deleted") : qsTr("Modified"); color: theme.secondaryForeground; size: 12}
-            FolioText {
+            FactLabel { visible: !pane.pluginItem; text: pane.trashed || pane.noting ? qsTr("Deleted") : qsTr("Modified") }
+            FactValue {
                 visible: !pane.pluginItem
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
                 text: {
                     const when = pane.trashed ? pane.info.deleted : pane.noting ? null : pane.item.modified
                     return pane.hasItem && when ? Format.stamp(when, translator.dateLocale) : ""
                 }
-                color: theme.foreground
-                size: 12
             }
             // As ls writes them; Make Executable in the menu changes them. The
             // row keeps its place while they're read, so moving through files
             // doesn't shift the rows below it. Not in the trash, where nothing
             // changes them.
             readonly property bool permissionsShown: localFile && !pane.invalidLink
-            FolioText { visible: parent.permissionsShown; text: qsTr("Permissions"); color: theme.secondaryForeground; size: 12 }
-            FolioText {
-                visible: parent.permissionsShown
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
+            FactLabel { visible: facts.permissionsShown; text: qsTr("Permissions") }
+            FactValue {
+                visible: facts.permissionsShown
                 text: pane.info.permissions || ""
-                color: theme.foreground
-                size: 12
             }
-            FolioText { visible: !!pane.drive; text: qsTr("Free space"); color: theme.secondaryForeground; size: 12}
-            FolioText {
+            FactLabel { visible: !!pane.drive; text: qsTr("Free space") }
+            FactValue {
                 visible: !!pane.drive
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
                 text: {
                     translator.language // Re-read when the language (and so its digits) changes.
                     return pane.drive ? Format.size(pane.drive.free) : ""
                 }
-                color: theme.foreground
-                size: 12
             }
             // What the file opens with, picked from the apps that can open
             // its type, which makes that app the type's default.
-            FolioText { visible: opensWith.visible; text: qsTr("Opens with"); color: theme.secondaryForeground; size: 12}
+            FactLabel { visible: opensWith.visible; text: qsTr("Opens with") }
             PlainButton {
                 id: opensWith
                 // Read again after picking one, which changes the default.
@@ -430,7 +395,7 @@ Rectangle {
                 }
                 readonly property var current: apps.find(app => app.isDefault)
                 // Another app's file dialog is no place to change one's apps.
-                visible: apps.length > 1 && !chooser
+                visible: apps.length > 1 && !pane.inChooser
                 // Its width at most: a long app name shrinks it and loses its middle to …
                 // rather than pushing the whole pane past its edge.
                 Layout.alignment: Qt.AlignRight
@@ -443,7 +408,7 @@ Rectangle {
                 text: current ? current.name : qsTr("Choose")
                 contentItem: RowLayout {
                     spacing: 6
-                    FolioText { id: appName; Layout.fillWidth: true; size: 12; text: opensWith.text; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.foreground; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    FolioText { id: appName; Layout.fillWidth: true; size: 12; text: opensWith.text; elide: Text.ElideMiddle; color: theme.foreground; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     FolioText { id: arrow; size: 12; text: "▾"; color: theme.foreground; verticalAlignment: Text.AlignVCenter }
                 }
                 // A second click closes it again.
@@ -472,15 +437,14 @@ Rectangle {
                 }
             }
             readonly property bool dimensionsShown: !!pane.info.width || (backend.describing && pane.hasItem && pane.kind === "image")
-            FolioText { visible: parent.dimensionsShown; text: qsTr("Dimensions"); color: theme.secondaryForeground; size: 12}
-            FolioText {
-                visible: parent.dimensionsShown
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                text: pane.info.width ? qsTr("%1 × %2").arg(pane.info.width.toLocaleString(Qt.locale(), "f", 0))
-                                                     .arg(pane.info.height.toLocaleString(Qt.locale(), "f", 0)) : ""
-                color: theme.foreground
-                size: 12
+            FactLabel { visible: facts.dimensionsShown; text: qsTr("Dimensions") }
+            FactValue {
+                visible: facts.dimensionsShown
+                text: {
+                    translator.language
+                    return pane.info.width ? qsTr("%1 × %2").arg(Format.integer(pane.info.width))
+                                                            .arg(Format.integer(pane.info.height)) : ""
+                }
             }
             // Plugins' rows, label and value in turn, after Folio's own: a
             // plugin's item's details, or what plugins say about a file.
@@ -508,7 +472,7 @@ Rectangle {
             // A file chooser answers from its own bar, not by opening.
             // An invalid link has nothing to open (unless it's in the trash,
             // where the button offers Restore).
-            visible: !chooser && (pane.trashed || pane.noting || !pane.invalidLink)
+            visible: !pane.inChooser && (pane.trashed || pane.noting || !pane.invalidLink)
             Layout.fillWidth: true
             Layout.maximumWidth: pane.textWidth
             Layout.alignment: Qt.AlignHCenter
@@ -521,7 +485,7 @@ Rectangle {
             // the UI thread by Backend::describe() so selection changes never
             // stat the filesystem or probe mounts on the UI thread.
             readonly property bool archiveCandidate: pane.hasItem && !pane.isDir && !pane.pluginItem && !pane.invalidLink
-                && !pane.trashed && !pane.noting && !(typeof chooser !== "undefined" && !!chooser)
+                && !pane.trashed && !pane.noting && !pane.inChooser
             readonly property bool describedCurrent: pane.hasItem && pane.info.path === pane.item.path
             readonly property bool extractsOnOpen: archiveCandidate && describedCurrent && pane.info.extractable === true
             // While an uncached archive is still being described off-thread,
@@ -548,7 +512,7 @@ Rectangle {
             }
             contentItem: RowLayout {
                 // A long app name ends in … rather than running past the button.
-                FolioText { Layout.leftMargin: 14; Layout.fillWidth: true; text: openButton.text; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.accentForeground; font.weight: Font.DemiBold }
+                FolioText { Layout.leftMargin: 14; Layout.fillWidth: true; text: openButton.text; elide: Text.ElideRight; color: theme.accentForeground; font.weight: Font.DemiBold }
                 FolioText { Layout.rightMargin: 14; text: "⏎"; color: theme.accentForeground }
             }
         }

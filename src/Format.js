@@ -18,6 +18,11 @@ function localeFor(name) {
     return locale
 }
 
+// A whole number in the language's digits.
+function integer(n) {
+    return n.toLocaleString(Qt.locale(), "f", 0)
+}
+
 // Each unit is whole with its number, so a language can place and space it
 // its own way ("1,5 Mo"). Only the chosen unit is translated.
 function size(bytes) {
