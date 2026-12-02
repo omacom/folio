@@ -165,6 +165,7 @@
   "Emptied the trash: %Ln items deleted.": {
     "other": "Đã dọn sạch thùng rác: đã xóa %Ln mục."
   },
+  "Empty": "Trống",
   "Empty Trash": "Dọn sạch thùng rác",
   "Empty Trash…": "Dọn sạch thùng rác…",
   "Empty the trash?": "Dọn sạch thùng rác?",
@@ -196,7 +197,7 @@
   "Folder · %Ln items": {
     "other": "Thư mục · %Ln mục"
   },
-  "Folder · No items": "Thư mục · Không có mục nào",
+  "Folder · Empty": "Thư mục · Trống",
   "Folders can't be made here.": "Không thể tạo thư mục tại đây.",
   "Folio can't make that kind of drive.": "Folio không thể tạo loại ổ đĩa đó.",
   "For Linux only, keeping Linux's permissions.": "Chỉ dành cho Linux, giữ nguyên quyền của Linux.",
@@ -253,7 +254,6 @@
   "Next or previous sort order": "Thứ tự sắp xếp tiếp theo hoặc trước đó",
   "No USB drives or SD cards": "Không có ổ USB hoặc thẻ SD nào",
   "No app is set up to open %1.": "Chưa có ứng dụng nào được đặt để mở %1.",
-  "No items": "Không có mục nào",
   "No matches": "Không có kết quả phù hợp",
   "No preview for this type. Press ⏎ to open it.": "Không có bản xem trước cho loại này. Nhấn ⏎ để mở.",
   "Nothing matches “%1”": "Không có gì khớp với “%1”",

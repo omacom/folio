@@ -175,6 +175,7 @@
     "one": "Roskakori tyhjennetty: %Ln kohde poistettu.",
     "other": "Roskakori tyhjennetty: %Ln kohdetta poistettu."
   },
+  "Empty": "Tyhjä",
   "Empty Trash": "Tyhjennä roskakori",
   "Empty Trash…": "Tyhjennä roskakori…",
   "Empty the trash?": "Tyhjennetäänkö roskakori?",
@@ -211,7 +212,7 @@
     "one": "Kansio · %Ln kohde",
     "other": "Kansio · %Ln kohdetta"
   },
-  "Folder · No items": "Kansio · Ei kohteita",
+  "Folder · Empty": "Kansio · Tyhjä",
   "Folders can't be made here.": "Tänne ei voi luoda kansioita.",
   "Folio can't make that kind of drive.": "Folio ei voi luoda tuollaista asemaa.",
   "For Linux only, keeping Linux's permissions.": "Vain Linuxille, Linuxin käyttöoikeudet säilyttäen.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Seuraava tai edellinen lajittelujärjestys",
   "No USB drives or SD cards": "Ei USB-asemia tai SD-kortteja",
   "No app is set up to open %1.": "Yhtään sovellusta ei ole määritetty avaamaan %1:tä.",
-  "No items": "Ei kohteita",
   "No matches": "Ei osumia",
   "No preview for this type. Press ⏎ to open it.": "Tälle tyypille ei ole esikatselua. Avaa se painamalla ⏎.",
   "Nothing matches “%1”": "Ei osumia haulle “%1”",

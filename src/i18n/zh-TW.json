@@ -165,6 +165,7 @@
   "Emptied the trash: %Ln items deleted.": {
     "other": "已清空垃圾桶：已刪除 %Ln 個項目。"
   },
+  "Empty": "空",
   "Empty Trash": "清空垃圾桶",
   "Empty Trash…": "清空垃圾桶…",
   "Empty the trash?": "要清空垃圾桶嗎？",
@@ -196,7 +197,7 @@
   "Folder · %Ln items": {
     "other": "資料夾 · %Ln 個項目"
   },
-  "Folder · No items": "資料夾 · 無項目",
+  "Folder · Empty": "資料夾 · 空",
   "Folders can't be made here.": "無法在此建立資料夾。",
   "Folio can't make that kind of drive.": "Folio 無法建立該類型的磁碟機。",
   "For Linux only, keeping Linux's permissions.": "僅適用於 Linux，並保留 Linux 的權限。",
@@ -253,7 +254,6 @@
   "Next or previous sort order": "下一個或上一個排序方式",
   "No USB drives or SD cards": "沒有 USB 磁碟機或 SD 卡",
   "No app is set up to open %1.": "未設定開啟 %1 的應用程式。",
-  "No items": "無項目",
   "No matches": "沒有相符項目",
   "No preview for this type. Press ⏎ to open it.": "此類型沒有預覽。按 ⏎ 開啟。",
   "Nothing matches “%1”": "沒有符合「%1」的項目",

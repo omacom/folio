@@ -185,6 +185,7 @@
     "one": "Atkritne iztukšota: izdzēsts %Ln vienums.",
     "other": "Atkritne iztukšota: izdzēsti %Ln vienumi."
   },
+  "Empty": "Tukšs",
   "Empty Trash": "Iztukšot atkritni",
   "Empty Trash…": "Iztukšot atkritni…",
   "Empty the trash?": "Iztukšot atkritni?",
@@ -226,7 +227,7 @@
     "one": "Mape · %Ln vienums",
     "other": "Mape · %Ln vienumi"
   },
-  "Folder · No items": "Mape · Nav vienumu",
+  "Folder · Empty": "Mape · Tukša",
   "Folders can't be made here.": "Mapes šeit nevar izveidot.",
   "Folio can't make that kind of drive.": "Folio nevar izveidot tāda veida disku.",
   "For Linux only, keeping Linux's permissions.": "Tikai Linux, saglabājot Linux atļaujas.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Nākamā vai iepriekšējā kārtošanas kārtība",
   "No USB drives or SD cards": "Nav USB disku vai SD karšu",
   "No app is set up to open %1.": "Nav iestatīta neviena lietotne, ar kuru atvērt %1.",
-  "No items": "Nav vienumu",
   "No matches": "Nav atbilstību",
   "No preview for this type. Press ⏎ to open it.": "Šim veidam nav priekšskatījuma. Nospiediet ⏎, lai to atvērtu.",
   "Nothing matches “%1”": "Nekas neatbilst “%1”",

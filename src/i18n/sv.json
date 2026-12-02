@@ -175,6 +175,7 @@
     "one": "Tömde papperskorgen: %Ln objekt borttaget.",
     "other": "Tömde papperskorgen: %Ln objekt borttagna."
   },
+  "Empty": "Tom",
   "Empty Trash": "Töm papperskorgen",
   "Empty Trash…": "Töm papperskorgen…",
   "Empty the trash?": "Töm papperskorgen?",
@@ -211,7 +212,7 @@
     "one": "Mapp · %Ln objekt",
     "other": "Mapp · %Ln objekt"
   },
-  "Folder · No items": "Mapp · Inga objekt",
+  "Folder · Empty": "Mapp · Tom",
   "Folders can't be made here.": "Mappar kan inte skapas här.",
   "Folio can't make that kind of drive.": "Folio kan inte skapa den typen av enhet.",
   "For Linux only, keeping Linux's permissions.": "Endast för Linux, med Linux-behörigheter bevarade.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Nästa eller föregående sorteringsordning",
   "No USB drives or SD cards": "Inga USB-enheter eller SD-kort",
   "No app is set up to open %1.": "Ingen app är inställd för att öppna %1.",
-  "No items": "Inga objekt",
   "No matches": "Inga träffar",
   "No preview for this type. Press ⏎ to open it.": "Ingen förhandsvisning för den här typen. Tryck på ⏎ för att öppna den.",
   "Nothing matches “%1”": "Inget matchar “%1”",

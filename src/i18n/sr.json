@@ -185,6 +185,7 @@
     "few": "Смеће је испражњено: обрисане су %Ln ставке.",
     "other": "Смеће је испражњено: обрисано је %Ln ставки."
   },
+  "Empty": "Празно",
   "Empty Trash": "Испразни смеће",
   "Empty Trash…": "Испразни смеће…",
   "Empty the trash?": "Испразнити смеће?",
@@ -226,7 +227,7 @@
     "few": "Фасцикла · %Ln ставке",
     "other": "Фасцикла · %Ln ставки"
   },
-  "Folder · No items": "Фасцикла · Нема ставки",
+  "Folder · Empty": "Фасцикла · Празно",
   "Folders can't be made here.": "Није могуће направити фасцикле овде.",
   "Folio can't make that kind of drive.": "Folio не може да направи такав диск.",
   "For Linux only, keeping Linux's permissions.": "Само за Linux, уз задржавање Linux дозвола.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Следећи или претходни редослед сортирања",
   "No USB drives or SD cards": "Нема USB дискова ни SD картица",
   "No app is set up to open %1.": "Ниједна апликација није подешена за отварање %1.",
-  "No items": "Нема ставки",
   "No matches": "Нема подударања",
   "No preview for this type. Press ⏎ to open it.": "Нема прегледа за ову врсту. Притисни ⏎ за отварање.",
   "Nothing matches “%1”": "Ништа се не подудара са “%1”",

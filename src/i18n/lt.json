@@ -185,6 +185,7 @@
     "few": "Šiukšlinė ištuštinta: ištrinti %Ln elementai.",
     "other": "Šiukšlinė ištuštinta: ištrinta %Ln elementų."
   },
+  "Empty": "Tuščias",
   "Empty Trash": "Ištuštinti šiukšlinę",
   "Empty Trash…": "Ištuštinti šiukšlinę…",
   "Empty the trash?": "Ištuštinti šiukšlinę?",
@@ -226,7 +227,7 @@
     "few": "Aplankas · %Ln elementai",
     "other": "Aplankas · %Ln elementų"
   },
-  "Folder · No items": "Aplankas · Nėra elementų",
+  "Folder · Empty": "Aplankas · Tuščias",
   "Folders can't be made here.": "Aplankų čia negalima kurti.",
   "Folio can't make that kind of drive.": "Folio negali sukurti tokio disko.",
   "For Linux only, keeping Linux's permissions.": "Tik Linux, išsaugant Linux leidimus.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Kita arba ankstesnė rikiavimo tvarka",
   "No USB drives or SD cards": "Nėra USB diskų ar SD kortelių",
   "No app is set up to open %1.": "Nėra programos, skirtos atidaryti %1.",
-  "No items": "Nėra elementų",
   "No matches": "Nėra atitikmenų",
   "No preview for this type. Press ⏎ to open it.": "Nėra šio tipo peržiūros. Paspauskite ⏎, kad atidarytumėte.",
   "Nothing matches “%1”": "Niekas neatitinka „%1“",

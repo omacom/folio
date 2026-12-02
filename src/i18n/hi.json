@@ -175,6 +175,7 @@
     "one": "रद्दी खाली की गई: एक आइटम हटाया गया।",
     "other": "रद्दी खाली की गई: %Ln आइटम हटाए गए।"
   },
+  "Empty": "खाली",
   "Empty Trash": "रद्दी खाली करें",
   "Empty Trash…": "रद्दी खाली करें…",
   "Empty the trash?": "रद्दी खाली करें?",
@@ -211,7 +212,7 @@
     "one": "फ़ोल्डर · एक आइटम",
     "other": "फ़ोल्डर · %Ln आइटम"
   },
-  "Folder · No items": "फ़ोल्डर · कोई आइटम नहीं",
+  "Folder · Empty": "फ़ोल्डर · खाली",
   "Folders can't be made here.": "यहाँ फ़ोल्डर नहीं बनाए जा सकते।",
   "Folio can't make that kind of drive.": "Folio उस तरह की ड्राइव नहीं बना सकता।",
   "For Linux only, keeping Linux's permissions.": "सिर्फ़ Linux के लिए, Linux की अनुमतियाँ बनाए रखते हुए।",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "अगला या पिछला क्रम",
   "No USB drives or SD cards": "कोई USB ड्राइव या SD कार्ड नहीं",
   "No app is set up to open %1.": "%1 को खोलने के लिए कोई ऐप सेट नहीं है।",
-  "No items": "कोई आइटम नहीं",
   "No matches": "कोई मेल नहीं",
   "No preview for this type. Press ⏎ to open it.": "इस प्रकार के लिए कोई पूर्वावलोकन नहीं है। खोलने के लिए ⏎ दबाएँ।",
   "Nothing matches “%1”": "“%1” से कुछ भी मेल नहीं खाता",

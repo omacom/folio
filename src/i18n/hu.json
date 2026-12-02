@@ -175,6 +175,7 @@
     "one": "A Kuka kiürítve: %Ln elem törölve.",
     "other": "A Kuka kiürítve: %Ln elem törölve."
   },
+  "Empty": "Üres",
   "Empty Trash": "Kuka ürítése",
   "Empty Trash…": "Kuka ürítése…",
   "Empty the trash?": "Kiüríti a Kukát?",
@@ -211,7 +212,7 @@
     "one": "Mappa · %Ln elem",
     "other": "Mappa · %Ln elem"
   },
-  "Folder · No items": "Mappa · Nincs elem",
+  "Folder · Empty": "Mappa · Üres",
   "Folders can't be made here.": "Itt nem lehet mappát létrehozni.",
   "Folio can't make that kind of drive.": "A Folio nem hozhat létre ilyen meghajtót.",
   "For Linux only, keeping Linux's permissions.": "Csak Linuxra, a linuxos jogosultságok megőrzésével.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Következő vagy előző rendezési sorrend",
   "No USB drives or SD cards": "Nincs USB-meghajtó vagy SD-kártya",
   "No app is set up to open %1.": "%1 megnyitásához nincs alkalmazás beállítva.",
-  "No items": "Nincs elem",
   "No matches": "Nincs találat",
   "No preview for this type. Press ⏎ to open it.": "Ehhez a típushoz nincs előnézet. A megnyitáshoz nyomja meg a ⏎ billentyűt.",
   "Nothing matches “%1”": "Nincs találat a következőre: „%1”",

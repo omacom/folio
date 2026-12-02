@@ -185,6 +185,7 @@
     "many": "Lixo esvaziado: %Ln itens eliminados.",
     "other": "Lixo esvaziado: %Ln itens eliminados."
   },
+  "Empty": "Vazio",
   "Empty Trash": "Esvaziar o lixo",
   "Empty Trash…": "Esvaziar o lixo…",
   "Empty the trash?": "Esvaziar o lixo?",
@@ -226,7 +227,7 @@
     "many": "Pasta · %Ln itens",
     "other": "Pasta · %Ln itens"
   },
-  "Folder · No items": "Pasta · Sem itens",
+  "Folder · Empty": "Pasta · Vazia",
   "Folders can't be made here.": "Não é possível criar pastas aqui.",
   "Folio can't make that kind of drive.": "O Folio não consegue criar esse tipo de unidade.",
   "For Linux only, keeping Linux's permissions.": "Apenas para Linux, mantendo as permissões do Linux.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Ordem de ordenação seguinte ou anterior",
   "No USB drives or SD cards": "Sem unidades USB ou cartões SD",
   "No app is set up to open %1.": "Nenhuma aplicação está definida para abrir %1.",
-  "No items": "Sem itens",
   "No matches": "Sem resultados",
   "No preview for this type. Press ⏎ to open it.": "Sem pré-visualização para este tipo. Prima ⏎ para o abrir.",
   "Nothing matches “%1”": "Nada corresponde a “%1”",

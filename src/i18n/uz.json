@@ -175,6 +175,7 @@
     "one": "Chiqindi qutisi boʻshatildi: %Ln ta element oʻchirildi.",
     "other": "Chiqindi qutisi boʻshatildi: %Ln ta element oʻchirildi."
   },
+  "Empty": "Boʻsh",
   "Empty Trash": "Chiqindi qutisini boʻshatish",
   "Empty Trash…": "Chiqindi qutisini boʻshatish…",
   "Empty the trash?": "Chiqindi qutisi boʻshatilsinmi?",
@@ -211,7 +212,7 @@
     "one": "Papka · %Ln ta element",
     "other": "Papka · %Ln ta element"
   },
-  "Folder · No items": "Papka · Elementlar yoʻq",
+  "Folder · Empty": "Papka · Boʻsh",
   "Folders can't be made here.": "Bu yerda papka yaratib boʻlmaydi.",
   "Folio can't make that kind of drive.": "Folio bunday disk yarata olmaydi.",
   "For Linux only, keeping Linux's permissions.": "Faqat Linux uchun, Linux ruxsatlari saqlanadi.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Keyingi yoki avvalgi saralash tartibi",
   "No USB drives or SD cards": "USB disklar yoki SD kartalar yoʻq",
   "No app is set up to open %1.": "%1ni ochish uchun hech qanday ilova sozlanmagan.",
-  "No items": "Elementlar yoʻq",
   "No matches": "Mos keladiganlar yoʻq",
   "No preview for this type. Press ⏎ to open it.": "Bu tur uchun oldindan koʻrish yoʻq. Ochish uchun ⏎ tugmasini bosing.",
   "Nothing matches “%1”": "“%1”ga mos keladigan narsa yoʻq",
