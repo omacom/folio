@@ -764,12 +764,12 @@ private slots:
         QTRY_VERIFY(insideModel->path().isEmpty());
         QVERIFY(insideModel->error().isEmpty());
 
-        // Selecting a genuinely empty folder still shows "No items".
+        // Selecting a genuinely empty folder still shows "Empty".
         root->setProperty("cursor", backend.folder()->indexOf("empty"));
         QTRY_VERIFY(insideModel->path() == empty && !insideModel->loading());
         QVERIFY(insideModel->error().isEmpty());
         QVERIFY(placeholder->isVisible());
-        QCOMPARE(placeholder->property("text").toString(), QString("No items"));
+        QCOMPARE(placeholder->property("text").toString(), QString("Empty"));
     }
 
     // The list's tree: a folder opened in place lists its items under it a

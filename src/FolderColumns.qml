@@ -333,7 +333,7 @@ FocusScope {
                     visible: here.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
                     text: searching ? qsTr("Searching…")
                         : backend.folder.query ? qsTr("No matches")
-                        : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("No items")
+                        : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("Empty")
                 }
             }
             Separator { }
@@ -373,7 +373,7 @@ FocusScope {
 
                 ColumnEmpty {
                     visible: inside.count === 0 && !inside.model.loading
-                    text: inside.model.error.length > 0 ? inside.model.error : qsTr("No items")
+                    text: inside.model.error.length > 0 ? inside.model.error : qsTr("Empty")
                 }
             }
 

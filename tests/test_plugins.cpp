@@ -1563,10 +1563,10 @@ private slots:
         QVERIFY(placeholder->property("paintedWidth").toReal() <= placeholder->width() + 1.0);
         QVERIFY(placeholder->property("lineCount").toInt() >= 2);
 
-        // Regular empty folders keep showing "No items".
+        // Regular empty folders keep showing "Empty".
         backend.navigate(emptyDir);
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
-        QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("No items"));
+        QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
     }
 };
 

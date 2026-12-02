@@ -175,6 +175,7 @@
     "one": "Emptied the trash: %Ln item deleted.",
     "other": "Emptied the trash: %Ln items deleted."
   },
+  "Empty": "Empty",
   "Empty Trash": "Empty Trash",
   "Empty Trash…": "Empty Trash…",
   "Empty the trash?": "Empty the trash?",
@@ -211,7 +212,7 @@
     "one": "Folder · %Ln item",
     "other": "Folder · %Ln items"
   },
-  "Folder · No items": "Folder · No items",
+  "Folder · Empty": "Folder · Empty",
   "Folders can't be made here.": "Folders can't be made here.",
   "Folio can't make that kind of drive.": "Folio can't make that kind of drive.",
   "For Linux only, keeping Linux's permissions.": "For Linux only, keeping Linux's permissions.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Next or previous sort order",
   "No USB drives or SD cards": "No USB drives or SD cards",
   "No app is set up to open %1.": "No app is set up to open %1.",
-  "No items": "No items",
   "No matches": "No matches",
   "No preview for this type. Press ⏎ to open it.": "No preview for this type. Press ⏎ to open it.",
   "Nothing matches “%1”": "Nothing matches “%1”",
