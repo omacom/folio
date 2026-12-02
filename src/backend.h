@@ -110,7 +110,7 @@ public:
     Q_INVOKABLE void describe(const QVariantMap &item, bool inTrash = false);
     // The system's own name for a type ("JPEG image"), in the language of
     // the moment.
-    Q_INVOKABLE static QString typeName(const QString &mime);
+    Q_INVOKABLE static QString typeName(const QString &mime) { return FolderModel::typeName(mime); }
     // Whether the details list an archive of this type's names.
     Q_INVOKABLE static bool listsArchive(const QString &mime) { return Previewer::listsArchive(mime); }
     // Whether the details show a file's opening text lines.

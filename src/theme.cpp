@@ -1,5 +1,6 @@
 // Theme watching follows Omacut (MIT, David Heinemeier Hansson).
 #include "theme.h"
+#include "pathwatch.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -249,23 +250,11 @@ void Theme::recomputeColors() {
 
 void Theme::reload() {
     refreshRounding();
-    const auto paths = m_watcher.files() + m_watcher.directories();
-    if (!paths.isEmpty())
-        m_watcher.removePaths(paths);
-
     // A theme switch replaces symlinks and files, so watch the parents too and
     // re-arm after every change. Watching the nearest existing ancestor means
     // installing Omarchy later works without restarting the app.
-    QString ancestor = m_directory;
-    while (!QFileInfo::exists(ancestor) && ancestor != "/")
-        ancestor = QFileInfo(ancestor).absolutePath();
-    QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
-                           m_directory + "/theme", m_directory + "/theme/colors.toml",
-                           m_directory + "/theme/shell.toml"};
-    candidates.removeDuplicates();
-    for (const auto &path : candidates)
-        if (QFileInfo::exists(path))
-            m_watcher.addPath(path);
+    armPathWatch(m_watcher, {m_directory, m_directory + "/theme", m_directory + "/theme/colors.toml",
+                             m_directory + "/theme/shell.toml"}, true);
 
     const Palette palette = readPalette(m_directory + "/theme/colors.toml");
     if (palette.colors != m_colors || palette.light != m_light) {
@@ -348,24 +337,16 @@ QString Theme::resolveFamily(const QString &family) {
     return resolved;
 }
 
-void Theme::watchShellConfig() {
-    const auto paths = m_shellWatcher.files() + m_shellWatcher.directories();
-    if (!paths.isEmpty())
-        m_shellWatcher.removePaths(paths);
+void Theme::watchFontConfigs(const QString &rearmPrefix) {
+    // omarchy-font-set rewrites ~/.config/fontconfig/fonts.conf and
     // omarchy-display-text-size replaces ~/.config/omarchy/shell.toml via
-    // atomic rename (mktemp + mv), so watch the directory (or nearest existing
-    // ancestor when Omarchy's config dir isn't made yet) and re-arm after
-    // every change.
-    const QString omarchyDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/omarchy";
-    const QString shellFile = omarchyDir + "/shell.toml";
-    QString ancestor = omarchyDir;
-    while (!QFileInfo::exists(ancestor) && ancestor != "/")
-        ancestor = QFileInfo(ancestor).absolutePath();
-    QStringList candidates{ancestor, omarchyDir, shellFile};
-    candidates.removeDuplicates();
-    for (const auto &path : candidates)
-        if (QFileInfo::exists(path))
-            m_shellWatcher.addPath(path);
+    // atomic rename (mktemp + mv), so watch each directory (or nearest
+    // existing ancestor when Omarchy's config dir isn't made yet) and re-arm
+    // the changed tree without dropping the other tree's watch.
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    armPathWatch(m_fontWatcher, {config + "/fontconfig", config + "/fontconfig/fonts.conf",
+                                 config + "/omarchy", config + "/omarchy/shell.toml"},
+                 false, rearmPrefix);
 }
 
 bool Theme::applyPortalTextScale(const QDBusVariant &value) {
@@ -425,37 +406,32 @@ void Theme::followSystemFont() {
     connect(&m_fontDebounce, &QTimer::timeout, this, [this] {
         readSystemFont(std::exchange(m_reloadFontconfig, false));
     });
-    // omarchy-font-set writes the user's fontconfig file; its folder is
-    // watched too, for when it's made.
-    const QString fontconfig = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/fontconfig";
+    // Watch both fontconfig (omarchy-font-set) and ~/.config/omarchy/shell.toml
+    // (omarchy-display-text-size) on one watcher; only fontconfig changes need
+    // a full fontconfig reload, while shell.toml changes only re-read the scale.
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    const QString fontconfig = config + "/fontconfig";
+    const QString omarchy = config + "/omarchy";
     QDir().mkpath(fontconfig);
-    m_fontWatcher.addPath(fontconfig);
-    if (QFileInfo::exists(fontconfig + "/fonts.conf"))
-        m_fontWatcher.addPath(fontconfig + "/fonts.conf");
-    connect(&m_fontWatcher, &QFileSystemWatcher::directoryChanged, this, [this, fontconfig] {
-        // A file written anew stops being watched; it's watched again.
-        if (QFileInfo::exists(fontconfig + "/fonts.conf") && !m_fontWatcher.files().contains(fontconfig + "/fonts.conf"))
-            m_fontWatcher.addPath(fontconfig + "/fonts.conf");
-        m_reloadFontconfig = true;
+    watchFontConfigs();
+    const auto onFontWatchChanged = [this, fontconfig, omarchy](const QString &changed) {
+        const auto fontconfigWatches = [&] {
+            QStringList paths;
+            for (const QString &p : m_fontWatcher.files() + m_fontWatcher.directories())
+                if (p == fontconfig || p.startsWith(fontconfig + '/'))
+                    paths << p;
+            paths.sort();
+            return paths;
+        };
+        const bool isFontconfig = changed == fontconfig || changed.startsWith(fontconfig + '/');
+        const QStringList before = isFontconfig ? QStringList() : fontconfigWatches();
+        watchFontConfigs(isFontconfig ? fontconfig : omarchy);
+        if (isFontconfig || fontconfigWatches() != before)
+            m_reloadFontconfig = true;
         m_fontDebounce.start();
-    });
-    connect(&m_fontWatcher, &QFileSystemWatcher::fileChanged, this, [this] {
-        m_reloadFontconfig = true;
-        m_fontDebounce.start();
-    });
-
-    // omarchy-display-text-size scales text live through ~/.config/omarchy/shell.toml
-    // without touching qtengine's fixed font size; changes here only need a
-    // fast size re-read, not a full fontconfig reload.
-    watchShellConfig();
-    connect(&m_shellWatcher, &QFileSystemWatcher::directoryChanged, this, [this] {
-        watchShellConfig();
-        m_fontDebounce.start();
-    });
-    connect(&m_shellWatcher, &QFileSystemWatcher::fileChanged, this, [this] {
-        watchShellConfig();
-        m_fontDebounce.start();
-    });
+    };
+    connect(&m_fontWatcher, &QFileSystemWatcher::directoryChanged, this, onFontWatchChanged);
+    connect(&m_fontWatcher, &QFileSystemWatcher::fileChanged, this, onFontWatchChanged);
 
     // Non-Omarchy desktops (and resets without shell.toml) scale text through
     // the xdg-desktop-portal Settings interface.
