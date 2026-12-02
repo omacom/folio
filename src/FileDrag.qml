@@ -18,6 +18,15 @@ Item {
         starter.start()
     }
 
+    // Dragging a selected item takes the whole selection along; pass the
+    // pane's folder in split view so the right pane reads its own selection.
+    function startItem(path, selected, picture, hotSpot, folder) {
+        const sourceFolder = folder || backend.folder
+        start(fileOps.uriList(selected && sourceFolder && sourceFolder.selectedCount > 1
+                              ? sourceFolder.selectedPaths() : [path]),
+              picture, hotSpot)
+    }
+
     // Dragged, a file is one for the sidebar, a folder or another app.
     // MoveAction is intentionally omitted so Qt Quick's automatic drag
     // doesn't default to moving files on drops into external applications.

@@ -10079,7 +10079,8 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QQuickItem *list = nullptr;
         for (auto *item : root->findChildren<QQuickItem *>())
-            if (item->metaObject()->indexOfProperty("rowHeight") >= 0)
+            if (item->metaObject()->indexOfProperty("rowHeight") >= 0
+                && item->metaObject()->indexOfProperty("currentItem") >= 0)
                 list = item;
         QVERIFY(list);
         const auto rowHeight = [&] {
@@ -18372,7 +18373,7 @@ private slots:
                 property point startedHotSpot: Qt.point(-1, -1)
                 property int starts: 0
                 property var drags: QtObject {
-                    function start(uriList, picture, hotSpot) {
+                    function startItem(path, selected, picture, hotSpot, folder) {
                         win.startedHotSpot = hotSpot
                         win.starts += 1
                     }

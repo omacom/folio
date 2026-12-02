@@ -60,20 +60,11 @@ Item {
     readonly property string glyph: Format.itemGlyph(row)
 
     // A folder row takes files dropped on it, lighting up while they hover.
-    readonly property bool dropLit: folderDrop.containsDrag && spring.lit
-    DropArea {
+    readonly property bool dropLit: folderDrop.lit
+    ItemDrop {
         id: folderDrop
-        anchors.fill: parent
-        enabled: row.isDir
-        keys: ["text/uri-list"]
-        onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, row.path) }
-        onDropped: (drop) => {
-            if (!fileOps.canDrop(drop.urls, row.path))
-                return
-            fileOps.dropInto(drop.urls, row.path)
-            drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
-        }
-        SpringOpen { id: spring; held: folderDrop.containsDrag; onOpened: row.activated() }
+        folder: row.isDir ? row.path : ""
+        onOpened: row.activated()
     }
 
     Rectangle {
@@ -169,7 +160,6 @@ Item {
             Layout.minimumWidth: 120
             horizontalAlignment: Text.AlignLeft
             text: row.name
-            textFormat: Text.PlainText
             color: row.cut ? theme.secondaryForeground : row.current ? theme.accent : theme.foreground
             elide: Text.ElideMiddle
         }
@@ -241,8 +231,7 @@ Item {
         // The pointer holds the picture by its icon and name, which are at
         // its right end when mirrored.
         onActiveChanged: if (active && row.Window.window && row.Window.window.drags)
-            row.Window.window.drags.start(
-                fileOps.uriList(row.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [row.path]),
-                row.dragImage, Qt.point(LayoutMirroring.enabled ? row.width : 0, 0))
+            row.Window.window.drags.startItem(row.path, row.selected, row.dragImage,
+                Qt.point(LayoutMirroring.enabled ? row.width : 0, 0), backend.folder)
     }
 }

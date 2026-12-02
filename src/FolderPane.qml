@@ -74,27 +74,23 @@ FocusScope {
     readonly property bool modalOpen: asking || (!!host && (!!host.helpVisible || !!host.chooserAsking))
     readonly property bool typing: modalOpen || pathBar.editing || pathBar.searchFocused || (!!host && !!host.chooserTyping)
     // Whether one of the pane's dialogs is up, waiting on an answer.
-    readonly property bool asking: (!!renameLoader.item && renameLoader.item.visible)
-                                || (!!confirmLoader.item && confirmLoader.item.visible)
-                                || (!!clashLoader.item && clashLoader.item.visible)
-                                || (!!formatLoader.item && formatLoader.item.visible)
+    readonly property bool asking: (!!dialogLoader.item && dialogLoader.item.visible)
+                                || !!fileOps.clash.name
                                 || backend.mounter.asking
+    onAskingChanged: if (!asking) focusView()
     function showFileMenu(item, folder, anchor, at) {
         fileMenuLoader.active = true
         fileMenuLoader.item.show(item, folder, anchor, at)
     }
-    function openRename(target) {
-        renameLoader.active = true
-        renameLoader.item.open(target)
+    function openDialog(qml, init) {
+        if (dialogLoader.item && dialogLoader.item.visible)
+            return
+        dialogLoader.source = qml
+        init(dialogLoader.item)
     }
-    function openConfirm(heading, body, button, onConfirm, erases) {
-        confirmLoader.active = true
-        confirmLoader.item.ask(heading, body, button, onConfirm, erases)
-    }
-    function openFormat(disk) {
-        formatLoader.active = true
-        formatLoader.item.open(disk)
-    }
+    function openRename(target) { openDialog("RenameDialog.qml", d => d.open(target)) }
+    function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
+    function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
     // View and navigation shortcuts work from the path and search bars too,
     // standing aside only while a modal dialog or the shortcuts overlay is up.
     readonly property bool viewKeys: active && !modalOpen
@@ -171,8 +167,7 @@ FocusScope {
                     qsTr("Empty Trash"), () => fileOps.emptyTrash())
     }
 
-    // Format… from a drive's menu in the sidebar, and Burn from an image's.
-    function formatDrive(disk) { openFormat(disk) }
+    // Burn from an image's menu.
     function confirmBurn(path, drive) {
         const name = path.slice(path.lastIndexOf("/") + 1)
         openConfirm(qsTr("Burn %1?").arg(name),
@@ -477,7 +472,6 @@ FocusScope {
                     id: bannerText
                     Layout.fillWidth: true
                     text: backend.message || backend.folder.error || (slowWork.shown ? slowWork.working : "") || backend.notice
-                    textFormat: Text.PlainText
                     color: theme.brightForeground
                     elide: Text.ElideRight
                 }
@@ -553,6 +547,26 @@ FocusScope {
                 items: view.item
             }
 
+            // Empty-folder / search-empty notice for list and grid (columns show
+            // their own per-column placeholders).
+            FolioText {
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                elide: Text.ElideRight
+                clip: true
+                // A search says it's looking until it finds something, or is done.
+                readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
+                visible: pane.viewMode !== "columns" && backend.folder.count === 0
+                      && (!backend.folder.loading || searching) && backend.folder.error.length === 0
+                text: searching ? qsTr("Searching…")
+                    : backend.folder.query ? qsTr("Nothing matches “%1”").arg(backend.folder.query)
+                    : plugins.views[backend.path] && plugins.views[backend.path].empty
+                      ? plugins.views[backend.path].empty : qsTr("This folder is empty")
+                color: theme.secondaryForeground
+            }
+
             // Ctrl+scroll over the grid or the list steps its size, as Ctrl+=
             // and Ctrl+- do. It's the view's own, so it's asked before the
             // view scrolls.
@@ -609,57 +623,24 @@ FocusScope {
     }
 
     // Dialogs are loaded lazily on first use so cold start and new panes skip
-    // creating hidden dialog trees. Closing hands the keyboard back to the files.
+    // creating hidden dialog trees. Closing hands the keyboard back via onAskingChanged.
     Loader {
         anchors.fill: parent
         active: backend.mounter.asking
         visible: active
         source: "MountPrompt.qml"
-        onActiveChanged: if (!active) pane.focusView()
     }
 
     Loader {
-        id: renameLoader
+        id: dialogLoader
         anchors.fill: parent
-        active: false
-        visible: active
-        source: "RenameDialog.qml"
-    }
-    Connections {
-        target: renameLoader.item
-        function onVisibleChanged() { if (!renameLoader.item.visible) pane.focusView() }
+        visible: !!item
     }
 
     Loader {
-        id: confirmLoader
-        anchors.fill: parent
-        active: false
-        visible: active
-        source: "ConfirmDialog.qml"
-    }
-    Connections {
-        target: confirmLoader.item
-        function onVisibleChanged() { if (!confirmLoader.item.visible) pane.focusView() }
-    }
-
-    Loader {
-        id: formatLoader
-        anchors.fill: parent
-        active: false
-        visible: active
-        source: "FormatDialog.qml"
-    }
-    Connections {
-        target: formatLoader.item
-        function onVisibleChanged() { if (!formatLoader.item.visible) pane.focusView() }
-    }
-
-    Loader {
-        id: clashLoader
         anchors.fill: parent
         active: !!fileOps.clash.name
         visible: active
         source: "ClashDialog.qml"
-        onActiveChanged: if (!active) pane.focusView()
     }
 }

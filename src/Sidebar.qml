@@ -16,26 +16,23 @@ Rectangle {
     // Keyboard: Tab moves here from the files and back. ↑ ↓ move between
     // rows, ⏎ (or →, toward the files) opens one and hands the keyboard
     // back to the files, and Delete does what a row's ✕ does.
-    signal finished()
-    // Format… in a drive's menu, with what udisks knows of the drive.
-    signal formatRequested(var disk)
-    // Rename… and Delete… in a folder's menu.
-    signal renameRequested(string path)
-    signal deleteRequested(string path)
-    // Trash in a folder's menu, done by the pane used last, as the rest are.
-    signal trashRequested(string path)
-    // A place picked here: the columns start at it, rather than at the
-    // folders above it.
-    signal placeChosen(string path)
-    function go(path) {
-        placeChosen(path)
-        target.navigate(path)
-    }
     property int cursor: 0
     // The pane the sidebar acts on, the one used last, its backend and its file work.
     property var pane
-    property var target: backend
+    property var target: pane ? pane.paneBackend : backend
     readonly property var targetFileOps: pane && pane.paneFileOps ? pane.paneFileOps : fileOps
+    // Stand aside while the pane it acts on has a modal dialog open.
+    enabled: !(pane && pane.asking)
+    // A place picked here starts the columns at it, rather than at the folders above it.
+    function go(path) {
+        if (pane)
+            pane.startAt(path)
+        target.navigate(path)
+    }
+    function finish() {
+        if (pane)
+            pane.focusView()
+    }
 
     // Something is being dragged over the sidebar (anywhere on it, rows
     // included), so the pin box shows.
@@ -80,7 +77,7 @@ Rectangle {
             sidebar.target.open(row.path)
         else
             sidebar.go(row.path)
-        finished()
+        finish()
     }
     function reveal(item) {
         const y = item.mapToItem(column, 0, 0).y
@@ -98,7 +95,7 @@ Rectangle {
     // The way to the files: left, when mirrored.
     Keys.onRightPressed: if (!LayoutMirroring.enabled) activate(cursor)
     Keys.onLeftPressed: if (LayoutMirroring.enabled) activate(cursor)
-    Keys.onEscapePressed: finished()
+    Keys.onEscapePressed: finish()
     // A pinned folder is unpinned, a plugin's item taken off the sidebar.
     Keys.onDeletePressed: {
         const row = rows[cursor]
@@ -153,9 +150,9 @@ Rectangle {
     }
     Connections {
         target: placeMenuLoader.item
-        function onRenameRequested(path) { sidebar.renameRequested(path) }
-        function onDeleteRequested(path) { sidebar.deleteRequested(path) }
-        function onTrashRequested(path) { sidebar.trashRequested(path) }
+        function onRenameRequested(path) { if (sidebar.pane) sidebar.pane.renameFolder(path) }
+        function onDeleteRequested(path) { if (sidebar.pane) sidebar.pane.confirmDelete([path]) }
+        function onTrashRequested(path) { sidebar.targetFileOps.trash([path]) }
     }
 
     Loader {
@@ -166,8 +163,8 @@ Rectangle {
     }
     Connections {
         target: driveMenuLoader.item
-        function onOpenRequested(path) { sidebar.go(path); sidebar.finished() }
-        function onFormatRequested(disk) { sidebar.formatRequested(disk) }
+        function onOpenRequested(path) { sidebar.go(path); sidebar.finish() }
+        function onFormatRequested(disk) { if (sidebar.pane) sidebar.pane.openFormat(disk) }
     }
 
     // The deepest place the current folder sits under.
@@ -204,22 +201,42 @@ Rectangle {
         id: row
         property string glyph
         property bool active: false
-        // The keyboard is on this row (the sidebar has focus).
-        property bool keyed: false
+        // Position in `sidebar.rows`, so the keyboard highlight and scroll-into-view
+        // stay inside the row instead of repeating on every section.
+        property int rowIndex: -1
+        readonly property bool keyed: rowIndex >= 0 && sidebar.activeFocus && sidebar.cursor === rowIndex
+        onKeyedChanged: if (keyed) sidebar.reveal(this)
         // Files dropped here go into this folder, or into the trash.
         property string dropPath
         property bool dropTrashes: false
         readonly property bool dropHover: rowDrop.containsDrag
         // Its highlight for the drag, which blinks before the row springs open.
-        readonly property bool dropLit: dropHover && spring.lit
+        readonly property bool dropLit: rowDrop.lit
+        property bool hoverCounted: false
+        onDropHoverChanged: {
+            if (dropHover === hoverCounted)
+                return
+            hoverCounted = dropHover
+            sidebar.dropHovers += dropHover ? 1 : -1
+        }
+        Component.onDestruction: {
+            if (hoverCounted) {
+                hoverCounted = false
+                sidebar.dropHovers--
+            }
+        }
+        // Optional trailing close button (unpin, or remove a plugin's item), shown
+        // while hovered or on the keyboard's row.
+        property string dismissText
+        signal dismissed()
         property string status
         property color statusColor
         // A quiet second line under the name, for what's too long to sit
         // beside it in the narrow sidebar.
         property string detail
-        // Room at the row's far end (its left, when mirrored), for a button
-        // over it. Padding isn't mirrored by itself.
-        property real endPadding: 14
+        // Room at the row's far end (its left, when mirrored), for the dismiss
+        // button over it. Padding isn't mirrored by itself.
+        readonly property real endPadding: dismiss.visible ? dismiss.implicitWidth + 6 : 14
         // What a plugin says about this folder: a status, and an icon of
         // its own.
         readonly property var mark: dropPath.length > 0 ? plugins.marks[dropPath] : undefined
@@ -242,27 +259,12 @@ Rectangle {
             border.color: theme.accent
         }
 
-        DropArea {
+        ItemDrop {
             id: rowDrop
-            anchors.fill: parent
-            enabled: row.dropPath.length > 0 || row.dropTrashes
-            keys: ["text/uri-list"]
-            onEntered: (drag) => { drag.accepted = row.dropTrashes ? drag.hasUrls : sidebar.targetFileOps.canDrop(drag.urls, row.dropPath) }
-            onDropped: (drop) => {
-                const ops = sidebar.targetFileOps
-                if (row.dropTrashes) {
-                    if (!drop.hasUrls)
-                        return
-                    ops.trash(ops.localPaths(drop.urls))
-                } else {
-                    if (!ops.canDrop(drop.urls, row.dropPath))
-                        return
-                    ops.dropInto(drop.urls, row.dropPath)
-                }
-                drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
-            }
-            // The trash only takes what's dropped on it.
-            SpringOpen { id: spring; held: rowDrop.containsDrag && !row.dropTrashes; onOpened: row.clicked() }
+            folder: row.dropPath
+            trashes: row.dropTrashes
+            ops: sidebar.targetFileOps
+            onOpened: row.clicked()
         }
         contentItem: RowLayout {
             spacing: 14
@@ -282,7 +284,6 @@ Rectangle {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft
                     text: row.text
-                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: row.active ? theme.brightForeground : theme.foreground
                 }
@@ -304,6 +305,17 @@ Rectangle {
                      : row.mark.tone === "warning" ? theme.yellow : theme.secondaryForeground
                 size: 11
             }
+        }
+        IconButton {
+            id: dismiss
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: Math.round(28 * theme.textScale)
+            implicitHeight: Math.round(28 * theme.textScale)
+            visible: row.dismissText.length > 0 && (row.hovered || hovered || row.keyed)
+            glyph: "close"
+            text: row.dismissText
+            onClicked: row.dismissed()
         }
     }
 
@@ -373,10 +385,8 @@ Rectangle {
                     id: homeRow
                     required property var modelData
                     required property int index
+                    rowIndex: index
                     dropPath: modelData.path
-                    onDropHoverChanged: sidebar.dropHovers += dropHover ? 1 : -1
-                    keyed: sidebar.activeFocus && sidebar.cursor === 0 + index
-                    onKeyedChanged: if (keyed) sidebar.reveal(this)
                     text: modelData.name
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
@@ -399,32 +409,17 @@ Rectangle {
                     id: pinRow
                     required property var modelData
                     required property int index
+                    rowIndex: sidebar.pinnedAt + index
                     dropPath: modelData.path
-                    onDropHoverChanged: sidebar.dropHovers += dropHover ? 1 : -1
-                    keyed: sidebar.activeFocus && sidebar.cursor === sidebar.pinnedAt + index
-                    onKeyedChanged: if (keyed) sidebar.reveal(this)
                     text: modelData.name
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
-                    // The name ends short of the unpin button while it shows:
-                    // hovered, or on the keyboard's row, where Delete does
-                    // the same.
-                    endPadding: unpin.visible ? unpin.implicitWidth + 6 : 14
+                    dismissText: qsTr("Unpin")
+                    onDismissed: places.unpin(pinRow.modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
-                    }
-                    IconButton {
-                        id: unpin
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        implicitWidth: Math.round(28 * theme.textScale)
-                        implicitHeight: Math.round(28 * theme.textScale)
-                        visible: pinRow.hovered || hovered || pinRow.keyed
-                        glyph: "close"
-                        text: qsTr("Unpin")
-                        onClicked: places.unpin(pinRow.modelData.path)
                     }
                 }
             }
@@ -465,14 +460,12 @@ Rectangle {
                 PlaceRow {
                     required property var modelData
                     required property int index
+                    rowIndex: sidebar.viewsAt + index
                     dropTrashes: modelData.icon === "trash"
-                    onDropHoverChanged: sidebar.dropHovers += dropHover ? 1 : -1
                     text: modelData.icon === "trash" ? qsTr("Trash") : qsTr("Recents")
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
-                    keyed: sidebar.activeFocus && sidebar.cursor === sidebar.viewsAt + index
-                    onKeyedChanged: if (keyed) sidebar.reveal(this)
                 }
             }
 
@@ -488,10 +481,8 @@ Rectangle {
                     id: driveRow
                     required property var modelData
                     required property int index
+                    rowIndex: sidebar.devicesAt + index
                     dropPath: modelData.path
-                    onDropHoverChanged: sidebar.dropHovers += dropHover ? 1 : -1
-                    keyed: sidebar.activeFocus && sidebar.cursor === sidebar.devicesAt + index
-                    onKeyedChanged: if (keyed) sidebar.reveal(this)
                     text: modelData.name
                     glyph: eject.visible ? "" : modelData.icon
                     active: sidebar.activePath === modelData.path
@@ -538,32 +529,19 @@ Rectangle {
                             id: itemRow
                             required property var modelData
                             required property int index
+                            rowIndex: section.at + index
                             dropPath: modelData.folder
-                            onDropHoverChanged: sidebar.dropHovers += dropHover ? 1 : -1
-                            keyed: sidebar.activeFocus && sidebar.cursor === section.at + index
-                            onKeyedChanged: if (keyed) sidebar.reveal(this)
                             text: modelData.name
                             glyph: modelData.icon
                             active: sidebar.inside(modelData.root)
                             onClicked: sidebar.target.open(modelData.path)
-                            endPadding: forgetItem.visible ? forgetItem.implicitWidth + 6 : 14
-                            IconButton {
-                                id: forgetItem
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                implicitWidth: Math.round(28 * theme.textScale)
-                                implicitHeight: Math.round(28 * theme.textScale)
-                                visible: itemRow.modelData.forgettable && (itemRow.hovered || hovered || itemRow.keyed)
-                                glyph: "close"
-                                text: qsTr("Remove from the sidebar")
-                                onClicked: plugins.forget(itemRow.modelData.plugin, itemRow.modelData.id)
-                            }
+                            dismissText: modelData.forgettable ? qsTr("Remove from the sidebar") : ""
+                            onDismissed: plugins.forget(itemRow.modelData.plugin, itemRow.modelData.id)
                         }
                     }
                     PlaceRow {
                         visible: !!section.modelData.view
-                        keyed: sidebar.activeFocus && sidebar.cursor === section.at + section.modelData.rows.length
-                        onKeyedChanged: if (keyed) sidebar.reveal(this)
+                        rowIndex: section.at + section.modelData.rows.length
                         text: section.modelData.view ? section.modelData.view.name : ""
                         glyph: section.modelData.view ? section.modelData.view.icon : ""
                         active: sidebar.activePath === (section.modelData.view ? section.modelData.view.path : "")
