@@ -595,8 +595,9 @@ private slots:
     void fileOpsKnowsTheEditorOmarchyOpens()
     {
         // The editor picked under Setup > Default > Editor, read the way
-        // omarchy-launch-editor reads it: Neovim when none was picked, or
-        // when the picked one isn't installed.
+        // omarchy-launch-editor reads it: Plain on a fresh install when
+        // installed, falling back to Neovim when Plain or the picked editor
+        // isn't installed.
         QTemporaryDir home, bin;
         const auto homeGuard = envGuard("HOME", home.path());
         const auto pathGuard = pathAt(bin.path());
@@ -604,9 +605,16 @@ private slots:
             write(bin.filePath(name), "#!/bin/sh\n");
             QVERIFY(QFile::setPermissions(bin.filePath(name), QFile::ReadOwner | QFile::ExeOwner));
         }
+        // Without defaults/editor and without plain on PATH, falls back to nvim.
         QCOMPARE(FileOps::omarchyEditor(), QString("nvim"));
+        // With plain installed and no defaults/editor file (fresh install), picks plain.
+        write(bin.filePath("plain"), "#!/bin/sh\n");
+        QVERIFY(QFile::setPermissions(bin.filePath("plain"), QFile::ReadOwner | QFile::ExeOwner));
+        QCOMPARE(FileOps::omarchyEditor(), QString("plain"));
         const QString setting = home.filePath(".local/state/omarchy/defaults/editor");
         QVERIFY(QDir().mkpath(QFileInfo(setting).path()));
+        write(setting, "\n");
+        QCOMPARE(FileOps::omarchyEditor(), QString("nvim"));
         write(setting, "code\n");
         QCOMPARE(FileOps::omarchyEditor(), QString("code"));
         write(setting, "sublime_text\n");
@@ -618,7 +626,10 @@ private slots:
         // by its executable's name wherever it lives; with none, nothing,
         // and it keeps its own name.
         const QVariantList apps{QVariantMap{{"executable", "/usr/bin/code"}, {"name", "Visual Studio Code"}},
+                                QVariantMap{{"executable", "/usr/bin/plain"}, {"name", "Plain"}},
                                 QVariantMap{{"executable", "nvim"}, {"name", "Neovim"}}};
+        QVERIFY(QFile::remove(setting));
+        QCOMPARE(FileOps::editorAppName(apps), QString("Plain"));
         write(setting, "code\n");
         QCOMPARE(FileOps::editorAppName(apps), QString("Visual Studio Code"));
         write(setting, "zeditor\n");

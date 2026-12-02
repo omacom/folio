@@ -2144,8 +2144,15 @@ static QString mimeFor(const QString &path) {
 }
 
 QString FileOps::omarchyEditor() {
-    QFile setting(QDir::homePath() + "/.local/state/omarchy/defaults/editor");
-    QString editor = setting.open(QIODevice::ReadOnly) ? QString::fromUtf8(setting.readLine()).trimmed() : QString();
+    const QString path = QDir::homePath() + "/.local/state/omarchy/defaults/editor";
+    QString editor;
+    if (QFileInfo(path).isFile()) {
+        QFile setting(path);
+        if (setting.open(QIODevice::ReadOnly))
+            editor = QString::fromUtf8(setting.readLine()).trimmed();
+    } else {
+        editor = QStringLiteral("plain");
+    }
     // sublime-text-4 ships subl; older settings say sublime_text.
     if (editor == "sublime_text")
         editor = "subl";
