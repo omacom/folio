@@ -116,7 +116,6 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignLeft
                             text: win.item.name || ""
-                            textFormat: Text.PlainText
                             color: theme.brightForeground
                             size: 15
                             font.weight: Font.DemiBold
@@ -137,8 +136,11 @@ ApplicationWindow {
 
                     FolioText {
                         visible: previewer.count > 1
-                        text: qsTr("%1 of %2").arg((previewer.index + 1).toLocaleString(Qt.locale(), "f", 0))
-                                              .arg(previewer.count.toLocaleString(Qt.locale(), "f", 0))
+                        text: {
+                            translator.language
+                            return qsTr("%1 of %2").arg(Format.integer(previewer.index + 1))
+                                                   .arg(Format.integer(previewer.count))
+                        }
                         color: theme.secondaryForeground
                         size: 12
                     }
@@ -487,7 +489,6 @@ ApplicationWindow {
                         return win.invalidLink ? Format.summary(win.item, previewer.type) : (win.item.extension || "")
                     }
                     visible: text.length > 0
-                    textFormat: Text.PlainText
                     color: theme.accent
                     font.weight: Font.DemiBold
                 }
@@ -504,7 +505,6 @@ ApplicationWindow {
                     FolioText {
                         Layout.fillWidth: true
                         text: Format.homeless(win.item.linkTarget, previewer.home)
-                        textFormat: Text.PlainText
                         elide: Text.ElideMiddle
                         color: theme.foreground
                     }

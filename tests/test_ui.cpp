@@ -980,9 +980,16 @@ private slots:
         QVERIFY(pane);
         QVERIFY(!pane->property("asking").toBool());
 
-        fileOps.newFolder(home.path());
-        QVERIFY(QFileInfo(home.filePath("Untitled Folder")).isDir());
+        QVERIFY(QMetaObject::invokeMethod(pane, "openNewFolder", Q_ARG(QVariant, home.path())));
         QTRY_VERIFY(pane->property("asking").toBool());
+        // Ask-then-create: nothing is made on disk until accepted.
+        QVERIFY(!QFileInfo::exists(home.filePath("Untitled Folder")));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QVERIFY(QFileInfo(home.filePath("Untitled Folder")).isDir());
+        QVERIFY(!QFileInfo::exists(home.filePath("inner/Untitled Folder")));
     }
 
     void folderPaneKeysAreNotBoundTwice()
@@ -1873,7 +1880,8 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QQuickItem *list = nullptr;
         for (auto *item : root->findChildren<QQuickItem *>())
-            if (item->metaObject()->indexOfProperty("rowHeight") >= 0)
+            if (item->metaObject()->indexOfProperty("rowHeight") >= 0
+                && item->metaObject()->indexOfProperty("currentItem") >= 0)
                 list = item;
         QVERIFY(list);
         const auto rowHeight = [&] {
@@ -2975,12 +2983,14 @@ private slots:
 
     void newFolderCancelCleansUpEmptyFolderAndUndo()
     {
-        QTemporaryDir dir;
+        QTemporaryDir dir, data;
+        const auto restore = dataHomeAt(data.path());
         QVERIFY(QDir(dir.path()).mkdir("created-dir"));
         FileOps::forgetHistory();
 
         FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(900, 640), 1);
         QVERIFY(f.ready);
+        Backend *backend = f.backend;
         QQuickWindow *window = f.window;
         QQuickItem *pane = f.pane;
         QCoreApplication::processEvents();
@@ -2994,12 +3004,13 @@ private slots:
                 QTest::keyClick(window, *p);
         };
 
-        // 1. Ctrl+Shift+N -> clashing name -> Enter (inline error) -> Escape:
-        // removes the temporary Untitled Folder and drops its undo entry.
+        // 1. Ctrl+Shift+N opens the dialog pre-filled without touching disk or
+        // undo history; a clashing name shows an inline error, and Escape closes
+        // cleanly leaving both disk and undo untouched.
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(pane->property("asking").toBool());
-        QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
-        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
+        QCOMPARE(fileOps->undoName(), QString());
         QQuickItem *field = window->activeFocusItem();
         QVERIFY(field);
         QCOMPARE(field->property("text").toString(), QString("Untitled Folder"));
@@ -3014,16 +3025,16 @@ private slots:
         QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
         QCOMPARE(fileOps->undoName(), QString());
 
-        // 2. Ctrl+Shift+N -> immediate Escape: removes Untitled Folder and
-        // leaves any earlier undo and redo history intact.
+        // 2. Ctrl+Shift+N -> immediate Escape leaves disk, earlier undo, and
+        // redo history completely untouched.
         write(dir.filePath("a.txt"), "x");
         QCOMPARE(fileOps->rename(dir.filePath("a.txt"), "b.txt"), QString());
         QCOMPARE(fileOps->undoName(), QString("Undo Rename"));
         QTRY_VERIFY(pane->property("fileKeys").toBool());
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(pane->property("asking").toBool());
-        QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
-        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
+        QCOMPARE(fileOps->undoName(), QString("Undo Rename"));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
@@ -3051,61 +3062,52 @@ private slots:
         QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
         QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
 
-        // 4. Ctrl+Shift+N -> type new name -> Enter renames cleanly.
+        // 4. Ctrl+Shift+N -> type new name -> Enter creates the folder in a
+        // single MakingFolder undo step so one Ctrl+Z removes it directly
+        // instead of renaming back to "Untitled Folder 2".
         QTRY_VERIFY(pane->property("fileKeys").toBool());
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(pane->property("asking").toBool());
-        QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2")).isDir());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
         typeText("my-folder");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(QFileInfo(dir.filePath("my-folder")).isDir());
         QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
+        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
+        fileOps->undo();
+        QTRY_VERIFY(fileOps->busy().isEmpty());
+        QVERIFY(!QFileInfo::exists(dir.filePath("my-folder")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
+        fileOps->redo();
+        QTRY_VERIFY(fileOps->busy().isEmpty());
+        QVERIFY(QFileInfo(dir.filePath("my-folder")).isDir());
 
-        // 5. Regular rename cancel never removes the folder, and discarding
-        // refuses non-empty or unrelated folders.
+        // 5. Regular rename cancel never removes the folder, navigating away
+        // dismisses an open New Folder dialog, and invalid names are refused
+        // without creating anything.
         QMetaObject::invokeMethod(pane, "renameFolder", Q_ARG(QVariant, dir.filePath("created-dir")));
         QTRY_VERIFY(pane->property("asking").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
-        fileOps->discardNewFolder(dir.filePath("created-dir"));
-        QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
+        QCOMPARE(fileOps->createFolder(dir.path(), "a/b"), QString("A name can't contain \"/\"."));
+        QCOMPARE(fileOps->createFolder(dir.path(), "   "), QString());
 
-        QTRY_VERIFY(pane->property("fileKeys").toBool());
-        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(QMetaObject::invokeMethod(pane, "openNewFolder", Q_ARG(QVariant, dir.path())));
         QTRY_VERIFY(pane->property("asking").toBool());
-        write(dir.filePath("Untitled Folder 2/keep.txt"), "x");
-        QTest::keyClick(window, Qt::Key_Escape);
+        backend->navigate(dir.filePath("created-dir"));
         QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2/keep.txt")).exists());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
 
         closeAndFlush(window);
 
-        // 6. Concurrent pending new folders (two windows) preserve redo even
-        // when canceled in non-LIFO order, and a full 50-entry undo stack does
-        // not lose its oldest undo when a new folder is canceled.
+        // 6. Full 50-entry undo stack is never disturbed by suggesting a name,
+        // and createFolder pushes a single undoable MakingFolder entry.
         FileOps::forgetHistory();
         QTemporaryDir multi;
         QVERIFY(multi.isValid());
-        FileOps opsA, opsB;
-        write(multi.filePath("doc.txt"), "v");
-        QCOMPARE(opsA.rename(multi.filePath("doc.txt"), "doc2.txt"), QString());
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo::exists(multi.filePath("doc.txt")) && opsA.busy().isEmpty());
-
-        opsA.newFolder(multi.path());
-        opsB.newFolder(multi.path());
-        QVERIFY(QFileInfo(multi.filePath("Untitled Folder")).isDir());
-        QVERIFY(QFileInfo(multi.filePath("Untitled Folder 2")).isDir());
-        QCOMPARE(opsA.discardNewFolder(multi.filePath("Untitled Folder")), QString());
-        QCOMPARE(opsB.discardNewFolder(multi.filePath("Untitled Folder 2")), QString());
-        QVERIFY(!QFileInfo::exists(multi.filePath("Untitled Folder")));
-        QVERIFY(!QFileInfo::exists(multi.filePath("Untitled Folder 2")));
-        opsA.redo();
-        QTRY_VERIFY(QFileInfo::exists(multi.filePath("doc2.txt")) && opsA.busy().isEmpty());
-
-        FileOps::forgetHistory();
+        FileOps opsA;
         QString cur = multi.filePath("counter-0.txt");
         write(cur, "x");
         for (int i = 1; i <= 50; ++i) {
@@ -3113,9 +3115,7 @@ private slots:
             QCOMPARE(opsA.rename(cur, nextName), QString());
             cur = multi.filePath(nextName);
         }
-        opsA.newFolder(multi.path());
-        QCOMPARE(opsA.discardNewFolder(multi.filePath("Untitled Folder")), QString());
-        // All 50 renames must still be undoable back to counter-0.txt.
+        QCOMPARE(opsA.suggestNewFolderName(multi.path()), QString("Untitled Folder"));
         for (int i = 50; i >= 1; --i) {
             QCOMPARE(opsA.undoName(), QString("Undo Rename"));
             opsA.undo();
@@ -3840,207 +3840,229 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
-    void pendingNewFolderCancelPreservesUndoOrderAndSettlesLeaks()
+    // Q5: FileMenu opened via Shift+F10 waits for Shift release before switching Trash to Delete…,
+    // matching PlaceMenu, while Shift+right-click switches to Delete… immediately.
+    void fileMenuShiftF10WaitsForShiftRelease()
     {
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
+        QTemporaryDir home, pluginsDir;
+        QVERIFY(QDir(home.path()).mkdir("files"));
+        write(home.filePath("files/alpha.txt"), "a");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps realFileOps;
+        Plugins bundled("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("realFileOps", &realFileOps);
+        host.setContextProperty("plugins", &bundled);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("places", &places);
 
-        // 1. FIFO cancel of two concurrent pending folders at a full 50-entry
-        // undo stack restores both evicted entries in their original order.
-        FileOps::forgetHistory();
-        FileOps opsA, opsB;
-        QString cur = dir.filePath("c-0.txt");
-        write(cur, "x");
-        for (int i = 1; i <= 50; ++i) {
-            const QString nextName = QString("c-%1.txt").arg(i);
-            QCOMPARE(opsA.rename(cur, nextName), QString());
-            cur = dir.filePath(nextName);
-        }
-        opsA.newFolder(dir.path());
-        opsB.newFolder(dir.path());
-        QCOMPARE(opsA.discardNewFolder(dir.filePath("Untitled Folder")), QString());
-        QCOMPARE(opsB.discardNewFolder(dir.filePath("Untitled Folder 2")), QString());
-        for (int i = 50; i >= 1; --i) {
-            QCOMPARE(opsA.undoName(), QString("Undo Rename"));
-            opsA.undo();
-            QTRY_VERIFY(QFileInfo::exists(dir.filePath(QString("c-%1.txt").arg(i - 1))) && opsA.busy().isEmpty());
-        }
-        QCOMPARE(opsA.undoName(), QString());
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                id: win
+                width: 900; height: 620; visible: true
+                property bool shiftDown: false
+                property string viewMode: "list"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                property QtObject fileOps: QtObject {
+                    signal renamed(string from, string to)
+                    signal done(string folder, string name)
+                    signal failed(string message)
+                    signal notice(string notice)
+                    signal activateRequested()
+                    signal releasing(string root)
+                    signal drivesChanged()
+                    property string busy: ""
+                    property var clash: ({})
+                    property bool canPaste: false
+                    property string undoName: ""
+                    function shiftHeld() { return win.shiftDown }
+                    function inTrash(p) { return realFileOps.inTrash(p) }
+                    function appsFor(p, m) { return realFileOps.appsFor(p, m) }
+                    function canExtract(ps) { return realFileOps.canExtract(ps) }
+                    function canBurn(p) { return realFileOps.canBurn(p) }
+                    function burnTargets(p) { return realFileOps.burnTargets(p) }
+                    function canSetExecutable(ps) { return realFileOps.canSetExecutable(ps) }
+                    function executable(ps) { return realFileOps.executable(ps) }
+                    function defaultAppName(m) { return realFileOps.defaultAppName(m) }
+                }
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuShiftF10Test.qml"), true),
+                 qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *pane = host.root->property("paneItem").value<QObject *>();
+        QVERIFY(pane);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
 
-        // 2. Cancelling a non-empty pending folder keeps it, settles its
-        // pending state, and does not let another cancel restore savedRedo.
-        FileOps::forgetHistory();
-        write(dir.filePath("r1.txt"), "x");
-        QCOMPARE(opsA.rename(dir.filePath("r1.txt"), "r2.txt"), QString());
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r1.txt")) && opsA.busy().isEmpty());
+        backend.navigate(home.filePath("files"));
+        QTRY_COMPARE(backend.folder()->count(), 1);
+        const QString alpha = home.filePath("files/alpha.txt");
+        QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), alpha);
 
-        opsA.newFolder(dir.path());
-        opsB.newFolder(dir.path());
-        write(dir.filePath("Untitled Folder/keep.txt"), "k");
-        QCOMPARE(opsA.discardNewFolder(dir.filePath("Untitled Folder")), QString());
-        QVERIFY(QFileInfo(dir.filePath("Untitled Folder/keep.txt")).exists());
-        QCOMPARE(opsB.discardNewFolder(dir.filePath("Untitled Folder 2")), QString());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
+        const auto findMenu = [&]() -> QObject * {
+            for (QObject *child : pane->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("forSelection") >= 0)
+                    return child;
+            return nullptr;
+        };
+        const auto lastItem = [&](QObject *menu) -> QQuickItem * {
+            QQuickItem *item = nullptr;
+            const int idx = menu->property("count").toInt() - 1;
+            QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, idx));
+            return item;
+        };
 
-        QSignalSpy notice(&opsA, &FileOps::notice);
-        opsA.redo();
-        QCOMPARE(notice.count(), 1);
-        QVERIFY(QFileInfo::exists(dir.filePath("r1.txt")));
-        QVERIFY(!QFileInfo::exists(dir.filePath("r2.txt")));
+        // 1. Shift+F10 while Shift is held must keep "Trash" until Shift is released and pressed again.
+        window->setProperty("shiftDown", true);
+        QTest::keyClick(window, Qt::Key_F10, Qt::ShiftModifier);
+        QObject *menu = nullptr;
+        QTRY_VERIFY((menu = findMenu()) && menu->property("visible").toBool());
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), true);
+        QCOMPARE(menu->property("shifted").toBool(), false);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Trash"));
 
-        // 3. Cancelling a pending folder that was already removed externally
-        // drops its bogus MakingFolder undo entry and restores savedRedo.
-        FileOps::forgetHistory();
-        QVERIFY(QDir(dir.filePath("Untitled Folder")).removeRecursively());
-        QCOMPARE(opsA.rename(dir.filePath("r1.txt"), "r2.txt"), QString());
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r1.txt")) && opsA.busy().isEmpty());
+        // Holding Shift past the 50ms poll interval must still keep "Trash".
+        QTest::qWait(120);
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), true);
+        QCOMPARE(menu->property("shifted").toBool(), false);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Trash"));
 
-        opsA.newFolder(dir.path());
-        QVERIFY(QDir().rmdir(dir.filePath("Untitled Folder")));
-        QCOMPARE(opsA.discardNewFolder(dir.filePath("Untitled Folder")), QString());
-        QCOMPARE(opsA.undoName(), QString());
-        opsA.redo();
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r2.txt")) && opsA.busy().isEmpty());
+        // Releasing Shift clears the guard while staying "Trash".
+        window->setProperty("shiftDown", false);
+        QTRY_COMPARE(menu->property("waitingForShiftRelease").toBool(), false);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Trash"));
 
-        // 4. Destroying a FileOps settles its abandoned pending folder so
-        // savedRedo is not leaked to another pane's cancel.
-        FileOps::forgetHistory();
-        QCOMPARE(opsA.rename(dir.filePath("r2.txt"), "r3.txt"), QString());
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("r2.txt")) && opsA.busy().isEmpty());
+        // Pressing Shift again switches to "Delete…".
+        window->setProperty("shiftDown", true);
+        QTRY_COMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Delete…"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
 
-        {
-            FileOps transient;
-            transient.newFolder(dir.path());
-            QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
-            opsB.newFolder(dir.path());
-            QVERIFY(QFileInfo(dir.filePath("Untitled Folder 2")).isDir());
-        }
-        QCOMPARE(opsB.discardNewFolder(dir.filePath("Untitled Folder 2")), QString());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
-        notice.clear();
-        opsA.redo();
-        QCOMPARE(notice.count(), 1);
-        QVERIFY(QFileInfo::exists(dir.filePath("r2.txt")));
-        QVERIFY(!QFileInfo::exists(dir.filePath("r3.txt")));
+        // 2. Opening directly (as Shift+right-click does) while Shift is held shows "Delete…" right away.
+        const QVariantMap itemMap{{"path", alpha}, {"name", "alpha.txt"}, {"isDir", false}};
+        QVERIFY(QMetaObject::invokeMethod(pane, "showFileMenu",
+                                          Q_ARG(QVariant, itemMap),
+                                          Q_ARG(QVariant, home.filePath("files")),
+                                          Q_ARG(QVariant, QVariant::fromValue<QObject *>(nullptr)),
+                                          Q_ARG(QVariant, QPointF(20, 20)),
+                                          Q_ARG(QVariant, false)));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), false);
+        QCOMPARE(menu->property("shifted").toBool(), true);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Delete…"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+    }
 
-        // 5. Evicting an older MakingFolder with the same path matches by
-        // history ID, not path, so a newer pending folder keeps its state.
-        FileOps::forgetHistory();
-        QTemporaryDir reuse;
-        QVERIFY(reuse.isValid());
-        opsA.newFolder(reuse.path());
-        QVERIFY(QDir().rmdir(reuse.filePath("Untitled Folder")));
-        QString seq = reuse.filePath("f-0.txt");
-        write(seq, "x");
-        for (int i = 1; i <= 49; ++i) {
-            const QString nextName = QString("f-%1.txt").arg(i);
-            QCOMPARE(opsA.rename(seq, nextName), QString());
-            seq = reuse.filePath(nextName);
-        }
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo::exists(reuse.filePath("f-48.txt")) && opsA.busy().isEmpty());
+    // Q5: Triggering a plugin target submenu item in either main or Share invokes backend.perform.
+    void fileMenuTriggersPluginTargetSubmenus()
+    {
+        QTemporaryDir home;
+        const QString file = home.filePath("notes.txt");
+        write(file, "x");
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Translator translator(home.filePath("language"), home.path());
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
 
-        opsA.newFolder(reuse.path()); // Reuses "Untitled Folder" with a new history ID.
-        opsB.newFolder(reuse.path()); // Evicts the old externally-deleted "Untitled Folder".
-        QCOMPARE(opsA.discardNewFolder(reuse.filePath("Untitled Folder")), QString());
-        QCOMPARE(opsB.discardNewFolder(reuse.filePath("Untitled Folder 2")), QString());
-        opsA.redo();
-        QTRY_VERIFY(QFileInfo::exists(reuse.filePath("f-49.txt")) && opsA.busy().isEmpty());
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 360; visible: true
+                property var performed: []
+                property QtObject backend: QtObject {
+                    property string path: ""
+                    property var details: ({})
+                    property var folder: ({ selectedCount: 0 })
+                    function perform(plugin, id, paths, target) {
+                        win.performed = win.performed.concat([[plugin, id, paths, target]])
+                    }
+                }
+                property QtObject fileOps: QtObject {
+                    property string undoName: ""
+                    property bool canPaste: false
+                    function inTrash(p) { return false }
+                    function appsFor(p, m) { return [] }
+                    function canExtract(ps) { return false }
+                    function canBurn(p) { return false }
+                    function burnTargets(p) { return [] }
+                    function canSetExecutable(ps) { return false }
+                    function executable(ps) { return false }
+                    function defaultAppName(m) { return "" }
+                    function shiftHeld() { return false }
+                }
+                property QtObject plugins: QtObject {
+                    function actionsFor(ps) {
+                        return [
+                            {
+                                plugin: "hosts",
+                                id: "copy",
+                                menu: "main",
+                                label: "Copy To",
+                                targets: [{ id: "nas", name: "NAS" }]
+                            },
+                            {
+                                plugin: "drop",
+                                id: "send",
+                                menu: "share",
+                                label: "Send To",
+                                targets: [{ id: "phone", name: "Phone" }]
+                            }
+                        ]
+                    }
+                }
+                FileMenu { id: menu }
+                function findSubMenu(parentMenu, title) {
+                    for (let i = 0; i < parentMenu.count; ++i) {
+                        const entry = parentMenu.itemAt(i)
+                        if (entry && entry.subMenu && entry.subMenu.title === title)
+                            return entry.subMenu
+                    }
+                    return null
+                }
+                function triggerTargets(path, folder) {
+                    menu.show({ path: path, name: "notes.txt", isDir: false, mime: "text/plain" }, folder)
+                    const copyMenu = findSubMenu(menu, "Copy To")
+                    if (copyMenu && copyMenu.count > 0)
+                        copyMenu.itemAt(0).triggered()
+                    const share = findSubMenu(menu, "Share")
+                    const sendMenu = share ? findSubMenu(share, "Send To") : null
+                    if (sendMenu && sendMenu.count > 0)
+                        sendMenu.itemAt(0).triggered()
+                    menu.close()
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuPluginTargetsTest.qml")),
+                 qPrintable(host.lastError));
 
-        // 6. When a pending folder ages out of the 50-entry undo history, it
-        // is kept on disk and clears savedRedo so cancelling later pending
-        // folders cannot resurrect the old redo branch.
-        FileOps::forgetHistory();
-        QTemporaryDir age;
-        QVERIFY(age.isValid());
-        write(age.filePath("x1.txt"), "x");
-        QCOMPARE(opsA.rename(age.filePath("x1.txt"), "x2.txt"), QString());
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo::exists(age.filePath("x1.txt")) && opsA.busy().isEmpty());
-        for (int i = 0; i < 51; ++i)
-            opsA.newFolder(age.path());
-        for (int i = 2; i <= 51; ++i)
-            QCOMPARE(opsA.discardNewFolder(age.filePath(QString("Untitled Folder %1").arg(i))), QString());
-        QVERIFY(QFileInfo(age.filePath("Untitled Folder")).isDir());
-        notice.clear();
-        opsA.redo();
-        QCOMPARE(notice.count(), 1);
-        QVERIFY(QFileInfo::exists(age.filePath("x1.txt")));
-        QVERIFY(!QFileInfo::exists(age.filePath("x2.txt")));
-
-        // 7. If the parent directory loses search permission (EACCES),
-        // discardNewFolder preserves the MakingFolder undo entry rather than
-        // misclassifying the unreadable path as externally deleted.
-        if (::geteuid() != 0) {
-            FileOps::forgetHistory();
-            QTemporaryDir locked;
-            QVERIFY(locked.isValid());
-            const QByteArray lockedPath = QFile::encodeName(locked.path());
-            auto restorePerms = qScopeGuard([lockedPath] { ::chmod(lockedPath.constData(), 0700); });
-            opsA.newFolder(locked.path());
-            QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
-            QCOMPARE(::chmod(lockedPath.constData(), 0600), 0);
-            QCOMPARE(opsA.discardNewFolder(locked.filePath("Untitled Folder")), QString());
-            QCOMPARE(::chmod(lockedPath.constData(), 0700), 0);
-            QVERIFY(QFileInfo(locked.filePath("Untitled Folder")).isDir());
-            QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
-        }
-
-        // 8. When two panes created folders at the same path (after an
-        // external move), cancelling resolves the matching entry and keeps
-        // searching past a newer mismatched entry without settling the wrong
-        // pane's pending record.
-        FileOps::forgetHistory();
-        QTemporaryDir samePath;
-        QVERIFY(samePath.isValid());
-        write(samePath.filePath("p1.txt"), "x");
-        QCOMPARE(opsA.rename(samePath.filePath("p1.txt"), "p2.txt"), QString());
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo::exists(samePath.filePath("p1.txt")) && opsA.busy().isEmpty());
-
-        opsA.newFolder(samePath.path());
-        QVERIFY(QFile::rename(samePath.filePath("Untitled Folder"), samePath.filePath("saved")));
-        opsB.newFolder(samePath.path());
-        QVERIFY(QDir().rmdir(samePath.filePath("Untitled Folder")));
-        QVERIFY(QFile::rename(samePath.filePath("saved"), samePath.filePath("Untitled Folder")));
-
-        // opsA owns the older inode currently at "Untitled Folder"; cancelling
-        // removes it and drops opsA's entry without settling opsB's record.
-        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
-        QVERIFY(!QFileInfo::exists(samePath.filePath("Untitled Folder")));
-        // Cancelling opsB now finds its entry gone (ENOENT), drops it, and
-        // restores savedRedo since both pending folders were cancelled.
-        QCOMPARE(opsB.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
-        opsA.redo();
-        QTRY_VERIFY(QFileInfo::exists(samePath.filePath("p2.txt")) && opsA.busy().isEmpty());
-
-        // Even with no owned pending record (e.g. another op cleared
-        // s_pending), scanning past a newer mismatched entry still finds and
-        // removes the older entry whose inode matches.
-        FileOps::forgetHistory();
-        opsA.newFolder(samePath.path());
-        QVERIFY(QFile::rename(samePath.filePath("Untitled Folder"), samePath.filePath("saved")));
-        opsB.newFolder(samePath.path());
-        QVERIFY(QDir().rmdir(samePath.filePath("Untitled Folder")));
-        QVERIFY(QFile::rename(samePath.filePath("saved"), samePath.filePath("Untitled Folder")));
-        QCOMPARE(opsA.rename(samePath.filePath("p2.txt"), "p3.txt"), QString()); // clears s_pending
-        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
-        QVERIFY(!QFileInfo::exists(samePath.filePath("Untitled Folder")));
-
-        // 9. If another pane renames the freshly created folder while the
-        // naming dialog is open, cancelling must preserve both the Renaming
-        // and MakingFolder undo entries instead of pruning MakingFolder.
-        FileOps::forgetHistory();
-        opsA.newFolder(samePath.path());
-        QCOMPARE(opsB.rename(samePath.filePath("Untitled Folder"), "renamed-elsewhere"), QString());
-        QCOMPARE(opsA.discardNewFolder(samePath.filePath("Untitled Folder")), QString());
-        QCOMPARE(opsA.undoName(), QString("Undo Rename"));
-        opsA.undo();
-        QTRY_VERIFY(QFileInfo(samePath.filePath("Untitled Folder")).isDir() && opsA.busy().isEmpty());
-        QCOMPARE(opsA.undoName(), QString("Undo New Folder"));
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "triggerTargets",
+                                          Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        const QVariantList performed = host.root->property("performed").toList();
+        QCOMPARE(performed.size(), 2);
+        QCOMPARE(performed.at(0).toList(), QVariantList({"hosts", "copy", QVariantList({file}), "nas"}));
+        QCOMPARE(performed.at(1).toList(), QVariantList({"drop", "send", QVariantList({file}), "phone"}));
     }
 
     void windowsDestroysPendingAndOpenWindowsOnTeardown()
@@ -4392,7 +4414,7 @@ private slots:
                 property point startedHotSpot: Qt.point(-1, -1)
                 property int starts: 0
                 property var drags: QtObject {
-                    function start(uriList, picture, hotSpot) {
+                    function startItem(path, selected, picture, hotSpot, folder) {
                         win.startedHotSpot = hotSpot
                         win.starts += 1
                     }

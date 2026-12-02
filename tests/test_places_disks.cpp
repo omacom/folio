@@ -1690,12 +1690,10 @@ private slots:
             Window {
                 id: win
                 width: 480; height: 360; visible: true
-                property bool altDown: false
                 property bool shiftDown: false
                 property var trashed: []
                 property var deleted: []
                 property QtObject fileOps: QtObject {
-                    function altHeld() { return win.altDown }
                     function shiftHeld() { return win.shiftDown }
                 }
                 property QtObject places: QtObject {
@@ -1728,14 +1726,13 @@ private slots:
             return item.value<QObject *>();
         };
 
-        // 1. Alt held (as when opened via Alt+Return) must keep Trash, not Delete….
-        window->setProperty("altDown", true);
+        // 1. Without Shift held, PlaceMenu keeps Trash, not Delete….
         window->setProperty("shiftDown", false);
         QVERIFY(QMetaObject::invokeMethod(window, "openMenu", Q_ARG(QVariant, row)));
         QTRY_VERIFY(menu->property("visible").toBool());
         QCOMPARE(menu->property("shifted").toBool(), false);
         QCOMPARE(lastItem()->property("text").toString(), QStringLiteral("Trash"));
-        // Wait past the 50ms poll timer: Alt held must never flip it to Delete….
+        // Wait past the 50ms poll timer: it must never flip to Delete….
         QTest::qWait(120);
         QCOMPARE(menu->property("shifted").toBool(), false);
         QCOMPARE(lastItem()->property("text").toString(), QStringLiteral("Trash"));
@@ -1746,7 +1743,6 @@ private slots:
         QTRY_VERIFY(!menu->property("visible").toBool());
 
         // 2. Shift held switches Trash to Delete… and emits deleteRequested.
-        window->setProperty("altDown", false);
         window->setProperty("shiftDown", true);
         QVERIFY(QMetaObject::invokeMethod(window, "openMenu", Q_ARG(QVariant, row)));
         QTRY_VERIFY(menu->property("visible").toBool());

@@ -1715,10 +1715,10 @@ private slots:
             rightBackend->navigate(home.filePath("sub"));
             QTRY_COMPARE(rightBackend->path(), home.filePath("sub"));
 
-            // Create a new folder in rightPane -> opens RenameDialog with created=true.
-            rightFileOps->newFolder(home.filePath("sub"));
+            // Open New Folder dialog in rightPane -> opens RenameDialog in new-folder mode.
+            QVERIFY(QMetaObject::invokeMethod(rightPane, "openNewFolder", Q_ARG(QVariant, home.filePath("sub"))));
             QTRY_VERIFY(rightPane->property("asking").toBool());
-            QVERIFY(QFileInfo(home.filePath("sub/Untitled Folder")).isDir());
+            QVERIFY(!QFileInfo::exists(home.filePath("sub/Untitled Folder")));
             QQuickItem *renameField = window->activeFocusItem();
             QVERIFY(renameField);
 
@@ -2212,7 +2212,6 @@ private slots:
                     property var clash: ({ name: "report.pdf", folder: "Documents", merge: false, others: 5 })
                     signal renamed(string from, string to)
                     signal done(string folder, string name)
-                    signal folderCreated(string folder, string name)
                     signal failed(string message)
                     signal notice(string notice)
                     signal activateRequested()
@@ -2576,7 +2575,8 @@ private slots:
                     ]
                 }
                 function rename() { return "" }
-                function discardNewFolder() { return "" }
+                function suggestNewFolderName() { return "Untitled Folder" }
+                function createFolder() { return "" }
                 function format() {}
             }
         )qml", QUrl("qrc:/FolioUI/NarrowFileOpsMock.qml"));
@@ -2642,11 +2642,16 @@ private slots:
         QTRY_COMPARE(confirmFlick->property("contentY").toReal(), 0.0);
         QMetaObject::invokeMethod(confirmDlg, "close");
 
-        // RenameDialog in 216 px split pane.
+        // RenameDialog in 216 px split pane (both rename and new-folder modes).
         const QVariantMap renameTarget{{"path", "/tmp/report.txt"}, {"isDir", false}};
         QMetaObject::invokeMethod(renameDlg, "open", Q_ARG(QVariant, renameTarget));
         QCoreApplication::processEvents();
         verifyDialogButtonsFit(renameDlg, {QStringLiteral("Cancel"), QStringLiteral("Rename")});
+        QMetaObject::invokeMethod(renameDlg, "close");
+
+        QMetaObject::invokeMethod(renameDlg, "openNewFolder", Q_ARG(QVariant, QStringLiteral("/tmp")));
+        QCoreApplication::processEvents();
+        verifyDialogButtonsFit(renameDlg, {QStringLiteral("Cancel"), QStringLiteral("New Folder")});
         QMetaObject::invokeMethod(renameDlg, "close");
 
         // FormatDialog in 216 px split pane.

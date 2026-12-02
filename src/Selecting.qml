@@ -5,8 +5,14 @@ import QtQuick
 // Alt+click adds or removes one, and moving the cursor with the arrows
 // selects what it lands on. The selection itself lives in the folder model.
 QtObject {
+    id: selecting
+
     // The ListView or GridView whose currentIndex is the cursor.
     required property var view
+    readonly property Connections viewChanges: Connections {
+        target: selecting.view
+        function onCurrentIndexChanged() { selecting.cursorMoved() }
+    }
     property int anchor: -1
     // The anchor's item, so its row is found again when rows come or go
     // above it (a folder opening in the list's tree): it can be on the

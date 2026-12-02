@@ -488,9 +488,18 @@ private slots:
             QObject::connect(r, &QQuickImageResponse::finished, r, [&, i] { finished[i] = 1; });
             busy << r;
         }
-        // Wait for at least one helper process to start and record its child PID.
-        QTRY_VERIFY(QFile::exists(clips[0] + ".helper"));
-        QFile noted(clips[0] + ".helper");
+        // Wait for a helper process to start and record its child PID. Only
+        // as many run at once as the provider has slots, as few as two, and
+        // which requests get them first isn't fixed, so any clip's will do.
+        QString started;
+        QTRY_VERIFY([&] {
+            for (const QString &clip : clips) {
+                if (QFileInfo(clip + ".helper").size() > 0)
+                    started = clip + ".helper";
+            }
+            return !started.isEmpty();
+        }());
+        QFile noted(started);
         QVERIFY(noted.open(QIODevice::ReadOnly));
         const int childPid = QString::fromLatin1(noted.readAll()).trimmed().toInt();
         QVERIFY(childPid > 0);
@@ -2364,6 +2373,126 @@ private slots:
         QTRY_COMPARE(allTexts().count(QStringLiteral("Lien cassé")), 2);
 
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join('\n')));
+    }
+
+    void previewLocalizedIntegersRetranslateLive()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("files"));
+        const QString notePath = dir.filePath("files/a.txt");
+        write(notePath, "hello");
+        const QString imgPath = dir.filePath("files/b.png");
+        QImage img(320, 240, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QVERIFY(img.save(imgPath, "PNG"));
+
+        write(dir.filePath("language"), "en\n");
+        write(dir.filePath("en.json"), R"({"%1 of %2": "%1 of %2", "%1 × %2": "%1 × %2"})");
+        write(dir.filePath("fa.json"), R"({"%1 of %2": "%1 از %2", "%1 × %2": "%1 × %2"})");
+
+        Translator translator(dir.filePath("language"), dir.path());
+        QCoreApplication::installTranslator(&translator);
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::removeTranslator(&translator);
+        });
+
+        Theme theme(dir.filePath("theme"));
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        Previewer previewer;
+        previewer.start(notePath, false, "name");
+        Backend backend(dir.filePath("files"));
+
+        // Deliberately do not connect engine.retranslate() so this verifies
+        // translator.language itself drives live digit reformatting.
+        QmlTestHost previewHost(&thumbnails, false);
+        previewHost.setContextProperty("translator", &translator);
+        previewHost.setContextProperty("theme", &theme);
+        previewHost.setContextProperty("previewer", &previewer);
+        previewHost.setContextProperty("backend", &backend);
+        previewHost.setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        previewHost.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QVERIFY2(previewHost.loadUrl(QUrl("qrc:/FolioUI/PreviewWindow.qml")), qPrintable(previewHost.lastError));
+        QQuickWindow *previewWin = previewHost.window;
+        QVERIFY(previewWin);
+
+        QmlTestHost paneHost(&thumbnails, false);
+        paneHost.setContextProperty("translator", &translator);
+        paneHost.setContextProperty("theme", &theme);
+        paneHost.setContextProperty("backend", &backend);
+        paneHost.setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        paneHost.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QVERIFY2(paneHost.loadData(R"qml(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 640; visible: true
+                property var currentItem: ({})
+                QtObject {
+                    id: mockPane
+                    property var current: win.currentItem
+                    property bool inTrash: false
+                    property int currentIndex: 0
+                    property var paneBackend: backend
+                    property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [] }
+                        function defaultAppName() { return "" }
+                    }
+                }
+                PreviewPane {
+                    anchors.fill: parent
+                    folderPane: mockPane
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/PreviewPaneLocalizedIntTest.qml")), qPrintable(paneHost.lastError));
+        QQuickWindow *paneWin = paneHost.window;
+        QVERIFY(paneWin);
+
+        const QFileInfo fi(imgPath);
+        paneHost.root->setProperty("currentItem", QVariantMap{
+            {"path", imgPath}, {"name", fi.fileName()}, {"isDir", false},
+            {"kind", "image"}, {"mime", "image/png"}, {"size", fi.size()}, {"modified", fi.lastModified()}
+        });
+
+        const auto allTexts = [](QQuickWindow *w) {
+            QStringList result;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (item->isVisible() && item->property("text").isValid()) {
+                    const QString t = item->property("text").toString();
+                    if (!t.isEmpty())
+                        result << t;
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(w->contentItem());
+            return result;
+        };
+        const auto switchLanguage = [&](const QByteArray &code) {
+            const QString tmp = dir.filePath("language.tmp");
+            write(tmp, code + "\n");
+            QCOMPARE(::rename(QFile::encodeName(tmp).constData(),
+                              QFile::encodeName(dir.filePath("language")).constData()), 0);
+            QTRY_COMPARE_WITH_TIMEOUT(translator.language(), QString::fromLatin1(code), 2000);
+        };
+
+        QTRY_VERIFY(allTexts(previewWin).contains("1 of 2"));
+        QTRY_VERIFY(allTexts(paneWin).contains(QStringLiteral("320 × 240")));
+
+        switchLanguage("fa");
+        const QLocale faLocale;
+        const QString faOne = faLocale.toString(1), faTwo = faLocale.toString(2);
+        const QString faW = faLocale.toString(320), faH = faLocale.toString(240);
+        QVERIFY2(faW != QStringLiteral("320"), qPrintable(faW));
+        QTRY_VERIFY(allTexts(previewWin).contains(QStringLiteral("%1 از %2").arg(faOne, faTwo)));
+        QTRY_VERIFY(allTexts(paneWin).contains(QStringLiteral("%1 × %2").arg(faW, faH)));
+
+        switchLanguage("en");
+        QTRY_VERIFY(allTexts(previewWin).contains("1 of 2"));
+        QTRY_VERIFY(allTexts(paneWin).contains(QStringLiteral("320 × 240")));
+
+        QVERIFY2(previewHost.warnings.isEmpty(), qPrintable(previewHost.warnings.join('\n')));
+        QVERIFY2(paneHost.warnings.isEmpty(), qPrintable(paneHost.warnings.join('\n')));
     }
 
     void deduplicatedReadsAsTextAndLinkKindHelpers()

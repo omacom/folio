@@ -1418,13 +1418,11 @@ private slots:
         QCOMPARE(FileOps::archiveName({dir.filePath("a.txt"), dir.filePath("b.txt")}, dir.path()), QString("Archive.zip"));
 
         QSignalSpy done(&ops, &FileOps::done);
-        QSignalSpy created(&ops, &FileOps::folderCreated);
-        ops.newFolder(dir.path());
-        ops.newFolder(dir.path());
+        QCOMPARE(ops.suggestNewFolderName(dir.path()), QString("Untitled Folder"));
+        QCOMPARE(ops.createFolder(dir.path(), ops.suggestNewFolderName(dir.path())), QString());
+        QCOMPARE(ops.suggestNewFolderName(dir.path()), QString("Untitled Folder 2"));
+        QCOMPARE(ops.createFolder(dir.path(), ops.suggestNewFolderName(dir.path())), QString());
         QCOMPARE(done.count(), 2);
-        // Each new folder is also announced, for naming straight away.
-        QCOMPARE(created.count(), 2);
-        QCOMPARE(created.first().at(1).toString(), QString("Untitled Folder"));
         QCOMPARE(done.takeFirst().at(1).toString(), QString("Untitled Folder"));
         QCOMPARE(done.takeFirst().at(1).toString(), QString("Untitled Folder 2"));
     }
@@ -2402,9 +2400,9 @@ private slots:
         // put another item where the undo hasn't reached yet.
         left.undo();
         QCOMPARE(right.rename(dir.filePath("c.txt"), "e.txt"), QString("Try again once the work under way is done."));
-        right.newFolder(dir.path());
+        QCOMPARE(right.createFolder(dir.path(), "sub"), QString("Try again once the work under way is done."));
         right.duplicate(dir.filePath("c.txt"));
-        QCOMPARE(failed.count(), 3);
+        QCOMPARE(failed.count(), 2);
         QCOMPARE(failed.last().first().toString(), QString("Try again once the work under way is done."));
         QTRY_VERIFY(left.busy().isEmpty());
         QCOMPARE(QDir(dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList({"a.txt", "c.txt"}));
@@ -3987,8 +3985,10 @@ private slots:
         QSignalSpy failed(&ops, &FileOps::failed);
         QSignalSpy done(&ops, &FileOps::done);
 
-        // newFolder treats a dangling symlink at "Untitled Folder" as taken and makes "Untitled Folder 2".
-        ops.newFolder(dir.path());
+        // suggestNewFolderName and createFolder treat a dangling symlink at "Untitled Folder" as taken.
+        QCOMPARE(ops.suggestNewFolderName(dir.path()), QString("Untitled Folder 2"));
+        QCOMPARE(ops.createFolder(dir.path(), "Untitled Folder"), QString("Untitled Folder already exists here."));
+        QCOMPARE(ops.createFolder(dir.path(), ops.suggestNewFolderName(dir.path())), QString());
         QCOMPARE(failed.count(), 0);
         QCOMPARE(done.count(), 1);
         QCOMPARE(done.last().at(1).toString(), QString("Untitled Folder 2"));

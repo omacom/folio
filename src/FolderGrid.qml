@@ -19,7 +19,6 @@ GridView {
 
     // A page is the rows in sight, less one, a whole row at a time.
     Selecting { id: selecting; view: grid; pageStep: Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1) * Math.max(1, grid.columns) }
-    onCurrentIndexChanged: selecting.cursorMoved()
     Keys.onPressed: (event) => selecting.page(event) || selecting.stepGrid(event)
 
     Band {
@@ -85,17 +84,5 @@ GridView {
         current: selected
         onClicked: (modifiers) => { selecting.click(index, modifiers); grid.forceActiveFocus() }
         onActivated: backend.open(path)
-    }
-
-    FolioText {
-        anchors.centerIn: parent
-        // A search says it's looking until it finds something, or is done.
-        readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
-        visible: grid.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
-        text: searching ? qsTr("Searching…")
-            : backend.folder.query ? qsTr("Nothing matches “%1”").arg(backend.folder.query)
-            : plugins.views[backend.path] ? plugins.views[backend.path].empty : qsTr("This folder is empty")
-        textFormat: Text.PlainText
-        color: theme.secondaryForeground
     }
 }

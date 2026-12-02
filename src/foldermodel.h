@@ -133,7 +133,7 @@ public:
     // folder closes them all.
     bool expandable() const;
     Q_INVOKABLE void setExpanded(int row, bool expanded);
-    Q_INVOKABLE bool isExpanded(int row) const;
+    bool isExpanded(int row) const;
     Q_INVOKABLE void collapseAll();
     // The row of the folder `row` is listed under, or -1 at the top.
     Q_INVOKABLE int parentRow(int row) const;
@@ -183,6 +183,11 @@ public:
     // Recents and plugins' views: lists of their own, not folders.
     static bool isView(const QString &path) { return path == recentPath() || isPluginView(path); }
     static QString kindForMime(const QString &mime, const QString &extension = {});
+    // Refines `currentKind` from a content-sniffed MIME type, keeping a specific
+    // extension-derived kind when sniffing only yields a generic kind ("text" or "other").
+    static QString refinedKind(const QString &currentKind, const QString &sniffedMime, const QString &extension = {});
+    // The system's own name for a MIME type ("JPEG image"), cached per locale.
+    static QString typeName(const QString &mime);
     // The kind for an unresolvable symlink from the errno stat/fstatat failed with.
     static QString linkKindForError(int err);
     // Whether `kind` is one of the unresolvable symlink kinds ("broken", "loop", "unreadable").
@@ -258,6 +263,8 @@ private:
     void failExpanded(const QString &folder, const QString &error);
     void forgetExpanded();
     void setSelected(const QSet<QString> &paths);
+    void pruneSelection();
+    void emitRowsChanged(QVector<int> rows, int role);
     bool m_loading = false;
     bool m_parsing = false;
     QString m_error;

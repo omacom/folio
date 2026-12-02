@@ -90,7 +90,6 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         width: parent.width - 28
         text: tile.name
-        textFormat: Text.PlainText
         color: tile.cut ? theme.secondaryForeground : tile.current ? theme.accent : theme.foreground
         size: 12
         horizontalAlignment: Text.AlignHCenter
@@ -127,20 +126,11 @@ Item {
     // A folder takes files dropped anywhere on its tile, picture or name,
     // lighting up while they hover: the view's own drop area refuses the
     // whole cell, so the tile has to take all of it.
-    readonly property bool dropLit: folderDrop.containsDrag && spring.lit
-    DropArea {
+    readonly property bool dropLit: folderDrop.lit
+    ItemDrop {
         id: folderDrop
-        anchors.fill: parent
-        enabled: tile.isDir
-        keys: ["text/uri-list"]
-        onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, tile.path) }
-        onDropped: (drop) => {
-            if (!fileOps.canDrop(drop.urls, tile.path))
-                return
-            fileOps.dropInto(drop.urls, tile.path)
-            drop.accept(drop.supportedActions & Qt.MoveAction ? Qt.MoveAction : drop.proposedAction)
-        }
-        SpringOpen { id: spring; held: folderDrop.containsDrag; onOpened: tile.activated() }
+        folder: tile.isDir ? tile.path : ""
+        onOpened: tile.activated()
     }
 
     // The picture that follows the pointer while dragging; taken ahead of
@@ -187,9 +177,8 @@ Item {
             // Dragging a selected item takes the whole selection along. The list
             // is built as the drag starts, not again on every change of selection.
             onActiveChanged: if (active && tile.Window.window && tile.Window.window.drags)
-                tile.Window.window.drags.start(
-                    fileOps.uriList(tile.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [tile.path]),
-                    tile.dragImage, Qt.point(artBox.width / 2, artBox.height / 2))
+                tile.Window.window.drags.startItem(tile.path, tile.selected, tile.dragImage,
+                    Qt.point(artBox.width / 2, artBox.height / 2), backend.folder)
         }
 
         TapHandler {
@@ -355,6 +344,23 @@ Item {
         }
     }
 
+    component ExtBadge: Rectangle {
+        visible: tile.extension.length > 0
+        width: badgeText.implicitWidth + 8
+        height: badgeText.implicitHeight + 2
+        color: tile.kindColor
+        Text {
+            id: badgeText
+            anchors.centerIn: parent
+            text: tile.extension.slice(0, 4)
+            textFormat: Text.PlainText
+            font.family: theme.fontFamily
+            font.pixelSize: 9
+            font.bold: true
+            color: theme.background
+        }
+    }
+
     Component {
         id: pageArt
 
@@ -375,16 +381,7 @@ Item {
                 Rectangle { x: 9; y: 45; width: 48; height: 2; color: Qt.alpha(theme.foreground, 0.3) }
                 Rectangle { x: 9; y: 53; width: 30; height: 2; color: Qt.alpha(theme.foreground, 0.3) }
             }
-            Rectangle {
-                visible: tile.extension.length > 0
-                anchors.left: page.left
-                anchors.bottom: page.bottom
-                anchors.bottomMargin: 6
-                width: badge.implicitWidth + 8
-                height: badge.implicitHeight + 2
-                color: tile.kindColor
-                Text { id: badge; anchors.centerIn: parent; text: tile.extension.slice(0, 4); textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; font.bold: true; color: theme.background }
-            }
+            ExtBadge { anchors.left: page.left; anchors.bottom: page.bottom; anchors.bottomMargin: 6 }
         }
     }
 
@@ -472,16 +469,11 @@ Item {
                     border.color: Qt.alpha(theme.foreground, 0.22)
                 }
             }
-            Rectangle {
-                visible: tile.extension.length > 0
+            ExtBadge {
                 anchors.horizontalCenter: disc.horizontalCenter
                 anchors.bottom: disc.bottom
                 anchors.bottomMargin: 7
-                width: badge.implicitWidth + 8
-                height: badge.implicitHeight + 2
                 radius: Math.min(2, tile.iconRadius)
-                color: tile.kindColor
-                Text { id: badge; anchors.centerIn: parent; text: tile.extension.slice(0, 4); textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; font.bold: true; color: theme.background }
             }
         }
     }
@@ -512,16 +504,7 @@ Item {
                     color: tile.kindColor
                 }
             }
-            Rectangle {
-                visible: tile.extension.length > 0
-                anchors.left: card.left
-                anchors.bottom: card.bottom
-                anchors.bottomMargin: 6
-                width: badge.implicitWidth + 8
-                height: badge.implicitHeight + 2
-                color: tile.kindColor
-                Text { id: badge; anchors.centerIn: parent; text: tile.extension.slice(0, 4); textFormat: Text.PlainText; font.family: theme.fontFamily; font.pixelSize: 9; font.bold: true; color: theme.background }
-            }
+            ExtBadge { anchors.left: card.left; anchors.bottom: card.bottom; anchors.bottomMargin: 6 }
         }
     }
 }

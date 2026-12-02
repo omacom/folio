@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Pdf
+import "Format.js" as Format
 
 // Every page, scrolling, fitted to a comfortable reading width. Loaded on
 // its own so a missing Qt PDF module only costs PDF previews.
@@ -48,8 +49,11 @@ Item {
         FolioText {
             id: pageLabel
             anchors.centerIn: parent
-            text: qsTr("Page %1 of %2").arg((view.currentPage + 1).toLocaleString(Qt.locale(), "f", 0))
-                                       .arg(doc.pageCount.toLocaleString(Qt.locale(), "f", 0))
+            text: {
+                translator.language
+                return qsTr("Page %1 of %2").arg(Format.integer(view.currentPage + 1))
+                                            .arg(Format.integer(doc.pageCount))
+            }
             color: theme.secondaryForeground
             size: 12
         }

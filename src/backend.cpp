@@ -182,12 +182,27 @@ QString inherited(const QHash<QString, QString> &sorts, QString path) {
 // Cached per settings file and its on-disk stat, so sortFor() doesn't
 // reopen and parse folio.conf on every column or navigation while still
 // picking up changes made by another Folio process (such as the chooser).
-struct SortsCache {
-    QString file;
+struct FileStamp {
     bool existed = false;
     qint64 mtimeSec = 0;
     qint64 mtimeNsec = 0;
     qint64 size = 0;
+
+    static FileStamp of(const QString &path) {
+        struct stat st{};
+        if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+            return {};
+        return {true, st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_size};
+    }
+    bool operator==(const FileStamp &other) const {
+        return existed == other.existed
+               && (!existed || (mtimeSec == other.mtimeSec && mtimeNsec == other.mtimeNsec && size == other.size));
+    }
+};
+
+struct SortsCache {
+    QString file;
+    FileStamp stamp;
     QHash<QString, QString> sorts;
 };
 
@@ -199,19 +214,13 @@ SortsCache &sortsCache() {
 const QHash<QString, QString> &cachedSorts(const QString &file) {
     static const QString defaultPath = QSettings().fileName();
     const QString path = file.isEmpty() ? defaultPath : file;
-    struct stat st{};
-    const bool exists = ::stat(QFile::encodeName(path).constData(), &st) == 0;
+    const FileStamp stamp = FileStamp::of(path);
     auto &cache = sortsCache();
-    if (cache.file == path && cache.existed == exists
-        && (!exists || (cache.mtimeSec == st.st_mtim.tv_sec && cache.mtimeNsec == st.st_mtim.tv_nsec
-                        && cache.size == st.st_size)))
+    if (cache.file == path && cache.stamp == stamp)
         return cache.sorts;
     cache.file = path;
-    cache.existed = exists;
-    cache.mtimeSec = exists ? st.st_mtim.tv_sec : 0;
-    cache.mtimeNsec = exists ? st.st_mtim.tv_nsec : 0;
-    cache.size = exists ? st.st_size : 0;
-    if (exists) {
+    cache.stamp = stamp;
+    if (stamp.existed) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
     } else {
@@ -259,14 +268,9 @@ void Backend::rememberSort(const QString &path, const QString &sort) {
     settings.endArray();
     settings.sync();
     // Update the in-memory cache to match what we just wrote.
-    struct stat st{};
-    const bool exists = ::stat(QFile::encodeName(filePath).constData(), &st) == 0;
     auto &cache = sortsCache();
     cache.file = filePath;
-    cache.existed = exists;
-    cache.mtimeSec = exists ? st.st_mtim.tv_sec : 0;
-    cache.mtimeNsec = exists ? st.st_mtim.tv_nsec : 0;
-    cache.size = exists ? st.st_size : 0;
+    cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
 }
 
@@ -725,7 +729,6 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 const FolderModel::Entry fresh = FolderModel::entryFor(QFileInfo(path), QMimeDatabase());
                 resolvedKind = fresh.kind;
                 resolvedMime = fresh.mime;
-                read.insert("path", path);
                 read.insert("kind", fresh.kind);
                 read.insert("mime", fresh.mime);
             }
@@ -736,7 +739,6 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 && S_ISLNK(stx.stx_mode)) {
                 haveStat = true;
                 invalidLink = true;
-                read.insert("path", path);
                 read.insert("mime", QStringLiteral("inode/symlink"));
                 read.insert("kind", FolderModel::linkKindForError(err));
                 read.insert("linkTarget", QFileInfo(path).readSymLink());
@@ -764,13 +766,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             if (sniffed != "application/octet-stream") {
                 resolvedMime = sniffed;
                 const QString ext = !extension.isEmpty() ? extension : QFileInfo(path).suffix();
-                const QString sniffedKind = FolderModel::kindForMime(resolvedMime, ext);
-                // Keep a specific extension-derived kind (e.g. .zig -> "code") when
-                // content sniffing only yields a generic kind ("text" or "other").
-                if (resolvedKind.isEmpty() || resolvedKind == "other" || resolvedKind == "text"
-                    || (sniffedKind != "other" && sniffedKind != "text"))
-                    resolvedKind = sniffedKind;
-                read.insert("path", path);
+                resolvedKind = FolderModel::refinedKind(resolvedKind, resolvedMime, ext);
                 read.insert("mime", resolvedMime);
                 read.insert("kind", resolvedKind);
             }
@@ -833,21 +829,6 @@ bool Backend::askPlugins() {
             if (self && *self->m_describing == generation)
                 self->showPluginRows(false);
         });
-}
-
-QString Backend::typeName(const QString &mime) {
-    static QString cachedLocale;
-    static QHash<QString, QString> cache;
-    const QString locale = QLocale().name();
-    if (locale != cachedLocale) {
-        cachedLocale = locale;
-        cache.clear();
-    }
-    if (const auto it = cache.constFind(mime); it != cache.cend())
-        return *it;
-    const QString comment = QMimeDatabase().mimeTypeForName(mime).comment();
-    cache.insert(mime, comment);
-    return comment;
 }
 
 Backend::~Backend() {
