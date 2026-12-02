@@ -5573,6 +5573,124 @@ private slots:
 
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
+
+    void folioMenuWrapsAroundAtTopAndBottom()
+    {
+        Theme theme;
+        Translator translator;
+        FileOps fileOps;
+
+        QmlTestHost host;
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("fileOps", &fileOps);
+
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+
+            Window {
+                width: 400; height: 300; visible: true
+                property string picked: ""
+                property alias menu: m
+                FolioMenu {
+                    id: m
+                    FolioMenuItem { text: "Hidden First"; shown: false; onTriggered: picked = "hidden0" }
+                    FolioMenuItem { text: "First"; onTriggered: picked = "first" }
+                    MenuLine { }
+                    FolioMenuItem { text: "Last"; onTriggered: picked = "last" }
+                    FolioMenuItem { text: "Disabled Last"; enabled: false; onTriggered: picked = "disabled" }
+                    FolioMenuItem { text: "Hidden Last"; shown: false; onTriggered: picked = "hidden5" }
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/FolioMenuWrapTest.qml")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        QObject *menu = window->property("menu").value<QObject *>();
+        QVERIFY(menu);
+
+        // Up with nothing highlighted jumps straight to the last navigable entry,
+        // skipping hidden/disabled entries at the end, and Return triggers it.
+        QMetaObject::invokeMethod(menu, "open");
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(menu->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(window->property("picked").toString(), QStringLiteral("last"));
+
+        // Down starts at First (1), Up wraps to Last (3), Down wraps back to First (1),
+        // middle Down skips separator (2) to Last (3), and modified arrows don't wrap.
+        window->setProperty("picked", QString());
+        QMetaObject::invokeMethod(menu, "open");
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(menu->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(menu->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(window->property("picked").toString(), QStringLiteral("first"));
+
+        // Scrollable 40-row menu with a stationary pointer inside it: wrapping
+        // from top to bottom scrolls row 39 into view without the pointer
+        // stealing highlight onto a middle row before Return.
+        QmlTestHost scrollHost;
+        scrollHost.setContextProperty("theme", &theme);
+        scrollHost.setContextProperty("translator", &translator);
+        scrollHost.setContextProperty("fileOps", &fileOps);
+        QVERIFY2(scrollHost.loadData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+
+            Window {
+                width: 400; height: 240; visible: true
+                property int picked: -1
+                property alias menu: m
+                FolioMenu {
+                    id: m
+                    height: 180
+                    Repeater {
+                        model: 40
+                        FolioMenuItem {
+                            required property int index
+                            text: "Item " + index
+                            onTriggered: picked = index
+                        }
+                    }
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/FolioMenuScrollWrapTest.qml")), qPrintable(scrollHost.lastError));
+        QQuickWindow *sw = scrollHost.window;
+        QObject *sm = sw->property("menu").value<QObject *>();
+        QVERIFY(sw && sm);
+        QMetaObject::invokeMethod(sm, "open");
+        QTRY_VERIFY(sm->property("visible").toBool());
+        QTest::mouseMove(sw, QPoint(80, 60));
+        QTRY_COMPARE(sm->property("currentIndex").toInt(), 1);
+        QTest::keyClick(sw, Qt::Key_Up);
+        QCOMPARE(sm->property("currentIndex").toInt(), 0);
+        QTest::keyClick(sw, Qt::Key_Up);
+        QCoreApplication::processEvents();
+        QCOMPARE(sm->property("currentIndex").toInt(), 39);
+        QTest::keyClick(sw, Qt::Key_Return);
+        QTRY_VERIFY(!sm->property("visible").toBool());
+        QCOMPARE(sw->property("picked").toInt(), 39);
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+        QVERIFY2(scrollHost.warnings.isEmpty(), qPrintable(scrollHost.warnings.join("\n")));
+    }
 };
 
 QTEST_MAIN(UiTests)
