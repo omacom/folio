@@ -1,4 +1,5 @@
 #include "foldermodel.h"
+#include "fileicons.h"
 #include "fileops.h"
 
 #include <QCache>
@@ -661,6 +662,7 @@ FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, c
     if (e.isDir) {
         e.mime = QStringLiteral("inode/directory");
         e.kind = QStringLiteral("folder");
+        e.icon = QStringLiteral("folder");
     } else if (brokenLink) {
         e.mime = QStringLiteral("inode/symlink");
         e.kind = FolderModel::linkKindForError(linkError);
@@ -671,6 +673,7 @@ FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, c
         e.mime = std::move(mime);
         e.kind = std::move(kind);
         e.extension = ext.toUpper();
+        e.icon = fileIconFor(name, e.mime, e.kind);
     }
     return e;
 }
@@ -1060,6 +1063,7 @@ FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatab
                      : mimes.mimeTypeForFile(info, QMimeDatabase::MatchExtension).name();
     e.kind = kindForMime(e.mime, e.isDir ? QString() : info.suffix());
     e.extension = e.isDir ? QString() : info.suffix().toUpper();
+    e.icon = e.isDir ? QStringLiteral("folder") : fileIconFor(e.name, e.mime, e.kind);
     return e;
 }
 

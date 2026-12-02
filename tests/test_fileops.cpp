@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "filemanager1.h"
+#include "fileicons.h"
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -5055,6 +5056,30 @@ private slots:
             const auto entry = FolderModel::entryFor(QFileInfo(dir.filePath(name)), mimes);
             QCOMPARE(entry.kind, expected);
         }
+    }
+
+    void fileIconsFollowNamesAndDottedExtensions()
+    {
+        // Exact filenames win, whatever their extension says.
+        QCOMPARE(fileIconFor("Cargo.toml", "application/toml", "text"), QString("folio-ctp-cargo"));
+        QCOMPARE(fileIconFor("Cargo.lock", "application/toml", "text"), QString("folio-ctp-cargo-lock"));
+        QCOMPARE(fileIconFor("package.json", "application/json", "text"), QString("folio-ctp-package-json"));
+        QCOMPARE(fileIconFor("tsconfig.app.json", "application/json", "text"), QString("folio-ctp-typescript-config"));
+        // A filename is matched without regard to case, as Strata does.
+        QCOMPARE(fileIconFor("CARGO.TOML", "application/toml", "text"), QString("folio-ctp-cargo"));
+        // The longest dotted suffix wins: d.ts before ts, and tsx is React.
+        QCOMPARE(fileIconFor("types.d.ts", "text/plain", "text"), QString("folio-ctp-typescript-def"));
+        QCOMPARE(fileIconFor("app.tsx", "text/plain", "text"), QString("folio-ctp-typescript-react"));
+        QCOMPARE(fileIconFor("main.rs", "text/x-rust", "text"), QString("folio-ctp-rust"));
+        QCOMPARE(fileIconFor("AGENTS.md", "text/markdown", "text"), QString("folio-ctp-markdown"));
+        QCOMPARE(fileIconFor("settings.yaml", "application/yaml", "text"), QString("folio-ctp-yaml"));
+        // Categories keep Folio's own line icons, and previews keep their page.
+        QCOMPARE(fileIconFor("archive.zip", "application/zip", "archive"), QString("folio-archive"));
+        QCOMPARE(fileIconFor("photo.png", "image/png", "image"), QString("folio-image"));
+        QCOMPARE(fileIconFor("Main.qml", "text/plain", "text"), QString("folio-code"));
+        QCOMPARE(fileIconFor("report.pdf", "application/pdf", "pdf"), QString());
+        QCOMPARE(fileIconFor("notes.txt", "text/plain", "text"), QString());
+        QCOMPARE(fileIconFor("folder", "inode/directory", "folder"), QString());
     }
 
     void backendKeepsHistoryAndCrumbs()
