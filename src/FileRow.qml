@@ -157,7 +157,7 @@ Item {
         // Latin name would sit at the far end of a right-to-left row.
         FolioText {
             Layout.fillWidth: true
-            Layout.minimumWidth: 120
+            Layout.minimumWidth: row.showSize ? 120 : 0
             horizontalAlignment: Text.AlignLeft
             text: row.name
             color: row.cut ? theme.secondaryForeground : row.current ? theme.accent : theme.foreground

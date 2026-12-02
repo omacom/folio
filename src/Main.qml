@@ -75,6 +75,7 @@ ApplicationWindow {
     property var activePane: leftPane
     // The right pane while the window is split.
     property var rightPane: null
+    readonly property alias resizingSidebar: sidebarDivider.dragging
     readonly property bool split: rightPane !== null
     // Exposed separately from `typing` so FolderPane can read chooser state
     // without a circular binding back through `activePane.typing`.
@@ -186,10 +187,22 @@ ApplicationWindow {
                 id: sidebar
                 pane: win.activePane
                 Layout.topMargin: parent.parent.barHeight
-                Layout.preferredWidth: Math.round(190 * theme.textScale)
+                readonly property int minWidth: Math.round(120 * theme.textScale)
+                readonly property int maxWidth: Math.floor(parent.width / 2)
+                property int requestedWidth: Math.round(190 * theme.textScale)
+                Layout.preferredWidth: Math.min(maxWidth, Math.max(minWidth, requestedWidth))
                 Layout.fillHeight: true
             }
-            Rectangle { Layout.topMargin: parent.parent.barHeight; Layout.fillHeight: true; implicitWidth: 1; color: Qt.alpha(theme.foreground, 0.12) }
+            ResizeDivider {
+                id: sidebarDivider
+                Layout.topMargin: parent.parent.barHeight
+                Layout.fillHeight: true
+                color: Qt.alpha(theme.foreground, 0.12)
+                targetWidth: sidebar.width
+                onResizeRequested: newWidth => {
+                    sidebar.requestedWidth = Math.min(sidebar.maxWidth, Math.max(sidebar.minWidth, newWidth))
+                }
+            }
 
             FolderPane {
                 id: leftPane

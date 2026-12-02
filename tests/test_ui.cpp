@@ -2633,6 +2633,99 @@ private slots:
         closeAndFlush(window);
     }
 
+    void sidebarDividerShowsResizeCursorAndDrags()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("a/b/c/d/e"));
+        FolioWindowFixture f(home.path(), home.filePath("a/b/c/d"), "columns", QSize(976, 600), 1);
+        QVERIFY(f.ready);
+        auto *columns = findVisibleItem(f.pane, [](QQuickItem *item) {
+            return item->property("folderWidths").isValid();
+        });
+        QVERIFY(columns);
+        auto *flick = findVisibleItem(columns, [](QQuickItem *item) {
+            return item->inherits("QQuickFlickable");
+        });
+        QVERIFY(flick);
+        QTRY_VERIFY(flick->property("contentX").toReal() > 100.0);
+        const qreal startScroll = flick->property("contentX").toReal();
+        const auto startWidth = f.sidebar->width();
+
+        // Shrinking the sidebar past its minimum keeps the leading column anchored
+        // instead of pulling earlier ancestors out from behind the sidebar.
+        const auto edge = f.sidebar->mapToScene(QPointF(startWidth - 2, 50)).toPoint();
+        QTest::mouseMove(f.window, edge);
+        QTRY_COMPARE(f.window->cursor().shape(), Qt::SizeHorCursor);
+        QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, edge);
+        const QPoint shrunkEnd(20, edge.y());
+        QTest::mouseMove(f.window, shrunkEnd);
+        QTRY_COMPARE(f.sidebar->width(), qRound(120.0 * f.theme.textScale()));
+        QCOMPARE(flick->property("contentX").toReal(), startScroll);
+        QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, shrunkEnd);
+        QCOMPARE(flick->property("contentX").toReal(), startScroll);
+
+        // Widening the sidebar back out keeps the same leading column anchored
+        // without covering visible columns or sticking at a shifted offset.
+        const auto shrunkEdge = f.sidebar->mapToScene(QPointF(f.sidebar->width(), 50)).toPoint();
+        QTest::mouseMove(f.window, shrunkEdge);
+        QTRY_COMPARE(f.window->cursor().shape(), Qt::SizeHorCursor);
+        QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, shrunkEdge);
+        const QPoint wideEnd = shrunkEdge + QPoint(140, 0);
+        QTest::mouseMove(f.window, wideEnd);
+        QTRY_COMPARE(f.sidebar->width(), qRound(120.0 * f.theme.textScale()) + 140);
+        QCOMPARE(flick->property("contentX").toReal(), startScroll);
+        QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, wideEnd);
+        QCOMPARE(flick->property("contentX").toReal(), startScroll);
+
+        // Folder column dividers inside FolderPane must show the resize cursor on
+        // both halves of their hit area, and shrinking one keeps contentX anchored.
+        QList<QQuickItem *> columnDividers;
+        std::function<void(QQuickItem *)> collectDividers = [&](QQuickItem *item) {
+            if (!item || !item->isVisible())
+                return;
+            if (item->property("targetWidth").isValid() && item->property("dragging").isValid())
+                columnDividers.append(item);
+            for (QQuickItem *child : item->childItems())
+                collectDividers(child);
+        };
+        collectDividers(columns);
+        QList<QQuickItem *> visibleDividers;
+        for (QQuickItem *div : columnDividers) {
+            const qreal x = div->mapToScene(QPointF(0, 50)).x();
+            if (x > f.pane->mapToScene(QPointF(0, 0)).x() + 20 && x < f.window->width() - 20)
+                visibleDividers.append(div);
+        }
+        QVERIFY(visibleDividers.size() >= 2);
+        for (QQuickItem *div : visibleDividers) {
+            const QPoint center = div->mapToScene(QPointF(0, 50)).toPoint();
+            for (int dx : {-3, 0, 3}) {
+                QTest::mouseMove(f.window, center + QPoint(dx, 0));
+                QTRY_COMPARE(f.window->cursor().shape(), Qt::SizeHorCursor);
+            }
+        }
+        QQuickItem *firstDiv = visibleDividers.first();
+        const QPoint colStart = firstDiv->mapToScene(QPointF(0, 50)).toPoint();
+        const qreal colBefore = firstDiv->property("targetWidth").toReal();
+        QTest::mouseMove(f.window, colStart);
+        QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, colStart);
+        const QPoint colEnd = colStart - QPoint(80, 0);
+        QTest::mouseMove(f.window, colEnd);
+        QTRY_COMPARE(firstDiv->property("targetWidth").toReal(), colBefore - 80.0);
+        QCOMPARE(flick->property("contentX").toReal(), startScroll);
+        QTRY_COMPARE(qRound(firstDiv->mapToScene(QPointF(0, 50)).x()), colEnd.x());
+        QCOMPARE(flick->property("contentX").toReal(), startScroll);
+        QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, colEnd);
+
+        // Mouse thumb buttons still navigate history inside the pane.
+        f.backend->navigate(home.filePath("a/b/c"));
+        QTRY_COMPARE(f.backend->path(), home.filePath("a/b/c"));
+        const QPoint paneCenter = f.pane->mapToScene(QPointF(f.pane->width() / 2, f.pane->height() / 2)).toPoint();
+        QTest::mouseClick(f.window, Qt::BackButton, Qt::NoModifier, paneCenter);
+        QTRY_COMPARE(f.backend->path(), home.filePath("a/b/c/d"));
+        QTest::mouseClick(f.window, Qt::ForwardButton, Qt::NoModifier, paneCenter);
+        QTRY_COMPARE(f.backend->path(), home.filePath("a/b/c"));
+    }
+
     void columnsKeepActiveColumnVisibleInNarrowAndMediumViewports_data()
     {
         QTest::addColumn<bool>("mirrored");
@@ -2802,6 +2895,41 @@ private slots:
         window->resize(315, 500);
         QTRY_VERIFY(!detailsItem());
         QTRY_VERIFY(here->hasActiveFocus());
+
+        // Widen only the active folder, dragging toward the trailing edge.
+        window->resize(1089, 500);
+        QTRY_VERIFY(detailsItem());
+        const auto edge = here->mapToScene(QPointF(mirrored ? -0.5 : here->width() + 0.5, 50)).toPoint();
+        const QPoint end = edge + QPoint(mirrored ? -70 : 70, 0);
+        const auto original = here->width();
+        const auto ancestorBefore = ancestor->width();
+        QTest::mouseMove(window, edge);
+        QTRY_COMPARE(window->cursor().shape(), Qt::SizeHorCursor);
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, edge);
+        QTest::mouseMove(window, end);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        QTRY_COMPARE(here->width(), original + 70);
+        QCOMPARE(ancestor->width(), ancestorBefore);
+
+        // Shrink the active folder back narrower than default in both LTR and RTL.
+        const auto shrinkStart = here->mapToScene(QPointF(mirrored ? -0.5 : here->width() + 0.5, 50)).toPoint();
+        const QPoint shrinkEnd = shrinkStart + QPoint(mirrored ? 110 : -110, 0);
+        QTest::mouseMove(window, shrinkStart);
+        QTRY_COMPARE(window->cursor().shape(), Qt::SizeHorCursor);
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, shrinkStart);
+        QTest::mouseMove(window, shrinkEnd);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, shrinkEnd);
+        QTRY_COMPARE(here->width(), original - 40);
+        QCOMPARE(ancestor->width(), ancestorBefore);
+
+        // A new view starts with the default widths even for the same path.
+        std::unique_ptr<QObject> fresh(component.create());
+        QVERIFY(fresh);
+        auto *freshColumns = fresh->findChild<QQuickItem *>("columns");
+        QVariant freshWidth;
+        QVERIFY(QMetaObject::invokeMethod(freshColumns, "widthFor", Q_RETURN_ARG(QVariant, freshWidth),
+                                          Q_ARG(QVariant, home.filePath("Pictures"))));
+        QCOMPARE(freshWidth.toInt(), original);
     }
 
     void helpOverlayFitsWithoutTruncationAndScrollsWhenCompact()

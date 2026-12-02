@@ -616,13 +616,17 @@ FocusScope {
     }
 
     // The mouse's back and forward thumb buttons move through history, as in
-    // a browser. Only those buttons are taken; every other click passes
-    // through to what's underneath.
-    MouseArea {
-        anchors.fill: parent
+    // a browser. Using TapHandlers instead of an overlay MouseArea lets child
+    // controls (resize dividers, breadcrumbs) keep their hover cursors.
+    TapHandler {
         enabled: !pane.modalOpen
-        acceptedButtons: Qt.BackButton | Qt.ForwardButton
-        onPressed: mouse => mouse.button === Qt.BackButton ? backend.back() : backend.forward()
+        acceptedButtons: Qt.BackButton
+        onPressedChanged: if (pressed) backend.back()
+    }
+    TapHandler {
+        enabled: !pane.modalOpen
+        acceptedButtons: Qt.ForwardButton
+        onPressedChanged: if (pressed) backend.forward()
     }
 
     // Dialogs are loaded lazily on first use so cold start and new panes skip
