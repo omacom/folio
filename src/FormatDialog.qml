@@ -55,14 +55,12 @@ FolioDialog {
                 Layout.fillWidth: true
                 visible: !!dialog.drive && dialog.drive.label.length > 0
                 text: dialog.drive ? dialog.drive.label : ""
-                textFormat: Text.PlainText
                 color: theme.brightForeground
                 elide: Text.ElideRight
             }
             FolioText {
                 Layout.fillWidth: true
                 text: dialog.drive ? dialog.drive.title : ""
-                textFormat: Text.PlainText
                 color: dialog.drive && dialog.drive.label.length > 0 ? theme.secondaryForeground : theme.brightForeground
                 elide: Text.ElideRight
             }
@@ -122,34 +120,18 @@ FolioDialog {
         color: theme.red
         wrapMode: Text.Wrap
     }
-    Flow {
-        id: actions
-        Layout.fillWidth: true
-        readonly property real singleLineWidth: {
-            let total = 0, shown = 0
-            for (let i = 0; i < children.length; ++i) {
-                const child = children[i]
-                if (child.visible && child.implicitWidth > 0) {
-                    total += child.implicitWidth
-                    shown++
-                }
-            }
-            return shown > 0 ? total + (shown - 1) * spacing : 0
-        }
-        Layout.alignment: Qt.AlignRight
-        Layout.maximumWidth: Math.ceil(singleLineWidth)
-        spacing: 10
+    actions: [
         PlainButton {
             id: cancelButton
-            width: Math.min(implicitWidth, actions.width)
+            width: Math.min(implicitWidth, dialog.actionsWidth)
             text: qsTr("Cancel")
             onClicked: dialog.close()
-        }
+        },
         PlainButton {
-            width: Math.min(implicitWidth, actions.width)
+            width: Math.min(implicitWidth, dialog.actionsWidth)
             text: qsTr("Format")
             destructive: true
             onClicked: dialog.format()
         }
-    }
+    ]
 }

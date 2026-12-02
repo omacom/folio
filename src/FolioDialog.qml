@@ -14,7 +14,9 @@ FocusScope {
     property int cardWidth: 520
     property color edge: theme.accent
     property alias spacing: column.spacing
-    default property alias content: column.data
+    default property alias content: body.data
+    property alias actions: actionsFlow.data
+    readonly property real actionsWidth: actionsFlow.width
 
     signal scrimClicked()
 
@@ -133,11 +135,39 @@ FocusScope {
                 FolioText {
                     Layout.fillWidth: true
                     text: dialog.title
-                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: theme.brightForeground
                     size: 16
                     font.weight: Font.DemiBold
+                }
+
+                ColumnLayout {
+                    id: body
+                    Layout.fillWidth: true
+                    spacing: column.spacing
+                    visible: children.length > 0
+                }
+
+                Flow {
+                    id: actionsFlow
+                    Layout.fillWidth: true
+                    visible: children.length > 0
+                    // Right-aligned while every visible button fits on one line; wraps onto
+                    // a second line in narrow panes rather than spilling past the card edge.
+                    readonly property real singleLineWidth: {
+                        let total = 0, shown = 0
+                        for (let i = 0; i < children.length; ++i) {
+                            const child = children[i]
+                            if (child.visible && child.implicitWidth > 0) {
+                                total += child.implicitWidth
+                                shown++
+                            }
+                        }
+                        return shown > 0 ? total + (shown - 1) * spacing : 0
+                    }
+                    Layout.alignment: Qt.AlignRight
+                    Layout.maximumWidth: Math.ceil(singleLineWidth)
+                    spacing: 10
                 }
             }
         }

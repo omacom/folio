@@ -5,6 +5,7 @@ import QtQuick.Controls
 // tinted in the accent when highlighted, and no opening or closing
 // animation. Used for the right-click menu, its submenus and the sort menu.
 Menu {
+    id: menu
     enter: null
     exit: null
     topPadding: 4
@@ -52,6 +53,37 @@ Menu {
             popup(rtl ? p.x - width : p.x, p.y)
         } else {
             popup()
+        }
+    }
+
+    // Opt-in Shift polling for menus with a Shift-modified action (Trash →
+    // Delete…). Shift can go down or up anywhere while the menu's open, so
+    // it's checked a few times a second rather than through key events. When
+    // opened via Shift+F10, ignore the Shift key that opened the menu until
+    // it is released and pressed again.
+    property bool trackShift: false
+    property bool shifted: false
+    property bool waitingForShiftRelease: false
+
+    function syncShift(ignoreInitial) {
+        const down = fileOps.shiftHeld()
+        waitingForShiftRelease = ignoreInitial === true && down
+        shifted = !waitingForShiftRelease && down
+    }
+
+    Timer {
+        interval: 50
+        repeat: true
+        running: menu.trackShift && menu.visible
+        onTriggered: {
+            const down = fileOps.shiftHeld()
+            if (menu.waitingForShiftRelease) {
+                if (!down)
+                    menu.waitingForShiftRelease = false
+                menu.shifted = false
+            } else {
+                menu.shifted = down
+            }
         }
     }
 }

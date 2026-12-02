@@ -17090,6 +17090,243 @@ private slots:
         }
     }
 
+    // Q5: FileMenu opened via Shift+F10 waits for Shift release before switching Trash to Delete…,
+    // matching PlaceMenu, while Shift+right-click switches to Delete… immediately.
+    void fileMenuShiftF10WaitsForShiftRelease()
+    {
+        QTemporaryDir home, pluginsDir;
+        QVERIFY(QDir(home.path()).mkdir("files"));
+        write(home.filePath("files/alpha.txt"), "a");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps realFileOps;
+        Plugins bundled("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        qmlRegisterType<FolderModel>("Folio", 1, 0, "FolderModel");
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("realFileOps", &realFileOps);
+        engine.rootContext()->setContextProperty("plugins", &bundled);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", &places);
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                id: win
+                width: 900; height: 620; visible: true
+                property bool shiftDown: false
+                property string viewMode: "list"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                property QtObject fileOps: QtObject {
+                    signal renamed(string from, string to)
+                    signal done(string folder, string name)
+                    signal folderCreated(string folder, string name)
+                    signal failed(string message)
+                    signal notice(string notice)
+                    signal activateRequested()
+                    signal releasing(string root)
+                    signal drivesChanged()
+                    property string busy: ""
+                    property var clash: ({})
+                    property bool canPaste: false
+                    property string undoName: ""
+                    function shiftHeld() { return win.shiftDown }
+                    function inTrash(p) { return realFileOps.inTrash(p) }
+                    function appsFor(p, m) { return realFileOps.appsFor(p, m) }
+                    function canExtract(ps) { return realFileOps.canExtract(ps) }
+                    function canBurn(p) { return realFileOps.canBurn(p) }
+                    function burnTargets(p) { return realFileOps.burnTargets(p) }
+                    function canSetExecutable(ps) { return realFileOps.canSetExecutable(ps) }
+                    function executable(ps) { return realFileOps.executable(ps) }
+                    function defaultAppName(m) { return realFileOps.defaultAppName(m) }
+                }
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuShiftF10Test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *pane = root->property("paneItem").value<QObject *>();
+        QVERIFY(pane);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+
+        backend.navigate(home.filePath("files"));
+        QTRY_COMPARE(backend.folder()->count(), 1);
+        const QString alpha = home.filePath("files/alpha.txt");
+        QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), alpha);
+
+        const auto findMenu = [&]() -> QObject * {
+            for (QObject *child : pane->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("forSelection") >= 0)
+                    return child;
+            return nullptr;
+        };
+        const auto lastItem = [&](QObject *menu) -> QQuickItem * {
+            QQuickItem *item = nullptr;
+            const int idx = menu->property("count").toInt() - 1;
+            QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, idx));
+            return item;
+        };
+
+        // 1. Shift+F10 while Shift is held must keep "Trash" until Shift is released and pressed again.
+        window->setProperty("shiftDown", true);
+        QTest::keyClick(window, Qt::Key_F10, Qt::ShiftModifier);
+        QObject *menu = nullptr;
+        QTRY_VERIFY((menu = findMenu()) && menu->property("visible").toBool());
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), true);
+        QCOMPARE(menu->property("shifted").toBool(), false);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Trash"));
+
+        // Holding Shift past the 50ms poll interval must still keep "Trash".
+        QTest::qWait(120);
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), true);
+        QCOMPARE(menu->property("shifted").toBool(), false);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Trash"));
+
+        // Releasing Shift clears the guard while staying "Trash".
+        window->setProperty("shiftDown", false);
+        QTRY_COMPARE(menu->property("waitingForShiftRelease").toBool(), false);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Trash"));
+
+        // Pressing Shift again switches to "Delete…".
+        window->setProperty("shiftDown", true);
+        QTRY_COMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Delete…"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // 2. Opening directly (as Shift+right-click does) while Shift is held shows "Delete…" right away.
+        const QVariantMap itemMap{{"path", alpha}, {"name", "alpha.txt"}, {"isDir", false}};
+        QVERIFY(QMetaObject::invokeMethod(pane, "showFileMenu",
+                                          Q_ARG(QVariant, itemMap),
+                                          Q_ARG(QVariant, home.filePath("files")),
+                                          Q_ARG(QVariant, QVariant::fromValue<QObject *>(nullptr)),
+                                          Q_ARG(QVariant, QPointF(20, 20)),
+                                          Q_ARG(QVariant, false)));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), false);
+        QCOMPARE(menu->property("shifted").toBool(), true);
+        QCOMPARE(lastItem(menu)->property("text").toString(), QStringLiteral("Delete…"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+    }
+
+    // Q5: Triggering a plugin target submenu item in either main or Share invokes backend.perform.
+    void fileMenuTriggersPluginTargetSubmenus()
+    {
+        QTemporaryDir home;
+        const QString file = home.filePath("notes.txt");
+        write(file, "x");
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Translator translator(home.filePath("language"), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 360; visible: true
+                property var performed: []
+                property QtObject backend: QtObject {
+                    property string path: ""
+                    property var details: ({})
+                    property var folder: ({ selectedCount: 0 })
+                    function perform(plugin, id, paths, target) {
+                        win.performed = win.performed.concat([[plugin, id, paths, target]])
+                    }
+                }
+                property QtObject fileOps: QtObject {
+                    property string undoName: ""
+                    property bool canPaste: false
+                    function inTrash(p) { return false }
+                    function appsFor(p, m) { return [] }
+                    function canExtract(ps) { return false }
+                    function canBurn(p) { return false }
+                    function burnTargets(p) { return [] }
+                    function canSetExecutable(ps) { return false }
+                    function executable(ps) { return false }
+                    function defaultAppName(m) { return "" }
+                    function shiftHeld() { return false }
+                }
+                property QtObject plugins: QtObject {
+                    function actionsFor(ps) {
+                        return [
+                            {
+                                plugin: "hosts",
+                                id: "copy",
+                                menu: "main",
+                                label: "Copy To",
+                                targets: [{ id: "nas", name: "NAS" }]
+                            },
+                            {
+                                plugin: "drop",
+                                id: "send",
+                                menu: "share",
+                                label: "Send To",
+                                targets: [{ id: "phone", name: "Phone" }]
+                            }
+                        ]
+                    }
+                }
+                FileMenu { id: menu }
+                function findSubMenu(parentMenu, title) {
+                    for (let i = 0; i < parentMenu.count; ++i) {
+                        const entry = parentMenu.itemAt(i)
+                        if (entry && entry.subMenu && entry.subMenu.title === title)
+                            return entry.subMenu
+                    }
+                    return null
+                }
+                function triggerTargets(path, folder) {
+                    menu.show({ path: path, name: "notes.txt", isDir: false, mime: "text/plain" }, folder)
+                    const copyMenu = findSubMenu(menu, "Copy To")
+                    if (copyMenu && copyMenu.count > 0)
+                        copyMenu.itemAt(0).triggered()
+                    const share = findSubMenu(menu, "Share")
+                    const sendMenu = share ? findSubMenu(share, "Send To") : null
+                    if (sendMenu && sendMenu.count > 0)
+                        sendMenu.itemAt(0).triggered()
+                    menu.close()
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuPluginTargetsTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "triggerTargets",
+                                          Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        const QVariantList performed = root->property("performed").toList();
+        QCOMPARE(performed.size(), 2);
+        QCOMPARE(performed.at(0).toList(), QVariantList({"hosts", "copy", QVariantList({file}), "nas"}));
+        QCOMPARE(performed.at(1).toList(), QVariantList({"drop", "send", QVariantList({file}), "phone"}));
+    }
+
     // M7: Sidebar PlaceRow drag-and-drop routes through the active pane's FileOps in split view.
     void sidebarPlaceRowDropTargetsActivePaneFileOps()
     {
