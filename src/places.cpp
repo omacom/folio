@@ -6,6 +6,7 @@
 #include <QCollator>
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -50,6 +51,11 @@ QString displayName(const QString &name) {
     return name == "omarchy" ? QStringLiteral("Omarchy") : name;
 }
 
+QString localBookmarkPath(const QString &uri) {
+    const QUrl url(uri);
+    return url.isLocalFile() ? QDir::cleanPath(url.toLocalFile()) : QString();
+}
+
 // Reads bookmark lines ("file:///path Label") into pinned entries, leaving
 // out folders already listed under Home and missing folders.
 QVariantList parseBookmarks(const QStringList &lines, const QString &home, const QStringList &hidden) {
@@ -60,13 +66,12 @@ QVariantList parseBookmarks(const QStringList &lines, const QString &home, const
         if (line.isEmpty())
             continue;
         const int space = line.indexOf(' ');
-        const QUrl url(space < 0 ? line : line.left(space));
+        const QString path = localBookmarkPath(space < 0 ? line : line.left(space));
         const QString label = space < 0 ? QString() : line.mid(space + 1).trimmed();
         // Remote bookmarks (sftp://, smb://) stay in the file for GTK, but
         // only local folders are pinned here for now.
-        if (!url.isLocalFile())
+        if (path.isEmpty())
             continue;
-        const QString path = QDir::cleanPath(url.toLocalFile());
         // Home's visible folders are already under Home; Omarchy also seeds
         // a few of those as bookmarks for the file dialogs.
         if (listedUnderHome(path, home, hidden) || seen.contains(path) || !QFileInfo(path).isDir())
@@ -372,6 +377,47 @@ void Places::unpin(const QString &path) {
         refreshPinned();
         emit changed();
     }
+}
+
+bool Places::movePin(const QString &path, const QString &destination) {
+    // GTK may have changed its bookmarks since the sidebar last refreshed.
+    QStringList lines = readBookmarkLines();
+    QStringList order;
+    for (const QVariant &pin : parseBookmarks(lines, m_home, m_hidden))
+        order << pin.toMap().value("path").toString();
+    const qsizetype from = order.indexOf(QDir::cleanPath(path));
+    const qsizetype to = order.indexOf(QDir::cleanPath(destination));
+    if (from < 0 || to < 0 || from == to)
+        return false;
+    order.move(from, to);
+
+    // Put the pins back into their existing slots. Keep all lines for a
+    // duplicate pin together so its first label and its new order survive.
+    QHash<QString, QStringList> linesByPath;
+    for (const QString &pin : order)
+        linesByPath.insert(pin, {});
+    QList<qsizetype> pinSlots;
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        const QString pin = localBookmarkPath(lines[i].trimmed().section(' ', 0, 0));
+        auto entry = linesByPath.find(pin);
+        if (entry != linesByPath.end()) {
+            entry.value() << lines[i];
+            pinSlots << i;
+        }
+    }
+    qsizetype slot = 0;
+    for (const QString &pin : order) {
+        const auto entry = linesByPath.constFind(pin);
+        for (const QString &line : entry.value())
+            lines[pinSlots[slot++]] = line;
+    }
+    if (!writeBookmarkLines(lines)) {
+        emit failed(tr("Couldn't save the pin order to %1.").arg(bookmarksPath()));
+        return false;
+    }
+    refreshPinned();
+    emit changed();
+    return true;
 }
 
 QVariantList Places::physicalDrives(const QList<Mount> &mounts, const QString &systemDevice) {

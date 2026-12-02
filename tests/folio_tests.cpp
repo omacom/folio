@@ -5651,6 +5651,57 @@ private slots:
         QCOMPARE(places.pinned().size(), 1);
     }
 
+    void placesReorderPinsInGtkBookmarks()
+    {
+        QTemporaryDir home;
+        for (const char *dir : {"Work/folio notes", "Work/hype", "Work/files", "Downloads"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        const QString first = home.filePath("Work/folio notes");
+        const QString second = home.filePath("Work/hype");
+        const QString third = home.filePath("Work/files");
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        const QByteArray firstLine = QUrl::fromLocalFile(first).toEncoded() + " Folio Notes\n";
+        const QByteArray duplicate = QUrl::fromLocalFile(first + "/").toEncoded() + " Duplicate label\n";
+        const QByteArray secondLine = QUrl::fromLocalFile(second).toEncoded() + " Slides\n";
+        const QByteArray thirdLine = QUrl::fromLocalFile(third).toEncoded() + '\n';
+        const QByteArray downloads = QUrl::fromLocalFile(home.filePath("Downloads")).toEncoded() + " Downloads\n";
+        const QByteArray missing = QUrl::fromLocalFile(home.filePath("Work/missing")).toEncoded() + '\n';
+        const QByteArray remote = "sftp://studio/srv Studio\n";
+        write(bookmarks, firstLine + duplicate + downloads + secondLine + remote);
+        Places places(home.path());
+        QCOMPARE(places.pinned().size(), 2);
+
+        // A GTK app adds entries between sidebar refreshes.
+        write(bookmarks, firstLine + duplicate + downloads + secondLine + remote + thirdLine + missing);
+        QVERIFY(places.movePin(first, third));
+        QFile file(bookmarks);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), secondLine + thirdLine + downloads + firstLine + remote + duplicate + missing);
+        file.close();
+
+        const Places reloaded(home.path());
+        QStringList paths, names;
+        for (const QVariant &pin : reloaded.pinned()) {
+            paths << pin.toMap().value("path").toString();
+            names << pin.toMap().value("name").toString();
+        }
+        QCOMPARE(paths, QStringList({second, third, first}));
+        QCOMPARE(names, QStringList({"Slides", "files", "Folio Notes"}));
+        QVERIFY(!places.movePin(first, first));
+        QVERIFY(!places.movePin(first, home.filePath("Downloads")));
+
+        const QString folder = QFileInfo(bookmarks).absolutePath();
+        const auto permissions = QFile::permissions(folder);
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+        QSignalSpy failed(&places, &Places::failed);
+        const bool moved = places.movePin(first, second);
+        QVERIFY(QFile::setPermissions(folder, permissions));
+        QVERIFY(!moved);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(places.pinned(), reloaded.pinned());
+    }
+
     // Hide in a Home folder's sidebar menu takes it out of Home; Show in
     // Home puts it back. A hidden one can be pinned, and a rename takes its
     // hiding (or its pin) along.
@@ -6658,6 +6709,108 @@ private slots:
         QCOMPARE(menu->property("x").toReal(), 200.0);
         QCOMPARE(menu->property("y").toReal(), 150.0);
         QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+    }
+
+    void sidebarReordersPinsWithMouseAndKeyboard()
+    {
+        QTemporaryDir home;
+        Places places(home.path());
+        for (const char *dir : {"Work/First", "Work/Second", "Work/Third"}) {
+            QVERIFY(QDir(home.path()).mkpath(dir));
+            QCOMPARE(places.pin(home.filePath(dir)), QString());
+        }
+        places.refresh();
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 650; height: 480; visible: true
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: parent.height }
+                function rowNamed(name) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === name && item.clicked)
+                            return item
+                        stack.push(...item.children)
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarPinsTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *sidebar = root->findChild<QQuickItem *>("sidebar");
+        QVERIFY(sidebar);
+        auto position = [&](const QString &name) {
+            QVariant result;
+            QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
+            auto *row = result.value<QQuickItem *>();
+            return row ? row->mapToScene(QPointF(50, row->height() / 2)).toPoint() : QPoint();
+        };
+        auto order = [&]() {
+            QStringList names;
+            for (const QVariant &pin : places.pinned())
+                names << pin.toMap().value("name").toString();
+            return names;
+        };
+        auto drag = [&](const QPoint &from, const QPoint &over, const QPoint &release) {
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(window, (from + over) / 2);
+            QTest::mouseMove(window, over);
+            QTest::mouseMove(window, release);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, release);
+        };
+
+        QTRY_VERIFY(!position("Third").isNull());
+        QTRY_VERIFY(position("First").y() < position("Third").y());
+        drag(position("First"), position("Third"), position("Third"));
+        QTRY_COMPARE(order(), QStringList({"Second", "Third", "First"}));
+        QCOMPARE(backend.path(), home.path());
+
+        // Reordering rebuilds the rows. Wait for their new positions.
+        QTRY_VERIFY(position("Second").y() < position("First").y());
+        drag(position("First"), position("Second"), QPoint(400, position("Second").y()));
+        QCoreApplication::processEvents();
+        QCOMPARE(order(), QStringList({"Second", "Third", "First"}));
+        drag(position("First"), position("Second"), position("Second"));
+        QTRY_COMPARE(order(), QStringList({"First", "Second", "Third"}));
+
+        // The first pin can move down. The keyboard cursor follows it so it
+        // can be moved back up using the menu again.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        const int pinnedAt = sidebar->property("pinnedAt").toInt();
+        sidebar->setProperty("cursor", pinnedAt);
+        for (const bool down : {true, false}) {
+            QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(order(), down ? QStringList({"Second", "First", "Third"})
+                                       : QStringList({"First", "Second", "Third"}));
+            QCOMPARE(sidebar->property("cursor").toInt(), pinnedAt + (down ? 1 : 0));
+        }
+        QTRY_VERIFY(position("First").y() < position("Second").y());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, position("Second"));
+        QTRY_COMPARE(backend.path(), home.filePath("Work/Second"));
     }
 
     void sidebarMenusSurviveDelegateRebuildAndPositionInLtrAndRtl()

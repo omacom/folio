@@ -156,6 +156,21 @@ Rectangle {
         function onRenameRequested(path) { sidebar.renameRequested(path) }
         function onDeleteRequested(path) { sidebar.deleteRequested(path) }
         function onTrashRequested(path) { sidebar.trashRequested(path) }
+        function onMovePinRequested(path, destination) { sidebar.movePin(path, destination) }
+    }
+
+    property Item draggedPin: null
+    function pinAt(scenePosition) {
+        if (!flick.contains(flick.mapFromItem(null, scenePosition)))
+            return null
+        const at = column.mapFromItem(null, scenePosition)
+        const row = column.childAt(at.x, at.y)
+        return row && row.index !== undefined && pinRows.itemAt(row.index) === row ? row : null
+    }
+    function movePin(path, destination) {
+        const keepCursor = rows[cursor]?.path === path
+        if (places.movePin(path, destination) && keepCursor)
+            cursor = pinnedAt + places.pinned.findIndex(pin => pin.path === path)
     }
 
     Loader {
@@ -184,7 +199,7 @@ Rectangle {
         return best
     }
 
-    // A drive that couldn't be let go of says why where the files are.
+    // Sidebar operations report their failures where the files are.
     Connections {
         target: places
         function onFailed(message) { sidebar.target.showMessage(message) }
@@ -407,6 +422,31 @@ Rectangle {
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
+                    readonly property Item pinOver: pinDrag.active ? sidebar.pinAt(pinDrag.centroid.scenePosition) : null
+                    opacity: pinDrag.active ? 0.5 : 1
+                    DragHandler {
+                        id: pinDrag
+                        target: null
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        cursorShape: Qt.ClosedHandCursor
+                        onActiveChanged: sidebar.draggedPin = active ? pinRow : null
+                        onGrabChanged: (transition, point) => {
+                            if (transition !== PointerDevice.UngrabExclusive)
+                                return
+                            const destination = sidebar.pinAt(point.scenePosition)
+                            // Reordering replaces the rows after the grab is released.
+                            if (destination && destination !== pinRow)
+                                Qt.callLater(sidebar.movePin, pinRow.modelData.path, destination.modelData.path)
+                        }
+                    }
+                    Rectangle {
+                        visible: sidebar.draggedPin !== null && sidebar.draggedPin !== pinRow
+                                 && sidebar.draggedPin.pinOver === pinRow
+                        width: parent.width
+                        height: 2
+                        y: visible && sidebar.draggedPin.index < pinRow.index ? parent.height - height : 0
+                        color: theme.accent
+                    }
                     // The name ends short of the unpin button while it shows:
                     // hovered, or on the keyboard's row, where Delete does
                     // the same.

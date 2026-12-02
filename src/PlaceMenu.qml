@@ -11,10 +11,12 @@ FolioMenu {
     // pinned rather than one of home's own.
     property var place: ({})
     property bool pinned: false
+    readonly property int pinIndex: pinned ? places.pinned.findIndex(pin => pin.path === place.path) : -1
 
     signal renameRequested(string path)
     signal trashRequested(string path)
     signal deleteRequested(string path)
+    signal movePinRequested(string path, string destination)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
     // beside the row, with its first entry already highlighted. When opened
@@ -56,6 +58,18 @@ FolioMenu {
     FolioMenuItem {
         text: menu.pinned ? qsTr("Unpin") : qsTr("Hide")
         onTriggered: menu.pinned ? places.unpin(menu.place.path) : places.hideFromHome(menu.place.path)
+    }
+    FolioMenuItem {
+        shown: menu.pinned && places.pinned.length > 1
+        enabled: menu.pinIndex > 0
+        text: qsTr("Move Up")
+        onTriggered: menu.movePinRequested(menu.place.path, places.pinned[menu.pinIndex - 1].path)
+    }
+    FolioMenuItem {
+        shown: menu.pinned && places.pinned.length > 1
+        enabled: menu.pinIndex >= 0 && menu.pinIndex < places.pinned.length - 1
+        text: qsTr("Move Down")
+        onTriggered: menu.movePinRequested(menu.place.path, places.pinned[menu.pinIndex + 1].path)
     }
     MenuLine { }
     FolioMenuItem {
