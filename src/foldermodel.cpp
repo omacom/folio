@@ -499,6 +499,12 @@ std::pair<QString, QString> mimeAndKindForName(const QString &name, const QMimeD
     return {mime, FolderModel::kindForMime(mime, ext)};
 }
 
+inline bool skipDotEntry(const char *name, bool showHidden) {
+    if (name[0] != '.')
+        return false;
+    return !showHidden || name[1] == '\0' || (name[1] == '.' && name[2] == '\0');
+}
+
 bool statEntry(int dfd, const char *name, struct stat *st, int *linkError) {
     *linkError = 0;
     if (::fstatat(dfd, name, st, 0) == 0)
@@ -787,6 +793,29 @@ QString FolderModel::kindForMime(const QString &mime, const QString &extension) 
     return kind;
 }
 
+QString FolderModel::refinedKind(const QString &currentKind, const QString &sniffedMime, const QString &extension) {
+    const QString sniffedKind = kindForMime(sniffedMime, extension);
+    if (currentKind.isEmpty() || currentKind == QLatin1String("other") || currentKind == QLatin1String("text")
+        || (sniffedKind != QLatin1String("other") && sniffedKind != QLatin1String("text")))
+        return sniffedKind;
+    return currentKind;
+}
+
+QString FolderModel::typeName(const QString &mime) {
+    static QString cachedLocale;
+    static QHash<QString, QString> cache;
+    const QString locale = QLocale().name();
+    if (locale != cachedLocale) {
+        cachedLocale = locale;
+        cache.clear();
+    }
+    if (const auto it = cache.constFind(mime); it != cache.cend())
+        return *it;
+    const QString comment = QMimeDatabase().mimeTypeForName(mime).comment();
+    cache.insert(mime, comment);
+    return comment;
+}
+
 QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidden, const QString &sort,
                                               QString *error, const std::function<bool()> &stop,
                                               const QLocale &locale) {
@@ -814,12 +843,8 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
     QMimeDatabase mimes;
     while (dirent *ent = ::readdir(dir)) {
         const char *raw = ent->d_name;
-        if (raw[0] == '.') {
-            if (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0'))
-                continue;
-            if (!showHidden)
-                continue;
-        }
+        if (skipDotEntry(raw, showHidden))
+            continue;
         if (stop && stop()) {
             ::closedir(dir);
             return {};
@@ -963,12 +988,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         const QString dirPrefix = currentDir.endsWith(QLatin1Char('/')) ? currentDir : currentDir + QLatin1Char('/');
         while (dirent *ent = ::readdir(dir)) {
             const char *raw = ent->d_name;
-            if (raw[0] == '.') {
-                if (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0'))
-                    continue;
-                if (!showHidden)
-                    continue;
-            }
+            if (skipDotEntry(raw, showHidden))
+                continue;
             if (stop && stop()) {
                 ::closedir(dir);
                 return {};
@@ -1223,12 +1244,8 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
             break;
         }
         const char *raw = ent->d_name;
-        if (raw[0] == '.') {
-            if (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0'))
-                continue;
-            if (!showHidden)
-                continue;
-        }
+        if (skipDotEntry(raw, showHidden))
+            continue;
         ++count;
         const char *dot = std::strrchr(raw, '.');
         if (!dot || dot[1] == '\0')
@@ -1277,12 +1294,8 @@ static int itemCountBounded(const QString &folder, bool showHidden, const std::f
             return err != 0 ? -1 : count;
         }
         const char *raw = ent->d_name;
-        if (raw[0] == '.') {
-            if (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0'))
-                continue;
-            if (!showHidden)
-                continue;
-        }
+        if (skipDotEntry(raw, showHidden))
+            continue;
         if (stop && stop()) {
             ::closedir(dir);
             return -1;
@@ -1342,16 +1355,7 @@ void FolderModel::reload() {
         const bool same = error == m_error && !m_entries.isEmpty() && sameListing(m_entries, entries);
         if (!same)
             setEntries(entries);
-        if (!m_selected.isEmpty()) {
-            QSet<QString> still;
-            for (const Entry &e : m_entries)
-                if (m_selected.contains(e.path))
-                    still.insert(e.path);
-            if (still != m_selected) {
-                m_selected = still;
-                emit selectionChanged();
-            }
-        }
+        pruneSelection();
         // Every drive's trash is watched while the trash is shown, as the home one is.
         for (const QString &dir : trashDirs.mid(1))
             if (!m_watcher.directories().contains(dir + "/files"))
@@ -1373,8 +1377,7 @@ void FolderModel::reload() {
         const QStringList trashDirs = isTrash(path) ? FileOps::trashDirs() : QStringList();
         auto entries = isPluginView(path) ? listItems(items, query)
                      : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter)
-                     : query.isEmpty() || path == recentPath() ? list(path, showHidden, sort, &error, overtaken, locale)
-                     : search(path, query, showHidden, sort, overtaken, 1000, locale, filter);
+                     : list(path, showHidden, sort, &error, overtaken, locale);
         const CompiledFilter compiledFilter(filter);
         if (!isPluginView(path) && !compiledFilter.empty)
             entries.removeIf([&](const Entry &entry) { return !compiledFilter.matches(entry); });
@@ -1433,15 +1436,7 @@ void FolderModel::countFolders(quint64 generation) {
         }
         if (updated.isEmpty())
             return;
-        std::sort(updated.begin(), updated.end());
-        int i = 0;
-        while (i < updated.size()) {
-            int j = i;
-            while (j + 1 < updated.size() && updated[j + 1] <= updated[j] + 1)
-                ++j;
-            emit dataChanged(index(updated[i]), index(updated[j]), {ItemCountRole});
-            i = j + 1;
-        }
+        emitRowsChanged(std::move(updated), ItemCountRole);
         // QML re-reads its get() snapshots (the current item, which the
         // details column shows) on countChanged, and the counts they show
         // just arrived.
@@ -1522,6 +1517,33 @@ QVariantMap FolderModel::toMap(const Entry &entry) {
     };
 }
 
+void FolderModel::emitRowsChanged(QVector<int> rows, int role) {
+    if (rows.isEmpty())
+        return;
+    std::sort(rows.begin(), rows.end());
+    int i = 0;
+    while (i < rows.size()) {
+        int j = i;
+        while (j + 1 < rows.size() && rows[j + 1] <= rows[j] + 1)
+            ++j;
+        emit dataChanged(index(rows[i]), index(rows[j]), {role});
+        i = j + 1;
+    }
+}
+
+void FolderModel::pruneSelection() {
+    if (m_selected.isEmpty())
+        return;
+    QSet<QString> still;
+    for (const Entry &e : std::as_const(m_entries))
+        if (m_selected.contains(e.path))
+            still.insert(e.path);
+    if (still != m_selected) {
+        m_selected = std::move(still);
+        emit selectionChanged();
+    }
+}
+
 void FolderModel::setSelected(const QSet<QString> &paths) {
     if (paths == m_selected)
         return;
@@ -1541,15 +1563,7 @@ void FolderModel::setSelected(const QSet<QString> &paths) {
                 if (!previous.contains(p))
                     if (const auto it = m_pathIndex.constFind(p); it != m_pathIndex.cend())
                         changed.push_back(*it);
-            std::sort(changed.begin(), changed.end());
-            int i = 0;
-            while (i < changed.size()) {
-                int j = i;
-                while (j + 1 < changed.size() && changed[j + 1] == changed[j] + 1)
-                    ++j;
-                emit dataChanged(index(changed[i]), index(changed[j]), {SelectedRole});
-                i = j + 1;
-            }
+            emitRowsChanged(std::move(changed), SelectedRole);
         } else {
             emit dataChanged(index(0), index(m_entries.size() - 1), {SelectedRole});
         }
@@ -1662,11 +1676,7 @@ void FolderModel::searchHere(quint64 generation) {
             if (!sameListing(m_entries, all))
                 setEntries(all);
             // What was selected and is no longer found isn't selected.
-            QSet<QString> still;
-            for (const Entry &e : std::as_const(m_entries))
-                if (m_selected.contains(e.path))
-                    still.insert(e.path);
-            setSelected(still);
+            pruneSelection();
         }
         setLoading(false);
         emit loaded();
@@ -1754,16 +1764,23 @@ void FolderModel::setExpanded(int row, bool expanded) {
         while (end < m_entries.size() && m_entries[end].depth > m_entries[row].depth)
             ++end;
         if (end > row + 1) {
-            QSet<QString> selected = m_selected;
-            for (int r = row + 1; r < end; ++r)
-                selected.remove(m_entries[r].path);
+            QStringList removed;
+            if (!m_selected.isEmpty()) {
+                for (int r = row + 1; r < end; ++r)
+                    if (m_selected.contains(m_entries[r].path))
+                        removed << m_entries[r].path;
+            }
             beginRemoveRows({}, row + 1, end - 1);
             m_entries.remove(row + 1, end - row - 1);
             m_pathIndexDirty = true;
             endRemoveRows();
             emit countChanged();
             // What was selected inside goes with it.
-            setSelected(selected);
+            if (!removed.isEmpty()) {
+                for (const QString &p : removed)
+                    m_selected.remove(p);
+                emit selectionChanged();
+            }
         }
         emit dataChanged(at, at, {ExpandedRole});
         return;
@@ -1865,12 +1882,8 @@ void FolderModel::collapseAll() {
     for (const Entry &e : std::as_const(m_entries))
         if (e.depth == 0)
             own.push_back(e);
-    QSet<QString> selected;
-    for (const Entry &e : std::as_const(own))
-        if (m_selected.contains(e.path))
-            selected.insert(e.path);
     setEntries(own);
-    setSelected(selected);
+    pruneSelection();
 }
 
 int FolderModel::indexOfPath(const QString &path) const {

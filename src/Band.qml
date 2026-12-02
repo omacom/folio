@@ -9,10 +9,20 @@ MouseArea {
 
     // The GridView or ListView, and the area each item takes in it.
     required property var view
-    required property var rectOf
+    // Uniform row height for a single-column ListView; when set, `rectOf` and
+    // `rangeFor` are computed automatically.
+    property int rowHeight: 0
+    property var rectOf: rowHeight > 0
+        ? (i) => Qt.rect(0, i * band.rowHeight, band.view.width, band.rowHeight)
+        : null
     // Optional [first, last] index bounds overlapping `area`, so rubber-band
     // selection in large folders only checks items near the band.
-    property var rangeFor: null
+    property var rangeFor: rowHeight > 0
+        ? (area) => [
+            Math.max(0, Math.floor(area.y / band.rowHeight)),
+            Math.min(band.view.count - 1, Math.floor((area.y + area.height) / band.rowHeight))
+        ]
+        : null
 
     property point start
     property point end

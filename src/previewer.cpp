@@ -324,11 +324,7 @@ QVariantMap Previewer::item() const {
         map.insert("linkTarget", m_linkTarget);
     if (!m_readType.isEmpty()) {
         map.insert("mime", m_readType);
-        const QString readKind = FolderModel::kindForMime(m_readType, e.isDir ? QString() : e.extension);
-        // Keep a specific extension-derived kind (e.g. .zig -> "code") when
-        // content sniffing only yields a generic kind ("text" or "other").
-        if (e.kind == "other" || e.kind == "text" || (readKind != "other" && readKind != "text"))
-            map.insert("kind", readKind);
+        map.insert("kind", FolderModel::refinedKind(e.kind, m_readType, e.isDir ? QString() : e.extension));
     }
     return map;
 }
@@ -342,7 +338,7 @@ QString Previewer::url() const {
 QString Previewer::type() const {
     if (m_index < 0 || m_index >= m_entries.size())
         return {};
-    return QMimeDatabase().mimeTypeForName(m_readType.isEmpty() ? m_entries.at(m_index).mime : m_readType).comment();
+    return FolderModel::typeName(m_readType.isEmpty() ? m_entries.at(m_index).mime : m_readType);
 }
 
 void Previewer::next() { move(Move::Next); }

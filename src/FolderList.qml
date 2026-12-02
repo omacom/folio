@@ -27,17 +27,9 @@ FileListView {
     onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
-    onCurrentIndexChanged: selecting.cursorMoved()
     Keys.onPressed: (event) => selecting.page(event) || selecting.stepList(event)
 
-    Band {
-        view: list
-        rectOf: (i) => Qt.rect(0, i * list.rowHeight, list.width, list.rowHeight)
-        rangeFor: (area) => [
-            Math.max(0, Math.floor(area.y / list.rowHeight)),
-            Math.min(list.count - 1, Math.floor((area.y + area.height) / list.rowHeight))
-        ]
-    }
+    Band { view: list; rowHeight: list.rowHeight }
 
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item
@@ -107,17 +99,5 @@ FileListView {
         onToggled: { list.forceActiveFocus(); backend.folder.setExpanded(index, !expanded) }
         onClicked: (modifiers) => { selecting.click(index, modifiers); list.forceActiveFocus() }
         onActivated: backend.open(path)
-    }
-
-    FolioText {
-        anchors.centerIn: parent
-        // A search says it's looking until it finds something, or is done.
-        readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
-        visible: list.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
-        text: searching ? qsTr("Searching…")
-            : backend.folder.query ? qsTr("Nothing matches “%1”").arg(backend.folder.query)
-            : plugins.views[backend.path] ? plugins.views[backend.path].empty : qsTr("This folder is empty")
-        textFormat: Text.PlainText
-        color: theme.secondaryForeground
     }
 }
