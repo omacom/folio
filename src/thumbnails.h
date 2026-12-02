@@ -32,7 +32,8 @@ public:
 
     // Returns a thumbnail no larger than `size` on its longest side, from the
     // cache when it is fresh, or a null image when none can be made.
-    QImage load(const QString &path, const QString &mime, int size) const;
+    QImage load(const QString &path, const QString &mime, int size,
+                const std::function<bool()> &stop = {}) const;
     // Fast disk-cache probe: checks only the local cache/failure files before
     // touching the source file, so cold misses never block behind slow mounts.
     CacheLookup loadCached(const QString &path, int size, QImage *imageOut) const;
@@ -73,6 +74,11 @@ private:
     QString cachePath(const QString &key, int size) const;
     QString failPath(const QString &key) const;
     QString sharpPath(const QString &stem, int pixels, bool alpha) const;
+    CacheLookup probeCache(const QString &path, int size, bool localOnly,
+                           QImage *imageOut = nullptr, QDateTime *modifiedOut = nullptr) const;
+    QImage sharpFromCache(const QString &path, int pixels, const QDateTime &knownModified = {}) const;
+    void cacheSharpInMemory(const QString &path, int pixels, const QDateTime &modified,
+                            const QImage &image) const;
     // Sets `attempted` when Qt's reader or a thumbnailer could take the file.
     QImage generate(const QString &path, const QString &mime, int pixels, bool &attempted,
                     const std::function<bool()> &stop = {}) const;

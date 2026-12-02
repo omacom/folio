@@ -106,7 +106,7 @@ private:
     void recomputeColors();
     void reload();
     void refreshRounding();
-    void watchShellConfig();
+    void watchFontConfigs(const QString &rearmPrefix = {});
     void readPortalTextScale();
     bool applyPortalTextScale(const QDBusVariant &value);
     qreal effectiveTextScale(qreal fixedPoints) const;
@@ -139,6 +139,5 @@ private:
     bool m_followingFont = false;
     bool m_reloadFontconfig = false;
     QFileSystemWatcher m_fontWatcher;
-    QFileSystemWatcher m_shellWatcher;
     QTimer m_fontDebounce;
 };

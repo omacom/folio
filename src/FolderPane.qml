@@ -78,9 +78,9 @@ FocusScope {
                                 || !!fileOps.clash.name
                                 || backend.mounter.asking
     onAskingChanged: if (!asking) focusView()
-    function showFileMenu(item, folder, anchor, at) {
+    function showFileMenu(item, folder, anchor, at, openedWithShift) {
         fileMenuLoader.active = true
-        fileMenuLoader.item.show(item, folder, anchor, at)
+        fileMenuLoader.item.show(item, folder, anchor, at, openedWithShift === true)
     }
     function openDialog(qml, init) {
         if (dialogLoader.item && dialogLoader.item.visible)
@@ -229,14 +229,12 @@ FocusScope {
     }
     Shortcut { sequence: "/"; enabled: pane.paneKeys && backend.path !== "recent:"; onActivated: pathBar.search() }
     // The right-click menu from the keyboard, beside the selected item.
-    Shortcut {
-        sequences: ["Alt+Return", "Alt+Enter", "Menu", "Shift+F10"]
-        enabled: pane.keys
-        onActivated: {
-            const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
-            pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null)
-        }
+    function showKeyFileMenu(openedWithShift) {
+        const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
+        pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null, openedWithShift)
     }
+    Shortcut { sequences: ["Alt+Return", "Alt+Enter", "Menu"]; enabled: pane.keys; onActivated: pane.showKeyFileMenu(false) }
+    Shortcut { sequence: "Shift+F10"; enabled: pane.keys; onActivated: pane.showKeyFileMenu(true) }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: fileOps.newFolder(backend.path) }
