@@ -5,11 +5,14 @@
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusUnixFileDescriptor>
+#include <QFile>
 #include <QFileInfo>
 #include <QLocale>
 #include <QMutex>
 #include <algorithm>
+#include <cerrno>
 #include <fcntl.h>
+#include <unistd.h>
 
 namespace {
 
@@ -371,4 +374,120 @@ Disks::Fit Disks::fit(const Disk &disk, qint64 imageSize) {
     if (!plugged)
         return Unfit;
     return disk.size < imageSize ? TooSmall : Fits;
+}
+
+std::optional<Disk> Disks::diskWithId(const QString &identity) {
+    for (const Disk &disk : list())
+        if (disk.identity == identity)
+            return disk;
+    return std::nullopt;
+}
+
+bool Disks::holds(const Disk &disk, const QString &path) {
+    const QFileInfo info(path);
+    const QString absolute = info.absoluteFilePath(), canonical = info.canonicalFilePath();
+    return std::any_of(disk.mounts.begin(), disk.mounts.end(), [&](const QString &root) {
+        const QString under = root.endsWith('/') ? root : root + '/';
+        return absolute.startsWith(under) || canonical.startsWith(under);
+    });
+}
+
+QString Disks::releaseForWrite(const Disk &disk) {
+    for (const QString &filesystem : disk.filesystems)
+        if (const QString error = unmount(filesystem); !error.isEmpty())
+            return error;
+    // An unlocked volume keeps its partition busy or prevents opening the disk whole.
+    for (const QString &encrypted : disk.unlocked)
+        if (const QString error = lock(encrypted); !error.isEmpty())
+            return error;
+    return {};
+}
+
+Disks::WorkResult Disks::formatDisk(const Disk &disk, const QString &type, const QString &label,
+                                    const std::atomic<bool> &cancelled) {
+    WorkResult result;
+    if (result.error = releaseForWrite(disk); !result.error.isEmpty())
+        return result;
+    // Cancelled while it was let go of, nothing's erased yet. Once
+    // udisks is formatting, it can't be stopped.
+    if (cancelled)
+        return result;
+    // Checked again after any wait (a password asked for) and before it's
+    // changed: a disk swapped meanwhile takes the same object path.
+    if (!diskWithId(disk.identity)) {
+        result.error = tr("The drive was changed or removed.");
+        return result;
+    }
+    // What each partition was goes first: the new one starts where
+    // the first did, and would come up still looking like its
+    // filesystem, for an automounter to mount before udisks could
+    // wipe it.
+    for (const QString &old : disk.partitions)
+        if (result.error = wipe(old); !result.error.isEmpty())
+            return result;
+    QString partition;
+    if (result.error = makeTable(disk); !result.error.isEmpty())
+        return result;
+    if (result.error = addPartition(disk, type, label, &partition); !result.error.isEmpty())
+        return result;
+    result.completed = true;
+    // Mounted again, it's back in the sidebar, ready to fill.
+    result.afterError = mount(partition);
+    return result;
+}
+
+QString Disks::writeImage(const QString &image, int fd, const std::atomic<bool> &cancelled, std::atomic<qint64> &bytes) {
+    QFile in(image);
+    if (!in.open(QIODevice::ReadOnly))
+        return tr("%1 couldn't be read.").arg(QFileInfo(image).fileName());
+    // 4 MiB at a time, as iso2sd's dd does.
+    QByteArray buffer(4 << 20, Qt::Uninitialized);
+    while (!cancelled) {
+        const qint64 read = in.read(buffer.data(), buffer.size());
+        if (read < 0)
+            return tr("%1 couldn't be read.").arg(QFileInfo(image).fileName());
+        if (read == 0)
+            break;
+        for (qint64 at = 0; at < read;) {
+            const ssize_t written = ::write(fd, buffer.constData() + at, read - at);
+            if (written < 0 && errno == EINTR)
+                continue;
+            // A device that takes nothing more is full, or gone.
+            if (written <= 0)
+                return tr("The drive stopped taking data (%1).").arg(qt_error_string(written < 0 ? errno : ENOSPC));
+            at += written;
+            bytes += written;
+        }
+    }
+    // What can't be synced (EINVAL) has nothing waiting to be.
+    if (::fsync(fd) != 0 && errno != EINVAL)
+        return tr("The drive stopped taking data (%1).").arg(qt_error_string(errno));
+    return {};
+}
+
+Disks::WorkResult Disks::burnImage(const Disk &disk, const QString &image, const std::atomic<bool> &cancelled,
+                                   std::atomic<qint64> &bytes) {
+    WorkResult result;
+    if (result.error = releaseForWrite(disk); !result.error.isEmpty())
+        return result;
+    // Cancelled while it was let go of, nothing's erased yet.
+    if (cancelled)
+        return result;
+    int fd = -1;
+    if (result.error = open(disk, &fd); !result.error.isEmpty())
+        return result;
+    // Opening it may have waited on a password, long enough to
+    // swap one stick for another.
+    if (!diskWithId(disk.identity))
+        result.error = tr("The drive was changed or removed.");
+    else
+        result.error = writeImage(image, fd, cancelled, bytes);
+    ::close(fd);
+    // Only a whole image is let go of; a partial one stays, to be
+    // burned again.
+    if (result.error.isEmpty() && !cancelled) {
+        result.completed = true;
+        result.afterError = eject(disk);
+    }
+    return result;
 }

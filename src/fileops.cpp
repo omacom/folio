@@ -39,41 +39,11 @@
 
 // What's been done and undone in this Folio, newest last, shared by every
 // window's FileOps, each told when they change. Kept in memory only, and
-// only the latest few. `s_pending` tracks newly created folders waiting to be
-// named so cancelling restores any redos (`s_savedRedo`) or evicted undo
-// entries (`s_evictedUndo`, oldest first) they displaced.
-struct PendingFolder {
-    QString path;
-    FileOps *owner = nullptr;
-    quint64 historyId = 0;
-};
-static QList<FileOps::Change> s_undo, s_redo, s_savedRedo, s_evictedUndo;
-static QList<PendingFolder> s_pending;
-static quint64 s_nextHistoryId = 1;
+// only the latest few.
+static QList<FileOps::Change> s_undo, s_redo;
 static QList<FileOps *> s_everyone;
 static constexpr int historyLength = 50;
 static constexpr int stopCheckMs = 100;
-
-static void clearPending() {
-    s_pending.clear();
-    s_savedRedo.clear();
-    s_evictedUndo.clear();
-}
-
-static void trimEvicted() {
-    while (s_evictedUndo.size() > s_pending.size())
-        s_evictedUndo.removeFirst();
-}
-
-// Marks matching pending folders as kept rather than cancelled, dropping any
-// saved redo branch and evicted undos that can no longer be restored.
-template <typename Predicate>
-static void settlePending(Predicate match) {
-    if (s_pending.removeIf(match) == 0)
-        return;
-    s_savedRedo.clear();
-    trimEvicted();
-}
 
 // Work under way in this Folio, whichever pane started it. Panes work side
 // by side, but an undo or redo runs alone, so nothing changes the items it
@@ -107,7 +77,6 @@ FileOps::FileOps(QObject *parent) : QObject(parent) {
 
 FileOps::~FileOps() {
     s_everyone.removeOne(this);
-    settlePending([this](const PendingFolder &p) { return p.owner == this; });
     release();
 }
 
@@ -203,10 +172,6 @@ bool FileOps::isCut(const QString &path) const {
 
 bool FileOps::shiftHeld() {
     return QGuiApplication::queryKeyboardModifiers() & Qt::ShiftModifier;
-}
-
-bool FileOps::altHeld() {
-    return QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier;
 }
 
 void FileOps::copy(const QStringList &paths) {
@@ -883,10 +848,6 @@ bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Wor
 void FileOps::cancel() {
     if (m_job)
         m_job->cancelled = true;
-    if (m_process) {
-        m_killed = true;
-        m_process->kill();
-    }
 }
 
 // "Restoring 3 of 120 items…" once there are several, `one` before that.
@@ -1023,6 +984,36 @@ QString FileOps::archiveName(const QStringList &paths, const QString &folder) {
     return freeName(folder, base + ".zip");
 }
 
+// Runs bsdtar in a worker thread, feeding each complete output line to
+// `onLine` and killing it if `job.cancelled` is set. Returns true on a clean
+// zero exit; otherwise returns false, with `*started` false if bsdtar couldn't
+// start and `*trailing` holding any unread final bytes.
+template <typename OnLine>
+static bool runBsdtar(const QStringList &args, FileOps::Job &job, OnLine onLine, bool *started, QByteArray *trailing) {
+    QProcess bsdtar;
+    bsdtar.setProcessChannelMode(QProcess::MergedChannels);
+    bsdtar.start("bsdtar", args);
+    *started = bsdtar.waitForStarted();
+    if (!*started)
+        return false;
+    const auto drain = [&] {
+        while (bsdtar.canReadLine())
+            onLine(bsdtar.readLine());
+    };
+    while (!bsdtar.waitForFinished(stopCheckMs) && bsdtar.state() != QProcess::NotRunning) {
+        drain();
+        if (job.cancelled) {
+            bsdtar.kill();
+            bsdtar.waitForFinished();
+            return false;
+        }
+    }
+    drain();
+    if (trailing)
+        *trailing = bsdtar.readAll();
+    return !job.cancelled && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0;
+}
+
 void FileOps::compress(const QStringList &selected) {
     const QStringList paths = outermost(selected);
     if (paths.isEmpty() || !idle())
@@ -1037,51 +1028,68 @@ void FileOps::compress(const QStringList &selected) {
     for (const QString &path : paths)
         while (!holds(folder, path))
             folder = QFileInfo(folder).absolutePath();
-    // bsdtar writes into a hidden folder of its own beside the archive, so a
-    // half-written archive stays out of sight, and another compression into
-    // this folder (from another window, or another Folio) can't write into
-    // the same file or remove it when that one fails. The folder goes away
-    // with what's left in it once bsdtar is done.
-    auto temporary = std::make_shared<QTemporaryDir>(QDir(folder).filePath(".compressing-XXXXXX"));
-    if (!temporary->isValid()) {
-        emit failed(tr("Couldn't compress: %1").arg(temporary->errorString()));
-        return;
-    }
     const QString archive = archiveName(paths, folder);
-    QStringList args{"-a", "-v", "-cf", temporary->filePath(archive), "-C", folder, "--"};
-    // -v names each item as bsdtar starts on it, which counts them.
-    QHash<QString, qsizetype> order;
-    for (const QString &path : paths) {
-        args << QDir(folder).relativeFilePath(path);
-        order.insert(args.last(), order.size());
-    }
-    // What bsdtar says that isn't an item is a problem, kept for saying why
-    // it failed.
-    auto errors = std::make_shared<QString>();
-    const auto read = [this, order, archive, errors](QProcess *process) {
-        while (process->canReadLine()) {
-            const QString line = QString::fromUtf8(process->readLine()).chopped(1);
-            if (!line.startsWith("a "))
-                *errors += line + '\n';
-            else if (const auto at = order.constFind(line.mid(2)); at != order.cend() && order.size() > 1)
-                setBusy(tr("Compressing %L1 of %Ln items into %2…", "", order.size()).arg(*at + 1).arg(archive));
-        }
-    };
-    QProcess *process = runTool(
-        "bsdtar", args, tr("Compressing into %1…").arg(archive),
-        tr("Compressing needs bsdtar, from the libarchive package."), tr("Stopped compressing; no archive was made."),
-        [this, paths, folder, temporary, archive, errors, read](QProcess *process, int code) {
-            if (code != 0) {
-                read(process);
-                emit failed(tr("Couldn't compress: %1").arg((*errors + QString::fromUtf8(process->readAll())).trimmed()));
-                return;
+    const int count = int(paths.size());
+    inBackground(
+        [archive, count](const Job &job) {
+            return job.done > 0 && count > 1
+                       ? tr("Compressing %L1 of %Ln items into %2…", "", count).arg(qMin(job.done.load(), count)).arg(archive)
+                       : tr("Compressing into %1…").arg(archive);
+        },
+        [paths, folder, archive](Job &job) {
+            Outcome result;
+            // bsdtar writes into a hidden folder of its own beside the archive, so a
+            // half-written archive stays out of sight, and another compression into
+            // this folder (from another window, or another Folio) can't write into
+            // the same file or remove it when that one fails. The folder goes away
+            // with what's left in it once bsdtar is done.
+            QTemporaryDir temporary(QDir(folder).filePath(".compressing-XXXXXX"));
+            if (!temporary.isValid()) {
+                result.error = tr("Couldn't compress: %1").arg(temporary.errorString());
+                return result;
+            }
+            QStringList args{"-a", "-v", "-cf", temporary.filePath(archive), "-C", folder, "--"};
+            // -v names each item as bsdtar starts on it, which counts them.
+            QHash<QString, qsizetype> order;
+            for (const QString &path : paths) {
+                args << QDir(folder).relativeFilePath(path);
+                order.insert(args.last(), order.size());
+            }
+            // What bsdtar says that isn't an item is a problem, kept for saying why
+            // it failed.
+            QString errors;
+            QByteArray trailing;
+            bool started = false;
+            const bool ok = runBsdtar(
+                args, job,
+                [&](const QByteArray &raw) {
+                    QString line = QString::fromUtf8(raw);
+                    if (line.endsWith('\n'))
+                        line.chop(1);
+                    if (!line.startsWith("a "))
+                        errors += line + '\n';
+                    else if (const auto at = order.constFind(line.mid(2)); at != order.cend())
+                        job.done = int(*at + 1);
+                },
+                &started, &trailing);
+            if (!started) {
+                result.error = tr("Compressing needs bsdtar, from the libarchive package.");
+                return result;
+            }
+            if (job.cancelled)
+                return result;
+            if (!ok) {
+                result.error = tr("Couldn't compress: %1").arg((errors + QString::fromUtf8(trailing)).trimmed());
+                return result;
             }
             // Only a finished archive is named, with a name that's free
             // now. A rename never overwrites, so if another took that
             // name first, it takes the next.
-            QFile made(temporary->filePath(archive));
+            QFile made(temporary.filePath(archive));
             QString name = archiveName(paths, folder);
             for (;;) {
+                if (job.cancelled)
+                    return result;
                 const QString target = QDir(folder).filePath(name);
                 if (renameNoReplace(made.fileName(), target))
                     break;
@@ -1089,19 +1097,26 @@ void FileOps::compress(const QStringList &selected) {
                 if (why == EXDEV && !taken(target) && made.rename(target))
                     break;
                 if (why != EEXIST && !taken(target)) {
-                    emit failed(tr("Couldn't compress: %1").arg(why == EXDEV ? made.errorString()
-                                                                            : QString::fromLocal8Bit(strerror(why))));
-                    return;
+                    result.error = tr("Couldn't compress: %1").arg(why == EXDEV ? made.errorString()
+                                                                                : QString::fromLocal8Bit(strerror(why)));
+                    return result;
                 }
                 name = archiveName(paths, folder);
             }
-            remember({Compressing, name, 1, {identified({true, QDir(folder).filePath(name), {}})}});
-            emit done(folder, name);
+            result.made << name;
+            result.steps << identified({true, QDir(folder).filePath(name), {}});
+            return result;
+        },
+        [this, folder](const Outcome &result, const Job &job) {
+            if (!result.error.isEmpty()) {
+                emit failed(result.error);
+            } else if (job.cancelled && result.made.isEmpty()) {
+                emit notice(tr("Stopped compressing; no archive was made."));
+            } else if (!result.made.isEmpty()) {
+                remember({Compressing, result.made.first(), 1, result.steps});
+                emit done(folder, result.made.first());
+            }
         });
-    if (!process)
-        return;
-    process->setReadChannel(QProcess::StandardError);
-    connect(process, &QProcess::readyReadStandardError, this, [process, read] { read(process); });
 }
 
 // Only the owner may change a file's mode, so it's offered for one's own.
@@ -1210,8 +1225,6 @@ static QString unpack(const QString &archive, const QString &into, FileOps::Job 
         base = FileOps::tr("%1 contents").arg(name);
     const QString folder = QDir(into).filePath(base);
     QDir().mkdir(folder);
-    QProcess bsdtar;
-    bsdtar.setProcessChannelMode(QProcess::MergedChannels);
     // bsdtar refuses absolute paths, "..", and writing through a link, unless
     // told otherwise (-P), which it never is here. Owners and the setuid,
     // setgid and sticky bits aren't restored, as for any user but root; that
@@ -1219,38 +1232,32 @@ static QString unpack(const QString &archive, const QString &into, FileOps::Job 
     // encrypted archive is refused as one, rather than having bsdtar ask on
     // a terminal there isn't, forever. Mac archives' __MACOSX folder holds
     // nothing but Finder's notes, and would make one item look like two.
-    bsdtar.start("bsdtar", {"-x", "-v", "--no-same-owner", "--no-same-permissions", "--passphrase", "folio",
-                            "--exclude", "__MACOSX", "-f", archive, "-C", folder});
-    if (!bsdtar.waitForStarted()) {
-        *error = FileOps::tr("Extracting needs bsdtar, from the libarchive package.");
-        return {};
-    }
     // -v names each item as it's made ("x name"), which counts them. What
     // went wrong with one follows its name ("x name: why"); only the why is
     // kept, so a name can't be taken for a reason.
-    QByteArray said;
-    const auto read = [&] {
-        while (bsdtar.canReadLine()) {
-            const QByteArray line = bsdtar.readLine();
+    QByteArray said, trailing;
+    bool started = false;
+    const bool ok = runBsdtar(
+        {"-x", "-v", "--no-same-owner", "--no-same-permissions", "--passphrase", "folio", "--exclude", "__MACOSX",
+         "-f", archive, "-C", folder},
+        job,
+        [&](const QByteArray &line) {
             if (!line.startsWith("x "))
                 said += line;
             else if (const qsizetype why = line.indexOf(": "); why >= 0)
                 said += line.mid(why);
             if (countEntries && line.startsWith("x "))
                 ++job.done;
-        }
-    };
-    while (!bsdtar.waitForFinished(100) && bsdtar.state() != QProcess::NotRunning) {
-        read();
-        if (job.cancelled) {
-            bsdtar.kill();
-            bsdtar.waitForFinished();
-            return {};
-        }
+        },
+        &started, &trailing);
+    if (!started) {
+        *error = FileOps::tr("Extracting needs bsdtar, from the libarchive package.");
+        return {};
     }
-    read();
-    if (bsdtar.exitStatus() != QProcess::NormalExit || bsdtar.exitCode() != 0) {
-        *error = whyNot(name, QString::fromUtf8(said + bsdtar.readAll()));
+    if (job.cancelled)
+        return {};
+    if (!ok) {
+        *error = whyNot(name, QString::fromUtf8(said + trailing));
         return {};
     }
     const QStringList items = QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
@@ -1704,7 +1711,6 @@ void FileOps::restore(const QStringList &paths) {
 // so when they're tried.
 static void forgetRedos() {
     s_redo.clear();
-    clearPending();
     tellEveryone();
 }
 
@@ -1763,11 +1769,8 @@ void FileOps::emptyTrash() {
 QString FileOps::rename(const QString &path, const QString &name) {
     const QString clean = name.trimmed();
     const QFileInfo info(path);
-    if (clean.isEmpty() || clean == info.fileName()) {
-        const QString cleanPath = QDir::cleanPath(path);
-        settlePending([&](const PendingFolder &p) { return p.owner == this && p.path == cleanPath; });
+    if (clean.isEmpty() || clean == info.fileName())
         return {};
-    }
     if (clean.contains('/'))
         return tr("A name can't contain \"/\".");
     if (!canStart(Lane::Files))
@@ -1787,115 +1790,33 @@ QString FileOps::rename(const QString &path, const QString &name) {
     return {};
 }
 
-void FileOps::newFolder(const QString &folder) {
-    if (!canStart(Lane::Files)) {
-        emit failed(tr("Try again once the work under way is done."));
-        return;
-    }
-    if (!QFileInfo(folder).isDir()) {
-        emit failed(tr("Folders can't be made here."));
-        return;
-    }
+QString FileOps::suggestNewFolderName(const QString &folder) const {
     // Not "New Folder", the menu's command: many languages word a command
     // as a verb and a name as a noun.
     QString name = tr("Untitled Folder");
     for (int n = 2; taken(QDir(folder).filePath(name)); ++n)
         name = tr("Untitled Folder %1").arg(n);
-    if (!QDir(folder).mkdir(name)) {
-        emit failed(tr("Couldn't create a folder here."));
-        return;
-    }
-    const QString createdPath = QDir::cleanPath(QDir(folder).filePath(name));
-    if (!s_redo.isEmpty()) {
-        s_savedRedo = std::move(s_redo);
-        s_redo.clear();
-    }
-    if (s_undo.size() >= historyLength) {
-        const Change evicted = s_undo.takeFirst();
-        if (evicted.id != 0)
-            settlePending([&](const PendingFolder &p) { return p.historyId == evicted.id; });
-        s_evictedUndo << evicted;
-    }
-    const quint64 historyId = s_nextHistoryId++;
-    s_undo << Change{MakingFolder, name, 1, {identified({true, createdPath, {}})}, historyId};
-    s_pending << PendingFolder{createdPath, this, historyId};
-    trimEvicted();
-    tellEveryone();
-    emit done(folder, name);
-    emit folderCreated(folder, name);
+    return name;
 }
 
-QString FileOps::discardNewFolder(const QString &path) {
+QString FileOps::createFolder(const QString &folder, const QString &name) {
+    const QString clean = name.trimmed();
+    if (clean.isEmpty())
+        return {};
+    if (clean.contains('/'))
+        return tr("A name can't contain \"/\".");
     if (!canStart(Lane::Files))
         return tr("Try again once the work under way is done.");
-    const QString clean = QDir::cleanPath(path);
-    quint64 ownedId = 0;
-    for (qsizetype p = s_pending.size() - 1; p >= 0; --p) {
-        if (s_pending.at(p).owner == this && s_pending.at(p).path == clean) {
-            ownedId = s_pending.at(p).historyId;
-            break;
-        }
-    }
-    const auto dropPendingAndRestore = [&](quint64 historyId) {
-        if (historyId == 0)
-            return;
-        if (s_pending.removeIf([&](const PendingFolder &p) { return p.historyId == historyId; }) == 0)
-            return;
-        if (!s_evictedUndo.isEmpty() && s_undo.size() < historyLength)
-            s_undo.prepend(s_evictedUndo.takeLast());
-        if (s_pending.isEmpty() && s_redo.isEmpty() && !s_savedRedo.isEmpty())
-            s_redo = std::move(s_savedRedo);
-        trimEvicted();
-    };
-    const auto settleById = [&](quint64 historyId) {
-        if (historyId != 0)
-            settlePending([&](const PendingFolder &p) { return p.historyId == historyId; });
-    };
-    const auto handleEntry = [&](qsizetype i) {
-        const Change &change = s_undo.at(i);
-        const Step &step = change.steps.first();
-        const quint64 historyId = change.id;
-        if (!sameAsLeft(step, clean)) {
-            struct stat st{};
-            const bool gone = ::lstat(QFile::encodeName(clean).constData(), &st) != 0
-                              && (errno == ENOENT || errno == ENOTDIR);
-            if (gone) {
-                s_undo.removeAt(i);
-                dropPendingAndRestore(historyId);
-                tellEveryone();
-            } else {
-                settleById(historyId);
-            }
-            return;
-        }
-        if (!QDir().rmdir(clean)) {
-            settleById(historyId);
-            return;
-        }
-        s_undo.removeAt(i);
-        dropPendingAndRestore(historyId);
-        tellEveryone();
-    };
-    if (ownedId != 0) {
-        for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
-            if (s_undo.at(i).kind == MakingFolder && s_undo.at(i).id == ownedId) {
-                handleEntry(i);
-                return {};
-            }
-        }
-        settleById(ownedId);
-        return {};
-    }
-    for (qsizetype i = s_undo.size() - 1; i >= 0; --i) {
-        const Change &change = s_undo.at(i);
-        if (change.kind != MakingFolder)
-            continue;
-        const Step &step = change.steps.first();
-        if (QDir::cleanPath(step.path) != clean || !sameAsLeft(step, clean))
-            continue;
-        handleEntry(i);
-        return {};
-    }
+    if (!QFileInfo(folder).isDir() || inTrash(folder))
+        return tr("Folders can't be made here.");
+    const QString destination = QDir::cleanPath(QDir(folder).filePath(clean));
+    if (taken(destination))
+        return tr("%1 already exists here.").arg(clean);
+    if (!QDir(folder).mkdir(clean))
+        return taken(destination) ? tr("%1 already exists here.").arg(clean)
+                                  : tr("Couldn't create a folder here.");
+    remember({MakingFolder, clean, 1, {identified({true, destination, {}})}});
+    emit done(folder, clean);
     return {};
 }
 
@@ -1912,7 +1833,6 @@ static void keep(QList<FileOps::Change> &list, const FileOps::Change &change) {
 void FileOps::remember(const Change &change) {
     keep(s_undo, change);
     s_redo.clear();
-    clearPending();
     tellEveryone();
 }
 
@@ -1929,7 +1849,7 @@ void FileOps::renumber(const Job &job) {
         now.insert(first, is);
         before.insert(is, first);
     }
-    for (QList<Change> *history : {&s_undo, &s_redo, &s_savedRedo, &s_evictedUndo})
+    for (QList<Change> *history : {&s_undo, &s_redo})
         for (Change &change : *history)
             for (Step &step : change.steps)
                 if (const auto it = now.constFind({step.device, step.inode}); it != now.cend()) {
@@ -1941,7 +1861,6 @@ void FileOps::renumber(const Job &job) {
 void FileOps::forgetHistory() {
     s_undo.clear();
     s_redo.clear();
-    clearPending();
     tellEveryone();
 }
 
@@ -2128,7 +2047,6 @@ void FileOps::step(bool undoing) {
         return;
     }
     // Taken off while it runs, nothing else changing the history meanwhile.
-    clearPending();
     const Change change = from.takeLast();
     tellEveryone();
     inBackground(
@@ -2341,6 +2259,36 @@ static QString appName(GAppInfo *app) {
     return cache.editorName.isEmpty() ? own : cache.editorName;
 }
 
+// Default GAppInfo for `mime` (caller unrefs), or null.
+static GAppInfo *defaultAppInfo(const QString &mime) {
+    char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
+    if (!type)
+        return nullptr;
+    GAppInfo *app = g_app_info_get_default_for_type(type, FALSE);
+    g_free(type);
+    return app;
+}
+
+// Launches desktop app `appId` with `path`; returns empty on success (or
+// `missing` if `appId` isn't found), or a sentence saying why launch failed.
+static QString launchDesktopApp(const QString &path, const QString &appId, const QString &missing = {}) {
+    GDesktopAppInfo *app = g_desktop_app_info_new(appId.toUtf8().constData());
+    if (!app)
+        return missing;
+    GList *files = g_list_append(nullptr, g_file_new_for_path(QFile::encodeName(path).constData()));
+    GError *error = nullptr;
+    QString problem;
+    if (!g_app_info_launch(G_APP_INFO(app), files, nullptr, &error))
+        problem = FileOps::tr("Couldn't open %1 with %2: %3")
+                      .arg(QFileInfo(path).fileName(), QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))),
+                           QString::fromUtf8(error ? error->message : ""));
+    if (error)
+        g_error_free(error);
+    g_list_free_full(files, g_object_unref);
+    g_object_unref(app);
+    return problem;
+}
+
 QString FileOps::defaultAppName(const QString &mime) {
     if (mime.isEmpty() || mime == "inode/directory" || mime == "inode/symlink")
         return {};
@@ -2348,12 +2296,9 @@ QString FileOps::defaultAppName(const QString &mime) {
     if (const auto it = cache.defaultNames.constFind(mime); it != cache.defaultNames.cend())
         return *it;
     QString name;
-    if (char *type = g_content_type_from_mime_type(mime.toUtf8().constData())) {
-        if (GAppInfo *app = g_app_info_get_default_for_type(type, FALSE)) {
-            name = appName(app);
-            g_object_unref(app);
-        }
-        g_free(type);
+    if (GAppInfo *app = defaultAppInfo(mime)) {
+        name = appName(app);
+        g_object_unref(app);
     }
     cache.defaultNames.insert(mime, name);
     return name;
@@ -2363,11 +2308,7 @@ QString FileOps::defaultAppFor(const QString &path) {
     const QString mime = mimeFor(path);
     if (mime == "inode/symlink")
         return {};
-    char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
-    if (!type)
-        return {};
-    GAppInfo *app = g_app_info_get_default_for_type(type, FALSE);
-    g_free(type);
+    GAppInfo *app = defaultAppInfo(mime);
     if (!app)
         return {};
     const QString id = QString::fromUtf8(g_app_info_get_id(app));
@@ -2381,23 +2322,10 @@ QString FileOps::openInDefaultApp(const QString &path) {
     // xdg-open asks only for the file's exact type, so a type with no
     // default of its own (Ruby, C++, shell scripts) opened nothing at all.
     const QString id = defaultAppFor(path);
+    const QString missing = tr("No app is set up to open %1.").arg(QFileInfo(path).fileName());
     if (id.isEmpty())
-        return tr("No app is set up to open %1.").arg(QFileInfo(path).fileName());
-    GDesktopAppInfo *app = g_desktop_app_info_new(id.toUtf8().constData());
-    if (!app)
-        return tr("No app is set up to open %1.").arg(QFileInfo(path).fileName());
-    GList *files = g_list_append(nullptr, g_file_new_for_path(path.toUtf8().constData()));
-    GError *error = nullptr;
-    QString problem;
-    if (!g_app_info_launch(G_APP_INFO(app), files, nullptr, &error))
-        problem = tr("Couldn't open %1 with %2: %3")
-                      .arg(QFileInfo(path).fileName(), QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))),
-                           QString::fromUtf8(error ? error->message : ""));
-    if (error)
-        g_error_free(error);
-    g_list_free_full(files, g_object_unref);
-    g_object_unref(app);
-    return problem;
+        return missing;
+    return launchDesktopApp(path, id, missing);
 }
 
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
@@ -2411,10 +2339,11 @@ QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) con
     char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
     if (!type)
         return apps;
-    GAppInfo *fallback = g_app_info_get_default_for_type(type, FALSE);
-    const QString defaultId = fallback ? QString::fromUtf8(g_app_info_get_id(fallback)) : QString();
-    if (fallback)
+    QString defaultId;
+    if (GAppInfo *fallback = defaultAppInfo(mime)) {
+        defaultId = QString::fromUtf8(g_app_info_get_id(fallback));
         g_object_unref(fallback);
+    }
     GList *all = g_app_info_get_all_for_type(type);
     for (GList *l = all; l; l = l->next) {
         auto *info = G_APP_INFO(l->data);
@@ -2444,19 +2373,8 @@ void FileOps::openWith(const QString &path, const QString &appId) {
         emit failed(problem);
         return;
     }
-    GDesktopAppInfo *app = g_desktop_app_info_new(appId.toUtf8().constData());
-    if (!app)
-        return;
-    GList *files = g_list_append(nullptr, g_file_new_for_path(path.toUtf8().constData()));
-    GError *error = nullptr;
-    if (!g_app_info_launch(G_APP_INFO(app), files, nullptr, &error))
-        emit failed(tr("Couldn't open %1 with %2: %3")
-                        .arg(QFileInfo(path).fileName(), QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))),
-                             QString::fromUtf8(error ? error->message : "")));
-    if (error)
-        g_error_free(error);
-    g_list_free_full(files, g_object_unref);
-    g_object_unref(app);
+    if (const QString problem = launchDesktopApp(path, appId); !problem.isEmpty())
+        emit failed(problem);
 }
 
 void FileOps::setDefaultApp(const QString &path, const QString &appId) {
@@ -2484,69 +2402,6 @@ void FileOps::openTerminal(const QString &folder) {
     // xdg-terminal-exec starts the terminal Omarchy is set up with.
     if (!QProcess::startDetached("xdg-terminal-exec", {"--dir=" + folder}, folder))
         emit failed(tr("Couldn't start a terminal: xdg-terminal-exec isn't installed."));
-}
-
-QProcess *FileOps::runTool(const QString &program, const QStringList &args, const QString &busy, const QString &missing,
-                          const QString &stopped, const std::function<void(QProcess *, int)> &finished) {
-    if (!idle())
-        return nullptr;
-    auto *process = new QProcess(this);
-    m_process = process;
-    m_killed = false;
-    claim(Lane::Files);
-    setBusy(busy);
-    // As for work in the background, closing the last window waits for it.
-    auto running = std::make_shared<QEventLoopLocker>();
-    connect(process, &QProcess::finished, this, [this, process, finished, stopped, running](int code, QProcess::ExitStatus status) {
-        process->deleteLater();
-        m_process = nullptr;
-        release();
-        setBusy({});
-        if (m_killed)
-            emit notice(stopped);
-        else
-            finished(process, status == QProcess::NormalExit ? code : -1);
-    });
-    // A program that isn't installed never finishes, so this is the only
-    // word from it.
-    connect(process, &QProcess::errorOccurred, this, [this, process, missing, running](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart)
-            return;
-        process->deleteLater();
-        m_process = nullptr;
-        release();
-        setBusy({});
-        emit failed(missing);
-    });
-    process->start(program, args);
-    return process;
-}
-
-// The disk udisks lists as `identity` now, if it's still there and still
-// the same disk.
-static std::optional<Disk> diskWithId(Disks &disks, const QString &identity) {
-    for (const Disk &disk : disks.list())
-        if (disk.identity == identity)
-            return disk;
-    return std::nullopt;
-}
-
-// Whether `disk` is still the one udisks lists, checked again after any
-// wait (a password asked for) and before it's changed: a disk swapped
-// meanwhile takes the same object path.
-static QString unchanged(Disks &disks, const Disk &disk) {
-    return diskWithId(disks, disk.identity) ? QString() : FileOps::tr("The drive was changed or removed.");
-}
-
-// Whether the file at `path` is on the disk, which burning it would erase
-// half way through reading it.
-static bool holds(const Disk &disk, const QString &path) {
-    const QFileInfo info(path);
-    const QString absolute = info.absoluteFilePath(), canonical = info.canonicalFilePath();
-    return std::any_of(disk.mounts.begin(), disk.mounts.end(), [&](const QString &root) {
-        const QString under = root.endsWith('/') ? root : root + '/';
-        return absolute.startsWith(under) || canonical.startsWith(under);
-    });
 }
 
 QVariantMap FileOps::driveAt(const QString &root) const {
@@ -2597,7 +2452,7 @@ void FileOps::format(const QString &id, const QString &label, const QString &typ
     }
     if (!idle(Lane::Drive))
         return;
-    const std::optional<Disk> disk = diskWithId(*disks, id);
+    const std::optional<Disk> disk = disks->diskWithId(id);
     if (!disk || Disks::fit(*disk, 0) != Disks::Fits) {
         emit failed(tr("That drive is gone."));
         return;
@@ -2607,47 +2462,15 @@ void FileOps::format(const QString &id, const QString &label, const QString &typ
     const QString drive = Disks::name(*disk);
     inBackground(
         [drive](const Job &) { return tr("Formatting %1…").arg(drive); },
-        [disks, disk = *disk, name, type](Job &job) {
-            Outcome result;
-            for (const QString &filesystem : disk.filesystems)
-                if (result.error = disks->unmount(filesystem); !result.error.isEmpty())
-                    return result;
-            // An unlocked volume keeps its partition busy.
-            for (const QString &encrypted : disk.unlocked)
-                if (result.error = disks->lock(encrypted); !result.error.isEmpty())
-                    return result;
-            // Cancelled while it was let go of, nothing's erased yet. Once
-            // udisks is formatting, it can't be stopped.
-            if (job.cancelled)
-                return result;
-            if (result.error = unchanged(*disks, disk); !result.error.isEmpty())
-                return result;
-            // What each partition was goes first: the new one starts where
-            // the first did, and would come up still looking like its
-            // filesystem, for an automounter to mount before udisks could
-            // wipe it.
-            for (const QString &old : disk.partitions)
-                if (result.error = disks->wipe(old); !result.error.isEmpty())
-                    return result;
-            QString partition;
-            if (result.error = disks->makeTable(disk); !result.error.isEmpty())
-                return result;
-            if (result.error = disks->addPartition(disk, type, name, &partition); !result.error.isEmpty())
-                return result;
-            result.made << partition;
-            // Mounted again, it's back in the sidebar, ready to fill.
-            if (const QString error = disks->mount(partition); !error.isEmpty())
-                result.failures << error;
-            return result;
-        },
-        [this, drive](const Outcome &result, const Job &) {
+        [disks, disk = *disk, name, type](Job &job) { return disks->formatDisk(disk, type, name, job.cancelled); },
+        [this, drive](const Disks::WorkResult &result, const Job &) {
             emit drivesChanged();
             if (!result.error.isEmpty())
                 emit failed(tr("Couldn't format %1. %2").arg(drive, result.error));
-            else if (result.made.isEmpty())
+            else if (!result.completed)
                 emit notice(tr("Stopped before formatting %1. Nothing on it was erased.").arg(drive));
-            else if (!result.failures.isEmpty())
-                emit failed(tr("Formatted %1, but couldn't mount it. %2").arg(drive, result.failures.first()));
+            else if (!result.afterError.isEmpty())
+                emit failed(tr("Formatted %1, but couldn't mount it. %2").arg(drive, result.afterError));
             else
                 emit notice(tr("Formatted %1.").arg(drive));
         },
@@ -2670,7 +2493,7 @@ QVariantList FileOps::burnTargets(const QString &image) const {
     QVariantList targets;
     for (const Disk &disk : Disks::instance()->list()) {
         const Disks::Fit fit = Disks::fit(disk, size);
-        if (fit == Disks::Unfit || holds(disk, image))
+        if (fit == Disks::Unfit || Disks::holds(disk, image))
             continue;
         const QString title = Disks::title(disk);
         targets << QVariantMap{{"id", disk.identity},
@@ -2681,44 +2504,13 @@ QVariantList FileOps::burnTargets(const QString &image) const {
     return targets;
 }
 
-// Copies the image to the open device `fd` in chunks, counting the bytes in
-// the job and stopping when it's cancelled; empty, or why it failed.
-static QString writeImage(const QString &image, int fd, FileOps::Job &job) {
-    QFile in(image);
-    if (!in.open(QIODevice::ReadOnly))
-        return FileOps::tr("%1 couldn't be read.").arg(QFileInfo(image).fileName());
-    // 4 MiB at a time, as iso2sd's dd does.
-    QByteArray buffer(4 << 20, Qt::Uninitialized);
-    while (!job.cancelled) {
-        const qint64 read = in.read(buffer.data(), buffer.size());
-        if (read < 0)
-            return FileOps::tr("%1 couldn't be read.").arg(QFileInfo(image).fileName());
-        if (read == 0)
-            break;
-        for (qint64 at = 0; at < read;) {
-            const ssize_t written = ::write(fd, buffer.constData() + at, read - at);
-            if (written < 0 && errno == EINTR)
-                continue;
-            // A device that takes nothing more is full, or gone.
-            if (written <= 0)
-                return FileOps::tr("The drive stopped taking data (%1).").arg(qt_error_string(written < 0 ? errno : ENOSPC));
-            at += written;
-            job.bytes += written;
-        }
-    }
-    // What can't be synced (EINVAL) has nothing waiting to be.
-    if (::fsync(fd) != 0 && errno != EINVAL)
-        return FileOps::tr("The drive stopped taking data (%1).").arg(qt_error_string(errno));
-    return {};
-}
-
 void FileOps::burn(const QString &image, const QString &id) {
     if (!idle(Lane::Drive))
         return;
     const QFileInfo info(image);
     const auto disks = Disks::instance();
-    const std::optional<Disk> disk = diskWithId(*disks, id);
-    if (!disk || Disks::fit(*disk, info.size()) != Disks::Fits || holds(*disk, image)) {
+    const std::optional<Disk> disk = disks->diskWithId(id);
+    if (!disk || Disks::fit(*disk, info.size()) != Disks::Fits || Disks::holds(*disk, image)) {
         emit failed(tr("%1 can't be burned onto that drive.").arg(info.fileName()));
         return;
     }
@@ -2732,34 +2524,8 @@ void FileOps::burn(const QString &image, const QString &id) {
             return job.bytes > 0 ? tr("Burning %1 to %2: %3 of %4…").arg(file, drive, Disks::size(job.bytes), Disks::size(size))
                                  : tr("Burning %1 to %2…").arg(file, drive);
         },
-        [disks, disk = *disk, image](Job &job) {
-            Outcome result;
-            for (const QString &filesystem : disk.filesystems)
-                if (result.error = disks->unmount(filesystem); !result.error.isEmpty())
-                    return result;
-            // An unlocked volume keeps the disk from being opened whole.
-            for (const QString &encrypted : disk.unlocked)
-                if (result.error = disks->lock(encrypted); !result.error.isEmpty())
-                    return result;
-            // Cancelled while it was let go of, nothing's erased yet.
-            if (job.cancelled)
-                return result;
-            int fd = -1;
-            if (result.error = disks->open(disk, &fd); !result.error.isEmpty())
-                return result;
-            // Opening it may have waited on a password, long enough to
-            // swap one stick for another.
-            if (result.error = unchanged(*disks, disk); result.error.isEmpty())
-                result.error = writeImage(image, fd, job);
-            ::close(fd);
-            // Only a whole image is let go of; a partial one stays, to be
-            // burned again.
-            if (result.error.isEmpty() && !job.cancelled)
-                if (const QString error = disks->eject(disk); !error.isEmpty())
-                    result.failures << error;
-            return result;
-        },
-        [this, file, drive](const Outcome &result, const Job &job) {
+        [disks, disk = *disk, image](Job &job) { return disks->burnImage(disk, image, job.cancelled, job.bytes); },
+        [this, file, drive](const Disks::WorkResult &result, const Job &job) {
             emit drivesChanged();
             // Said on the desktop too when it ends while Folio's away, but not
             // when stopped, which was done here.
@@ -2768,8 +2534,8 @@ void FileOps::burn(const QString &image, const QString &id) {
             };
             if (!result.error.isEmpty() && !job.cancelled)
                 notify(tr("Couldn't burn %1 to %2").arg(file, drive), result.error, true);
-            else if (!job.cancelled && !result.failures.isEmpty())
-                notify(tr("Burned %1").arg(file), tr("Couldn't eject %1. %2").arg(drive, result.failures.first()), false);
+            else if (!job.cancelled && !result.afterError.isEmpty())
+                notify(tr("Burned %1").arg(file), tr("Couldn't eject %1. %2").arg(drive, result.afterError), false);
             else if (!job.cancelled)
                 notify(tr("Burned %1").arg(file), tr("%1 is ejected and safe to remove.").arg(drive), false);
             if (!result.error.isEmpty())
@@ -2778,8 +2544,8 @@ void FileOps::burn(const QString &image, const QString &id) {
                 emit notice(tr("Stopped before burning %1. Nothing on %2 was erased.").arg(file, drive));
             else if (job.cancelled)
                 emit notice(tr("Stopped burning. %1 now holds only part of %2.").arg(drive, file));
-            else if (!result.failures.isEmpty())
-                emit failed(tr("Burned %1 to %2, but couldn't eject it. %3").arg(file, drive, result.failures.first()));
+            else if (!result.afterError.isEmpty())
+                emit failed(tr("Burned %1 to %2, but couldn't eject it. %3").arg(file, drive, result.afterError));
             else
                 emit notice(tr("Burned %1 to %2. It's safe to remove now.").arg(file, drive));
         },

@@ -87,6 +87,14 @@ FocusScope {
         renameLoader.active = true
         renameLoader.item.open(target)
     }
+    function openNewFolder(folder) {
+        if (!folder.startsWith("/")) {
+            backend.showMessage(qsTr("Folders can't be made here."))
+            return
+        }
+        renameLoader.active = true
+        renameLoader.item.openNewFolder(folder)
+    }
     function openConfirm(heading, body, button, onConfirm, erases) {
         confirmLoader.active = true
         confirmLoader.item.ask(heading, body, button, onConfirm, erases)
@@ -244,7 +252,7 @@ FocusScope {
     }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: fileOps.newFolder(backend.path) }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
@@ -282,6 +290,10 @@ FocusScope {
 
     Connections {
         target: backend
+        function onPathChanged() {
+            if (renameLoader.item && renameLoader.item.creating)
+                renameLoader.item.close()
+        }
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
             const row = backend.folder.indexOfPath(path)
@@ -351,13 +363,6 @@ FocusScope {
                 view.item.select(row, false)
             else
                 backend.expectSelection(name)
-        }
-        // A new folder is asked a name at once, the way the rename dialog
-        // does; cancelling removes the empty folder it just made. Each pane
-        // has its own fileOps, so it's this pane's folder wherever it was
-        // made: an earlier column, or one opened in place in the list.
-        function onFolderCreated(folder, name) {
-            pane.openRename({ path: folder + "/" + name, isDir: true, created: true })
         }
         function onFailed(message) { backend.showMessage(message) }
         function onNotice(notice) { backend.showNotice(notice) }
@@ -430,6 +435,7 @@ FocusScope {
     Connections {
         target: fileMenuLoader.item
         function onRenameRequested(target) { pane.openRename(target) }
+        function onNewFolderRequested(folder) { pane.openNewFolder(folder) }
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }
