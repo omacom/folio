@@ -615,14 +615,16 @@ FocusScope {
         color: pane.active ? theme.accent : "transparent"
     }
 
-    // The mouse's back and forward thumb buttons move through history, as in
-    // a browser. Only those buttons are taken; every other click passes
-    // through to what's underneath.
-    MouseArea {
-        anchors.fill: parent
+    // Listen for the thumb buttons without covering the view's hover cursors.
+    TapHandler {
         enabled: !pane.modalOpen
         acceptedButtons: Qt.BackButton | Qt.ForwardButton
-        onPressed: mouse => mouse.button === Qt.BackButton ? backend.back() : backend.forward()
+        onPressedChanged: {
+            if (pressed && (point.pressedButtons & Qt.BackButton))
+                backend.back()
+            else if (pressed && (point.pressedButtons & Qt.ForwardButton))
+                backend.forward()
+        }
     }
 
     // Dialogs are loaded lazily on first use so cold start and new panes skip

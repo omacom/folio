@@ -484,6 +484,21 @@ private slots:
             return found;
         };
         QTRY_VERIFY(highlighted());
+        const qreal oldWidth = column->width();
+        QQuickItem *next = nullptr;
+        QTRY_VERIFY((next = lists().value(home.filePath("step"))));
+        const qreal nextWidth = next->width();
+        const qreal startX = column->mapToScene(QPointF(mirrored ? oldWidth : 0, 0)).x();
+        const QPoint grip = column->mapToScene(QPointF(mirrored ? 3 : oldWidth - 3, 40)).toPoint();
+        const QPoint wider = grip + QPoint(mirrored ? -80 : 80, 0);
+        QTest::mouseMove(window, grip);
+        QTRY_COMPARE(window->cursor().shape(), Qt::SplitHCursor);
+        QTest::mousePress(window, Qt::LeftButton, {}, grip);
+        QTest::mouseMove(window, wider);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, wider);
+        QTRY_COMPARE(column->width(), oldWidth + 80);
+        QCOMPARE(next->width(), nextWidth);
+        QTRY_COMPARE(column->mapToScene(QPointF(mirrored ? column->width() : 0, 0)).x(), startX);
         column->setProperty("contentY", 300.0);
         const qreal scroll = column->property("contentY").toReal();
         QMetaObject::invokeMethod(root.get(), "newest");
@@ -495,6 +510,7 @@ private slots:
         QMetaObject::invokeMethod(root.get(), "oldest");
         QTRY_VERIFY(!offscreen());
         QTRY_COMPARE(lists().value(home.path()), column);
+        QCOMPARE(column->width(), oldWidth + 80);
         QCOMPARE(column->property("contentY").toReal(), scroll);
         // The real drop handler still targets this ancestor after revealing it.
         const QString parcel = outside.filePath("parcel.txt");
@@ -524,6 +540,10 @@ private slots:
         QGuiApplication::sendEvent(window, &drop);
         QVERIFY(drop.isAccepted());
         QTRY_VERIFY(QFileInfo::exists(home.filePath("parcel.txt")));
+
+        backend.navigate(home.path());
+        QTRY_VERIFY(lists().contains(home.path()));
+        QTRY_COMPARE(lists().value(home.path())->width(), oldWidth + 80);
     }
 
     // A name that looks like markup is drawn as written, in the list and
@@ -2499,6 +2519,9 @@ private slots:
             }
         }
         QVERIFY(here);
+        const QPoint divider = here->mapToScene(QPointF(here->width() - 3, here->height() / 2)).toPoint();
+        QTest::mouseMove(window, divider);
+        QCOMPARE(window->cursor().shape(), Qt::SplitHCursor);
         // Drag upward from empty space near the bottom of a short folder (#126):
         // must select items and never push contentY negative.
         const QPoint bottom = here->mapToScene(QPointF(here->width() / 2, here->height() - 10)).toPoint();
@@ -2515,6 +2538,15 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, bottom);
         QCoreApplication::processEvents();
         QCOMPARE(backend->folder()->selectedCount(), 0);
+
+        QTemporaryDir secondDir;
+        backend->navigate(secondDir.path());
+        QTest::mousePress(window, Qt::BackButton, Qt::NoModifier, bottom);
+        QCOMPARE(backend->path(), dir.path());
+        QTest::mouseRelease(window, Qt::BackButton, Qt::NoModifier, bottom);
+        QTest::mousePress(window, Qt::ForwardButton, Qt::NoModifier, bottom);
+        QCOMPARE(backend->path(), secondDir.path());
+        QTest::mouseRelease(window, Qt::ForwardButton, Qt::NoModifier, bottom);
         closeAndFlush(window);
     }
 
@@ -2802,6 +2834,22 @@ private slots:
         window->resize(315, 500);
         QTRY_VERIFY(!detailsItem());
         QTRY_VERIFY(here->hasActiveFocus());
+
+        // The preview's own divider can resize it without changing the folders.
+        window->resize(1089, 500);
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        auto *preview = detailsItem();
+        const qreal previewWidth = preview->width();
+        const qreal folderWidth = here->width();
+        const QPoint grip = preview->mapToScene(QPointF(mirrored ? 3 : previewWidth - 3, 40)).toPoint();
+        const QPoint narrower = grip + QPoint(mirrored ? 60 : -60, 0);
+        QTest::mouseMove(window, grip);
+        QCOMPARE(window->cursor().shape(), Qt::SplitHCursor);
+        QTest::mousePress(window, Qt::LeftButton, {}, grip);
+        QTest::mouseMove(window, narrower);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, narrower);
+        QTRY_COMPARE(preview->width(), previewWidth - 60);
+        QCOMPARE(here->width(), folderWidth);
     }
 
     void helpOverlayFitsWithoutTruncationAndScrollsWhenCompact()

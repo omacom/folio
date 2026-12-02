@@ -13,21 +13,40 @@ FocusScope {
 
     property alias currentIndex: here.currentIndex
     readonly property int columnWidth: Math.round(260 * theme.textScale)
-    readonly property int columnStep: columnWidth + 1
+    readonly property int minimumFolderWidth: Math.round(120 * theme.textScale)
     readonly property int rowHeight: Math.round(32 * theme.textScale)
+    property var folderWidths: ({})
+    property int previewWidth: 0
+    property bool resizing: false
+
+    function widthFor(path) { return folderWidths[path] ?? columnWidth }
+    function setWidth(path, width) {
+        const widths = Object.assign({}, folderWidths)
+        widths[path] = width
+        folderWidths = widths
+    }
+
     // PreviewPane's minimum readable width, scaled with the font so scaled
     // labels and controls stay legible.
     readonly property int minDetailsWidth: Math.round(300 * theme.textScale)
     // Only show the details column when the active column and a readable
     // preview both fit in the viewport.
-    readonly property bool detailsFit: flick.width >= columnStep + minDetailsWidth
+    readonly property bool detailsFit: flick.width >= here.width + 1 + minDetailsWidth
     // When showing a file's details, let the flexible details column absorb
     // the room right of as many whole visible columns (ancestors + here) as
     // fit beside minDetailsWidth, aligning the viewport to whole column
     // boundaries without clipping an ancestor or leaving blank space.
     readonly property int detailsWidth: {
-        const cols = Math.max(1, Math.min(trail.count - hidden + 1, Math.floor((flick.width - minDetailsWidth) / columnStep)))
-        return Math.max(minDetailsWidth, flick.width - cols * columnStep)
+        if (previewWidth > 0)
+            return Math.max(minDetailsWidth, previewWidth)
+        let available = flick.width - here.width - 1
+        for (let i = crumbs.length - 2; i >= hidden; --i) {
+            const step = widthFor(crumbs[i].path) + 1
+            if (available - step < minDetailsWidth)
+                break
+            available -= step
+        }
+        return Math.max(minDetailsWidth, available)
     }
     // The pane whose selected file the details column describes.
     property var detailsPane: null
@@ -147,25 +166,35 @@ FocusScope {
         }
     }
 
-    // Where the first column shown starts, from the side the columns grow
-    // from: past the hidden ones and their separators.
-    readonly property int hiddenWidth: hidden * columnStep
+    function trailWidth(end) {
+        let width = 0
+        for (let i = 0; i < end && i + 1 < crumbs.length; ++i)
+            width += widthFor(crumbs[i].path) + 1
+        return width
+    }
+    readonly property int hiddenWidth: trailWidth(hidden)
+    readonly property int hereStart: trailWidth(trail.count)
     // Keeps the newest columns in view as the trail grows, and the hidden
     // ones out of it: on the left, when mirrored. Never pushes the active
     // column past the leading edge in a narrow viewport.
     function revealEnd(forceLayout) {
-        if (syncingTrail || revealing || backend.navigating)
+        if (syncingTrail || revealing || backend.navigating || resizing)
             return
         revealing = true
         pendingReveal = false
         if (forceLayout)
             row.forceLayout()
-        const hereStart = trail.count * columnStep
         const from = Math.min(hereStart, Math.max(view.hiddenWidth, row.width - flick.width))
         const contentWidth = Math.max(flick.width, row.width, view.hiddenWidth + flick.width)
         const most = Math.max(0, contentWidth - flick.width)
         flick.contentX = view.LayoutMirroring.enabled ? most - from : from
         revealing = false
+        loadColumns()
+    }
+    function restoreResizeOffset(scrollOffset) {
+        const most = Math.max(0, flick.contentWidth - flick.width)
+        const offset = Math.min(scrollOffset, most)
+        flick.contentX = view.LayoutMirroring.enabled ? most - offset : offset
         loadColumns()
     }
     LayoutMirroring.onEnabledChanged: Qt.callLater(view.revealEnd, true)
@@ -174,17 +203,66 @@ FocusScope {
             backend.navigate(view.selected.path)
     }
 
-    component Separator: Rectangle { width: 1; height: parent ? parent.height : 0; color: Qt.alpha(theme.foreground, 0.1) }
+    component Divider: Rectangle {
+        id: divider
+        required property Item column
+        property int minimumWidth: view.minimumFolderWidth
+        signal resized(int width)
+
+        width: 1
+        height: column.height
+        z: 1
+        color: grip.containsMouse || grip.pressed ? theme.foreground : Qt.alpha(theme.foreground, 0.1)
+
+        MouseArea {
+            id: grip
+            // Extend the hit target into the column this divider resizes.
+            x: view.LayoutMirroring.enabled ? 0 : divider.width - width
+            width: 7
+            height: divider.height
+            hoverEnabled: true
+            cursorShape: Qt.SplitHCursor
+            preventStealing: true
+            property real pressX: 0
+            property real pressWidth: 0
+            property real scrollOffset: 0
+
+            onPressed: mouse => {
+                flick.cancelFlick()
+                const most = flick.contentWidth - flick.width
+                scrollOffset = view.LayoutMirroring.enabled ? most - flick.contentX : flick.contentX
+                pressX = mapToItem(flick, mouse.x, mouse.y).x
+                pressWidth = divider.column.width
+                view.resizing = true
+            }
+            onPositionChanged: mouse => {
+                if (!pressed)
+                    return
+                const delta = mapToItem(flick, mouse.x, mouse.y).x - pressX
+                const width = Math.max(divider.minimumWidth,
+                                       Math.round(pressWidth + (view.LayoutMirroring.enabled ? -delta : delta)))
+                if (width === divider.column.width)
+                    return
+                divider.resized(width)
+                // Keep the divider under the pointer after the row relayouts.
+                row.forceLayout()
+                Qt.callLater(view.restoreResizeOffset, scrollOffset)
+            }
+            onReleased: view.resizing = false
+            onCanceled: view.resizing = false
+        }
+    }
     // Files dropped in a column land in the folder it shows. It lies over
     // the whole column, under its items, rather than in the list's content,
     // which ends at its last item.
     component ColumnDrop: FolderDrop { parent: items; anchors.fill: parent; z: -1 }
     // Where the first item would be, lined up with the names.
     component ColumnEmpty: FolioText {
+        required property Item column
         readonly property int nameInset: 14 + Math.round(20 * theme.textScale) + 12
-        x: LayoutMirroring.enabled ? view.columnWidth - width - nameInset : nameInset
+        x: LayoutMirroring.enabled ? column.width - width - nameInset : nameInset
         y: 8
-        width: view.columnWidth - nameInset - 14
+        width: Math.max(0, column.width - nameInset - 14)
         horizontalAlignment: Text.AlignLeft
         wrapMode: Text.Wrap
         color: theme.secondaryForeground
@@ -227,11 +305,12 @@ FocusScope {
                     required property string path
                     required property string next
                     property bool shown: false
+                    width: column.width + ancestorDivider.width
                     height: row.height
 
                     FileListView {
                         id: column
-                        width: view.columnWidth
+                        width: view.widthFor(ancestor.path)
                         height: parent.height
                         model: folderLoader.item
                         property bool revealed: false
@@ -281,7 +360,11 @@ FocusScope {
                             onActivated: backend.open(path)
                         }
                     }
-                    Separator { }
+                    Divider {
+                        id: ancestorDivider
+                        column: column
+                        onResized: width => view.setWidth(ancestor.path, width)
+                    }
                 }
             }
 
@@ -289,7 +372,7 @@ FocusScope {
             FileListView {
                 id: here
                 function letGo() { view.letGo() }
-                width: view.columnWidth
+                width: view.widthFor(backend.path)
                 height: row.height
                 focus: true
                 // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by ListView.
@@ -329,6 +412,7 @@ FocusScope {
                 }
 
                 ColumnEmpty {
+                    column: here
                     readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
                     visible: here.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
                     text: searching ? qsTr("Searching…")
@@ -336,12 +420,15 @@ FocusScope {
                         : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("Empty")
                 }
             }
-            Separator { }
+            Divider {
+                column: here
+                onResized: width => view.setWidth(backend.path, width)
+            }
 
             // A look inside the selected folder; clicking in it goes there.
             FileListView {
                 id: inside
-                width: view.columnWidth
+                width: view.widthFor(view.selected.path ?? "")
                 height: row.height
                 visible: view.selected.isDir === true
                 onVisibleChanged: Qt.callLater(row.forceLayout)
@@ -372,9 +459,15 @@ FocusScope {
                 }
 
                 ColumnEmpty {
+                    column: inside
                     visible: inside.count === 0 && !inside.model.loading
                     text: inside.model.error.length > 0 ? inside.model.error : qsTr("Empty")
                 }
+            }
+            Divider {
+                column: inside
+                visible: inside.visible
+                onResized: width => view.setWidth(view.selected.path, width)
             }
 
             // The selected file's details, where a folder would show what's
@@ -394,6 +487,13 @@ FocusScope {
                 // Unloading while `opensWith` has focus leaves activeFocus on
                 // this FocusScope; hand it back to the active column.
                 onActiveChanged: if (!active && view.activeFocus && !here.activeFocus) view.focusView()
+
+                Divider {
+                    column: detailsColumn
+                    x: view.LayoutMirroring.enabled ? 0 : detailsColumn.width - width
+                    minimumWidth: view.minDetailsWidth
+                    onResized: width => view.previewWidth = width
+                }
             }
             Connections {
                 target: detailsColumn.item
