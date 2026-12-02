@@ -185,6 +185,7 @@
     "few": "Kôš bol vyprázdnený: odstránené %Ln položky.",
     "other": "Kôš bol vyprázdnený: odstránených %Ln položiek."
   },
+  "Empty": "Prázdne",
   "Empty Trash": "Vyprázdniť kôš",
   "Empty Trash…": "Vyprázdniť kôš…",
   "Empty the trash?": "Vyprázdniť kôš?",
@@ -226,7 +227,7 @@
     "few": "Priečinok · %Ln položky",
     "other": "Priečinok · %Ln položiek"
   },
-  "Folder · No items": "Priečinok · Žiadne položky",
+  "Folder · Empty": "Priečinok · Prázdny",
   "Folders can't be made here.": "Tu sa nedajú vytvárať priečinky.",
   "Folio can't make that kind of drive.": "Folio nedokáže vytvoriť takúto jednotku.",
   "For Linux only, keeping Linux's permissions.": "Len pre Linux, so zachovaním oprávnení Linuxu.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Ďalšie alebo predchádzajúce zoradenie",
   "No USB drives or SD cards": "Žiadne jednotky USB ani karty SD",
   "No app is set up to open %1.": "Na otvorenie %1 nie je nastavená žiadna aplikácia.",
-  "No items": "Žiadne položky",
   "No matches": "Žiadne zhody",
   "No preview for this type. Press ⏎ to open it.": "Pre tento typ nie je k dispozícii náhľad. Stlačením ⏎ ho otvoríte.",
   "Nothing matches “%1”": "Nič nezodpovedá výrazu „%1“",

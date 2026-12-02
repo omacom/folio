@@ -175,6 +175,7 @@
     "one": "ট্র্যাশ খালি করা হয়েছে: %Lnটি আইটেম মোছা হয়েছে।",
     "other": "ট্র্যাশ খালি করা হয়েছে: %Lnটি আইটেম মোছা হয়েছে।"
   },
+  "Empty": "খালি",
   "Empty Trash": "ট্র্যাশ খালি করুন",
   "Empty Trash…": "ট্র্যাশ খালি করুন…",
   "Empty the trash?": "ট্র্যাশ খালি করবেন?",
@@ -211,7 +212,7 @@
     "one": "ফোল্ডার · %Lnটি আইটেম",
     "other": "ফোল্ডার · %Lnটি আইটেম"
   },
-  "Folder · No items": "ফোল্ডার · কোনো আইটেম নেই",
+  "Folder · Empty": "ফোল্ডার · খালি",
   "Folders can't be made here.": "এখানে ফোল্ডার তৈরি করা যাবে না।",
   "Folio can't make that kind of drive.": "Folio ওই ধরনের ড্রাইভ তৈরি করতে পারে না।",
   "For Linux only, keeping Linux's permissions.": "শুধু Linux-এর জন্য, Linux-এর অনুমতি বজায় রেখে।",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "পরের বা আগের সাজানোর ক্রম",
   "No USB drives or SD cards": "কোনো USB ড্রাইভ বা SD কার্ড নেই",
   "No app is set up to open %1.": "%1 খোলার জন্য কোনো অ্যাপ সেট আপ করা নেই।",
-  "No items": "কোনো আইটেম নেই",
   "No matches": "কোনো মিল নেই",
   "No preview for this type. Press ⏎ to open it.": "এই ধরনের জন্য কোনো প্রিভিউ নেই। খুলতে ⏎ টিপুন।",
   "Nothing matches “%1”": "“%1”-এর সঙ্গে কিছুই মেলে না",

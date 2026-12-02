@@ -175,6 +175,7 @@
     "one": "Tæmdi ruslið: %Ln atriði eytt.",
     "other": "Tæmdi ruslið: %Ln atriði eydd."
   },
+  "Empty": "Tómt",
   "Empty Trash": "Tæma ruslið",
   "Empty Trash…": "Tæma ruslið…",
   "Empty the trash?": "Tæma ruslið?",
@@ -211,7 +212,7 @@
     "one": "Mappa · %Ln atriði",
     "other": "Mappa · %Ln atriði"
   },
-  "Folder · No items": "Mappa · Engin atriði",
+  "Folder · Empty": "Mappa · Tómt",
   "Folders can't be made here.": "Ekki er hægt að búa til möppur hér.",
   "Folio can't make that kind of drive.": "Folio getur ekki búið til þannig drif.",
   "For Linux only, keeping Linux's permissions.": "Aðeins fyrir Linux, með varðveittum Linux-heimildum.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Næsta eða fyrri röðun",
   "No USB drives or SD cards": "Engin USB-drif eða SD-kort",
   "No app is set up to open %1.": "Ekkert forrit er stillt til að opna %1.",
-  "No items": "Engin atriði",
   "No matches": "Engar samsvaranir",
   "No preview for this type. Press ⏎ to open it.": "Engin forskoðun fyrir þessa tegund. Ýttu á ⏎ til að opna hana.",
   "Nothing matches “%1”": "Ekkert samsvarar „%1“",

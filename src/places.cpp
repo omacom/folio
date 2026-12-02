@@ -51,9 +51,24 @@ QString displayName(const QString &name) {
     return name == "omarchy" ? QStringLiteral("Omarchy") : name;
 }
 
-QString localBookmarkPath(const QString &uri) {
-    const QUrl url(uri);
-    return url.isLocalFile() ? QDir::cleanPath(url.toLocalFile()) : QString();
+struct BookmarkLine {
+    QString localPath;
+    // Everything from the first space after the URI onward, preserved verbatim
+    // (including any trailing spaces in the label) when rewriting.
+    QString labelSuffix;
+};
+
+BookmarkLine parseBookmarkLine(const QString &line) {
+    qsizetype start = 0;
+    while (start < line.size() && line.at(start).isSpace())
+        ++start;
+    if (start == line.size())
+        return {};
+    const qsizetype space = line.indexOf(QLatin1Char(' '), start);
+    const QUrl url((space < 0 ? line.mid(start) : line.mid(start, space - start)).trimmed());
+    if (!url.isLocalFile())
+        return {};
+    return {QDir::cleanPath(url.toLocalFile()), space < 0 ? QString() : line.mid(space)};
 }
 
 // Reads bookmark lines ("file:///path Label") into pinned entries, leaving
@@ -62,45 +77,58 @@ QVariantList parseBookmarks(const QStringList &lines, const QString &home, const
     QVariantList pinned;
     QStringList seen;
     for (const QString &raw : lines) {
-        const QString line = raw.trimmed();
-        if (line.isEmpty())
-            continue;
-        const int space = line.indexOf(' ');
-        const QString path = localBookmarkPath(space < 0 ? line : line.left(space));
-        const QString label = space < 0 ? QString() : line.mid(space + 1).trimmed();
+        const BookmarkLine entry = parseBookmarkLine(raw);
         // Remote bookmarks (sftp://, smb://) stay in the file for GTK, but
         // only local folders are pinned here for now.
-        if (path.isEmpty())
+        if (entry.localPath.isEmpty())
             continue;
         // Home's visible folders are already under Home; Omarchy also seeds
         // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(path, home, hidden) || seen.contains(path) || !QFileInfo(path).isDir())
+        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
+            || !QFileInfo(entry.localPath).isDir())
             continue;
-        seen << path;
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(path).fileName()) : label},
-                              {"path", path}, {"icon", "folder"}};
+        seen << entry.localPath;
+        const QString label = entry.labelSuffix.trimmed();
+        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
+                              {"path", entry.localPath}, {"icon", "folder"}};
     }
     return pinned;
 }
 
-// GIO's mount at `path`, with a reference for the caller, or null when GIO
-// doesn't list one there (a drive only fstab knows of, which a user can't
-// unmount anyway). The monitor is kept: let go of, it's made again on the
-// next call, asking each of GVfs's volume monitors for its mounts over
-// D-Bus, once for every drive on every refresh.
-GMount *mountAt(const QString &path) {
+// Visits every GIO mount that has a local root path, stopping early when `fn`
+// returns false. The monitor is kept: let go of, it's made again on the next
+// call, asking each of GVfs's volume monitors for its mounts over D-Bus.
+template <typename Fn>
+void forEachGMount(Fn &&fn) {
     static GVolumeMonitor *const monitor = g_volume_monitor_get();
     GList *mounts = g_volume_monitor_get_mounts(monitor);
-    GMount *found = nullptr;
-    for (GList *l = mounts; l && !found; l = l->next) {
-        GFile *root = g_mount_get_root(G_MOUNT(l->data));
+    for (GList *l = mounts; l; l = l->next) {
+        GMount *gmount = G_MOUNT(l->data);
+        GFile *root = g_mount_get_root(gmount);
         char *rootPath = g_file_get_path(root);
-        if (rootPath && QString::fromUtf8(rootPath) == path)
-            found = G_MOUNT(g_object_ref(l->data));
-        g_free(rootPath);
+        bool keepGoing = true;
+        if (rootPath) {
+            keepGoing = fn(QString::fromUtf8(rootPath), gmount);
+            g_free(rootPath);
+        }
         g_object_unref(root);
+        if (!keepGoing)
+            break;
     }
     g_list_free_full(mounts, g_object_unref);
+}
+
+// GIO's mount at `path`, with a reference for the caller, or null when GIO
+// doesn't list one there (a drive only fstab knows of, which a user can't
+// unmount anyway).
+GMount *mountAt(const QString &path) {
+    GMount *found = nullptr;
+    forEachGMount([&](const QString &rootPath, GMount *gmount) {
+        if (rootPath != path)
+            return true;
+        found = G_MOUNT(g_object_ref(gmount));
+        return false;
+    });
     return found;
 }
 
@@ -131,6 +159,17 @@ void released(GObject *source, GAsyncResult *result, gpointer data) {
     }
     if (error)
         g_error_free(error);
+}
+
+// Whether a mount could be a physical drive to show in the sidebar: a real
+// block device (not loop or zram), not a pseudo-filesystem, and not mounted
+// where the system lives.
+bool isPhysicalMount(const QString &root, const QString &device, const QString &type) {
+    static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
+                                    "fuse.gvfsd-fuse", "efivarfs", "autofs"};
+    const bool block = device.startsWith("/dev/") && !device.startsWith("/dev/loop")
+                       && !device.startsWith("/dev/zram");
+    return block && !Disks::isSystemMount(root) && !pseudo.contains(type);
 }
 
 } // namespace
@@ -297,19 +336,31 @@ void Places::renamed(const QString &from, const QString &to) {
         if (!writeHidden(names))
             emit failed(tr("Couldn't save the hidden folders to %1.").arg(hiddenPath()));
     }
-    // A pin keeps its label, and only its path changes.
-    QStringList lines = readBookmarkLines();
-    bool moved = false;
-    for (QString &line : lines) {
-        const int space = line.indexOf(' ');
-        const QUrl url(space < 0 ? line : line.left(space));
-        if (url.isLocalFile() && QDir::cleanPath(url.toLocalFile()) == before) {
-            line = QString::fromUtf8(QUrl::fromLocalFile(after).toEncoded()) + (space < 0 ? QString() : line.mid(space));
+    // A pin (at the renamed folder or under it) keeps its label, and only its
+    // path changes. Skip regular file renames so a file reusing a removed
+    // folder's name never rewrites saved bookmarks under that old path.
+    if (!before.isEmpty() && !after.isEmpty() && before != after && QFileInfo(after).isDir()) {
+        const QString beforePrefix = before.endsWith('/') ? before : before + '/';
+        const QString afterPrefix = after.endsWith('/') ? after : after + '/';
+        QStringList lines = readBookmarkLines();
+        bool moved = false;
+        for (QString &line : lines) {
+            const BookmarkLine entry = parseBookmarkLine(line);
+            if (entry.localPath.isEmpty())
+                continue;
+            QString updated;
+            if (entry.localPath == before)
+                updated = after;
+            else if (entry.localPath.startsWith(beforePrefix))
+                updated = afterPrefix + entry.localPath.mid(beforePrefix.size());
+            else
+                continue;
+            line = QString::fromUtf8(QUrl::fromLocalFile(updated).toEncoded()) + entry.labelSuffix;
             moved = true;
         }
+        if (moved && !writeBookmarkLines(lines))
+            emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
     }
-    if (moved && !writeBookmarkLines(lines))
-        emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
     refreshPlaces();
     refreshPinned();
     emit changed();
@@ -370,13 +421,17 @@ void Places::unpin(const QString &path) {
     QStringList lines = readBookmarkLines();
     const int before = lines.size();
     lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const QString &line) {
-        const QUrl url(line.section(' ', 0, 0));
-        return url.isLocalFile() && QDir::cleanPath(url.toLocalFile()) == clean;
+        const QString localPath = parseBookmarkLine(line).localPath;
+        return !localPath.isEmpty() && localPath == clean;
     }), lines.end());
-    if (lines.size() != before && writeBookmarkLines(lines)) {
-        refreshPinned();
-        emit changed();
+    if (lines.size() == before)
+        return;
+    if (!writeBookmarkLines(lines)) {
+        emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
+        return;
     }
+    refreshPinned();
+    emit changed();
 }
 
 bool Places::movePin(const QString &path, const QString &destination) {
@@ -398,7 +453,7 @@ bool Places::movePin(const QString &path, const QString &destination) {
         linesByPath.insert(pin, {});
     QList<qsizetype> pinSlots;
     for (qsizetype i = 0; i < lines.size(); ++i) {
-        const QString pin = localBookmarkPath(lines[i].trimmed().section(' ', 0, 0));
+        const QString pin = parseBookmarkLine(lines[i]).localPath;
         auto entry = linesByPath.find(pin);
         if (entry != linesByPath.end()) {
             entry.value() << lines[i];
@@ -421,19 +476,11 @@ bool Places::movePin(const QString &path, const QString &destination) {
 }
 
 QVariantList Places::physicalDrives(const QList<Mount> &mounts, const QString &systemDevice) {
-    static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
-                                    "fuse.gvfsd-fuse", "efivarfs", "autofs"};
     QVariantList drives;
     QStringList seen;
     for (const Mount &m : mounts) {
-        // A drive mounted where the system lives is the computer, not a
-        // device to browse to.
-        const bool system = Disks::isSystemMount(m.root);
-        // Only block devices; loop images (snaps, AppImages) and zram aren't
-        // drives. Btrfs subvolumes of the system disk share its device.
-        const bool block = m.device.startsWith("/dev/") && !m.device.startsWith("/dev/loop")
-                           && !m.device.startsWith("/dev/zram");
-        if (system || !block || pseudo.contains(m.type) || m.device == systemDevice || seen.contains(m.device))
+        // Btrfs subvolumes of the system disk share its device.
+        if (!isPhysicalMount(m.root, m.device, m.type) || m.device == systemDevice || seen.contains(m.device))
             continue;
         seen << m.device;
         const QString name = m.label.isEmpty() ? QFileInfo(m.root).fileName() : m.label;
@@ -447,8 +494,6 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts, const QString &s
 }
 
 QList<Places::Mount> Places::readMounts() {
-    static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
-                                    "fuse.gvfsd-fuse", "efivarfs", "autofs"};
     QList<Mount> mounts;
     auto volumes = QStorageInfo::mountedVolumes();
     // Shortest path first, so a drive mounted twice is listed at its top.
@@ -460,8 +505,7 @@ QList<Places::Mount> Places::readMounts() {
         const QString type = QString::fromUtf8(v.fileSystemType());
         // Skip pseudo, non-block and system mounts before calling isReady()/bytesAvailable()
         // so we never issue statvfs() on virtual or unresponsive network filesystems.
-        if (Disks::isSystemMount(root) || !device.startsWith("/dev/") || device.startsWith("/dev/loop")
-            || device.startsWith("/dev/zram") || pseudo.contains(type))
+        if (!isPhysicalMount(root, device, type))
             continue;
         if (!v.isValid() || !v.isReady())
             continue;
@@ -493,32 +537,29 @@ void Places::mountsRead() {
     // What GIO can do with each drive is asked here, on the UI thread, where
     // GIO's volume monitor lives; fetch the mount list once for all drives.
     if (!mounts.isEmpty()) {
-        static GVolumeMonitor *const monitor = g_volume_monitor_get();
-        GList *gmounts = g_volume_monitor_get_mounts(monitor);
-        QHash<QString, GMount *> byRoot;
-        for (GList *l = gmounts; l; l = l->next) {
-            GFile *root = g_mount_get_root(G_MOUNT(l->data));
-            char *rootPath = g_file_get_path(root);
-            if (rootPath) {
-                byRoot.insert(QString::fromUtf8(rootPath), G_MOUNT(l->data));
-                g_free(rootPath);
-            }
-            g_object_unref(root);
-        }
+        struct GMountInfo {
+            bool canEject = false;
+            bool canUnmount = false;
+            QString name;
+        };
+        QHash<QString, GMountInfo> byRoot;
+        forEachGMount([&](const QString &rootPath, GMount *gmount) {
+            char *name = g_mount_get_name(gmount);
+            byRoot.insert(rootPath, {bool(g_mount_can_eject(gmount)), bool(g_mount_can_unmount(gmount)),
+                                     QString::fromUtf8(name)});
+            g_free(name);
+            return true;
+        });
         for (Mount &mount : mounts) {
-            if (GMount *gmount = byRoot.value(mount.root)) {
-                mount.canEject = g_mount_can_eject(gmount);
-                mount.canUnmount = g_mount_can_unmount(gmount);
+            if (const auto it = byRoot.constFind(mount.root); it != byRoot.cend()) {
+                mount.canEject = it->canEject;
+                mount.canUnmount = it->canUnmount;
                 // Unlabeled, it goes by GIO's name ("2.0 TB Volume") rather
                 // than the UUID udisks mounts it under.
-                if (mount.label.isEmpty()) {
-                    char *name = g_mount_get_name(gmount);
-                    mount.label = QString::fromUtf8(name);
-                    g_free(name);
-                }
+                if (mount.label.isEmpty())
+                    mount.label = it->name;
             }
         }
-        g_list_free_full(gmounts, g_object_unref);
     }
     const QVariantList devices = physicalDrives(mounts, m_systemDevice);
     if (devices != m_devices) {

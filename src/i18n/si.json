@@ -175,6 +175,7 @@
     "one": "කුණු බඳුන හිස් කළා: %Ln අයිතමයක් මකා දමන ලදි.",
     "other": "කුණු බඳුන හිස් කළා: %Ln අයිතම මකා දමන ලදි."
   },
+  "Empty": "හිස්",
   "Empty Trash": "කුණු බඳුන හිස් කරන්න",
   "Empty Trash…": "කුණු බඳුන හිස් කරන්න…",
   "Empty the trash?": "කුණු බඳුන හිස් කරන්නද?",
@@ -211,7 +212,7 @@
     "one": "ෆෝල්ඩරය · %Ln අයිතමයක්",
     "other": "ෆෝල්ඩරය · %Ln අයිතම"
   },
-  "Folder · No items": "ෆෝල්ඩරය · අයිතම නැත",
+  "Folder · Empty": "ෆෝල්ඩරය · හිස්",
   "Folders can't be made here.": "මෙහි ෆෝල්ඩර සෑදිය නොහැකියි.",
   "Folio can't make that kind of drive.": "Folio ට එවැනි ධාවකයක් සෑදිය නොහැකියි.",
   "For Linux only, keeping Linux's permissions.": "Linux සඳහා පමණි, Linux අවසර එලෙසම තබාගෙන.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "ඊළඟ හෝ පෙර පෙළගැස්ම",
   "No USB drives or SD cards": "USB ධාවක හෝ SD කාඩ්පත් නැත",
   "No app is set up to open %1.": "%1 විවෘත කිරීමට කිසිදු යෙදුමක් සකසා නැත.",
-  "No items": "අයිතම නැත",
   "No matches": "ගැලපීම් නැත",
   "No preview for this type. Press ⏎ to open it.": "මෙම වර්ගය සඳහා පෙරදසුනක් නැත. විවෘත කිරීමට ⏎ ඔබන්න.",
   "Nothing matches “%1”": "“%1” ට ගැලපෙන කිසිවක් නැත",

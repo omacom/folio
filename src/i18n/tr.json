@@ -175,6 +175,7 @@
     "one": "Çöp boşaltıldı: %Ln öge silindi.",
     "other": "Çöp boşaltıldı: %Ln öge silindi."
   },
+  "Empty": "Boş",
   "Empty Trash": "Çöpü Boşalt",
   "Empty Trash…": "Çöpü Boşalt…",
   "Empty the trash?": "Çöp boşaltılsın mı?",
@@ -211,7 +212,7 @@
     "one": "Klasör · %Ln öge",
     "other": "Klasör · %Ln öge"
   },
-  "Folder · No items": "Klasör · Öge yok",
+  "Folder · Empty": "Klasör · Boş",
   "Folders can't be made here.": "Burada klasör oluşturulamaz.",
   "Folio can't make that kind of drive.": "Folio bu tür bir sürücü oluşturamaz.",
   "For Linux only, keeping Linux's permissions.": "Yalnızca Linux için, Linux izinlerini koruyarak.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Sonraki veya önceki sıralama",
   "No USB drives or SD cards": "USB sürücü veya SD kart yok",
   "No app is set up to open %1.": "%1'i açmak için ayarlanmış bir uygulama yok.",
-  "No items": "Öge yok",
   "No matches": "Eşleşme yok",
   "No preview for this type. Press ⏎ to open it.": "Bu tür için ön izleme yok. Açmak için ⏎ tuşuna basın.",
   "Nothing matches “%1”": "“%1” ile eşleşen bir şey yok",

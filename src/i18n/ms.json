@@ -165,6 +165,7 @@
   "Emptied the trash: %Ln items deleted.": {
     "other": "Tong sampah dikosongkan: %Ln item dipadam."
   },
+  "Empty": "Kosong",
   "Empty Trash": "Kosongkan Tong Sampah",
   "Empty Trash…": "Kosongkan Tong Sampah…",
   "Empty the trash?": "Kosongkan tong sampah?",
@@ -196,7 +197,7 @@
   "Folder · %Ln items": {
     "other": "Folder · %Ln item"
   },
-  "Folder · No items": "Folder · Tiada item",
+  "Folder · Empty": "Folder · Kosong",
   "Folders can't be made here.": "Folder tidak boleh dibuat di sini.",
   "Folio can't make that kind of drive.": "Folio tidak dapat membuat pemacu jenis itu.",
   "For Linux only, keeping Linux's permissions.": "Untuk Linux sahaja, mengekalkan kebenaran Linux.",
@@ -253,7 +254,6 @@
   "Next or previous sort order": "Tertib isih seterusnya atau sebelumnya",
   "No USB drives or SD cards": "Tiada pemacu USB atau kad SD",
   "No app is set up to open %1.": "Tiada aplikasi ditetapkan untuk membuka %1.",
-  "No items": "Tiada item",
   "No matches": "Tiada padanan",
   "No preview for this type. Press ⏎ to open it.": "Tiada pratonton untuk jenis ini. Tekan ⏎ untuk membukanya.",
   "Nothing matches “%1”": "Tiada yang sepadan dengan “%1”",

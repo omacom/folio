@@ -185,6 +185,7 @@
     "few": "Smeće je ispražnjeno: izbrisane su %Ln stavke.",
     "other": "Smeće je ispražnjeno: izbrisano je %Ln stavki."
   },
+  "Empty": "Prazno",
   "Empty Trash": "Isprazni smeće",
   "Empty Trash…": "Isprazni smeće…",
   "Empty the trash?": "Isprazniti smeće?",
@@ -226,7 +227,7 @@
     "few": "Mapa · %Ln stavke",
     "other": "Mapa · %Ln stavki"
   },
-  "Folder · No items": "Mapa · Nema stavki",
+  "Folder · Empty": "Mapa · Prazno",
   "Folders can't be made here.": "Ovdje nije moguće stvoriti mape.",
   "Folio can't make that kind of drive.": "Folio ne može stvoriti takav pogon.",
   "For Linux only, keeping Linux's permissions.": "Samo za Linux, uz zadržavanje dopuštenja sustava Linux.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Sljedeći ili prethodni redoslijed sortiranja",
   "No USB drives or SD cards": "Nema USB pogona ni SD kartica",
   "No app is set up to open %1.": "Nijedna aplikacija nije postavljena za otvaranje %1.",
-  "No items": "Nema stavki",
   "No matches": "Nema podudaranja",
   "No preview for this type. Press ⏎ to open it.": "Nema pretpregleda za ovu vrstu. Za otvaranje pritisnite ⏎.",
   "Nothing matches “%1”": "Ništa se ne podudara s „%1”",

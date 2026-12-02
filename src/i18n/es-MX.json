@@ -185,6 +185,7 @@
     "many": "Se vació la papelera: %Ln elementos eliminados.",
     "other": "Se vació la papelera: %Ln elementos eliminados."
   },
+  "Empty": "Vacío",
   "Empty Trash": "Vaciar la papelera",
   "Empty Trash…": "Vaciar la papelera…",
   "Empty the trash?": "¿Vaciar la papelera?",
@@ -226,7 +227,7 @@
     "many": "Carpeta · %Ln elementos",
     "other": "Carpeta · %Ln elementos"
   },
-  "Folder · No items": "Carpeta · Sin elementos",
+  "Folder · Empty": "Carpeta · Vacía",
   "Folders can't be made here.": "No se pueden crear carpetas aquí.",
   "Folio can't make that kind of drive.": "Folio no puede crear ese tipo de unidad.",
   "For Linux only, keeping Linux's permissions.": "Solo para Linux, manteniendo los permisos de Linux.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Orden siguiente o anterior",
   "No USB drives or SD cards": "Sin unidades USB ni tarjetas SD",
   "No app is set up to open %1.": "No hay ninguna aplicación configurada para abrir %1.",
-  "No items": "Sin elementos",
   "No matches": "Sin coincidencias",
   "No preview for this type. Press ⏎ to open it.": "Sin vista previa para este tipo. Presiona ⏎ para abrirlo.",
   "Nothing matches “%1”": "Nada coincide con “%1”",

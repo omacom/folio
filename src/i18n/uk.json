@@ -195,6 +195,7 @@
     "many": "Смітник спорожнено: видалено %Ln елементів.",
     "other": "Смітник спорожнено: видалено %Ln елемента."
   },
+  "Empty": "Порожньо",
   "Empty Trash": "Спорожнити смітник",
   "Empty Trash…": "Спорожнити смітник…",
   "Empty the trash?": "Спорожнити смітник?",
@@ -241,7 +242,7 @@
     "many": "Тека · %Ln елементів",
     "other": "Тека · %Ln елемента"
   },
-  "Folder · No items": "Тека · Немає елементів",
+  "Folder · Empty": "Тека · Порожньо",
   "Folders can't be made here.": "Тут не можна створювати теки.",
   "Folio can't make that kind of drive.": "Folio не може створити диск такого типу.",
   "For Linux only, keeping Linux's permissions.": "Лише для Linux, зі збереженням дозволів Linux.",
@@ -310,7 +311,6 @@
   "Next or previous sort order": "Наступний або попередній порядок сортування",
   "No USB drives or SD cards": "Немає USB-дисків або SD-карт",
   "No app is set up to open %1.": "Немає програми для відкриття %1.",
-  "No items": "Немає елементів",
   "No matches": "Немає збігів",
   "No preview for this type. Press ⏎ to open it.": "Немає попереднього перегляду для цього типу. Натисніть ⏎, щоб відкрити.",
   "Nothing matches “%1”": "Нічого не відповідає «%1»",

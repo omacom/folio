@@ -18,6 +18,11 @@ function localeFor(name) {
     return locale
 }
 
+// A whole number in the language's digits.
+function integer(n) {
+    return n.toLocaleString(Qt.locale(), "f", 0)
+}
+
 // Each unit is whole with its number, so a language can place and space it
 // its own way ("1,5 Mo"). Only the chosen unit is translated.
 function size(bytes) {
@@ -65,7 +70,7 @@ function spaced(text) {
 
 // A folder's contents; nothing until they've been counted.
 function count(n) {
-    return n === 0 ? qsTr("No items") : n > 0 ? qsTr("%Ln items", "", n) : ""
+    return n === 0 ? qsTr("Empty") : n > 0 ? qsTr("%Ln items", "", n) : ""
 }
 
 // What an item is and how big, under its name in the details and the
@@ -83,7 +88,7 @@ function summary(item, type, kind) {
     if (k === "unreadable")
         return qsTr("Unreadable link")
     if (k === "folder" || (!kind && item.isDir))
-        return item.itemCount === 0 ? qsTr("Folder · No items") : item.itemCount > 0 ? qsTr("Folder · %Ln items", "", item.itemCount) : qsTr("Folder")
+        return item.itemCount === 0 ? qsTr("Folder · Empty") : item.itemCount > 0 ? qsTr("Folder · %Ln items", "", item.itemCount) : qsTr("Folder")
     return qsTr("%1 · %2").arg(type || item.mime).arg(size(item.size))
 }
 

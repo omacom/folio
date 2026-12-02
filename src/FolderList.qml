@@ -27,17 +27,9 @@ FileListView {
     onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
-    onCurrentIndexChanged: selecting.cursorMoved()
-    Keys.onPressed: (event) => selecting.page(event) || selecting.extendBy(event, event.key === Qt.Key_Up ? -1 : event.key === Qt.Key_Down ? 1 : 0)
+    Keys.onPressed: (event) => selecting.page(event) || selecting.stepList(event)
 
-    Band {
-        view: list
-        rectOf: (i) => Qt.rect(0, i * list.rowHeight, list.width, list.rowHeight)
-        rangeFor: (area) => [
-            Math.max(0, Math.floor(area.y / list.rowHeight)),
-            Math.min(list.count - 1, Math.floor((area.y + area.height) / list.rowHeight))
-        ]
-    }
+    Band { view: list; rowHeight: list.rowHeight }
 
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item
@@ -65,8 +57,14 @@ FileListView {
         else
             backend.goUp()
     }
-    Keys.onRightPressed: LayoutMirroring.enabled ? shallower() : deeper()
-    Keys.onLeftPressed: LayoutMirroring.enabled ? deeper() : shallower()
+    Keys.onRightPressed: (event) => {
+        if (!selecting.plain(event)) { event.accepted = false; return }
+        LayoutMirroring.enabled ? shallower() : deeper()
+    }
+    Keys.onLeftPressed: (event) => {
+        if (!selecting.plain(event)) { event.accepted = false; return }
+        LayoutMirroring.enabled ? deeper() : shallower()
+    }
     // A folder that couldn't be opened in place says why.
     Connections {
         target: backend.folder
@@ -83,11 +81,9 @@ FileListView {
         onTapped: (point) => list.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
     }
 
-    // Rows scrolled out are given to the files scrolled in rather than made
-    // anew: scrolling a long list costs a fraction of what it did.
-    reuseItems: true
     focus: true
-    keyNavigationEnabled: true
+    // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by ListView.
+    keyNavigationEnabled: false
     // No cursor of its own to start with: the pane puts it back where the
     // last view had it, and one on the first item would select that instead.
     currentIndex: -1
@@ -103,17 +99,5 @@ FileListView {
         onToggled: { list.forceActiveFocus(); backend.folder.setExpanded(index, !expanded) }
         onClicked: (modifiers) => { selecting.click(index, modifiers); list.forceActiveFocus() }
         onActivated: backend.open(path)
-    }
-
-    FolioText {
-        anchors.centerIn: parent
-        // A search says it's looking until it finds something, or is done.
-        readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
-        visible: list.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
-        text: searching ? qsTr("Searching…")
-            : backend.folder.query ? qsTr("Nothing matches “%1”").arg(backend.folder.query)
-            : plugins.views[backend.path] ? plugins.views[backend.path].empty : qsTr("This folder is empty")
-        textFormat: Text.PlainText
-        color: theme.secondaryForeground
     }
 }

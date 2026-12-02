@@ -4,7 +4,8 @@ import QtQuick.Layouts
 
 // What a file chooser's window adds to a Folio window, along the bottom:
 // the name to save under, Cancel, and the button that answers. (The app's
-// filters are in the path bar, with the other ways of showing the files.)
+// filters are at the foot of the sidebar, with the other ways of showing
+// the files.)
 // The answer comes from the pane used last, with what's selected there;
 // Return on a file or a double click answers with it, and so does
 // Ctrl+Return from anywhere. It lies over the whole window, so that asking
@@ -113,9 +114,8 @@ Item {
         id: bar
         anchors.bottom: parent.bottom
         width: parent.width
-        // As tall as the bar across the top, with the buttons as far from
-        // the window's edges below and beside them as the path bar's are
-        // from the edges above and beside its own.
+        // As tall as the bar across the top, with the buttons inset evenly
+        // from the window's bottom and side edges.
         height: Math.max(Math.round(60 * theme.textScale), Math.ceil(barRow.implicitHeight) + 16)
         color: theme.background
         enabled: !root.waiting

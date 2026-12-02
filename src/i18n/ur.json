@@ -175,6 +175,7 @@
     "one": "ردی کی ٹوکری خالی کر دی گئی: ایک آئٹم حذف ہو گیا۔",
     "other": "ردی کی ٹوکری خالی کر دی گئی: %Ln آئٹمز حذف ہو گئے۔"
   },
+  "Empty": "خالی",
   "Empty Trash": "ردی کی ٹوکری خالی کریں",
   "Empty Trash…": "ردی کی ٹوکری خالی کریں…",
   "Empty the trash?": "ردی کی ٹوکری خالی کریں؟",
@@ -211,7 +212,7 @@
     "one": "فولڈر · ایک آئٹم",
     "other": "فولڈر · %Ln آئٹمز"
   },
-  "Folder · No items": "فولڈر · کوئی آئٹم نہیں",
+  "Folder · Empty": "فولڈر · خالی",
   "Folders can't be made here.": "یہاں فولڈر نہیں بنائے جا سکتے۔",
   "Folio can't make that kind of drive.": "Folio اس قسم کی ڈرائیو نہیں بنا سکتا۔",
   "For Linux only, keeping Linux's permissions.": "صرف Linux کے لیے، Linux کی اجازتوں کو برقرار رکھتے ہوئے۔",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "اگلی یا پچھلی ترتیب",
   "No USB drives or SD cards": "کوئی USB ڈرائیو یا SD کارڈ نہیں",
   "No app is set up to open %1.": "%1 کو کھولنے کے لیے کوئی ایپ سیٹ نہیں ہے۔",
-  "No items": "کوئی آئٹم نہیں",
   "No matches": "کوئی مماثلت نہیں",
   "No preview for this type. Press ⏎ to open it.": "اس قسم کے لیے کوئی پیش منظر نہیں ہے۔ کھولنے کے لیے ⏎ دبائیں۔",
   "Nothing matches “%1”": "“%1” سے کچھ بھی مماثل نہیں",

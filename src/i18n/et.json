@@ -175,6 +175,7 @@
     "one": "Prügikast tühjendatud: %Ln üksus kustutatud.",
     "other": "Prügikast tühjendatud: %Ln üksust kustutatud."
   },
+  "Empty": "Tühi",
   "Empty Trash": "Tühjenda prügikast",
   "Empty Trash…": "Tühjenda prügikast…",
   "Empty the trash?": "Kas tühjendada prügikast?",
@@ -211,7 +212,7 @@
     "one": "Kaust · %Ln üksus",
     "other": "Kaust · %Ln üksust"
   },
-  "Folder · No items": "Kaust · Üksusi pole",
+  "Folder · Empty": "Kaust · Tühi",
   "Folders can't be made here.": "Kaustu ei saa siin luua.",
   "Folio can't make that kind of drive.": "Folio ei saa sellist draivi luua.",
   "For Linux only, keeping Linux's permissions.": "Ainult Linuxile, säilitades Linuxi õigused.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Järgmine või eelmine järjestus",
   "No USB drives or SD cards": "USB-draive ega SD-kaarte pole",
   "No app is set up to open %1.": "%1 avamiseks pole rakendust seadistatud.",
-  "No items": "Üksusi pole",
   "No matches": "Vasteid pole",
   "No preview for this type. Press ⏎ to open it.": "Selle tüübi jaoks eelvaade puudub. Avamiseks vajuta ⏎.",
   "Nothing matches “%1”": "„%1“ vasteid pole",

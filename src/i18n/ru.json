@@ -195,6 +195,7 @@
     "many": "Корзина очищена: удалено %Ln объектов.",
     "other": "Корзина очищена: удалено %Ln объекта."
   },
+  "Empty": "Пусто",
   "Empty Trash": "Очистить корзину",
   "Empty Trash…": "Очистить корзину…",
   "Empty the trash?": "Очистить корзину?",
@@ -241,7 +242,7 @@
     "many": "Папка · %Ln объектов",
     "other": "Папка · %Ln объекта"
   },
-  "Folder · No items": "Папка · Нет объектов",
+  "Folder · Empty": "Папка · Пустая",
   "Folders can't be made here.": "Здесь нельзя создать папку.",
   "Folio can't make that kind of drive.": "Folio не может создать такой диск.",
   "For Linux only, keeping Linux's permissions.": "Только для Linux, с сохранением прав доступа Linux.",
@@ -310,7 +311,6 @@
   "Next or previous sort order": "Следующий или предыдущий порядок сортировки",
   "No USB drives or SD cards": "Нет USB-накопителей или SD-карт",
   "No app is set up to open %1.": "Для открытия %1 не назначено ни одного приложения.",
-  "No items": "Нет объектов",
   "No matches": "Нет совпадений",
   "No preview for this type. Press ⏎ to open it.": "Для этого типа нет предпросмотра. Нажмите ⏎, чтобы открыть.",
   "Nothing matches “%1”": "Ничего не соответствует «%1»",

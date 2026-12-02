@@ -13,7 +13,6 @@
 #include <optional>
 
 class QMimeData;
-class QProcess;
 
 // What can be done to files: the clipboard (copy, cut, paste, and yanking
 // paths as text), trash, rename, new folder, and opening with another app.
@@ -87,7 +86,6 @@ public:
         QString name;
         int count = 0;
         QList<Step> steps;
-        quint64 id = 0;
     };
 
     // The clipboard holds files the way GNOME and KDE apps expect
@@ -95,7 +93,6 @@ public:
     // plain text, so pasting into a terminal or editor gives the path.
     // Whether Shift is held right now, for menus that change with it.
     Q_INVOKABLE static bool shiftHeld();
-    Q_INVOKABLE static bool altHeld();
     Q_INVOKABLE void copy(const QStringList &paths);
     Q_INVOKABLE void cut(const QStringList &paths);
     Q_INVOKABLE void yank(const QStringList &paths);
@@ -139,9 +136,9 @@ public:
     // has a note in Trash/info saying where it came from.
     Q_INVOKABLE static bool inTrash(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
-    Q_INVOKABLE static QString originalPath(const QString &trashedPath);
+    static QString originalPath(const QString &trashedPath);
     // When it was trashed, from its note.
-    Q_INVOKABLE static QDateTime deletedAt(const QString &trashedPath);
+    static QDateTime deletedAt(const QString &trashedPath);
     // Puts items back where they came from (recreating the folder if it's
     // gone, and never overwriting what's there now).
     Q_INVOKABLE void restore(const QStringList &paths);
@@ -155,12 +152,11 @@ public:
     // ".pdf" in "Report v1.2.pdf", ".tar.gz" kept whole. -1 for folders and
     // dotfiles, which have none.
     Q_INVOKABLE static int extensionStart(const QString &name, bool isDir);
-    // Makes "Untitled Folder" (or "Untitled Folder 2"...); done() names it.
-    Q_INVOKABLE void newFolder(const QString &folder);
-    // Removes an empty folder newFolder() just made when naming it is
-    // cancelled, and drops its MakingFolder entry from the undo history.
-    // Returns a reason if cleanup couldn't start yet.
-    Q_INVOKABLE QString discardNewFolder(const QString &path);
+    // First free name in `folder` for a new folder ("Untitled Folder",
+    // "Untitled Folder 2"...).
+    Q_INVOKABLE QString suggestNewFolderName(const QString &folder) const;
+    // Makes a folder named `name` in `folder`; empty string on success, or why not.
+    Q_INVOKABLE QString createFolder(const QString &folder, const QString &name);
 
     // The apps that can open a file, from the desktop's MIME database:
     // {id, name, isDefault}, the default first. When `knownMime` is given,
@@ -317,8 +313,6 @@ signals:
     // An item renamed from `from` to `to`, by Rename or by undoing or
     // redoing one, for the sidebar's pins and hidden folders to follow.
     void renamed(const QString &from, const QString &to);
-    // A new folder was made in `folder`, named `name`, for naming right away.
-    void folderCreated(const QString &folder, const QString &name);
 
 private:
     void setBusy(const QString &busy);
@@ -358,13 +352,6 @@ private:
     void step(bool undoing);
     // Says the work was stopped, and how far it got.
     void sayStopped(const Job &job);
-    // Runs a helper program (bsdtar) while showing `busy`, one piece of
-    // work at a time like the rest. `missing` says what to install when it
-    // isn't there, and `stopped` what a cancel left; `finished` gets its
-    // exit code, or -1 if it crashed. Returns the program, or null when
-    // other work is under way.
-    QProcess *runTool(const QString &program, const QStringList &args, const QString &busy, const QString &missing,
-                      const QString &stopped, const std::function<void(QProcess *, int)> &finished);
 
     QString m_busy;
     // The clipboard's cut items, read once each time it changes.
@@ -372,8 +359,6 @@ private:
     std::shared_ptr<Job> m_job;
     // The lane this pane's work under way is counted in.
     std::optional<Lane> m_lane;
-    QProcess *m_process = nullptr;
-    bool m_killed = false;
     // Work waiting on answers about the names it would take: each item
     // whose name is taken, with the folder it's going into, and what
     // carries on once the last answer is in.

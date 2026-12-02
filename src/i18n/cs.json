@@ -185,6 +185,7 @@
     "few": "Koš byl vysypán: %Ln položky byly smazány.",
     "other": "Koš byl vysypán: %Ln položek bylo smazáno."
   },
+  "Empty": "Prázdné",
   "Empty Trash": "Vysypat koš",
   "Empty Trash…": "Vysypat koš…",
   "Empty the trash?": "Vysypat koš?",
@@ -226,7 +227,7 @@
     "few": "Složka · %Ln položky",
     "other": "Složka · %Ln položek"
   },
-  "Folder · No items": "Složka · Žádné položky",
+  "Folder · Empty": "Složka · Prázdná",
   "Folders can't be made here.": "Složky zde nelze vytvářet.",
   "Folio can't make that kind of drive.": "Folio neumí vytvořit takový typ disku.",
   "For Linux only, keeping Linux's permissions.": "Jen pro Linux, zachovává linuxová oprávnění.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Další nebo předchozí řazení",
   "No USB drives or SD cards": "Žádné USB disky ani SD karty",
   "No app is set up to open %1.": "K otevření %1 není nastavena žádná aplikace.",
-  "No items": "Žádné položky",
   "No matches": "Žádné shody",
   "No preview for this type. Press ⏎ to open it.": "Pro tento typ není k dispozici náhled. Stisknutím ⏎ jej otevřete.",
   "Nothing matches “%1”": "Ničemu neodpovídá „%1“",

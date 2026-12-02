@@ -165,6 +165,7 @@
   "Emptied the trash: %Ln items deleted.": {
     "other": "已清空回收站：已删除 %Ln 个项目。"
   },
+  "Empty": "空",
   "Empty Trash": "清空回收站",
   "Empty Trash…": "清空回收站…",
   "Empty the trash?": "清空回收站？",
@@ -196,7 +197,7 @@
   "Folder · %Ln items": {
     "other": "文件夹 · %Ln 个项目"
   },
-  "Folder · No items": "文件夹 · 无项目",
+  "Folder · Empty": "文件夹 · 空",
   "Folders can't be made here.": "无法在此处创建文件夹。",
   "Folio can't make that kind of drive.": "Folio 无法创建那种驱动器。",
   "For Linux only, keeping Linux's permissions.": "仅适用于 Linux，保留 Linux 权限。",
@@ -253,7 +254,6 @@
   "Next or previous sort order": "上一个或下一个排序方式",
   "No USB drives or SD cards": "没有 USB 驱动器或 SD 卡",
   "No app is set up to open %1.": "未设置打开 %1 的应用。",
-  "No items": "无项目",
   "No matches": "无匹配项",
   "No preview for this type. Press ⏎ to open it.": "此类型无预览。按 ⏎ 打开。",
   "Nothing matches “%1”": "没有与“%1”匹配的内容",

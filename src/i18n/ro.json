@@ -185,6 +185,7 @@
     "few": "Coș de gunoi golit: %Ln elemente șterse.",
     "other": "Coș de gunoi golit: %Ln de elemente șterse."
   },
+  "Empty": "Gol",
   "Empty Trash": "Golește coșul de gunoi",
   "Empty Trash…": "Golește coșul de gunoi…",
   "Empty the trash?": "Golești coșul de gunoi?",
@@ -226,7 +227,7 @@
     "few": "Dosar · %Ln elemente",
     "other": "Dosar · %Ln de elemente"
   },
-  "Folder · No items": "Dosar · Niciun element",
+  "Folder · Empty": "Dosar · Gol",
   "Folders can't be made here.": "Nu pot fi create dosare aici.",
   "Folio can't make that kind of drive.": "Folio nu poate crea acest tip de unitate.",
   "For Linux only, keeping Linux's permissions.": "Doar pentru Linux, păstrând permisiunile Linux.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Ordinea de sortare următoare sau anterioară",
   "No USB drives or SD cards": "Nicio unitate USB sau card SD",
   "No app is set up to open %1.": "Nicio aplicație nu este setată să deschidă %1.",
-  "No items": "Niciun element",
   "No matches": "Nicio potrivire",
   "No preview for this type. Press ⏎ to open it.": "Nicio previzualizare pentru acest tip. Apasă ⏎ pentru a-l deschide.",
   "Nothing matches “%1”": "Nimic nu se potrivește cu „%1”",

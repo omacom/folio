@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QQmlParserStatus>
 #include <functional>
 #include <QDateTime>
 #include <QFileSystemWatcher>
@@ -20,8 +21,9 @@
 class QFileInfo;
 class QMimeDatabase;
 
-class FolderModel : public QAbstractListModel {
+class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     Q_OBJECT
+    Q_INTERFACES(QQmlParserStatus)
     Q_PROPERTY(QString path READ path WRITE setPath NOTIFY pathChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
@@ -103,6 +105,8 @@ public:
     void setFilter(const QStringList &filter);
 
     void setPath(const QString &path);
+    void classBegin() override;
+    void componentComplete() override;
     Q_INVOKABLE void reload();
     Q_INVOKABLE QVariantMap get(int row) const;
     Q_INVOKABLE int indexOf(const QString &name) const;
@@ -129,7 +133,7 @@ public:
     // folder closes them all.
     bool expandable() const;
     Q_INVOKABLE void setExpanded(int row, bool expanded);
-    Q_INVOKABLE bool isExpanded(int row) const;
+    bool isExpanded(int row) const;
     Q_INVOKABLE void collapseAll();
     // The row of the folder `row` is listed under, or -1 at the top.
     Q_INVOKABLE int parentRow(int row) const;
@@ -153,7 +157,8 @@ public:
     // A folder's item count and first pictures, for the preview window.
     static void summarize(Entry &entry, bool showHidden);
     // Only how many items a folder holds, for the folder counts, which have
-    // no use for its pictures or their order. Stopped partway, it's -1 (unknown).
+    // no use for its pictures or their order. Stopped partway or unreadable,
+    // it's -1 (unknown).
     static int itemCount(const QString &folder, bool showHidden, const std::function<bool()> &stop = {});
     static QStringList sortModes();
     static void sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale = QLocale());
@@ -178,6 +183,11 @@ public:
     // Recents and plugins' views: lists of their own, not folders.
     static bool isView(const QString &path) { return path == recentPath() || isPluginView(path); }
     static QString kindForMime(const QString &mime, const QString &extension = {});
+    // Refines `currentKind` from a content-sniffed MIME type, keeping a specific
+    // extension-derived kind when sniffing only yields a generic kind ("text" or "other").
+    static QString refinedKind(const QString &currentKind, const QString &sniffedMime, const QString &extension = {});
+    // The system's own name for a MIME type ("JPEG image"), cached per locale.
+    static QString typeName(const QString &mime);
     // The kind for an unresolvable symlink from the errno stat/fstatat failed with.
     static QString linkKindForError(int err);
     // Whether `kind` is one of the unresolvable symlink kinds ("broken", "loop", "unreadable").
@@ -220,6 +230,7 @@ signals:
 
 private:
     void setLoading(bool loading);
+    void loadPath();
     // A search of the folder and below, its matches shown as they're found.
     void searchHere(quint64 generation);
     // Matches just found, each put in its place in the folder's order.
@@ -252,7 +263,10 @@ private:
     void failExpanded(const QString &folder, const QString &error);
     void forgetExpanded();
     void setSelected(const QSet<QString> &paths);
+    void pruneSelection();
+    void emitRowsChanged(QVector<int> rows, int role);
     bool m_loading = false;
+    bool m_parsing = false;
     QString m_error;
     bool m_showHidden = false;
     QString m_sort = "name";

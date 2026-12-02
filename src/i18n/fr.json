@@ -185,6 +185,7 @@
     "many": "Corbeille vidée : %Ln éléments supprimés.",
     "other": "Corbeille vidée : %Ln éléments supprimés."
   },
+  "Empty": "Vide",
   "Empty Trash": "Vider la corbeille",
   "Empty Trash…": "Vider la corbeille…",
   "Empty the trash?": "Vider la corbeille ?",
@@ -226,7 +227,7 @@
     "many": "Dossier · %Ln éléments",
     "other": "Dossier · %Ln éléments"
   },
-  "Folder · No items": "Dossier · Aucun élément",
+  "Folder · Empty": "Dossier · Vide",
   "Folders can't be made here.": "Impossible de créer des dossiers ici.",
   "Folio can't make that kind of drive.": "Folio ne peut pas créer ce type de disque.",
   "For Linux only, keeping Linux's permissions.": "Pour Linux uniquement, en conservant les permissions Linux.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "Ordre de tri suivant ou précédent",
   "No USB drives or SD cards": "Aucun disque USB ni carte SD",
   "No app is set up to open %1.": "Aucune application n’est configurée pour ouvrir %1.",
-  "No items": "Aucun élément",
   "No matches": "Aucun résultat",
   "No preview for this type. Press ⏎ to open it.": "Aucun aperçu pour ce type. Appuyez sur ⏎ pour l’ouvrir.",
   "Nothing matches “%1”": "Aucun résultat pour “%1”",

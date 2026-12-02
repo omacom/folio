@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 
 // The breadcrumb path from the left edge. The buttons for how a folder is
@@ -64,11 +63,8 @@ Rectangle {
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 26
-        // A file chooser's buttons sit as close to the window's edges as
-        // the bar's own sit to the top: 12 all round.
-        anchors.rightMargin: chooser ? 12 : 20
+        anchors.rightMargin: 20
         spacing: 4
-
 
         PlainField {
             id: pathField
@@ -121,7 +117,6 @@ Rectangle {
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
                 text: backend.path.startsWith("plugin:") ? qsTr("Search %1").arg(here) : qsTr("Search %1 and below").arg(here)
-                textFormat: Text.PlainText
                 color: theme.secondaryForeground
                 size: 12
             }
@@ -181,7 +176,6 @@ Rectangle {
                         }
                         FolioText {
                             text: crumb.modelData.name
-                            textFormat: Text.PlainText
                             color: crumb.last ? theme.brightForeground : crumbMouse.containsMouse ? theme.foreground : theme.secondaryForeground
                             size: 14
                             font.weight: crumb.last ? Font.DemiBold : Font.Normal
@@ -200,7 +194,10 @@ Rectangle {
             }
         }
 
-        Item { implicitWidth: 16 }
+        Item {
+            visible: bar.closable
+            implicitWidth: 16
+        }
         IconButton {
             visible: bar.closable
             glyph: "close"

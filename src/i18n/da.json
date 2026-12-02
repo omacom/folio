@@ -175,6 +175,7 @@
     "one": "Tømte papirkurven: %Ln element slettet.",
     "other": "Tømte papirkurven: %Ln elementer slettet."
   },
+  "Empty": "Tom",
   "Empty Trash": "Tøm papirkurv",
   "Empty Trash…": "Tøm papirkurv…",
   "Empty the trash?": "Tøm papirkurven?",
@@ -211,7 +212,7 @@
     "one": "Mappe · %Ln element",
     "other": "Mappe · %Ln elementer"
   },
-  "Folder · No items": "Mappe · Ingen elementer",
+  "Folder · Empty": "Mappe · Tom",
   "Folders can't be made here.": "Mapper kan ikke oprettes her.",
   "Folio can't make that kind of drive.": "Folio kan ikke oprette den type drev.",
   "For Linux only, keeping Linux's permissions.": "Kun til Linux, med Linux-rettigheder bevaret.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Næste eller forrige sortering",
   "No USB drives or SD cards": "Ingen USB-drev eller SD-kort",
   "No app is set up to open %1.": "Ingen app er indstillet til at åbne %1.",
-  "No items": "Ingen elementer",
   "No matches": "Ingen resultater",
   "No preview for this type. Press ⏎ to open it.": "Ingen forhåndsvisning for denne type. Tryk på ⏎ for at åbne den.",
   "Nothing matches “%1”": "Intet matcher “%1”",

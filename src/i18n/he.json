@@ -185,6 +185,7 @@
     "two": "האשפה רוקנה: שני פריטים נמחקו.",
     "other": "האשפה רוקנה: %Ln פריטים נמחקו."
   },
+  "Empty": "ריק",
   "Empty Trash": "ריקון האשפה",
   "Empty Trash…": "ריקון האשפה…",
   "Empty the trash?": "לרוקן את האשפה?",
@@ -226,7 +227,7 @@
     "two": "תיקייה · שני פריטים",
     "other": "תיקייה · %Ln פריטים"
   },
-  "Folder · No items": "תיקייה · אין פריטים",
+  "Folder · Empty": "תיקייה · ריקה",
   "Folders can't be made here.": "לא ניתן ליצור כאן תיקיות.",
   "Folio can't make that kind of drive.": "Folio לא יכול ליצור כונן מהסוג הזה.",
   "For Linux only, keeping Linux's permissions.": "ל־Linux בלבד, תוך שמירה על הרשאות Linux.",
@@ -291,7 +292,6 @@
   "Next or previous sort order": "סדר המיון הבא או הקודם",
   "No USB drives or SD cards": "אין כונני USB או כרטיסי SD",
   "No app is set up to open %1.": "לא הוגדר יישום לפתיחת %1.",
-  "No items": "אין פריטים",
   "No matches": "אין התאמות",
   "No preview for this type. Press ⏎ to open it.": "אין תצוגה מקדימה לסוג זה. יש ללחוץ על ⏎ כדי לפתוח אותו.",
   "Nothing matches “%1”": "אין התאמות עבור “%1”",

@@ -175,6 +175,7 @@
     "one": "Prullenbak geleegd: %Ln item verwijderd.",
     "other": "Prullenbak geleegd: %Ln items verwijderd."
   },
+  "Empty": "Leeg",
   "Empty Trash": "Prullenbak legen",
   "Empty Trash…": "Prullenbak legen…",
   "Empty the trash?": "Prullenbak legen?",
@@ -211,7 +212,7 @@
     "one": "Map · %Ln item",
     "other": "Map · %Ln items"
   },
-  "Folder · No items": "Map · Geen items",
+  "Folder · Empty": "Map · Leeg",
   "Folders can't be made here.": "Hier kunnen geen mappen worden aangemaakt.",
   "Folio can't make that kind of drive.": "Folio kan dat soort station niet aanmaken.",
   "For Linux only, keeping Linux's permissions.": "Alleen voor Linux, met behoud van Linux-machtigingen.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Volgende of vorige sorteervolgorde",
   "No USB drives or SD cards": "Geen USB-stations of SD-kaarten",
   "No app is set up to open %1.": "Er is geen app ingesteld om %1 te openen.",
-  "No items": "Geen items",
   "No matches": "Geen resultaten",
   "No preview for this type. Press ⏎ to open it.": "Geen voorbeeld voor dit type. Druk op ⏎ om het te openen.",
   "Nothing matches “%1”": "Niets komt overeen met “%1”",

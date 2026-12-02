@@ -205,6 +205,7 @@
     "many": "Folmhaíodh an Bruscar: scriosadh %Ln mír.",
     "other": "Folmhaíodh an Bruscar: scriosadh %Ln míreanna."
   },
+  "Empty": "Folamh",
   "Empty Trash": "Folmhaigh an Bruscar",
   "Empty Trash…": "Folmhaigh an Bruscar…",
   "Empty the trash?": "Folmhú an Bruscar?",
@@ -256,7 +257,7 @@
     "many": "Fillteán · %Ln mír",
     "other": "Fillteán · %Ln míreanna"
   },
-  "Folder · No items": "Fillteán · Gan míreanna",
+  "Folder · Empty": "Fillteán · Folamh",
   "Folders can't be made here.": "Ní féidir fillteáin a chruthú anseo.",
   "Folio can't make that kind of drive.": "Ní féidir le Folio tiomántán den chineál sin a chruthú.",
   "For Linux only, keeping Linux's permissions.": "Do Linux amháin, ag coinneáil ceadanna Linux.",
@@ -329,7 +330,6 @@
   "Next or previous sort order": "An chéad ord sórtála eile nó an ceann roimhe",
   "No USB drives or SD cards": "Gan tiomántáin USB ná cártaí SD",
   "No app is set up to open %1.": "Níl aon aip socraithe chun %1 a oscailt.",
-  "No items": "Gan míreanna",
   "No matches": "Gan aon mheaitseálacha",
   "No preview for this type. Press ⏎ to open it.": "Gan réamhamharc don chineál seo. Brúigh ⏎ chun é a oscailt.",
   "Nothing matches “%1”": "Ní mheaitseálann aon rud le “%1”",

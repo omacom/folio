@@ -22,8 +22,10 @@ MenuItem {
     property bool shown: true
 
     // Hover is off by default here; with it, the pointer highlights an
-    // entry and opens a submenu on its own, as menus elsewhere do.
-    hoverEnabled: true
+    // entry and opens a submenu on its own, as menus elsewhere do. Paused
+    // while stepping with the keyboard so scrolling a long menu doesn't
+    // steal the highlight under a stationary pointer.
+    hoverEnabled: !menu || !menu.ignoreHover
     visible: shown
     height: shown ? implicitHeight : 0
     activeFocusOnTab: shown
@@ -47,7 +49,6 @@ MenuItem {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             text: entry.text
-            textFormat: Text.PlainText
             color: !entry.enabled ? theme.secondaryForeground : entry.highlighted ? theme.brightForeground : theme.foreground
         }
         FolioText {

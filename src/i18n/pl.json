@@ -195,6 +195,7 @@
     "many": "Opróżniono kosz: usunięto %Ln elementów.",
     "other": "Opróżniono kosz: usunięto %Ln elementu."
   },
+  "Empty": "Pusty",
   "Empty Trash": "Opróżnij kosz",
   "Empty Trash…": "Opróżnij kosz…",
   "Empty the trash?": "Opróżnić kosz?",
@@ -241,7 +242,7 @@
     "many": "Folder · %Ln elementów",
     "other": "Folder · %Ln elementu"
   },
-  "Folder · No items": "Folder · Brak elementów",
+  "Folder · Empty": "Folder · Pusty",
   "Folders can't be made here.": "Nie można tworzyć folderów w tym miejscu.",
   "Folio can't make that kind of drive.": "Folio nie może utworzyć takiego dysku.",
   "For Linux only, keeping Linux's permissions.": "Tylko dla Linuksa, z zachowaniem uprawnień Linuksa.",
@@ -310,7 +311,6 @@
   "Next or previous sort order": "Następna lub poprzednia kolejność sortowania",
   "No USB drives or SD cards": "Brak dysków USB lub kart SD",
   "No app is set up to open %1.": "Nie ustawiono aplikacji do otwierania %1.",
-  "No items": "Brak elementów",
   "No matches": "Brak dopasowań",
   "No preview for this type. Press ⏎ to open it.": "Brak podglądu dla tego typu. Naciśnij ⏎, aby otworzyć.",
   "Nothing matches “%1”": "Nic nie pasuje do „%1”",

@@ -175,6 +175,7 @@
     "one": "زباله‌دان خالی شد: %Ln مورد حذف شد.",
     "other": "زباله‌دان خالی شد: %Ln مورد حذف شد."
   },
+  "Empty": "خالی",
   "Empty Trash": "خالی کردن زباله‌دان",
   "Empty Trash…": "خالی کردن زباله‌دان…",
   "Empty the trash?": "زباله‌دان خالی شود؟",
@@ -211,7 +212,7 @@
     "one": "پوشه · %Ln مورد",
     "other": "پوشه · %Ln مورد"
   },
-  "Folder · No items": "پوشه · بدون مورد",
+  "Folder · Empty": "پوشه · خالی",
   "Folders can't be made here.": "اینجا نمی‌توان پوشه‌ای ساخت.",
   "Folio can't make that kind of drive.": "Folio نمی‌تواند چنین درایوی بسازد.",
   "For Linux only, keeping Linux's permissions.": "فقط برای لینوکس، با حفظ مجوزهای لینوکس.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "ترتیب مرتب‌سازی بعدی یا قبلی",
   "No USB drives or SD cards": "هیچ درایو USB یا کارت SD نیست",
   "No app is set up to open %1.": "هیچ برنامه‌ای برای باز کردن %1 تنظیم نشده است.",
-  "No items": "موردی نیست",
   "No matches": "تطابقی یافت نشد",
   "No preview for this type. Press ⏎ to open it.": "برای این نوع پیش‌نمایشی نیست. برای باز کردن آن ⏎ را فشار دهید.",
   "Nothing matches “%1”": "هیچ‌چیز با «%1» مطابقت ندارد",

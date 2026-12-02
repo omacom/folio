@@ -215,6 +215,7 @@
     "many": "أُفرغت المهملات: حُذف %Ln عنصرًا.",
     "other": "أُفرغت المهملات: حُذف %Ln عنصر."
   },
+  "Empty": "فارغ",
   "Empty Trash": "إفراغ المهملات",
   "Empty Trash…": "إفراغ المهملات…",
   "Empty the trash?": "إفراغ المهملات؟",
@@ -271,7 +272,7 @@
     "many": "مجلد · %Ln عنصرًا",
     "other": "مجلد · %Ln عنصر"
   },
-  "Folder · No items": "مجلد · لا عناصر",
+  "Folder · Empty": "مجلد · فارغ",
   "Folders can't be made here.": "لا يمكن إنشاء مجلدات هنا.",
   "Folio can't make that kind of drive.": "لا يمكن لـ Folio إنشاء محرك أقراص من هذا النوع.",
   "For Linux only, keeping Linux's permissions.": "لنظام Linux فقط، مع الحفاظ على أذونات Linux.",
@@ -348,7 +349,6 @@
   "Next or previous sort order": "ترتيب الفرز التالي أو السابق",
   "No USB drives or SD cards": "لا محركات USB أو بطاقات SD",
   "No app is set up to open %1.": "لا تطبيق معدّ لفتح %1.",
-  "No items": "لا عناصر",
   "No matches": "لا تطابقات",
   "No preview for this type. Press ⏎ to open it.": "لا معاينة لهذا النوع. اضغط ⏎ لفتحه.",
   "Nothing matches “%1”": "لا شيء يطابق “%1”",

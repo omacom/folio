@@ -175,6 +175,7 @@
     "one": "Кошчето е изпразнено: %Ln елемент е изтрит.",
     "other": "Кошчето е изпразнено: %Ln елемента са изтрити."
   },
+  "Empty": "Празно",
   "Empty Trash": "Изпразни кошчето",
   "Empty Trash…": "Изпразни кошчето…",
   "Empty the trash?": "Да се изпразни ли кошчето?",
@@ -211,7 +212,7 @@
     "one": "Папка · %Ln елемент",
     "other": "Папка · %Ln елемента"
   },
-  "Folder · No items": "Папка · Няма елементи",
+  "Folder · Empty": "Папка · Празна",
   "Folders can't be made here.": "Тук не могат да се създават папки.",
   "Folio can't make that kind of drive.": "Folio не може да създаде такъв вид устройство.",
   "For Linux only, keeping Linux's permissions.": "Само за Linux, със запазване на правата на Linux.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Следващ или предишен ред на сортиране",
   "No USB drives or SD cards": "Няма USB устройства или SD карти",
   "No app is set up to open %1.": "Няма настроено приложение за отваряне на %1.",
-  "No items": "Няма елементи",
   "No matches": "Няма съвпадения",
   "No preview for this type. Press ⏎ to open it.": "Няма преглед за този тип. Натисни ⏎, за да го отвориш.",
   "Nothing matches “%1”": "Нищо не съвпада с „%1“",

@@ -19,22 +19,7 @@ GridView {
 
     // A page is the rows in sight, less one, a whole row at a time.
     Selecting { id: selecting; view: grid; pageStep: Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1) * Math.max(1, grid.columns) }
-    onCurrentIndexChanged: selecting.cursorMoved()
-    Keys.onPressed: (event) => {
-        if (selecting.page(event))
-            return
-        // With no cursor (after a click on empty space), Down starts at the
-        // first item, not a row's width on from before it.
-        if (event.key === Qt.Key_Down && currentIndex < 0 && count > 0) {
-            currentIndex = 0
-            event.accepted = true
-            return
-        }
-        // Mirrored, the next item is to the left, as the plain arrows know.
-        const ahead = grid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1
-        selecting.extendBy(event, event.key === Qt.Key_Left ? -ahead : event.key === Qt.Key_Right ? ahead
-                                : event.key === Qt.Key_Up ? -columns : event.key === Qt.Key_Down ? columns : 0)
-    }
+    Keys.onPressed: (event) => selecting.page(event) || selecting.stepGrid(event)
 
     Band {
         view: grid
@@ -62,7 +47,8 @@ GridView {
 
     clip: true
     focus: true
-    keyNavigationEnabled: true
+    // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by GridView.
+    keyNavigationEnabled: false
     // No cursor of its own to start with: the pane puts it back where the
     // last view had it, and one on the first item would select that instead.
     currentIndex: -1
@@ -98,17 +84,5 @@ GridView {
         current: selected
         onClicked: (modifiers) => { selecting.click(index, modifiers); grid.forceActiveFocus() }
         onActivated: backend.open(path)
-    }
-
-    FolioText {
-        anchors.centerIn: parent
-        // A search says it's looking until it finds something, or is done.
-        readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
-        visible: grid.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
-        text: searching ? qsTr("Searching…")
-            : backend.folder.query ? qsTr("Nothing matches “%1”").arg(backend.folder.query)
-            : plugins.views[backend.path] ? plugins.views[backend.path].empty : qsTr("This folder is empty")
-        textFormat: Text.PlainText
-        color: theme.secondaryForeground
     }
 }

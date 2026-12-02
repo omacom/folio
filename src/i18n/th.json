@@ -165,6 +165,7 @@
   "Emptied the trash: %Ln items deleted.": {
     "other": "ล้างถังขยะแล้ว: ลบ %Ln รายการ"
   },
+  "Empty": "ว่างเปล่า",
   "Empty Trash": "ล้างถังขยะ",
   "Empty Trash…": "ล้างถังขยะ…",
   "Empty the trash?": "ล้างถังขยะหรือไม่?",
@@ -196,7 +197,7 @@
   "Folder · %Ln items": {
     "other": "โฟลเดอร์ · %Ln รายการ"
   },
-  "Folder · No items": "โฟลเดอร์ · ไม่มีรายการ",
+  "Folder · Empty": "โฟลเดอร์ · ว่างเปล่า",
   "Folders can't be made here.": "สร้างโฟลเดอร์ที่นี่ไม่ได้",
   "Folio can't make that kind of drive.": "Folio สร้างไดรฟ์ประเภทนั้นไม่ได้",
   "For Linux only, keeping Linux's permissions.": "สำหรับ Linux เท่านั้น โดยคงสิทธิ์ของ Linux ไว้",
@@ -253,7 +254,6 @@
   "Next or previous sort order": "ลำดับการจัดเรียงถัดไปหรือก่อนหน้า",
   "No USB drives or SD cards": "ไม่มีไดรฟ์ USB หรือการ์ด SD",
   "No app is set up to open %1.": "ไม่มีแอปที่ตั้งไว้ให้เปิด %1",
-  "No items": "ไม่มีรายการ",
   "No matches": "ไม่พบรายการที่ตรงกัน",
   "No preview for this type. Press ⏎ to open it.": "ไม่มีตัวอย่างสำหรับประเภทนี้ กด ⏎ เพื่อเปิด",
   "Nothing matches “%1”": "ไม่มีอะไรตรงกับ “%1”",

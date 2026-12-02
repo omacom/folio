@@ -175,6 +175,7 @@
     "one": "Takataka imesafishwa: %Ln kipengee kimefutwa.",
     "other": "Takataka imesafishwa: %Ln vipengee vimefutwa."
   },
+  "Empty": "Tupu",
   "Empty Trash": "Safisha takataka",
   "Empty Trash…": "Safisha takataka…",
   "Empty the trash?": "Safisha takataka?",
@@ -211,7 +212,7 @@
     "one": "Folda · %Ln kipengee",
     "other": "Folda · %Ln vipengee"
   },
-  "Folder · No items": "Folda · Hakuna vipengee",
+  "Folder · Empty": "Folda · Tupu",
   "Folders can't be made here.": "Folda haziwezi kuundwa hapa.",
   "Folio can't make that kind of drive.": "Folio haiwezi kuunda aina hiyo ya kiendeshi.",
   "For Linux only, keeping Linux's permissions.": "Kwa Linux pekee, ikihifadhi ruhusa za Linux.",
@@ -272,7 +273,6 @@
   "Next or previous sort order": "Mpangilio wa kupanga unaofuata au uliotangulia",
   "No USB drives or SD cards": "Hakuna viendeshi vya USB au kadi za SD",
   "No app is set up to open %1.": "Hakuna programu iliyosanidiwa kufungua %1.",
-  "No items": "Hakuna vipengee",
   "No matches": "Hakuna yanayolingana",
   "No preview for this type. Press ⏎ to open it.": "Hakuna hakiki kwa aina hii. Bonyeza ⏎ ili kuifungua.",
   "Nothing matches “%1”": "Hakuna kinacholingana na “%1”",

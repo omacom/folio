@@ -226,7 +226,6 @@
     "many": "Cartella · %Ln elementi",
     "other": "Cartella · %Ln elementi"
   },
-  "Folder · No items": "Cartella · Nessun elemento",
   "Folders can't be made here.": "Impossibile creare cartelle qui.",
   "Folio can't make that kind of drive.": "Folio non può creare quel tipo di unità.",
   "For Linux only, keeping Linux's permissions.": "Solo per Linux, mantenendo i permessi di Linux.",
@@ -291,7 +290,6 @@
   "Next or previous sort order": "Ordinamento successivo o precedente",
   "No USB drives or SD cards": "Nessuna unità USB o scheda SD",
   "No app is set up to open %1.": "Nessuna app è impostata per aprire %1.",
-  "No items": "Nessun elemento",
   "No matches": "Nessuna corrispondenza",
   "No preview for this type. Press ⏎ to open it.": "Nessuna anteprima per questo tipo. Premi ⏎ per aprirlo.",
   "Nothing matches “%1”": "Nessun risultato per “%1”",

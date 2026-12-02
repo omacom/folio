@@ -165,6 +165,7 @@
   "Emptied the trash: %Ln items deleted.": {
     "other": "휴지통을 비웠습니다: %Ln개 항목 삭제됨"
   },
+  "Empty": "비어 있음",
   "Empty Trash": "휴지통 비우기",
   "Empty Trash…": "휴지통 비우기…",
   "Empty the trash?": "휴지통을 비울까요?",
@@ -196,7 +197,7 @@
   "Folder · %Ln items": {
     "other": "폴더 · %Ln개 항목"
   },
-  "Folder · No items": "폴더 · 항목 없음",
+  "Folder · Empty": "폴더 · 비어 있음",
   "Folders can't be made here.": "여기에 폴더를 만들 수 없습니다.",
   "Folio can't make that kind of drive.": "Folio에서는 그런 종류의 드라이브를 만들 수 없습니다.",
   "For Linux only, keeping Linux's permissions.": "Linux 전용, Linux 권한 유지",
@@ -253,7 +254,6 @@
   "Next or previous sort order": "다음 또는 이전 정렬 순서",
   "No USB drives or SD cards": "USB 드라이브나 SD 카드 없음",
   "No app is set up to open %1.": "%1을(를) 열 앱이 설정되어 있지 않습니다.",
-  "No items": "항목 없음",
   "No matches": "일치 항목 없음",
   "No preview for this type. Press ⏎ to open it.": "이 유형은 미리볼 수 없습니다. 열려면 ⏎를 누르세요.",
   "Nothing matches “%1”": "“%1”와(과) 일치하는 항목이 없습니다",
