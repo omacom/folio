@@ -143,11 +143,11 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/folio:ro" -w /folio archlinux:latest bash -euc '
             pacman -Syu --noconfirm --needed base-devel cmake \
-              fontconfig glib2 libarchive zlib xdg-utils hicolor-icon-theme \
-              qt6-base qt6-declarative qt6-imageformats qt6-multimedia qt6-svg qt6-wayland >/dev/null
+              fontconfig glib2 zlib \
+              qt6-base qt6-declarative >/dev/null
             cmake -S /folio -B /tmp/folio-build -DCMAKE_BUILD_TYPE=Release >/dev/null
-            cmake --build /tmp/folio-build --target folio_tests -j"$(nproc)"
-            QT_QPA_PLATFORM=offscreen /tmp/folio-build/folio_tests catalogsMatchTheEnglishOne everyCatalogIsCompiledIn bundledPluginsCatalogTheirText
+            cmake --build /tmp/folio-build --target test_i18n -j"$(nproc)"
+            QT_QPA_PLATFORM=offscreen /tmp/folio-build/test_i18n catalogsMatchTheEnglishOne everyCatalogIsCompiledIn bundledPluginsCatalogTheirText
           '
       - name: Package the collected translations
         run: |

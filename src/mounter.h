@@ -74,7 +74,7 @@ signals:
 private:
     // GIO's C callbacks, in mounter.cpp.
     friend struct MounterCallbacks;
-    friend class FolioTests;
+    friend class PlacesDisksTests;
     void setAsking(bool asking);
     void finish();
 

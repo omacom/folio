@@ -11,7 +11,6 @@ include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -78,7 +77,14 @@ qt_add_qml_module(folio_core
   RESOURCES ${folio_optional_qml}
 )
 
-add_executable(folio src/main.cpp src/resources.qrc)
+file(GLOB folio_i18n_files CONFIGURE_DEPENDS src/i18n/*.json)
+qt_add_resources(folio_core "folio_assets"
+  PREFIX "/"
+  BASE src
+  FILES src/omarchy.svg ${folio_i18n_files}
+)
+
+add_executable(folio src/main.cpp)
 target_link_libraries(folio PRIVATE folio_core)
 
 # Where an installed Folio finds its bundled plugins: /usr/share/folio/plugins
@@ -90,13 +96,28 @@ if(BUILD_TESTING)
   # The tests compile the same sources, run offscreen, and read the QML they
   # check straight from src/, or whole windows from the resources.
   enable_testing()
-  add_executable(folio_tests tests/folio_tests.cpp src/resources.qrc)
-  add_dependencies(folio_tests folio)
-  target_link_libraries(folio_tests PRIVATE folio_core Qt6::Test)
-  add_test(NAME folio_tests COMMAND folio_tests)
-  set_tests_properties(folio_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
-  # The bundled plugins, which the tests run against stubs.
-  target_compile_definitions(folio_tests PRIVATE FOLIO_PLUGINS="${CMAKE_SOURCE_DIR}/plugins")
+
+  function(folio_add_test)
+    cmake_parse_arguments(ARG "" "NAME" "SOURCES" ${ARGN})
+    add_executable(${ARG_NAME} ${ARG_SOURCES} tests/test_helpers.h)
+    target_link_libraries(${ARG_NAME} PRIVATE folio_core Qt6::Test)
+    # Keep folio_core/folio at Release -O3 while compiling test harnesses at -O1
+    # for fast parallel builds.
+    target_compile_options(${ARG_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O1>)
+    # The bundled plugins, which the tests run against stubs.
+    target_compile_definitions(${ARG_NAME} PRIVATE FOLIO_PLUGINS="${CMAKE_SOURCE_DIR}/plugins")
+    add_test(NAME ${ARG_NAME} COMMAND ${ARG_NAME})
+    set_tests_properties(${ARG_NAME} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+  endfunction()
+
+  folio_add_test(NAME test_fileops SOURCES tests/test_fileops.cpp)
+  folio_add_test(NAME test_ui SOURCES tests/test_ui.cpp)
+  folio_add_test(NAME test_media SOURCES tests/test_media.cpp)
+  folio_add_test(NAME test_places_disks SOURCES tests/test_places_disks.cpp)
+  folio_add_test(NAME test_plugins SOURCES tests/test_plugins.cpp)
+  folio_add_test(NAME test_theme_chooser SOURCES tests/test_theme_chooser.cpp)
+  add_dependencies(test_theme_chooser folio)
+  folio_add_test(NAME test_i18n SOURCES tests/test_i18n.cpp)
 endif()
 
 # `cmake --install build` (with DESTDIR for a package) puts Folio where a

@@ -102,7 +102,7 @@ def placeholders(text):
 
 def valid(source, value, categories):
     """Whether a translation fits its English source, by the catalog test's
-    rules (catalogProblems in tests/folio_tests.cpp)."""
+    rules (catalogProblems in tests/test_i18n.cpp)."""
     if isinstance(source, str):
         return isinstance(value, str) and bool(value.strip()) and placeholders(value) == placeholders(source)
     if not isinstance(value, dict) or set(value) != set(categories):
