@@ -128,6 +128,17 @@ void released(GObject *source, GAsyncResult *result, gpointer data) {
         g_error_free(error);
 }
 
+// Whether a mount could be a physical drive to show in the sidebar: a real
+// block device (not loop or zram), not a pseudo-filesystem, and not mounted
+// where the system lives.
+bool isPhysicalMount(const QString &root, const QString &device, const QString &type) {
+    static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
+                                    "fuse.gvfsd-fuse", "efivarfs", "autofs"};
+    const bool block = device.startsWith("/dev/") && !device.startsWith("/dev/loop")
+                       && !device.startsWith("/dev/zram");
+    return block && !Disks::isSystemMount(root) && !pseudo.contains(type);
+}
+
 } // namespace
 
 Places::Places(const QString &home, QObject *parent)
@@ -292,19 +303,39 @@ void Places::renamed(const QString &from, const QString &to) {
         if (!writeHidden(names))
             emit failed(tr("Couldn't save the hidden folders to %1.").arg(hiddenPath()));
     }
-    // A pin keeps its label, and only its path changes.
-    QStringList lines = readBookmarkLines();
-    bool moved = false;
-    for (QString &line : lines) {
-        const int space = line.indexOf(' ');
-        const QUrl url(space < 0 ? line : line.left(space));
-        if (url.isLocalFile() && QDir::cleanPath(url.toLocalFile()) == before) {
-            line = QString::fromUtf8(QUrl::fromLocalFile(after).toEncoded()) + (space < 0 ? QString() : line.mid(space));
+    // A pin (at the renamed folder or under it) keeps its label, and only its
+    // path changes. Skip regular file renames so a file reusing a removed
+    // folder's name never rewrites saved bookmarks under that old path.
+    if (!before.isEmpty() && !after.isEmpty() && before != after && QFileInfo(after).isDir()) {
+        const QString beforePrefix = before.endsWith('/') ? before : before + '/';
+        const QString afterPrefix = after.endsWith('/') ? after : after + '/';
+        QStringList lines = readBookmarkLines();
+        bool moved = false;
+        for (QString &line : lines) {
+            qsizetype start = 0;
+            while (start < line.size() && line.at(start).isSpace())
+                ++start;
+            if (start == line.size())
+                continue;
+            const qsizetype space = line.indexOf(QLatin1Char(' '), start);
+            const QUrl url(space < 0 ? line.mid(start).trimmed() : line.mid(start, space - start));
+            if (!url.isLocalFile())
+                continue;
+            const QString pinned = QDir::cleanPath(url.toLocalFile());
+            QString updated;
+            if (pinned == before)
+                updated = after;
+            else if (pinned.startsWith(beforePrefix))
+                updated = afterPrefix + pinned.mid(beforePrefix.size());
+            else
+                continue;
+            line = QString::fromUtf8(QUrl::fromLocalFile(updated).toEncoded())
+                   + (space < 0 ? QString() : line.mid(space));
             moved = true;
         }
+        if (moved && !writeBookmarkLines(lines))
+            emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
     }
-    if (moved && !writeBookmarkLines(lines))
-        emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
     refreshPlaces();
     refreshPinned();
     emit changed();
@@ -365,29 +396,27 @@ void Places::unpin(const QString &path) {
     QStringList lines = readBookmarkLines();
     const int before = lines.size();
     lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const QString &line) {
-        const QUrl url(line.section(' ', 0, 0));
+        const QString trimmed = line.trimmed();
+        const int space = trimmed.indexOf(' ');
+        const QUrl url(space < 0 ? trimmed : trimmed.left(space));
         return url.isLocalFile() && QDir::cleanPath(url.toLocalFile()) == clean;
     }), lines.end());
-    if (lines.size() != before && writeBookmarkLines(lines)) {
-        refreshPinned();
-        emit changed();
+    if (lines.size() == before)
+        return;
+    if (!writeBookmarkLines(lines)) {
+        emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
+        return;
     }
+    refreshPinned();
+    emit changed();
 }
 
 QVariantList Places::physicalDrives(const QList<Mount> &mounts, const QString &systemDevice) {
-    static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
-                                    "fuse.gvfsd-fuse", "efivarfs", "autofs"};
     QVariantList drives;
     QStringList seen;
     for (const Mount &m : mounts) {
-        // A drive mounted where the system lives is the computer, not a
-        // device to browse to.
-        const bool system = Disks::isSystemMount(m.root);
-        // Only block devices; loop images (snaps, AppImages) and zram aren't
-        // drives. Btrfs subvolumes of the system disk share its device.
-        const bool block = m.device.startsWith("/dev/") && !m.device.startsWith("/dev/loop")
-                           && !m.device.startsWith("/dev/zram");
-        if (system || !block || pseudo.contains(m.type) || m.device == systemDevice || seen.contains(m.device))
+        // Btrfs subvolumes of the system disk share its device.
+        if (!isPhysicalMount(m.root, m.device, m.type) || m.device == systemDevice || seen.contains(m.device))
             continue;
         seen << m.device;
         const QString name = m.label.isEmpty() ? QFileInfo(m.root).fileName() : m.label;
@@ -401,8 +430,6 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts, const QString &s
 }
 
 QList<Places::Mount> Places::readMounts() {
-    static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
-                                    "fuse.gvfsd-fuse", "efivarfs", "autofs"};
     QList<Mount> mounts;
     auto volumes = QStorageInfo::mountedVolumes();
     // Shortest path first, so a drive mounted twice is listed at its top.
@@ -414,8 +441,7 @@ QList<Places::Mount> Places::readMounts() {
         const QString type = QString::fromUtf8(v.fileSystemType());
         // Skip pseudo, non-block and system mounts before calling isReady()/bytesAvailable()
         // so we never issue statvfs() on virtual or unresponsive network filesystems.
-        if (Disks::isSystemMount(root) || !device.startsWith("/dev/") || device.startsWith("/dev/loop")
-            || device.startsWith("/dev/zram") || pseudo.contains(type))
+        if (!isPhysicalMount(root, device, type))
             continue;
         if (!v.isValid() || !v.isReady())
             continue;

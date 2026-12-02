@@ -282,7 +282,8 @@ FocusScope {
                 width: view.columnWidth
                 height: row.height
                 focus: true
-                keyNavigationEnabled: true
+                // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by ListView.
+                keyNavigationEnabled: false
                 // No cursor of its own to start with: the pane puts it back
                 // where the last view had it, and one on the first item would
                 // select that instead.
@@ -305,11 +306,17 @@ FocusScope {
                 ColumnDrop { items: here; folder: backend.path }
 
                 onCurrentIndexChanged: selecting.cursorMoved()
-                Keys.onPressed: (event) => selecting.page(event) || selecting.extendBy(event, event.key === Qt.Key_Up ? -1 : event.key === Qt.Key_Down ? 1 : 0)
+                Keys.onPressed: (event) => selecting.page(event) || selecting.stepList(event)
                 // Into a folder is the way the columns grow: leftward, when
                 // mirrored.
-                Keys.onRightPressed: view.LayoutMirroring.enabled ? backend.goUp() : view.enter()
-                Keys.onLeftPressed: view.LayoutMirroring.enabled ? view.enter() : backend.goUp()
+                Keys.onRightPressed: (event) => {
+                    if (!selecting.plain(event)) { event.accepted = false; return }
+                    view.LayoutMirroring.enabled ? backend.goUp() : view.enter()
+                }
+                Keys.onLeftPressed: (event) => {
+                    if (!selecting.plain(event)) { event.accepted = false; return }
+                    view.LayoutMirroring.enabled ? view.enter() : backend.goUp()
+                }
 
                 delegate: FileRow {
                     width: here.width

@@ -31,7 +31,8 @@ public:
 
     // Pins are GTK's bookmarks (~/.config/gtk-3.0/bookmarks), so a folder
     // pinned here is also in every GTK file dialog, and the other way round.
-    // Returns an empty string, or why it couldn't be pinned.
+    // Returns an empty string, or why it couldn't be pinned. Unpinning emits
+    // `failed` if the bookmarks file couldn't be saved.
     Q_INVOKABLE QString pin(const QString &path);
     Q_INVOKABLE void unpin(const QString &path);
     Q_INVOKABLE bool isPinned(const QString &path) const;
@@ -42,8 +43,9 @@ public:
     Q_INVOKABLE void hideFromHome(const QString &path);
     Q_INVOKABLE void showInHome(const QString &path);
     Q_INVOKABLE bool hiddenFromHome(const QString &path) const;
-    // A folder renamed: its pin, or its place among those hidden from Home,
-    // follows it to its new name. Saving either failing says so (failed).
+    // A folder renamed: its pin (and pins under it), or its place among those
+    // hidden from Home, follows it to its new name. Saving either failing says
+    // so (failed).
     Q_INVOKABLE void renamed(const QString &from, const QString &to);
 
     // Lets go of the drive at `path`: ejects it when it can be (so a stick

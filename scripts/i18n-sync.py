@@ -120,6 +120,8 @@ def valid(source, value, categories):
 
 def checked(code, catalog, english):
     """The entries of a catalog that are current and valid."""
+    if not isinstance(catalog, dict):
+        return {}
     categories = PLURALS.get(code, ["one", "other"])
     return {key: value for key, value in catalog.items()
             if key in english and valid(english[key], value, categories)}
@@ -131,8 +133,11 @@ def english():
 
 
 def translations(code):
-    """A language's translations, from all its catalogs."""
-    return {key: value for folder in CATALOGS for key, value in read_json(folder / f"{code}.json", {}).items()}
+    """A language's valid translations, from all its catalogs."""
+    merged = {}
+    for folder in CATALOGS:
+        merged.update(checked(code, read_json(folder / f"{code}.json", {}), read_json(folder / "en.json")))
+    return merged
 
 
 def write_translations(code, catalog):
@@ -149,17 +154,21 @@ def language(code):
 
 
 def cmd_pending(args):
-    source = english()
     jobs = {}
     for code in [language(args.locale)] if args.locale else LANGUAGES:
-        catalog = translations(code)
-        good = checked(code, catalog, source)
-        pending = [key for key in source if key not in good]
-        # A folder's entries for strings it doesn't have, even ones another
-        # folder has, are stale there.
-        stale = [key for folder in CATALOGS
-                 for key in read_json(folder / f"{code}.json", {})
-                 if key not in checked(code, catalog, read_json(folder / "en.json"))]
+        pending = []
+        seen_pending = set()
+        stale = []
+        for folder in CATALOGS:
+            own = read_json(folder / "en.json")
+            existing = read_json(folder / f"{code}.json", {})
+            good = checked(code, existing, own)
+            for key in own:
+                if key not in good and key not in seen_pending:
+                    seen_pending.add(key)
+                    pending.append(key)
+            if isinstance(existing, dict):
+                stale.extend(key for key in existing if key not in good)
         if pending or stale:
             jobs[code] = {"pending": pending, "stale": stale}
     print(json.dumps({"locales": sorted(jobs), "jobs": jobs}, ensure_ascii=False, indent=2))

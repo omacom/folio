@@ -69,7 +69,6 @@ Rectangle {
         anchors.rightMargin: chooser ? 12 : 20
         spacing: 4
 
-
         PlainField {
             id: pathField
             Layout.fillWidth: true
@@ -200,7 +199,10 @@ Rectangle {
             }
         }
 
-        Item { implicitWidth: 16 }
+        Item {
+            visible: bar.closable
+            implicitWidth: 16
+        }
         IconButton {
             visible: bar.closable
             glyph: "close"

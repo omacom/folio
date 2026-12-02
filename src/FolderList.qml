@@ -28,7 +28,7 @@ FileListView {
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
     onCurrentIndexChanged: selecting.cursorMoved()
-    Keys.onPressed: (event) => selecting.page(event) || selecting.extendBy(event, event.key === Qt.Key_Up ? -1 : event.key === Qt.Key_Down ? 1 : 0)
+    Keys.onPressed: (event) => selecting.page(event) || selecting.stepList(event)
 
     Band {
         view: list
@@ -65,8 +65,14 @@ FileListView {
         else
             backend.goUp()
     }
-    Keys.onRightPressed: LayoutMirroring.enabled ? shallower() : deeper()
-    Keys.onLeftPressed: LayoutMirroring.enabled ? deeper() : shallower()
+    Keys.onRightPressed: (event) => {
+        if (!selecting.plain(event)) { event.accepted = false; return }
+        LayoutMirroring.enabled ? shallower() : deeper()
+    }
+    Keys.onLeftPressed: (event) => {
+        if (!selecting.plain(event)) { event.accepted = false; return }
+        LayoutMirroring.enabled ? deeper() : shallower()
+    }
     // A folder that couldn't be opened in place says why.
     Connections {
         target: backend.folder
@@ -83,11 +89,9 @@ FileListView {
         onTapped: (point) => list.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
     }
 
-    // Rows scrolled out are given to the files scrolled in rather than made
-    // anew: scrolling a long list costs a fraction of what it did.
-    reuseItems: true
     focus: true
-    keyNavigationEnabled: true
+    // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by ListView.
+    keyNavigationEnabled: false
     // No cursor of its own to start with: the pane puts it back where the
     // last view had it, and one on the first item would select that instead.
     currentIndex: -1

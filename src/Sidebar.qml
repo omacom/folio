@@ -344,7 +344,7 @@ Rectangle {
         anchors.fill: parent
         // A long sidebar scrolls to just above the buttons at its foot,
         // with room under the last row for the fade there.
-        anchors.bottomMargin: Math.round(26 * theme.textScale) + 24
+        anchors.bottomMargin: viewButtons.item ? viewButtons.implicitHeight + viewButtons.anchors.bottomMargin * 2 : 0
         contentHeight: column.implicitHeight + 20 + fade.height
         clip: true
         boundsBehavior: Flickable.StopAtBounds

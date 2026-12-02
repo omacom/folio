@@ -1198,7 +1198,7 @@ QString FolderModel::recentFile() {
 }
 
 void FolderModel::summarize(Entry &entry, bool showHidden) {
-    entry.itemCount = 0;
+    entry.itemCount = -1;
     entry.peek.clear();
     DIR *dir = ::opendir(QFile::encodeName(entry.path).constData());
     if (!dir)
@@ -1209,9 +1209,19 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
                                         QStringLiteral("avif"), QStringLiteral("jxl")};
     // Single-pass count and top-2 lexicographically smallest picture names,
     // matching QDir::Name order without allocating or sorting every filename.
+    int count = 0;
     QString best[2];
     int found = 0;
-    while (dirent *ent = ::readdir(dir)) {
+    for (;;) {
+        errno = 0;
+        dirent *ent = ::readdir(dir);
+        if (!ent) {
+            const int err = errno;
+            ::closedir(dir);
+            if (err != 0)
+                return;
+            break;
+        }
         const char *raw = ent->d_name;
         if (raw[0] == '.') {
             if (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0'))
@@ -1219,7 +1229,7 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
             if (!showHidden)
                 continue;
         }
-        ++entry.itemCount;
+        ++count;
         const char *dot = std::strrchr(raw, '.');
         if (!dot || dot[1] == '\0')
             continue;
@@ -1247,7 +1257,7 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
             }
         }
     }
-    ::closedir(dir);
+    entry.itemCount = count;
     const QString prefix = entry.path.endsWith(QLatin1Char('/')) ? entry.path : entry.path + QLatin1Char('/');
     for (int i = 0; i < found; ++i)
         entry.peek << prefix + best[i];
@@ -1256,9 +1266,16 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
 static int itemCountBounded(const QString &folder, bool showHidden, const std::function<bool()> &stop, int limit) {
     DIR *dir = ::opendir(QFile::encodeName(folder).constData());
     if (!dir)
-        return 0;
+        return -1;
     int count = 0;
-    while (dirent *ent = ::readdir(dir)) {
+    for (;;) {
+        errno = 0;
+        dirent *ent = ::readdir(dir);
+        if (!ent) {
+            const int err = errno;
+            ::closedir(dir);
+            return err != 0 ? -1 : count;
+        }
         const char *raw = ent->d_name;
         if (raw[0] == '.') {
             if (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0'))
@@ -1276,8 +1293,6 @@ static int itemCountBounded(const QString &folder, bool showHidden, const std::f
             return -2;
         }
     }
-    ::closedir(dir);
-    return count;
 }
 
 int FolderModel::itemCount(const QString &folder, bool showHidden, const std::function<bool()> &stop) {
@@ -1455,8 +1470,10 @@ void FolderModel::countFolders(quint64 generation) {
             if (overtaken())
                 return;
             const int c = itemCountBounded(folder.path, showHidden, overtaken, fastPassLimit);
-            if (c == -1)
+            if (overtaken())
                 return;
+            if (c == -1)
+                continue;
             if (c == -2) {
                 large.push_back(folder);
                 continue;
@@ -1476,8 +1493,10 @@ void FolderModel::countFolders(quint64 generation) {
             if (overtaken())
                 return;
             const int c = itemCount(folder.path, showHidden, overtaken);
-            if (c < 0)
+            if (overtaken())
                 return;
+            if (c < 0)
+                continue;
             folder.count = c;
             promise.addResult(QVector<FolderRef>{folder});
         }

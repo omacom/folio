@@ -137,22 +137,24 @@ jobs:
           EXPECTED: ${{ needs.prepare.outputs.locales }}
         run: python3 scripts/i18n-sync.py collect "$RUNNER_TEMP/translations" --expected "$(jq -r 'join(",")' <<< "$EXPECTED")"
       - name: Validate with the catalog tests
-        # Built against Arch's Qt, like Folio's own CI.
+        # Built against Arch's Qt, like Folio's own CI. Mount the checkout
+        # read-only and build in /tmp so the container leaves no root-owned
+        # build/ directory in the workspace.
         run: |
-          docker run --rm -v "$PWD:/folio" -w /folio archlinux:latest bash -euc '
+          docker run --rm -v "$PWD:/folio:ro" -w /folio archlinux:latest bash -euc '
             pacman -Syu --noconfirm --needed base-devel cmake \
-              glib2 libarchive zlib xdg-utils hicolor-icon-theme \
+              fontconfig glib2 libarchive zlib xdg-utils hicolor-icon-theme \
               qt6-base qt6-declarative qt6-imageformats qt6-multimedia qt6-svg qt6-wayland >/dev/null
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release >/dev/null
-            cmake --build build --target folio_tests -j"$(nproc)"
-            QT_QPA_PLATFORM=offscreen build/folio_tests catalogsMatchTheEnglishOne everyCatalogIsCompiledIn bundledPluginsCatalogTheirText
+            cmake -S /folio -B /tmp/folio-build -DCMAKE_BUILD_TYPE=Release >/dev/null
+            cmake --build /tmp/folio-build --target folio_tests -j"$(nproc)"
+            QT_QPA_PLATFORM=offscreen /tmp/folio-build/folio_tests catalogsMatchTheEnglishOne everyCatalogIsCompiledIn bundledPluginsCatalogTheirText
           '
       - name: Package the collected translations
         run: |
           mkdir -p "$RUNNER_TEMP/collected"
-          # A plugin's first catalog in a language is a new file, which the
-          # diff only shows once git knows it's coming.
-          git add --intent-to-add -- 'plugins/*/i18n/*.json'
+          # A first catalog in a language is a new file, which the diff only
+          # shows once git knows it's coming.
+          git add --intent-to-add -- 'src/i18n/*.json' 'plugins/*/i18n/*.json'
           git diff --binary --no-renames -- src/i18n plugins > "$RUNNER_TEMP/collected/translations.patch"
       - uses: actions/upload-artifact@v4
         with:
@@ -195,9 +197,10 @@ jobs:
             exit 0
           fi
           # Language catalogs only: never an en.json, nothing outside
-          # src/i18n and the plugins' i18n folders.
+          # src/i18n and the plugins' i18n folders. Locale syntax matches
+          # Translator::readLanguage in src/translator.cpp.
           while IFS=$'\t' read -r -d '' added deleted path; do
-            if ! [[ "$path" =~ ^(src|plugins/[a-z0-9-]+)/i18n/[a-zA-Z-]+\.json$ ]] || [[ "$path" == */en.json ]]; then
+            if ! [[ "$path" =~ ^(src|plugins/[a-z0-9-]+)/i18n/[a-z]{2,3}(-[A-Za-z]{2})?\.json$ ]] || [[ "$path" == */en.json ]]; then
               echo "collected translations contain a disallowed path: $path" >&2
               exit 1
             fi
