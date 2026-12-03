@@ -381,6 +381,7 @@ FocusScope {
             if (!view.item)
                 return
             const leftBehind = backend.leftBehind()
+            const leaveUnselected = backend.leaveUnselected()
             const pending = backend.takeSelection()
             const same = backend.folder.path === pane.loadedPath
             // A new search starts on its first result; ending one keeps the
@@ -401,7 +402,7 @@ FocusScope {
             const arrived = pending ? leftBehind : !same
             if (pending || !same)
                 pane.cursorLetGo = false
-            if (answersHere && arrived) {
+            if ((answersHere || leaveUnselected) && arrived) {
                 backend.folder.selectOnly(-1)
                 view.item.letGo()
             } else if (pending)

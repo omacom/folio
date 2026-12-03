@@ -43,7 +43,7 @@ FocusScope {
 
     function select(row, keep) { selecting.select(row, keep) }
     signal cursorLetGo()
-    function letGo() { selecting.letGo(); cursorLetGo() }
+    function letGo() { lastPickedPath = ""; selecting.letGo(); cursorLetGo() }
 
     Selecting { id: selecting; view: here; pageStep: Math.max(1, Math.floor(here.height / view.rowHeight) - 1) }
     function focusView() { here.forceActiveFocus() }
@@ -160,11 +160,12 @@ FocusScope {
     function loadColumns() {
         if (syncingTrail || backend.navigating || flick.width <= 0)
             return
+        const from = view.LayoutMirroring.enabled ? view.lastFrom : currentFrom()
         for (let i = 0; i < ancestors.count; ++i) {
             const column = ancestors.itemAt(i)
             if (!column || column.shown) continue
-            const x = column.mapToItem(flick, 0, 0).x
-            if (x + column.width > -columnWidth && x < flick.width + columnWidth)
+            const start = i * columnStep
+            if (start + columnWidth > from - columnWidth && start < from + flick.width + columnWidth)
                 column.shown = true
         }
     }
@@ -213,14 +214,20 @@ FocusScope {
             setFrom(targetFrom())
             return
         }
-        const cur = currentFrom()
+        const cur = view.LayoutMirroring.enabled ? view.lastFrom : currentFrom()
         if (view.hereStart < cur - 1 || view.hereStart + columnStep + rightSlot() > cur + flick.width + 1) {
             setFrom(targetFrom())
             return
         }
-        // Already on screen: never move contentX; sync scrollFloor to cur so
-        // shrinking the trail doesn't hold dead trailing space past `here`.
+        // Already on screen: keep the column stationary and sync scrollFloor
+        // so shrinking the trail doesn't hold dead trailing space past `here`.
         view.scrollFloor = Math.max(view.hiddenWidth, Math.min(view.hereStart, Math.round(cur)))
+        if (view.LayoutMirroring.enabled) {
+            revealing = true
+            const most = Math.max(0, flick.contentWidth - flick.width)
+            flick.contentX = Math.max(0, Math.min(most, most - cur))
+            revealing = false
+        }
         loadColumns()
     }
     function revealEnd(forceLayout) { reveal(true, forceLayout) }
@@ -230,12 +237,47 @@ FocusScope {
         if (view.selected.isDir && (insideFolder.loading || insideFolder.count > 0 || insideFolder.error.length > 0))
             backend.navigate(view.selected.path)
     }
+    // Remembers an item just clicked in an ancestor or preview column so a
+    // second tap within the double-click interval still opens it after that
+    // column becomes `here` and replaces the original delegate.
+    property string lastPickedPath: ""
+    property double lastPickedAt: 0
+    function pickItem(path) {
+        here.forceActiveFocus()
+        lastPickedPath = path
+        lastPickedAt = Date.now()
+        backend.showItem(path)
+    }
+    function focusFolder(folder) {
+        if (!folder)
+            return
+        here.forceActiveFocus()
+        backend.folder.clearSelection()
+        view.letGo()
+        backend.navigate(folder, false)
+    }
 
     component Separator: Rectangle { width: 1; height: parent ? parent.height : 0; color: Qt.alpha(theme.foreground, 0.1) }
     // Files dropped in a column land in the folder it shows. It lies over
     // the whole column, under its items, rather than in the list's content,
     // which ends at its last item.
     component ColumnDrop: FolderDrop { parent: items; anchors.fill: parent; z: -1 }
+    // Clicking empty space below the items in an ancestor or preview column
+    // focuses that folder with no selection. Placed on the column under its
+    // items so empty folders and space past the last row are covered.
+    component ColumnEmptyClick: MouseArea {
+        required property ListView items
+        required property string folder
+        parent: items
+        anchors.fill: parent
+        z: -1
+        acceptedButtons: Qt.LeftButton
+        onPressed: (mouse) => {
+            if (items.indexAt(mouse.x + items.contentX, mouse.y + items.contentY) >= 0)
+                mouse.accepted = false
+        }
+        onClicked: view.focusFolder(folder)
+    }
     // Where the first item would be, lined up with the names.
     component ColumnEmpty: FolioText {
         readonly property int nameInset: 14 + Math.round(20 * theme.textScale) + 12
@@ -337,6 +379,7 @@ FocusScope {
                         }
                         onHeightChanged: if (!revealed) revealNext()
                         ColumnDrop { items: column; folder: ancestor.path }
+                        ColumnEmptyClick { items: column; folder: ancestor.path }
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             onTapped: (point) => {
@@ -352,7 +395,7 @@ FocusScope {
                             width: column.width
                             chevron: true
                             trail: name === ancestor.next
-                            onClicked: { here.forceActiveFocus(); isDir ? backend.navigate(path) : backend.showItem(path) }
+                            onClicked: view.pickItem(path)
                             onActivated: backend.open(path)
                         }
                     }
@@ -399,7 +442,18 @@ FocusScope {
                     width: here.width
                     chevron: true
                     current: selected
-                    onClicked: (modifiers) => { selecting.click(index, modifiers); here.forceActiveFocus() }
+                    onClicked: (modifiers) => {
+                        if (modifiers === Qt.NoModifier && path === view.lastPickedPath
+                            && Date.now() - view.lastPickedAt <= Qt.styleHints.mouseDoubleClickInterval) {
+                            view.lastPickedPath = ""
+                            here.forceActiveFocus()
+                            backend.open(path)
+                            return
+                        }
+                        view.lastPickedPath = ""
+                        selecting.click(index, modifiers)
+                        here.forceActiveFocus()
+                    }
                     onActivated: backend.open(path)
                 }
 
@@ -440,10 +494,11 @@ FocusScope {
                     function onChanged() { insideFolder.reload() }
                 }
                 ColumnDrop { items: inside; folder: view.selected.path ?? "" }
+                ColumnEmptyClick { items: inside; folder: view.selected.path ?? "" }
                 delegate: FileRow {
                     width: inside.width
                     chevron: true
-                    onClicked: { here.forceActiveFocus(); backend.showItem(path) }
+                    onClicked: view.pickItem(path)
                     onActivated: backend.open(path)
                 }
 

@@ -87,7 +87,7 @@ public:
     QString busy() const { return m_busy.isEmpty() && !m_runs.isEmpty() ? m_runs.last().second : m_busy; }
     bool previewing() const { return m_preview.state() != QProcess::NotRunning; }
 
-    Q_INVOKABLE void navigate(const QString &path);
+    Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
     Q_INVOKABLE void open(const QString &path);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
@@ -106,6 +106,7 @@ public:
     Q_INVOKABLE void expectSelection(const QString &name) {
         m_pendingSelection = name;
         m_leftBehind = false;
+        m_leaveUnselected = false;
     }
     QVariantMap details() const;
     bool describing() const { return m_describingNow; }
@@ -126,6 +127,9 @@ public:
     // Whether that item is the folder just left, going up or back, rather
     // than one picked to be shown.
     Q_INVOKABLE bool leftBehind() const { return m_leftBehind; }
+    // Whether the folder should arrive with no item selected (e.g., clicking
+    // empty space in a column).
+    Q_INVOKABLE bool leaveUnselected() const { return m_leaveUnselected; }
     // The path as it's shown for editing (~ for home), going to a typed
     // path (a folder, or a file to select in its folder; ~ works; or a
     // server's address, connecting to it), and completing the last part of
@@ -228,6 +232,7 @@ private:
     QString m_busy;
     QString m_pendingSelection;
     bool m_leftBehind = false;
+    bool m_leaveUnselected = false;
     static QString s_settingsFile;
     int m_sortsRevision = 0;
     bool m_choosing = false;

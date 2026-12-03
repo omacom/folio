@@ -1852,7 +1852,9 @@ private slots:
         QTRY_VERIFY(f.rightPane->hasActiveFocus());
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
 
-        // 3. Clicking a directory in an ancestor column moves focus out of the sidebar back to the pane.
+        // 3. Clicking a directory in an ancestor column selects it in that
+        // column (showing its contents in `inside` without cascading into it)
+        // and moves focus out of the sidebar back to the pane.
         f.rightBackend->navigate(childDir);
         QTRY_COMPARE(f.rightBackend->folder()->count(), 1);
         QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
@@ -1862,7 +1864,8 @@ private slots:
         QQuickItem *parentRow = nullptr;
         QTRY_VERIFY((parentRow = findRowInColumn(dir.path(), parentDir)) != nullptr);
         f.clickInPane(f.rightPane, parentRow);
-        QTRY_COMPARE(f.rightBackend->path(), parentDir);
+        QTRY_COMPARE(f.rightBackend->path(), dir.path());
+        QTRY_COMPARE(f.rightBackend->folder()->selectedPaths(), QStringList({parentDir}));
         QTRY_VERIFY(!f.sidebar->hasActiveFocus());
         QTRY_VERIFY(f.rightPane->hasActiveFocus());
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
@@ -1881,6 +1884,52 @@ private slots:
         QVERIFY(!f.leftPane->hasActiveFocus());
         QTest::keyClick(f.window, Qt::Key_Escape);
         QTRY_VERIFY(f.rightPane->hasActiveFocus());
+
+        // 5. Clicking empty space below the rows in an inactive pane's inside
+        // or ancestor column focuses that pane and folder with no selection.
+        const auto findColumn = [&](const QString &folderPath) -> QQuickItem * {
+            return findVisibleItem(f.rightPane, [&](QQuickItem *item) {
+                auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                return model && model->path() == folderPath;
+            });
+        };
+        f.rightBackend->showItem(parentDir);
+        QTRY_COMPARE(f.rightBackend->path(), dir.path());
+        QTRY_COMPARE(f.rightBackend->folder()->selectedPaths(), QStringList({parentDir}));
+
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QQuickItem *insideCol = nullptr;
+        QTRY_VERIFY((insideCol = findColumn(parentDir)) != nullptr);
+        const QPoint insideEmpty = insideCol->mapToScene(QPointF(insideCol->width() / 2, insideCol->height() - 40)).toPoint();
+        QTest::mouseClick(f.window, Qt::LeftButton, {}, insideEmpty);
+        QTRY_COMPARE(f.rightBackend->path(), parentDir);
+        QTRY_VERIFY(!f.rightBackend->folder()->loading());
+        QTRY_COMPARE(f.rightPane->property("currentIndex").toInt(), -1);
+        QCOMPARE(f.rightBackend->folder()->selectedCount(), 0);
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QTRY_VERIFY(f.rightPane->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+
+        // Clicking empty space in an inactive pane's ancestor column focuses it unselected too.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+        QQuickItem *ancCol = nullptr;
+        QTRY_VERIFY((ancCol = findColumn(dir.path())) != nullptr);
+        const QPoint ancEmpty = ancCol->mapToScene(QPointF(ancCol->width() / 2, ancCol->height() - 40)).toPoint();
+        QTest::mouseClick(f.window, Qt::LeftButton, {}, ancEmpty);
+        QTRY_COMPARE(f.rightBackend->path(), dir.path());
+        QTRY_VERIFY(!f.rightBackend->folder()->loading());
+        QTRY_COMPARE(f.rightPane->property("currentIndex").toInt(), -1);
+        QCOMPARE(f.rightBackend->folder()->selectedCount(), 0);
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
+        QTRY_VERIFY(f.rightPane->hasActiveFocus());
+        QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+
+        // Down arrow immediately starts selecting from row 0 in that focused folder.
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(f.rightPane->property("currentIndex").toInt(), 0);
+        QCOMPARE(f.rightBackend->folder()->selectedCount(), 1);
     }
 
     void textScaleLayoutControlsAndFileRow()

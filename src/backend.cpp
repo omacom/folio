@@ -325,8 +325,25 @@ void Backend::setFoldersFirst(bool foldersFirst) {
     syncFoldersFirst(foldersFirst);
 }
 
-void Backend::navigate(const QString &path) {
-    go(path, true);
+void Backend::navigate(const QString &path, bool selectFirst) {
+    const QString before = this->path();
+    const QString pending = m_pendingSelection;
+    const bool leftBehind = m_leftBehind;
+    const bool leaveUnselected = m_leaveUnselected;
+    if (!selectFirst) {
+        m_pendingSelection.clear();
+        m_leftBehind = false;
+        m_leaveUnselected = true;
+    } else {
+        m_leaveUnselected = false;
+    }
+    if (!go(path, true)) {
+        m_pendingSelection = pending;
+        m_leftBehind = leftBehind;
+        m_leaveUnselected = leaveUnselected;
+    } else if (this->path() == before) {
+        m_leaveUnselected = false;
+    }
 }
 
 bool Backend::go(const QString &path, bool record) {
@@ -445,22 +462,29 @@ void Backend::back() {
         return;
     const QString pending = m_pendingSelection;
     const bool leftBehind = m_leftBehind;
+    const bool leaveUnselected = m_leaveUnselected;
     m_pendingSelection = QFileInfo(path()).fileName();
     m_leftBehind = true;
+    m_leaveUnselected = false;
     --m_index;
     if (!go(m_history.at(m_index), false)) {
         ++m_index;
         m_pendingSelection = pending;
         m_leftBehind = leftBehind;
+        m_leaveUnselected = leaveUnselected;
     }
 }
 
 void Backend::forward() {
     if (!canForward())
         return;
+    const bool leaveUnselected = m_leaveUnselected;
+    m_leaveUnselected = false;
     ++m_index;
-    if (!go(m_history.at(m_index), false))
+    if (!go(m_history.at(m_index), false)) {
         --m_index;
+        m_leaveUnselected = leaveUnselected;
+    }
 }
 
 QString Backend::driveName(const QString &root) const {
@@ -623,6 +647,7 @@ void Backend::dismissMessage() {
 QString Backend::takeSelection() {
     const QString name = m_pendingSelection;
     m_pendingSelection.clear();
+    m_leaveUnselected = false;
     return name;
 }
 
@@ -1015,11 +1040,14 @@ void Backend::followSelection(const QString &path) {
 void Backend::showFolder(const QString &path) {
     const QString pending = m_pendingSelection;
     const bool leftBehind = m_leftBehind;
+    const bool leaveUnselected = m_leaveUnselected;
     m_pendingSelection.clear();
     m_leftBehind = false;
+    m_leaveUnselected = false;
     if (!go(path, true)) {
         m_pendingSelection = pending;
         m_leftBehind = leftBehind;
+        m_leaveUnselected = leaveUnselected;
     }
     emit activateRequested();
 }
@@ -1028,6 +1056,7 @@ void Backend::showItem(const QString &path) {
     const QFileInfo info(path);
     m_pendingSelection = info.fileName();
     m_leftBehind = false;
+    m_leaveUnselected = false;
     const QString parent = info.absolutePath();
     if (parent == this->path()) {
         setMessage({});
