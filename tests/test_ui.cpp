@@ -2256,9 +2256,9 @@ private slots:
         QTRY_COMPARE(backend.folder()->rowCount(), 8);
         QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(100, 60));
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
-        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 260));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 260), 1);
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a"), home.filePath("zdir")}));
-        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 260));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 260), 1);
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
         QCOMPARE(backend.path(), home.path());
 
