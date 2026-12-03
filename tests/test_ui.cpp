@@ -2249,6 +2249,29 @@ private slots:
         // A click on a tile's picture still picks that tile.
         QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(100, 60));
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
+
+        // Ctrl+click adds another one, and clicking it again takes it out.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 60));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a"), home.filePath("c")}));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 120));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
+
+        // Ctrl+Shift+click adds a disjoint range without dropping the first selection.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 60));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier, QPoint(900, 60));
+        QTRY_COMPARE(backend.folder()->selectedPaths(),
+                     QStringList({home.filePath("a"), home.filePath("c"), home.filePath("d"), home.filePath("e")}));
+
+        // A band started with Ctrl held adds to what's selected.
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(100, 60));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
+        QTest::mousePress(window, Qt::LeftButton, Qt::ControlModifier, QPoint(200, 100));
+        for (int step = 1; step <= 10; ++step)
+            QTest::mouseEvent(QTest::MouseMove, window, Qt::NoButton, Qt::ControlModifier,
+                              QPoint(200 + step * 30, 100 + step * 15));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 250));
+        QTRY_COMPARE(backend.folder()->selectedPaths(),
+                     QStringList({home.filePath("a"), home.filePath("b"), home.filePath("c"), home.filePath("g")}));
     }
 
     void folderViewsKeepNoCacheBuffer_data()

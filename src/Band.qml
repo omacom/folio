@@ -1,8 +1,8 @@
 import QtQuick
 
 // Rubber-band selection: press on empty space and drag a rectangle over
-// items to select them (with Alt, add them to what's selected). A click on
-// empty space without dragging clears the selection. Lives inside a view's
+// items to select them (with Ctrl or Alt, add them to what's selected). A click
+// on empty space without dragging clears the selection. Lives inside a view's
 // content, so the rectangle scrolls with it.
 MouseArea {
     id: band
@@ -50,7 +50,7 @@ MouseArea {
         start = Qt.point(mouse.x, mouse.y)
         end = start
         dragging = false
-        const adding = (mouse.modifiers & Qt.AltModifier) !== 0
+        const adding = (mouse.modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         before = []
         if (adding && backend.folder.selectedCount > 0)
             for (let i = 0; i < view.count; ++i)

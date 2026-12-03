@@ -2,8 +2,8 @@ import QtQuick
 
 // How a view selects, shared by the grid, the list and the column view:
 // click selects one, Shift+click or Shift+arrows a range from the anchor,
-// Alt+click adds or removes one, and moving the cursor with the arrows
-// selects what it lands on. The selection itself lives in the folder model.
+// Ctrl+click or Alt+click adds or removes one, and moving the cursor with the
+// arrows selects what it lands on. The selection itself lives in the folder model.
 QtObject {
     id: selecting
 
@@ -61,9 +61,10 @@ QtObject {
     function click(index, modifiers) {
         if (index < 0)
             return
+        const adding = (modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         if (modifiers & Qt.ShiftModifier) {
-            backend.folder.selectRange(anchor < 0 ? index : anchor, index, (modifiers & Qt.AltModifier) !== 0)
-        } else if (modifiers & Qt.AltModifier) {
+            backend.folder.selectRange(anchor < 0 ? index : anchor, index, adding)
+        } else if (adding) {
             backend.folder.toggleSelected(index)
             setAnchor(index)
         } else {
