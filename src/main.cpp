@@ -8,6 +8,7 @@
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QTimer>
 #include <QUrl>
 #include <cstdio>
 #include <cstring>
@@ -315,12 +316,13 @@ int main(int argc, char *argv[]) {
     // (`-platform`, `-reverse`, etc.).
     const QStringList args = app.arguments().mid(1);
     const bool chooser = !args.isEmpty() && args.first() == "chooser";
+    const bool fileManagerService = args == QStringList{QStringLiteral("--file-manager-service")};
     if (!chooser && !args.isEmpty() && args.first() == "preview")
         return preview(app);
 
     QString target;
     bool endOfOptions = false;
-    for (int i = chooser ? 1 : 0; i < args.size(); ++i) {
+    for (int i = chooser || fileManagerService ? 1 : 0; i < args.size(); ++i) {
         const QString &arg = args.at(i);
         if (!endOfOptions) {
             if (arg == "--") {
@@ -366,6 +368,18 @@ int main(int argc, char *argv[]) {
     }
 
     Windows *windows = ensureSession();
+    // D-Bus activation already has a FileManager1 request waiting; let that
+    // request open the first window instead of opening Home before it arrives.
+    if (fileManagerService) {
+        if (!FileManager1::registerOn(windows))
+            return 1;
+        QTimer::singleShot(30000, &app, [&] {
+            if (!windows->latest())
+                app.quit();
+        });
+        return app.exec();
+    }
+
     QString select;
     const QString start = Windows::startPath(target, &select);
     if (!windows->open(start, select))

@@ -16,7 +16,7 @@ public:
 
     // Claims the bus name and object path; when another file manager holds
     // the name, folio runs without it.
-    static void registerOn(Windows *windows);
+    static bool registerOn(Windows *windows);
 
 public slots:
     void ShowFolders(const QStringList &uris, const QString &startupId);

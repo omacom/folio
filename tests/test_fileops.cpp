@@ -3840,7 +3840,7 @@ private slots:
         QVERIFY2(QFileInfo::exists(path), qPrintable(path + " is missing"));
         const QSettings service(path, QSettings::IniFormat);
         QCOMPARE(service.value("D-BUS Service/Name").toString(), QString("org.freedesktop.FileManager1"));
-        QCOMPARE(service.value("D-BUS Service/Exec").toString(), QString("/usr/bin/folio"));
+        QCOMPARE(service.value("D-BUS Service/Exec").toString(), QString("/usr/bin/folio --file-manager-service"));
     }
 
     void backendReadsDetailsOffTheUiThread()
@@ -4004,7 +4004,7 @@ private slots:
         QVERIFY(service.open(QIODevice::ReadOnly));
         const QString body = QString::fromUtf8(service.readAll());
         QVERIFY(body.contains("Name=org.freedesktop.FileManager1"));
-        QVERIFY(body.contains("Exec=/usr/bin/folio"));
+        QVERIFY(body.contains("Exec=/usr/bin/folio --file-manager-service"));
 
         // ShowItems arriving for a file inside the folder currently loading
         // (e.g. cold launch on Home) must keep the pending selection until loaded.
@@ -4379,44 +4379,60 @@ private slots:
 
         Windows windows(&engine, &plugins);
         FileManager1 fm(&windows);
+        const auto opened = [&] {
+            QList<Backend *> backends;
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (qmlContext(w) && qmlContext(w)->engine() == &engine && w->isVisible())
+                    backends << qmlContext(w)->contextProperty("backend").value<Backend *>();
+            return backends;
+        };
         const auto closeWindows = qScopeGuard([&] {
             for (QWindow *w : QGuiApplication::topLevelWindows())
-                w->close();
-            QCoreApplication::processEvents();
+                if (qmlContext(w) && qmlContext(w)->engine() == &engine)
+                    w->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         });
+
+        // Non-local URIs do not open a window.
+        fm.ShowItems({QStringLiteral("https://example.com/file.txt")}, {});
+        QCOMPARE(opened().size(), 0);
 
         // Cold ShowItems with a trailing slash opens the parent folder and selects "sub"
         // (not "aaa", the first alphabetical entry, and not descending into "sub").
         const QString subUri = QUrl::fromLocalFile(dir.filePath("sub")).toString();
         fm.ShowItems({subUri + "/"}, {});
-        Backend *backend = windows.latest();
-        QVERIFY(backend);
-        QCOMPARE(backend->path(), dir.path());
-        QTRY_VERIFY(!backend->folder()->loading());
+        QCOMPARE(opened().size(), 1);
+        Backend *first = windows.latest();
+        QVERIFY(first);
+        QCOMPARE(first->path(), dir.path());
+        QTRY_VERIFY(!first->folder()->loading());
         auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
         QVERIFY(window);
         auto *pane = window->property("activePane").value<QQuickItem *>();
         QVERIFY(pane);
         QTRY_COMPARE(pane->property("current").toMap().value("name").toString(), QString("sub"));
 
-        // Warm ShowItems with multiple trailing slashes selects "sub" in the already-open parent.
-        QSignalSpy selectRequested(backend, &Backend::selectRequested);
-        fm.ShowItems({subUri + "///"}, {});
-        QCOMPARE(backend->path(), dir.path());
-        QCOMPARE(selectRequested.count(), 1);
-        QCOMPARE(selectRequested.last().at(0).toString(), QString("sub"));
-
-        // ShowFolders strips trailing slashes cleanly.
+        // Warm ShowItems and ShowFolders open new windows on the active workspace
+        // without navigating existing windows (#261).
         fm.ShowFolders({subUri + "/"}, {});
-        QCOMPARE(backend->path(), dir.filePath("sub"));
+        QCOMPARE(opened().size(), 2);
+        QCOMPARE(first->path(), dir.path());
+        QCOMPARE(windows.latest()->path(), dir.filePath("sub"));
+
+        fm.ShowItems({subUri + "///"}, {});
+        QCOMPARE(opened().size(), 3);
+        QCOMPARE(windows.latest()->path(), dir.path());
+        QTRY_COMPARE(windows.latest()->folder()->selectedPaths(), QStringList{dir.filePath("sub")});
 
         // Root `/` URI must not be stripped to empty in ShowItems or ShowFolders.
         fm.ShowItems({QStringLiteral("file:///")}, {});
-        QCOMPARE(backend->path(), QString("/"));
-        QCOMPARE(backend->takeSelection(), QString());
+        QCOMPARE(opened().size(), 4);
+        QCOMPARE(windows.latest()->path(), QString("/"));
+        QCOMPARE(windows.latest()->takeSelection(), QString());
 
         fm.ShowFolders({QStringLiteral("file:///")}, {});
-        QCOMPARE(backend->path(), QString("/"));
+        QCOMPARE(opened().size(), 5);
+        QCOMPARE(windows.latest()->path(), QString("/"));
 
         // A failed showFolder preserves pending item selection; a successful
         // showFolder (including root `/`) clears it.
@@ -4433,13 +4449,6 @@ private slots:
         pending.showFolder(QStringLiteral("/"));
         QCOMPARE(pending.path(), QString("/"));
         QCOMPARE(pending.takeSelection(), QString());
-
-        // Cold ShowItems for root `/` opens `/` directly without an empty-path error.
-        window->close();
-        QTRY_VERIFY(windows.latest() == nullptr);
-        fm.ShowItems({QStringLiteral("file:///")}, {});
-        QVERIFY(windows.latest());
-        QCOMPARE(windows.latest()->path(), QString("/"));
     }
 
     void folderModelQmlInitLoadsOnceWithFullCacheKey()
