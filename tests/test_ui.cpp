@@ -6463,6 +6463,120 @@ private slots:
         QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
         QCOMPARE(columns->property("lastPickedPath").toString(), QString());
     }
+
+    void columnsPreviewColumnDragSelect()
+    {
+        QTemporaryDir home, state;
+        QVERIFY(home.isValid() && state.isValid());
+        // Put `sub` on row 2 so its row index in `home` collides with `c.txt`
+        // (row 2) inside `sub`, catching any stale Shift-selection anchor reuse.
+        QVERIFY(QDir().mkpath(home.filePath("00_first")));
+        QVERIFY(QDir().mkpath(home.filePath("01_second")));
+        const QString sub = home.filePath("sub");
+        QVERIFY(QDir().mkpath(sub));
+        for (const char *name : {"a.txt", "b.txt", "c.txt", "d.txt"})
+            write(sub + "/" + name, name);
+
+        Translator translator;
+        Theme theme(state.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {}, state.filePath("folio.conf"));
+        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins, &places);
+        Backend *backend = windows.open(home.path());
+        QVERIFY(backend);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        const auto close = qScopeGuard([&] { closeAndFlush(window); });
+        window->setProperty("viewMode", "columns");
+        window->resize(900, 500);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+
+        QTRY_COMPARE(backend->folder()->rowCount(), 3);
+        // Move cursor to `sub` (row 2) so `home`'s Shift-selection anchor is 2.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({sub}));
+
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        const auto findList = [&](const QString &path) -> QQuickItem * {
+            for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+                if (!item->inherits("QQuickListView") || !item->isVisible())
+                    continue;
+                const auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                if (model && model->path() == path)
+                    return item;
+            }
+            return nullptr;
+        };
+
+        // Preview column (`inside`) lists `sub`'s 4 files.
+        QQuickItem *inside = nullptr;
+        QTRY_VERIFY((inside = findList(sub)) != nullptr);
+        auto *insideModel = qobject_cast<FolderModel *>(inside->property("model").value<QObject *>());
+        QVERIFY(insideModel);
+        QTRY_COMPARE(insideModel->rowCount(), 4);
+
+        // Drag a rubber band diagonally from empty space below `d.txt` upward across `d.txt`, `c.txt`, and `b.txt`.
+        const qreal rowH = inside->property("contentHeight").toReal() / 4.0;
+        QVERIFY(rowH > 0.0);
+        const QPoint startPt = inside->mapToScene(QPointF(inside->width() * 0.85, rowH * 4.5)).toPoint();
+        const QPoint endPt = inside->mapToScene(QPointF(inside->width() * 0.15, rowH * 1.5)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, startPt);
+        for (int step = 1; step <= 8; ++step) {
+            const QPoint pt(startPt.x() + (endPt.x() - startPt.x()) * step / 8,
+                            startPt.y() + (endPt.y() - startPt.y()) * step / 8);
+            QTest::mouseMove(window, pt);
+        }
+        // Live selection inside the preview column while dragging.
+        QTRY_COMPARE(insideModel->selectedPaths(), QStringList({sub + "/b.txt", sub + "/c.txt", sub + "/d.txt"}));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, endPt);
+
+        // Releasing enters `sub` and keeps the rubber-banded items selected (#333),
+        // with the cursor and range anchor on the first selected item (`b.txt`, row 1),
+        // not row 0 and not the parent's reused anchor row 2 (`c.txt`).
+        QTRY_COMPARE(backend->path(), sub);
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({sub + "/b.txt", sub + "/c.txt", sub + "/d.txt"}));
+        QCOMPARE(pane->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({sub + "/b.txt", sub + "/c.txt"}));
+
+        // Go back to `home` on `sub`: an empty drag in `inside` must stay on
+        // `home` and keep keyboard focus in the active column (`here`).
+        backend->showItem(sub);
+        QTRY_COMPARE(backend->path(), home.path());
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({sub}));
+        QTRY_VERIFY((inside = findList(sub)) != nullptr);
+        QTRY_COMPARE(qobject_cast<FolderModel *>(inside->property("model").value<QObject *>())->rowCount(), 4);
+        QQuickItem *here = findList(home.path());
+        QVERIFY(here);
+        QVERIFY(here->hasActiveFocus());
+        const QPoint emptyStart = inside->mapToScene(QPointF(inside->width() / 2, rowH * 4.5)).toPoint();
+        const QPoint emptyEnd = inside->mapToScene(QPointF(inside->width() / 2, rowH * 5.5)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, emptyStart);
+        QTest::mouseMove(window, emptyEnd);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, emptyEnd);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend->path(), home.path());
+        QVERIFY(here->hasActiveFocus());
+
+        // Plain-clicking empty space in `inside` still enters `sub` with an empty selection.
+        const QPoint emptyPt = inside->mapToScene(QPointF(inside->width() / 2, rowH * 4.5)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, emptyPt);
+        QTRY_COMPARE(backend->path(), sub);
+        QTRY_VERIFY(backend->folder()->selectedPaths().isEmpty());
+    }
 };
 
 QTEST_MAIN(UiTests)

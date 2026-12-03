@@ -54,7 +54,21 @@ FocusScope {
     readonly property var details: detailsColumn.item
 
     property bool selectingPicked: false
+    property var pendingBand: null
     function select(row, keep) {
+        if (pendingBand) {
+            const band = pendingBand
+            pendingBand = null
+            if (backend.path === band.folder) {
+                const rows = band.paths.map(p => backend.folder.indexOfPath(p)).filter(r => r >= 0)
+                if (rows.length > 0) {
+                    lastPickedPath = ""
+                    selecting.select(rows[0], false)
+                    backend.folder.selectRows(rows)
+                    return
+                }
+            }
+        }
         const picked = row >= 0 && lastPickedPath.length > 0 && backend.folder.get(row).path === lastPickedPath
         if (!picked)
             lastPickedPath = ""
@@ -63,7 +77,7 @@ FocusScope {
         selectingPicked = false
     }
     signal cursorLetGo()
-    function letGo() { lastPickedPath = ""; selecting.letGo(); cursorLetGo() }
+    function letGo() { lastPickedPath = ""; pendingBand = null; selecting.letGo(); cursorLetGo() }
 
     Selecting { id: selecting; view: here; pageStep: Math.max(1, Math.floor(here.height / view.rowHeight) - 1) }
     function focusView() { here.forceActiveFocus() }
@@ -291,11 +305,27 @@ FocusScope {
     function pickItem(path, modifiers, scenePos) {
         if (resumeDoubleClick(modifiers, scenePos))
             return
+        pendingBand = null
         here.forceActiveFocus()
         backend.showItem(path)
         lastPickedPath = path
         lastPickedAt = Date.now()
         lastPickedPos = scenePos
+    }
+    function pickItems(folder, paths) {
+        if (!folder || paths.length === 0)
+            return
+        // Guard against stale rows left on screen while a slow uncached preview loads.
+        const prefix = folder.endsWith("/") ? folder : folder + "/"
+        const inFolder = paths.filter(p => p.startsWith(prefix) && p.indexOf("/", prefix.length) < 0)
+        if (inFolder.length === 0)
+            return
+        lastPickedPath = ""
+        pendingBand = inFolder.length > 1 ? { folder: folder, paths: inFolder } : null
+        here.forceActiveFocus()
+        backend.showItem(inFolder[0])
+        if (backend.path !== folder)
+            pendingBand = null
     }
     function focusFolder(folder, modifiers, scenePos) {
         if (scenePos && resumeDoubleClick(modifiers, scenePos))
@@ -303,6 +333,7 @@ FocusScope {
         if (!folder)
             return
         lastPickedPath = ""
+        pendingBand = null
         here.forceActiveFocus()
         backend.navigate(folder, false)
         // Clear stale selection immediately only if navigation actually moved
@@ -319,9 +350,9 @@ FocusScope {
     // the whole column, under its items, rather than in the list's content,
     // which ends at its last item.
     component ColumnDrop: FolderDrop { parent: items; anchors.fill: parent; z: -1 }
-    // Clicking empty space below the items in an ancestor or preview column
-    // focuses that folder with no selection. Placed on the column under its
-    // items so empty folders and space past the last row are covered.
+    // Clicking empty space below the items in an ancestor column focuses that
+    // folder with no selection. Placed on the column under its items so empty
+    // folders and space past the last row are covered.
     component ColumnEmptyClick: MouseArea {
         required property ListView items
         required property string folder
@@ -545,6 +576,7 @@ FocusScope {
                         if (view.resumeDoubleClick(modifiers, tapScenePosition))
                             return
                         view.lastPickedPath = ""
+                        view.pendingBand = null
                         selecting.click(index, modifiers)
                         here.forceActiveFocus()
                     }
@@ -587,11 +619,18 @@ FocusScope {
                     target: translator
                     function onChanged() { insideFolder.reload() }
                 }
+                Band {
+                    view: inside
+                    folder: insideFolder
+                    rowHeight: view.rowHeight
+                    onClickedEmpty: (modifiers, scenePos) => view.focusFolder(insideFolder.path, modifiers, scenePos)
+                    onFinished: (paths) => view.pickItems(insideFolder.path, paths)
+                }
                 ColumnDrop { items: inside; folder: view.selected.path ?? "" }
-                ColumnEmptyClick { items: inside; folder: view.selected.path ?? "" }
                 delegate: FileRow {
                     width: inside.width
                     chevron: true
+                    current: selected
                     onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                     onActivated: backend.open(path)
                 }
