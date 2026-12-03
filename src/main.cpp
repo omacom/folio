@@ -380,7 +380,7 @@ int main(int argc, char *argv[]) {
             return 1;
         // Quit if activation never opens a window, without interrupting any
         // running FileOps jobs that hold their own QEventLoopLocker.
-        QTimer::singleShot(30000, &app, [] { QEventLoopLocker{}; });
+        QTimer::singleShot(30000, &app, [] { QEventLoopLocker idle; });
         return app.exec();
     }
 
