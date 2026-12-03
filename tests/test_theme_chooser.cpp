@@ -933,14 +933,34 @@ private slots:
         // Highlighting a subfolder explicitly returns that subfolder instead
         // of the parent being browsed (#238).
         replies.clear();
+        QDir(home.path()).mkpath("pick/sibling");
         window = open(request);
         QVERIFY(window);
-        QTRY_COMPARE(listed(window), QStringList({"inner"}));
+        QTRY_COMPARE(listed(window), QStringList({"inner", "sibling"}));
         QCOMPARE(cursor(window), QString());
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(cursor(window), home.filePath("pick/inner"));
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("pick/inner")}}}));
+
+        // If the selected subfolder disappears on reload, do not silently
+        // substitute a sibling folder.
+        replies.clear();
+        QDir(home.path()).mkpath("pick/vanish");
+        window = open(request);
+        QVERIFY(window);
+        QTRY_COMPARE(listed(window), QStringList({"inner", "sibling", "vanish"}));
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(cursor(window), home.filePath("pick/vanish"));
+        QVERIFY(QDir(home.filePath("pick/vanish")).removeRecursively());
+        paneOf(window)->folder()->reload();
+        QTRY_COMPARE(listed(window), QStringList({"inner", "sibling"}));
+        QCOMPARE(cursor(window), QString());
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("pick")}}}));
+        QVERIFY(QDir(home.filePath("pick/sibling")).removeRecursively());
 
         // Saving starts in the name; a name that's taken asks first, and
         // Escape there only stops the asking.

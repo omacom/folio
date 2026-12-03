@@ -409,7 +409,10 @@ FocusScope {
                 view.item.select(backend.folder.indexOf(pending), false)
             else if (!same || newSearch)
                 view.item.select(-1, false)
-            else if (!pane.cursorLetGo)
+            else if (answersHere && pane.lastPath.length > 0 && row < 0 && backend.folder.selectedCount === 0) {
+                backend.folder.selectOnly(-1)
+                view.item.letGo()
+            } else if (!pane.cursorLetGo)
                 view.item.select(row >= 0 ? row : Math.min(view.item.currentIndex, backend.folder.count - 1), true)
             // Remembered here too: put on the row it was already on, the
             // cursor doesn't signal a move, and an item from the folder
