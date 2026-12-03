@@ -262,9 +262,10 @@ FocusScope {
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
     Shortcut { sequence: "Alt+Home"; enabled: pane.viewKeys; onActivated: backend.navigate(places.home) }
     Shortcut { sequence: "Ctrl+H"; enabled: pane.viewKeys; onActivated: backend.folder.showHidden = !backend.folder.showHidden }
-    // S steps through the sort orders, Shift+S back.
+    // S steps through the sort orders, Shift+S back; Ctrl+S toggles folders first.
     Shortcut { sequence: "S"; enabled: pane.keys; onActivated: pane.stepSort(1) }
     Shortcut { sequence: "Shift+S"; enabled: pane.keys; onActivated: pane.stepSort(-1) }
+    Shortcut { sequence: "Ctrl+S"; enabled: pane.viewKeys; onActivated: backend.setFoldersFirst(!backend.folder.foldersFirst) }
     Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.viewKeys; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
 
     // A drive being ejected can't be in use: a pane showing a folder on it

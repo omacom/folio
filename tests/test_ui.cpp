@@ -4898,6 +4898,23 @@ private slots:
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("name"));
 
+        // Ctrl+S directly toggles "Folders first" from the keyboard, and is
+        // blocked while a modal overlay (HelpOverlay) is open.
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(f.backend->foldersFirst());
+        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "alpha.txt", "beta.png", "gamma.txt"}));
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(!f.backend->foldersFirst());
+        QTRY_COMPARE(folderNames(), (QStringList{"alpha.txt", "beta.png", "gamma.txt", "zdir"}));
+
+        f.window->setProperty("helpVisible", true);
+        QTRY_VERIFY(f.pane->property("modalOpen").toBool());
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!f.backend->foldersFirst());
+        f.window->setProperty("helpVisible", false);
+        QTRY_VERIFY(!f.pane->property("modalOpen").toBool());
+
         // 5. RTL positioning: openMenu anchors the menu above the button aligned to its right edge.
         const Qt::LayoutDirection savedDir = QGuiApplication::layoutDirection();
         const auto restoreDir = qScopeGuard([savedDir] { QGuiApplication::setLayoutDirection(savedDir); });
