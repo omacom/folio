@@ -2787,6 +2787,7 @@ private slots:
         Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
         Previewer previewer;
         previewer.start(dir.filePath("folder/sample.txt"), false, "name");
+        QTRY_COMPARE(previewer.count(), 2);
         QmlTestHost previewHost(&thumbnails, false);
         previewHost.setContextProperty("translator", &translator);
         previewHost.setContextProperty("theme", &theme);
@@ -2807,6 +2808,7 @@ private slots:
         QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
         QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 2.0, 2000);
         previewWin->resize(previewWin->minimumWidth(), previewWin->minimumHeight());
+        QTRY_COMPARE(headerBar->width(), qreal(previewWin->minimumWidth()));
         QCoreApplication::processEvents();
         QVERIFY2(headerBar->height() >= 120.0, qPrintable(QString("PreviewWindow header height at 2.0x=%1").arg(headerBar->height())));
         QVERIFY(headerBar->height() >= openBtn->height());
@@ -2817,7 +2819,9 @@ private slots:
                 visibleChildren << child;
         std::sort(visibleChildren.begin(), visibleChildren.end(),
                   [](QQuickItem *a, QQuickItem *b) { return a->x() < b->x(); });
+        // Title column stays visible with positive width alongside the 4 action buttons.
         QVERIFY(visibleChildren.size() >= 5);
+        QVERIFY(headerRow->childItems().first()->width() > 0);
         for (int i = 0; i < visibleChildren.size(); ++i) {
             const QQuickItem *item = visibleChildren.at(i);
             const QPointF tl = item->mapToItem(headerBar, QPointF(0, 0));

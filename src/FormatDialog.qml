@@ -43,13 +43,18 @@ FolioDialog {
 
     Keys.onEscapePressed: dialog.close()
 
-    RowLayout {
+    GridLayout {
         id: driveRow
         Layout.fillWidth: true
-        spacing: 14
+        readonly property bool stacked: dialog.choices.length > 1
+            && width < driveGlyph.implicitWidth + fsButton.implicitWidth + 140
+        columns: stacked ? 2 : 3
+        columnSpacing: 14
+        rowSpacing: 10
         Glyph { id: driveGlyph; name: "drive"; color: theme.foreground }
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             spacing: 2
             FolioText {
                 Layout.fillWidth: true
@@ -81,7 +86,11 @@ FolioDialog {
         PlainButton {
             id: fsButton
             visible: dialog.choices.length > 1
-            Layout.maximumWidth: Math.max(0, driveRow.width - driveGlyph.implicitWidth - 2 * driveRow.spacing)
+            Layout.columnSpan: driveRow.stacked ? 2 : 1
+            Layout.fillWidth: driveRow.stacked
+            Layout.maximumWidth: driveRow.stacked
+                ? driveRow.width
+                : Math.max(0, driveRow.width - driveGlyph.implicitWidth - 2 * driveRow.columnSpacing)
             text: (dialog.picked.name || "") + "  ▾"
             FolioToolTip {
                 visible: fsButton.hovered && (dialog.picked.detail || "").length > 0

@@ -138,7 +138,8 @@ ApplicationWindow {
                     FolioText {
                         // Hide the counter in very narrow windows at large text
                         // scales so the title and action buttons never collide.
-                        visible: previewer.count > 1 && implicitWidth + 4 * openButton.implicitWidth + 160 <= headerRow.width
+                        visible: previewer.count > 1
+                            && implicitWidth + 4 * openButton.implicitWidth + 5 * headerRow.spacing + 100 <= headerRow.width
                         text: {
                             translator.language
                             return qsTr("%1 of %2").arg(Format.integer(previewer.index + 1))
@@ -514,6 +515,9 @@ ApplicationWindow {
                 }
                 FolioText {
                     Layout.alignment: Qt.AlignHCenter
+                    Layout.maximumWidth: Math.max(0, otherRoot.width - 48)
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
                     visible: !win.invalidLink
                     text: thumb.status === Image.Loading ? qsTr("Making a preview…") : qsTr("No preview for this type. Press ⏎ to open it.")
                     color: theme.secondaryForeground

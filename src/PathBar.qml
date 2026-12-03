@@ -90,16 +90,17 @@ Rectangle {
             visible: bar.searching && !bar.editing
             font.pixelSize: Math.round(14 * theme.textScale)
             // Room at the end for where it searches; padding isn't mirrored.
-            leftPadding: LayoutMirroring.enabled ? scope.implicitWidth + 24 + searchingSpinner.room : 12
-            rightPadding: LayoutMirroring.enabled ? 12 : scope.implicitWidth + 24 + searchingSpinner.room
+            readonly property int scopeRoom: scope.visible ? Math.ceil(scope.width) + 24 : 12
+            leftPadding: LayoutMirroring.enabled ? scopeRoom + searchingSpinner.room : 12
+            rightPadding: LayoutMirroring.enabled ? 12 : scopeRoom + searchingSpinner.room
             // Turning while the search goes through the folders, beside
             // where it searches.
             Spinner {
                 id: searchingSpinner
                 readonly property int room: visible ? width + 10 : 0
                 visible: backend.folder.loading && backend.folder.query.length > 0
-                anchors.right: scope.left
-                anchors.rightMargin: 10
+                anchors.right: scope.visible ? scope.left : parent.right
+                anchors.rightMargin: scope.visible ? 10 : 12
                 anchors.verticalCenter: parent.verticalCenter
             }
             // Where it searches, at the end of the field. Unlike a
@@ -113,9 +114,15 @@ Rectangle {
                     translator.language
                     return backend.crumbs.length > 0 ? backend.crumbs[backend.crumbs.length - 1].name : ""
                 }
+                // Reserve at least half the field for the typed query, eliding
+                // or hiding the scope label in narrow split panes at large text scales.
+                readonly property real maxRoom: Math.max(0, Math.floor(searchField.width * 0.5) - 24 - searchingSpinner.room)
                 anchors.right: parent.right
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, maxRoom)
+                visible: width >= 40
+                elide: Text.ElideRight
                 text: backend.path.startsWith("plugin:") ? qsTr("Search %1").arg(here) : qsTr("Search %1 and below").arg(here)
                 color: theme.secondaryForeground
                 size: 12
