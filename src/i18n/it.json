@@ -185,6 +185,7 @@
     "many": "Cestino svuotato: %Ln elementi eliminati.",
     "other": "Cestino svuotato: %Ln elementi eliminati."
   },
+  "Empty": "Vuoto",
   "Empty Trash": "Svuota cestino",
   "Empty Trash…": "Svuota cestino…",
   "Empty the trash?": "Svuotare il cestino?",
@@ -226,6 +227,7 @@
     "many": "Cartella · %Ln elementi",
     "other": "Cartella · %Ln elementi"
   },
+  "Folder · Empty": "Cartella · Vuota",
   "Folders can't be made here.": "Impossibile creare cartelle qui.",
   "Folio can't make that kind of drive.": "Folio non può creare quel tipo di unità.",
   "For Linux only, keeping Linux's permissions.": "Solo per Linux, mantenendo i permessi di Linux.",
