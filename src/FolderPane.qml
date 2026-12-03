@@ -530,10 +530,9 @@ FocusScope {
                   : "FolderGrid.qml"
             // A new view picks up the selection the old one had.
             onLoaded: {
-                if (pane.viewMode === "columns") {
+                if (pane.viewMode === "columns")
                     item.detailsPane = pane
-                    item.fitTwoColumns = !!chooser
-                } else
+                else
                     item.zoom = Qt.binding(() => pane.zoom)
                 if (pane.cursorLetGo)
                     item.letGo()

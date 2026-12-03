@@ -1121,14 +1121,12 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QVERIFY(QDir(dir.path()).mkpath("Parent/Current/Selected folder"));
-        QVERIFY(QDir(dir.path()).mkpath("config/omarchy"));
         write(dir.filePath("Parent/Current/Selected folder/Inside.txt"), "hello");
         write(dir.filePath("Parent/Current/Notes.txt"), "notes");
 
-        const QFont oldFont = QGuiApplication::font();
-        const auto configGuard = envGuard("XDG_CONFIG_HOME", dir.filePath("config"));
-        const auto restoreFont = qScopeGuard([&] { QGuiApplication::setFont(oldFont); });
-        write(dir.filePath("config/omarchy/shell.toml"), "[font]\nbase-size = " + QByteArray::number(textPixels) + '\n');
+        const QString configHome = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME"));
+        QVERIFY(QDir(configHome).mkpath("omarchy"));
+        write(configHome + "/omarchy/shell.toml", "[font]\nbase-size = " + QByteArray::number(textPixels) + '\n');
 
         Translator translator(dir.filePath("language"));
         Theme theme(dir.filePath("theme"));
@@ -1153,13 +1151,7 @@ private slots:
         QVERIFY(backend);
         auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
         QVERIFY(window);
-        const auto close = qScopeGuard([&] {
-            window->close();
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-            FolderModel::listingPool().waitForDone();
-            QThreadPool::globalInstance()->waitForDone();
-        });
-        window->setProperty("viewMode", "columns");
+        const auto close = qScopeGuard([&] { closeAndFlush(window); });
         if (!choose)
             window->resize(875, 600);
         window->requestActivate();
@@ -1186,14 +1178,10 @@ private slots:
         const QString selectedPath = dir.filePath("Parent/Current/Selected folder");
         const int folderRow = backend->folder()->indexOfPath(selectedPath);
         QVERIFY(folderRow >= 0);
-        for (int i = 0; i <= folderRow; ++i)
+        while (here->property("currentIndex").toInt() < folderRow)
             QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(here->property("currentIndex").toInt(), folderRow);
         QTRY_VERIFY(here->mapToItem(viewport, QPointF()).x() >= -1);
-        if (!choose)
-            QCOMPARE(here->width(), 390.0);
-        if (textPixels == 12)
-            QCOMPARE(here->width(), 260.0);
 
         QQuickItem *inside = nullptr;
         for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
@@ -1209,9 +1197,21 @@ private slots:
         QTRY_VERIFY(qobject_cast<FolderModel *>(inside->property("model").value<QObject *>())->count() == 1);
         if (choose) {
             QTRY_VERIFY(inside->mapToItem(viewport, QPointF(inside->width(), 0)).x() <= viewport->width() + 1);
+            if (textPixels == 18) {
+                QCOMPARE(here->width(), std::floor((viewport->width() - 1) / 2.0));
+                // Too narrow for two readable columns (e.g. a narrow split chooser):
+                // keep the preferred scrollable width instead of crushing rows.
+                window->resize(720, 600);
+                QTRY_COMPARE(here->width(), 390.0);
+                window->resize(875, 600);
+                QTRY_COMPARE(here->width(), std::floor((viewport->width() - 1) / 2.0));
+            } else {
+                QCOMPARE(here->width(), 260.0);
+            }
         } else {
+            QCOMPARE(here->width(), 390.0);
             QCOMPARE(inside->width(), here->width());
-            QTRY_VERIFY(inside->mapToItem(viewport, QPointF()).x() < viewport->width());
+            QTRY_VERIFY(inside->mapToItem(viewport, QPointF(inside->width(), 0)).x() > viewport->width());
         }
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_COMPARE(backend->path(), selectedPath);
