@@ -21,12 +21,18 @@ FocusScope {
     // Only show the details column when the active column and a readable
     // preview both fit in the viewport.
     readonly property bool detailsFit: flick.width >= columnStep + minDetailsWidth
+    readonly property bool hasDetails: detailsFit && !!detailsPane
+    // How many whole columns (ancestors + here) fit beside the preview column
+    // when details can show. Depends only on viewport width, never on whether
+    // the selection is a folder, a file, or empty — so clicking items or empty
+    // space in `here` never bounces `here` sideways.
+    readonly property int fitCols: Math.max(1, Math.floor((flick.width - minDetailsWidth) / columnStep))
     // When showing a file's details, let the flexible details column absorb
     // the room right of as many whole visible columns (ancestors + here) as
     // fit beside minDetailsWidth, aligning the viewport to whole column
     // boundaries without clipping an ancestor or leaving blank space.
     readonly property int detailsWidth: {
-        const cols = Math.max(1, Math.min(trail.count - hidden + 1, Math.floor((flick.width - minDetailsWidth) / columnStep)))
+        const cols = Math.max(1, Math.min(trail.count - hidden + 1, fitCols))
         return Math.max(minDetailsWidth, flick.width - cols * columnStep)
     }
     // The pane whose selected file the details column describes.
@@ -63,6 +69,16 @@ FocusScope {
     property bool syncingTrail: false
     property bool revealing: false
     property bool pendingReveal: false
+    property bool pendingSnap: false
+    // Minimum logical scroll offset kept so clearing selection or shrinking
+    // the preview column never forces Flickable to yank `here` rightward and
+    // slide ancestor columns back under the pointer. Lowered when the user
+    // manually scrolls toward older ancestors, and reset when jumping to a
+    // different root or sidebar place.
+    property int scrollFloor: 0
+    property real lastFrom: 0
+    property string lastSelectedPath: ""
+    property bool lastSelectedIsDir: false
     function startAt(path) {
         startingAt = path
         if (backend.path === path)
@@ -84,8 +100,10 @@ FocusScope {
         const navigated = same !== trail.count || same !== want.length || lastPath !== backend.path
         lastPath = backend.path
         // Somewhere else altogether (another drive, /) starts from its top.
-        if (same === 0)
+        if (same === 0) {
             hidden = 0
+            scrollFloor = 0
+        }
         // Columns that stay may now point at a different next folder.
         for (let i = 0; i < same; ++i)
             if (trail.get(i).next !== want[i].next)
@@ -101,11 +119,16 @@ FocusScope {
             hidden = trail.count
         }
         syncingTrail = false
+        const snap = startedNow || (navigated && same === 0)
         if (startedNow || navigated) {
-            if (backend.navigating)
+            if (backend.navigating) {
                 pendingReveal = true
-            else
+                pendingSnap = pendingSnap || snap
+            } else if (snap) {
                 revealEnd(true)
+            } else {
+                revealIfNeeded(true)
+            }
         }
     }
     onCrumbsChanged: syncTrail()
@@ -113,6 +136,19 @@ FocusScope {
     // Held steady while Backend::go() updates folder and breadcrumbs so
     // insideFolder and PreviewPane never flash on a transient row 0.
     property var selected: ({})
+    onSelectedChanged: {
+        const path = selected.path || ""
+        const isDir = selected.isDir === true
+        if (path === lastSelectedPath && isDir === lastSelectedIsDir)
+            return
+        lastSelectedPath = path
+        lastSelectedIsDir = isDir
+        // Clearing selection (clicking empty space under the files) must leave
+        // the columns completely still. Selecting an item only scrolls if
+        // `here` or its right-hand preview is currently off-screen.
+        if (path.length > 0)
+            revealIfNeeded(true)
+    }
     Binding {
         target: view
         property: "selected"
@@ -127,8 +163,13 @@ FocusScope {
         target: backend
         function onNavigatingChanged() {
             if (!backend.navigating && view.pendingReveal) {
+                const snap = view.pendingSnap
                 view.pendingReveal = false
-                view.revealEnd(true)
+                view.pendingSnap = false
+                if (snap)
+                    view.revealEnd(true)
+                else
+                    view.revealIfNeeded(true)
             }
         }
     }
@@ -150,23 +191,69 @@ FocusScope {
     // Where the first column shown starts, from the side the columns grow
     // from: past the hidden ones and their separators.
     readonly property int hiddenWidth: hidden * columnStep
+    readonly property int hereStart: trail.count * columnStep
+    function currentFrom() {
+        const most = Math.max(0, flick.contentWidth - flick.width)
+        return view.LayoutMirroring.enabled ? Math.max(0, most - flick.contentX) : Math.max(0, flick.contentX)
+    }
+    // Logical offset from the leading edge that shows `here` and its
+    // right-hand slot. When a preview pane can appear beside `here`, align
+    // to whole column boundaries with room for `minDetailsWidth` so alternating
+    // between a folder, a file, and empty space keeps `here` stationary.
+    function targetFrom() {
+        if (view.hasDetails) {
+            const visibleCols = trail.count - hidden + 1
+            if (visibleCols <= fitCols)
+                return view.hiddenWidth
+            return Math.min(view.hereStart, (trail.count + 1 - fitCols) * columnStep)
+        }
+        return Math.min(view.hereStart, Math.max(view.hiddenWidth, row.width - flick.width))
+    }
+    function setFrom(from, forceLayout) {
+        if (syncingTrail || revealing || backend.navigating || flick.width <= 0)
+            return
+        revealing = true
+        pendingReveal = false
+        pendingSnap = false
+        if (forceLayout)
+            row.forceLayout()
+        const clamped = Math.max(0, Math.min(view.hereStart, Math.round(from)))
+        view.scrollFloor = Math.max(view.hiddenWidth, clamped)
+        const contentWidth = Math.max(flick.width, row.width, view.scrollFloor + flick.width)
+        const most = Math.max(0, contentWidth - flick.width)
+        flick.contentX = view.LayoutMirroring.enabled ? most - clamped : clamped
+        view.lastFrom = clamped
+        revealing = false
+        loadColumns()
+    }
     // Keeps the newest columns in view as the trail grows, and the hidden
     // ones out of it: on the left, when mirrored. Never pushes the active
     // column past the leading edge in a narrow viewport.
     function revealEnd(forceLayout) {
-        if (syncingTrail || revealing || backend.navigating)
+        if (forceLayout && !syncingTrail && !revealing && !backend.navigating)
+            row.forceLayout()
+        setFrom(targetFrom(), false)
+    }
+    // Scrolls only when `here` or its active right-hand column doesn't fit in
+    // the current viewport, keeping `here` stationary when already on screen.
+    function revealIfNeeded(forceLayout) {
+        if (syncingTrail || revealing || backend.navigating || flick.width <= 0)
             return
-        revealing = true
-        pendingReveal = false
         if (forceLayout)
             row.forceLayout()
-        const hereStart = trail.count * columnStep
-        const from = Math.min(hereStart, Math.max(view.hiddenWidth, row.width - flick.width))
-        const contentWidth = Math.max(flick.width, row.width, view.hiddenWidth + flick.width)
-        const most = Math.max(0, contentWidth - flick.width)
-        flick.contentX = view.LayoutMirroring.enabled ? most - from : from
-        revealing = false
-        loadColumns()
+        const cur = currentFrom()
+        const rightWidth = view.selected.isDir === true ? columnWidth
+            : (view.hasDetails && view.selected.path !== undefined) ? view.detailsWidth : 0
+        const rightEnd = view.hereStart + columnStep + rightWidth
+        if (view.hereStart < cur - 1 || rightEnd > cur + flick.width + 1) {
+            setFrom(targetFrom(), false)
+            return
+        }
+        const keep = Math.max(view.hiddenWidth, Math.min(view.hereStart, Math.round(cur)))
+        if (view.scrollFloor !== keep)
+            setFrom(keep, false)
+        else
+            loadColumns()
     }
     LayoutMirroring.onEnabledChanged: Qt.callLater(view.revealEnd, true)
     function enter() {
@@ -195,16 +282,39 @@ FocusScope {
         anchors.fill: parent
         clip: true
         acceptedButtons: Qt.NoButton
-        // Room to scroll the hidden columns out of sight even when the rest
-        // would fit.
-        contentWidth: Math.max(width, row.width, view.hiddenWidth + width)
+        // Room to scroll the hidden columns out of sight and keep `here`
+        // stationary when clearing selection or shrinking the preview column.
+        contentWidth: Math.max(width, row.width, Math.max(view.hiddenWidth, view.scrollFloor) + width)
         contentHeight: height
         boundsBehavior: Flickable.StopAtBounds
         flickDeceleration: 1800
         maximumFlickVelocity: 5000
         KineticScroll { target: flick; horizontal: true }
-        onContentXChanged: if (!view.revealing) view.loadColumns()
-        onContentWidthChanged: view.revealEnd(false)
+        onContentXChanged: {
+            if (view.revealing)
+                return
+            const from = view.currentFrom()
+            view.lastFrom = from
+            if (from < view.scrollFloor)
+                Qt.callLater(() => {
+                    if (!view.revealing && !view.syncingTrail) {
+                        const cur = view.currentFrom()
+                        if (cur < view.scrollFloor)
+                            view.scrollFloor = Math.max(view.hiddenWidth, Math.floor(cur))
+                    }
+                })
+            view.loadColumns()
+        }
+        onContentWidthChanged: {
+            // In RTL, growing or shrinking contentWidth shifts contentX = most - from;
+            // keep the logical scroll offset steady instead of drifting.
+            if (view.LayoutMirroring.enabled && !view.revealing && !view.syncingTrail && !backend.navigating) {
+                view.revealing = true
+                const most = Math.max(0, flick.contentWidth - flick.width)
+                flick.contentX = Math.max(0, Math.min(most, most - view.lastFrom))
+                view.revealing = false
+            }
+        }
         onWidthChanged: view.revealEnd(false)
         ScrollBar.horizontal: FolioScrollBar { }
 
@@ -214,9 +324,6 @@ FocusScope {
             // edge by hand when mirrored.
             x: LayoutMirroring.enabled ? parent.width - width : 0
             height: flick.height
-            // Keep revealing the newest column even when flick.contentWidth is
-            // clamped to width or hiddenWidth + width and doesn't change.
-            onWidthChanged: view.revealEnd(false)
 
             // The folders on the way here, each showing which way the trail goes.
             Repeater {

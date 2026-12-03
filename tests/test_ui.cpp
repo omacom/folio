@@ -5691,6 +5691,204 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
         QVERIFY2(scrollHost.warnings.isEmpty(), qPrintable(scrollHost.warnings.join("\n")));
     }
+
+    void columnsStayStationaryOnClicksAndEmptySpaceDeselect_data()
+    {
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("ltr") << false;
+        QTest::newRow("rtl") << true;
+    }
+
+    void columnsStayStationaryOnClicksAndEmptySpaceDeselect()
+    {
+        QFETCH(bool, mirrored);
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString dirA = home.filePath("a");
+        const QString dirB = home.filePath("a/b");
+        const QString dirC = home.filePath("a/b/c");
+        QVERIFY(QDir(home.path()).mkpath("a/b/c/sub"));
+        write(home.filePath("a/in-a.txt"), "a");
+        write(home.filePath("a/b/note.txt"), "hello");
+        write(home.filePath("a/b/c/leaf.txt"), "leaf");
+
+        Backend backend(home.path());
+        backend.navigate(dirB);
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                property bool mirrored
+                width: 769; height: 500; visible: true
+                property alias cursor: columns.currentIndex
+                QtObject {
+                    id: mockPane
+                    readonly property var current: columns.selected
+                    readonly property bool inTrash: false
+                    readonly property int currentIndex: columns.currentIndex
+                    readonly property var paneBackend: backend
+                    readonly property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [] }
+                        function defaultAppName() { return "" }
+                    }
+                }
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: win.mirrored
+                    LayoutMirroring.childrenInherit: true
+                    FolderColumns {
+                        id: columns
+                        objectName: "columns"
+                        anchors.fill: parent
+                        detailsPane: mockPane
+                    }
+                }
+                Connections {
+                    target: backend.folder
+                    function onLoaded() {
+                        const pending = backend.takeSelection()
+                        if (pending)
+                            columns.select(backend.folder.indexOf(pending), false)
+                    }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsStationaryTest.qml"));
+        std::unique_ptr<QObject> root(component.createWithInitialProperties({{"mirrored", mirrored}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *columns = window->findChild<QQuickItem *>("columns");
+        QVERIFY(columns);
+
+        const auto findList = [&](const QString &path) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (found)
+                    return;
+                if (item->inherits("QQuickListView")) {
+                    auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                    if (model && model->path() == path) {
+                        found = item;
+                        return;
+                    }
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(columns);
+            return found;
+        };
+        const auto findRow = [&](QQuickItem *list, const QString &path) -> QQuickItem * {
+            return findVisibleItem(list, [&](QQuickItem *item) {
+                return item->property("path").toString() == path && item->height() > 0;
+            });
+        };
+        const auto xInColumns = [&](QQuickItem *item) {
+            return item->mapToItem(columns, QPointF(0, 0)).x();
+        };
+        const auto detailsItem = [&]() -> QQuickItem * {
+            return columns->property("details").value<QQuickItem *>();
+        };
+
+        // 1. Half-screen tiled viewport (769 px): alternating between folder,
+        // file, and clicking empty space below the rows must keep `here`
+        // completely stationary (never jumping sideways or sliding ancestors in).
+        QQuickItem *here = findList(dirB);
+        QVERIFY(here);
+        QQuickItem *folderRow = nullptr;
+        QQuickItem *fileRow = nullptr;
+        QTRY_VERIFY((folderRow = findRow(here, dirC)) != nullptr);
+        QTRY_VERIFY((fileRow = findRow(here, home.filePath("a/b/note.txt"))) != nullptr);
+
+        clickItem(window, folderRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({dirC}));
+        QTRY_VERIFY(!detailsItem());
+        const qreal anchoredX = xInColumns(here);
+
+        clickItem(window, fileRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a/b/note.txt")}));
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        QCOMPARE(xInColumns(here), anchoredX);
+
+        clickItem(window, folderRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({dirC}));
+        QTRY_VERIFY(!detailsItem());
+        QCOMPARE(xInColumns(here), anchoredX);
+
+        // Clicking empty space below the files deselects without acting like a
+        // back button (no horizontal shift, ancestor stays off-screen).
+        const QPoint emptyPt = here->mapToScene(QPointF(here->width() / 2, here->height() - 40)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, emptyPt);
+        QTRY_COMPARE(root->property("cursor").toInt(), -1);
+        QCOMPARE(backend.folder()->selectedCount(), 0);
+        QCOMPARE(backend.path(), dirB);
+        QTRY_VERIFY(!detailsItem());
+        QCOMPARE(xInColumns(here), anchoredX);
+
+        // Clicking a file again from empty selection also keeps `here` still.
+        clickItem(window, fileRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a/b/note.txt")}));
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        QCOMPARE(xInColumns(here), anchoredX);
+
+        // 2. Wide viewport (1089 px) 3 levels deep (home/a/b/c): `home` is
+        // scrolled past so `a`, `b`, `c` + right slot fit cleanly. Alternating
+        // folder/file/empty space in `c` keeps `c` still, and clicking a file
+        // in visible ancestor `a` keeps `a` where it was clicked.
+        window->resize(1089, 500);
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+        QTRY_VERIFY((here = findList(dirC)) != nullptr);
+        QQuickItem *cSubRow = nullptr;
+        QQuickItem *cLeafRow = nullptr;
+        QTRY_VERIFY((cSubRow = findRow(here, home.filePath("a/b/c/sub"))) != nullptr);
+        QTRY_VERIFY((cLeafRow = findRow(here, home.filePath("a/b/c/leaf.txt"))) != nullptr);
+
+        clickItem(window, cSubRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a/b/c/sub")}));
+        const qreal deepX = xInColumns(here);
+
+        clickItem(window, cLeafRow);
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        QCOMPARE(xInColumns(here), deepX);
+
+        const QPoint deepEmptyPt = here->mapToScene(QPointF(here->width() / 2, here->height() - 40)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, deepEmptyPt);
+        QTRY_COMPARE(root->property("cursor").toInt(), -1);
+        QCOMPARE(backend.folder()->selectedCount(), 0);
+        QCOMPARE(xInColumns(here), deepX);
+
+        // Clicking `in-a.txt` in visible ancestor `a` keeps `a` at the same x
+        // instead of sliding `home` back in and pushing `a` out from under the pointer.
+        QQuickItem *ancA = nullptr;
+        QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
+        QQuickItem *inARow = nullptr;
+        QTRY_VERIFY((inARow = findRow(ancA, home.filePath("a/in-a.txt"))) != nullptr);
+        const qreal ancAX = xInColumns(ancA);
+        clickItem(window, inARow);
+        QTRY_COMPARE(backend.path(), dirA);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a/in-a.txt")}));
+        QTRY_VERIFY((here = findList(dirA)) != nullptr);
+        QCOMPARE(xInColumns(here), ancAX);
+    }
 };
 
 QTEST_MAIN(UiTests)
