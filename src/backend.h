@@ -105,8 +105,7 @@ public:
     // Selects `name` the next time the folder loads (after file work).
     Q_INVOKABLE void expectSelection(const QString &name) {
         m_pendingSelection = name;
-        m_leftBehind = false;
-        m_leaveUnselected = false;
+        m_arrival = Arrival::Picked;
     }
     QVariantMap details() const;
     bool describing() const { return m_describingNow; }
@@ -126,10 +125,10 @@ public:
     Q_INVOKABLE QString takeSelection();
     // Whether that item is the folder just left, going up or back, rather
     // than one picked to be shown.
-    Q_INVOKABLE bool leftBehind() const { return m_leftBehind; }
+    Q_INVOKABLE bool leftBehind() const { return m_arrival == Arrival::LeftBehind; }
     // Whether the folder should arrive with no item selected (e.g., clicking
     // empty space in a column).
-    Q_INVOKABLE bool leaveUnselected() const { return m_leaveUnselected; }
+    Q_INVOKABLE bool leaveUnselected() const { return m_arrival == Arrival::Unselected; }
     // The path as it's shown for editing (~ for home), going to a typed
     // path (a folder, or a file to select in its folder; ~ works; or a
     // server's address, connecting to it), and completing the last part of
@@ -194,11 +193,13 @@ signals:
     void activateRequested();
 
 private:
+    enum class Arrival { First, Unselected, Picked, LeftBehind };
+
     static QString gvfsRoot();
     QString trashPath() const;
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
-    bool go(const QString &path, bool record);
+    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});
     void setMessage(const QString &message);
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.
@@ -231,8 +232,7 @@ private:
     QTimer m_noticeTimer;
     QString m_busy;
     QString m_pendingSelection;
-    bool m_leftBehind = false;
-    bool m_leaveUnselected = false;
+    Arrival m_arrival = Arrival::First;
     static QString s_settingsFile;
     int m_sortsRevision = 0;
     bool m_choosing = false;

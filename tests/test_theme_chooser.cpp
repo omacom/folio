@@ -1911,6 +1911,16 @@ private slots:
         QTRY_VERIFY(f.rightPane->hasActiveFocus());
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
 
+        // Reloading the folder after an empty-space click must keep it unselected.
+        {
+            QSignalSpy reloaded(f.rightBackend->folder(), &FolderModel::loaded);
+            f.rightBackend->folder()->reload();
+            QTRY_VERIFY(!reloaded.isEmpty());
+            QTRY_VERIFY(!f.rightBackend->folder()->loading());
+            QCOMPARE(f.rightPane->property("currentIndex").toInt(), -1);
+            QCOMPARE(f.rightBackend->folder()->selectedCount(), 0);
+        }
+
         // Clicking empty space in an inactive pane's ancestor column focuses it unselected too.
         QMetaObject::invokeMethod(f.leftPane, "focusView");
         QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
@@ -1925,6 +1935,15 @@ private slots:
         QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
         QTRY_VERIFY(f.rightPane->hasActiveFocus());
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
+
+        {
+            QSignalSpy reloaded(f.rightBackend->folder(), &FolderModel::loaded);
+            f.rightBackend->folder()->reload();
+            QTRY_VERIFY(!reloaded.isEmpty());
+            QTRY_VERIFY(!f.rightBackend->folder()->loading());
+            QCOMPARE(f.rightPane->property("currentIndex").toInt(), -1);
+            QCOMPARE(f.rightBackend->folder()->selectedCount(), 0);
+        }
 
         // Down arrow immediately starts selecting from row 0 in that focused folder.
         QTest::keyClick(f.window, Qt::Key_Down);

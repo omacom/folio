@@ -215,6 +215,7 @@ Item {
         if (hover.hovered)
             dragPicture.capture(row)
     }
+    readonly property point tapScenePosition: tap.point.scenePosition
     TapHandler {
         id: tap
         onTapped: row.clicked(tap.point.modifiers)

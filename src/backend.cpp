@@ -326,27 +326,10 @@ void Backend::setFoldersFirst(bool foldersFirst) {
 }
 
 void Backend::navigate(const QString &path, bool selectFirst) {
-    const QString before = this->path();
-    const QString pending = m_pendingSelection;
-    const bool leftBehind = m_leftBehind;
-    const bool leaveUnselected = m_leaveUnselected;
-    if (!selectFirst) {
-        m_pendingSelection.clear();
-        m_leftBehind = false;
-        m_leaveUnselected = true;
-    } else {
-        m_leaveUnselected = false;
-    }
-    if (!go(path, true)) {
-        m_pendingSelection = pending;
-        m_leftBehind = leftBehind;
-        m_leaveUnselected = leaveUnselected;
-    } else if (this->path() == before) {
-        m_leaveUnselected = false;
-    }
+    go(path, true, selectFirst ? Arrival::First : Arrival::Unselected);
 }
 
-bool Backend::go(const QString &path, bool record) {
+bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
@@ -372,6 +355,8 @@ bool Backend::go(const QString &path, bool record) {
         m_history << clean;
         m_index = m_history.size() - 1;
     }
+    m_pendingSelection = selection;
+    m_arrival = arrival;
     const bool wasNavigating = m_navigating;
     if (!wasNavigating) {
         m_navigating = true;
@@ -450,9 +435,7 @@ void Backend::goUp() {
         return;
     // Arriving back in the parent keeps the folder we came from selected, so
     // going up and down again is one keystroke each way.
-    m_pendingSelection = QFileInfo(path()).fileName();
-    m_leftBehind = true;
-    navigate(parent);
+    go(parent, true, Arrival::LeftBehind, QFileInfo(path()).fileName());
 }
 
 // A folder in the history that's gone (deleted, or on a machine that went
@@ -460,31 +443,17 @@ void Backend::goUp() {
 void Backend::back() {
     if (!canBack())
         return;
-    const QString pending = m_pendingSelection;
-    const bool leftBehind = m_leftBehind;
-    const bool leaveUnselected = m_leaveUnselected;
-    m_pendingSelection = QFileInfo(path()).fileName();
-    m_leftBehind = true;
-    m_leaveUnselected = false;
     --m_index;
-    if (!go(m_history.at(m_index), false)) {
+    if (!go(m_history.at(m_index), false, Arrival::LeftBehind, QFileInfo(path()).fileName()))
         ++m_index;
-        m_pendingSelection = pending;
-        m_leftBehind = leftBehind;
-        m_leaveUnselected = leaveUnselected;
-    }
 }
 
 void Backend::forward() {
     if (!canForward())
         return;
-    const bool leaveUnselected = m_leaveUnselected;
-    m_leaveUnselected = false;
     ++m_index;
-    if (!go(m_history.at(m_index), false)) {
+    if (!go(m_history.at(m_index), false))
         --m_index;
-        m_leaveUnselected = leaveUnselected;
-    }
 }
 
 QString Backend::driveName(const QString &root) const {
@@ -647,7 +616,7 @@ void Backend::dismissMessage() {
 QString Backend::takeSelection() {
     const QString name = m_pendingSelection;
     m_pendingSelection.clear();
-    m_leaveUnselected = false;
+    m_arrival = Arrival::First;
     return name;
 }
 
@@ -1038,36 +1007,28 @@ void Backend::followSelection(const QString &path) {
 }
 
 void Backend::showFolder(const QString &path) {
-    const QString pending = m_pendingSelection;
-    const bool leftBehind = m_leftBehind;
-    const bool leaveUnselected = m_leaveUnselected;
-    m_pendingSelection.clear();
-    m_leftBehind = false;
-    m_leaveUnselected = false;
-    if (!go(path, true)) {
-        m_pendingSelection = pending;
-        m_leftBehind = leftBehind;
-        m_leaveUnselected = leaveUnselected;
-    }
+    go(path, true);
     emit activateRequested();
 }
 
 void Backend::showItem(const QString &path) {
     const QFileInfo info(path);
-    m_pendingSelection = info.fileName();
-    m_leftBehind = false;
-    m_leaveUnselected = false;
+    const QString name = info.fileName();
     const QString parent = info.absolutePath();
     if (parent == this->path()) {
         setMessage({});
-        if (!m_folder.loading() && m_folder.indexOf(m_pendingSelection) >= 0) {
-            emit selectRequested(m_pendingSelection);
+        if (!m_folder.loading() && m_folder.indexOf(name) >= 0) {
             m_pendingSelection.clear();
-        } else if (!m_folder.loading()) {
-            m_folder.reload();
+            m_arrival = Arrival::First;
+            emit selectRequested(name);
+        } else {
+            m_pendingSelection = name;
+            m_arrival = Arrival::Picked;
+            if (!m_folder.loading())
+                m_folder.reload();
         }
     } else {
-        navigate(parent);
+        go(parent, true, Arrival::Picked, name);
     }
     emit activateRequested();
 }

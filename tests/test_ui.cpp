@@ -6091,6 +6091,8 @@ private slots:
                             columns.select(backend.folder.indexOf(pending), false)
                         } else if (!same) {
                             columns.select(-1, false)
+                        } else if (!win.cursorLetGo) {
+                            columns.select(Math.min(columns.currentIndex, backend.folder.count - 1), true)
                         }
                     }
                 }
@@ -6157,7 +6159,7 @@ private slots:
         QVERIFY(!findList(dirC));
 
         // 2. Clicking empty space below the rows in `inside` focuses `dirB`
-        // with no selection, keeps it stationary, and stays unselected after reload.
+        // with no selection, keeps it stationary, and stays unselected after an explicit reload.
         const qreal insideBX = xInColumns(insideB);
         const QPoint insideEmpty = insideB->mapToScene(QPointF(insideB->width() / 2, insideB->height() - 40)).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, {}, insideEmpty);
@@ -6169,6 +6171,14 @@ private slots:
         QCOMPARE(xInColumns(here), insideBX);
         QVERIFY(!findList(dirC));
         QVERIFY(!detailsItem());
+        {
+            QSignalSpy reloaded(backend.folder(), &FolderModel::loaded);
+            backend.folder()->reload();
+            QTRY_VERIFY(!reloaded.isEmpty());
+            QTRY_VERIFY(!backend.folder()->loading());
+            QCOMPARE(root->property("cursor").toInt(), -1);
+            QCOMPARE(backend.folder()->selectedCount(), 0);
+        }
 
         // 3. Double-clicking a folder in `inside` selects it then enters it (row 0 selected).
         QQuickItem *cRow = nullptr;
@@ -6260,6 +6270,72 @@ private slots:
         backend.navigate(dirB);
         QTRY_COMPARE(backend.path(), dirB);
         QTRY_COMPARE(root->property("cursor").toInt(), 0);
+
+        // 8. Two clicks at opposite ends of a promoted row within the double-click
+        // interval must NOT open the folder (must respect mouseDoubleClickDistance).
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 3);
+        QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
+        QTRY_VERIFY((bInA = findRow(ancA, dirB)) != nullptr);
+        const QPoint bLeft = bInA->mapToScene(QPointF(20, bInA->height() / 2)).toPoint();
+        const QPoint bRight = bInA->mapToScene(QPointF(bInA->width() - 20, bInA->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, bLeft);
+        QTRY_COMPARE(backend.path(), dirA);
+        QTest::mouseClick(window, Qt::LeftButton, {}, bRight);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), dirA);
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirB}));
+
+        // 9. Dragging that starts on empty space in `inside` must NOT navigate.
+        QTRY_VERIFY((insideB = findList(dirB)) != nullptr);
+        const QPoint dragStart = insideB->mapToScene(QPointF(insideB->width() / 2, insideB->height() - 40)).toPoint();
+        const QPoint dragEnd = insideB->mapToScene(QPointF(insideB->width() / 2, insideB->height() - 120)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, dragStart);
+        QTest::mouseMove(window, dragEnd);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, dragEnd);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), dirA);
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirB}));
+
+        // 10. Double-clicking an ancestor folder when Tap 1 scrolls horizontally
+        // to reveal `inside` (narrow viewport) still opens that folder instead
+        // of selecting a child row that scrolled under the pointer.
+        window->resize(560, 500);
+        QTRY_COMPARE(flick->width(), 560.0);
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 3);
+        // Scroll so `ancA` sits on the trailing half of the narrow viewport where
+        // promoting it + revealing `inside` (`dirB`) has to scroll `ancA` toward
+        // the leading edge, moving `inside` under the pointer's screen position.
+        const qreal shiftedFrom = 0.0;
+        const qreal narrowMost = qMax(0.0, flick->property("contentWidth").toReal() - flick->width());
+        flick->setProperty("contentX", mirrored ? narrowMost - shiftedFrom : shiftedFrom);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
+        QTRY_VERIFY((bInA = findRow(ancA, dirB)) != nullptr);
+        const QPoint shiftedCenter = bInA->mapToScene(QPointF(bInA->width() / 2, bInA->height() / 2)).toPoint();
+        QVERIFY(shiftedCenter.x() >= 0 && shiftedCenter.x() < 560);
+        QTest::mouseDClick(window, Qt::LeftButton, {}, shiftedCenter);
+        QTRY_COMPARE(backend.path(), dirB);
+        QTRY_COMPARE(root->property("cursor").toInt(), 0);
+
+        // 11. Clicking empty space in a column whose folder was removed on disk
+        // preserves the current folder and selection.
+        window->resize(1089, 500);
+        QTRY_COMPARE(flick->width(), 1089.0);
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 3);
+        QTRY_VERIFY((here = findList(dirC)) != nullptr);
+        QTRY_VERIFY((emptyRow = findRow(here, dirEmpty)) != nullptr);
+        clickItem(window, emptyRow);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({dirEmpty}));
+        QTRY_VERIFY((insideEmptyCol = findList(dirEmpty)) != nullptr);
+        QVERIFY(QDir(dirEmpty).removeRecursively());
+        const QPoint gonePt = insideEmptyCol->mapToScene(QPointF(insideEmptyCol->width() / 2, insideEmptyCol->height() - 40)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, gonePt);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), dirC);
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirEmpty}));
     }
 };
 
