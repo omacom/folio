@@ -131,6 +131,7 @@ install(FILES share/folio.portal DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-deskto
 # D-Bus starts the chooser and FileManager1 by their full path, so it's the
 # one this install puts folio at, not the /usr/bin the source names.
 foreach(service org.freedesktop.impl.portal.desktop.folio.service org.freedesktop.FileManager1.service)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/share/${service}")
   file(READ "share/${service}" service_body)
   string(REPLACE "/usr/bin/folio" "${CMAKE_INSTALL_FULL_BINDIR}/folio" service_body "${service_body}")
   file(WRITE "${CMAKE_BINARY_DIR}/${service}" "${service_body}")

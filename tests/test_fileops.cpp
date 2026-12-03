@@ -4441,6 +4441,27 @@ private slots:
         QCOMPARE(windows.latest()->path(), QDir::homePath());
         QVERIFY(!windows.latest()->message().isEmpty());
 
+        // ShowItems on a hidden dotfile enables hidden files in the new window
+        // so the requested item is listed and selected.
+        write(dir.filePath(".secret"), "s");
+        fm.ShowItems({QUrl::fromLocalFile(dir.filePath(".secret")).toString()}, {});
+        QCOMPARE(opened().size(), 7);
+        QVERIFY(windows.latest()->folder()->showHidden());
+        QTRY_COMPARE(windows.latest()->folder()->selectedPaths(), QStringList{dir.filePath(".secret")});
+
+        // Cold `--file-manager-service` startup exits non-zero without opening
+        // a Home window when the session bus is unavailable.
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), QString());
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        proc.setProcessEnvironment(env);
+        proc.start(QCoreApplication::applicationDirPath() + QStringLiteral("/folio"),
+                   {QStringLiteral("--file-manager-service")});
+        QVERIFY(proc.waitForFinished(5000));
+        QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(proc.exitCode(), 1);
+
         // A failed showFolder preserves pending item selection; a successful
         // showFolder (including root `/`) clears it.
         Backend pending(dir.filePath("sub"));

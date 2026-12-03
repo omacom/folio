@@ -100,10 +100,13 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     m_windows.prepend({main, {}});
     connect(window, &QQuickWindow::closing, this, [this, window] { close(window); });
 
-    if (select.isEmpty())
+    if (select.isEmpty()) {
         main.backend->navigate(folder);
-    else
+    } else {
+        if (select.startsWith('.'))
+            main.backend->folder()->setShowHidden(true);
         main.backend->showItem(folder + "/" + select);
+    }
     return main.backend;
 }
 

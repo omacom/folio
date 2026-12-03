@@ -37,12 +37,11 @@ static QString firstLocalPath(const QStringList &uris) {
 
 // Open a new window so the compositor places it on the active workspace
 // instead of reusing a window on another workspace (#261). If the requested
-// folder is gone, open Home first so the error banner appears over a usable
-// folder rather than an empty window.
+// folder fails to open, fall back to Home while keeping the error banner.
 static void openInNewWindow(Windows *windows, const QString &folder, const QString &select = {}) {
-    if (QFileInfo(folder).isDir()) {
-        windows->open(folder, select);
-    } else if (Backend *backend = windows->open(QDir::homePath())) {
+    Backend *backend = windows->open(folder, select);
+    if (backend && backend->path().isEmpty()) {
+        backend->navigate(QDir::homePath());
         backend->showFolder(folder);
     }
 }
