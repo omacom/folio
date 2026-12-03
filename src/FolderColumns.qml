@@ -17,10 +17,13 @@ FocusScope {
     // column out of view (#243), as long as two columns still fit a readable row.
     readonly property int columnWidth: {
         const preferred = Math.round(260 * theme.textScale)
+        if (typeof chooser === "undefined" || !chooser || flick.width <= 1)
+            return preferred
         const minReadable = 172 + Math.round(34 * theme.textScale)
         const half = Math.floor((flick.width - 1) / 2)
-        return typeof chooser !== "undefined" && !!chooser && half >= minReadable
-               ? Math.min(preferred, half) : preferred
+        if (half >= minReadable)
+            return Math.min(preferred, half)
+        return flick.width >= minReadable ? Math.min(preferred, Math.floor(flick.width)) : preferred
     }
     readonly property int columnStep: columnWidth + 1
     onColumnStepChanged: Qt.callLater(view.revealEnd, true)

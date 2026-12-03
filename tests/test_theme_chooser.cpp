@@ -1178,7 +1178,7 @@ private slots:
         const QString selectedPath = dir.filePath("Parent/Current/Selected folder");
         const int folderRow = backend->folder()->indexOfPath(selectedPath);
         QVERIFY(folderRow >= 0);
-        while (here->property("currentIndex").toInt() < folderRow)
+        for (int tries = 0; tries <= folderRow && here->property("currentIndex").toInt() < folderRow; ++tries)
             QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(here->property("currentIndex").toInt(), folderRow);
         QTRY_VERIFY(here->mapToItem(viewport, QPointF()).x() >= -1);
