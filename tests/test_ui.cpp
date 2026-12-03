@@ -6391,6 +6391,41 @@ private slots:
         backend.expectSelection(QStringLiteral("leaf.txt"));
         backend.showFolder(dirC);
         QCOMPARE(backend.takeSelection(), QString());
+
+        // 15. Placing the promoted item itself (even when positioning scrolls
+        // `here.contentY`) preserves a pending double-click, while selecting a
+        // different item cancels it.
+        const QString dirTall = home.filePath("tall");
+        const QString dirTallTarget = home.filePath("tall/z-target");
+        QVERIFY(QDir().mkpath(dirTallTarget));
+        for (int i = 0; i < 25; ++i)
+            write(home.filePath(QString("tall/file-%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+        window->resize(1089, 320);
+        QTRY_COMPARE(flick->width(), 1089.0);
+        backend.navigate(dirTallTarget);
+        QTRY_VERIFY((here = findList(dirTallTarget)) != nullptr);
+        QQuickItem *ancTall = nullptr;
+        QTRY_VERIFY((ancTall = findList(dirTall)) != nullptr);
+        QQuickItem *targetInTall = nullptr;
+        QTRY_VERIFY((targetInTall = findRow(ancTall, dirTallTarget)) != nullptr);
+        const QPoint targetSpot = targetInTall->mapToScene(QPointF(targetInTall->width() / 2, targetInTall->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, targetSpot);
+        QTRY_COMPARE(backend.path(), dirTall);
+        QTRY_VERIFY((here = findList(dirTall)) != nullptr);
+        // Simulate an async load finishing and placing the promoted row (row 25),
+        // which scrolls `here.contentY` from 0 to bring the bottom row into view.
+        here->setProperty("contentY", 0.0);
+        // Re-arm lastPickedPath/Pos as pickItem() had before the async load resolved.
+        columns->setProperty("lastPickedPath", dirTallTarget);
+        columns->setProperty("lastPickedPos", QPointF(targetSpot));
+        QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, backend.folder()->indexOf("z-target")), Q_ARG(QVariant, false));
+        QVERIFY(here->property("contentY").toReal() > 0.0);
+        QCOMPARE(columns->property("lastPickedPath").toString(), dirTallTarget);
+
+        // Selecting a different item (e.g. from an unrelated file op completing)
+        // must cancel the pending double-click.
+        QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
+        QCOMPARE(columns->property("lastPickedPath").toString(), QString());
     }
 };
 

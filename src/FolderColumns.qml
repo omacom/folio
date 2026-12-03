@@ -41,11 +41,14 @@ FocusScope {
     property var detailsPane: null
     readonly property var details: detailsColumn.item
 
-    property bool selectingRow: false
+    property bool selectingPicked: false
     function select(row, keep) {
-        selectingRow = true
+        const picked = row >= 0 && lastPickedPath.length > 0 && backend.folder.get(row).path === lastPickedPath
+        if (!picked)
+            lastPickedPath = ""
+        selectingPicked = picked
         selecting.select(row, keep)
-        selectingRow = false
+        selectingPicked = false
     }
     signal cursorLetGo()
     function letGo() { lastPickedPath = ""; selecting.letGo(); cursorLetGo() }
@@ -501,7 +504,7 @@ FocusScope {
                 currentIndex: -1
                 highlightFollowsCurrentItem: false
                 model: backend.folder
-                onContentYChanged: if (!backend.navigating && !view.selectingRow) view.lastPickedPath = ""
+                onContentYChanged: if (!backend.navigating && !view.selectingPicked) view.lastPickedPath = ""
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
