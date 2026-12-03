@@ -6371,7 +6371,19 @@ private slots:
         const qreal cInBLocalX = mirrored ? cInB->width() - 40.0 : 40.0;
         const QPoint blankTapPt = cInB->mapToScene(QPointF(cInBLocalX, cInB->height() / 2)).toPoint();
         QVERIFY(blankTapPt.x() >= 0 && blankTapPt.x() < 700);
-        QTest::mouseDClick(window, Qt::LeftButton, {}, blankTapPt);
+        // Send the two taps separately so we verify Tap 1 actually promoted `dirB`
+        // and shifted `row` away from `blankTapPt` into blank viewport space.
+        QTest::mouseClick(window, Qt::LeftButton, {}, blankTapPt);
+        QTRY_COMPARE(backend.path(), dirB);
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({dirC}));
+        QTRY_VERIFY((here = findList(dirB)) != nullptr);
+        QTRY_VERIFY((insideC = findList(dirC)) != nullptr);
+        const qreal hereMinX = xInColumns(here);
+        const qreal hereMaxX = hereMinX + here->width();
+        const qreal insideMinX = xInColumns(insideC);
+        const qreal insideMaxX = insideMinX + insideC->width();
+        QVERIFY(blankTapPt.x() < qMin(hereMinX, insideMinX) || blankTapPt.x() >= qMax(hereMaxX, insideMaxX));
+        QTest::mouseClick(window, Qt::LeftButton, {}, blankTapPt);
         QTRY_COMPARE(backend.path(), dirC);
         QTRY_COMPARE(root->property("cursor").toInt(), 0);
 

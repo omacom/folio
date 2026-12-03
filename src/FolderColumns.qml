@@ -41,7 +41,12 @@ FocusScope {
     property var detailsPane: null
     readonly property var details: detailsColumn.item
 
-    function select(row, keep) { selecting.select(row, keep) }
+    property bool selectingRow: false
+    function select(row, keep) {
+        selectingRow = true
+        selecting.select(row, keep)
+        selectingRow = false
+    }
     signal cursorLetGo()
     function letGo() { lastPickedPath = ""; selecting.letGo(); cursorLetGo() }
 
@@ -252,13 +257,15 @@ FocusScope {
     property string lastPickedPath: ""
     property double lastPickedAt: 0
     property point lastPickedPos: Qt.point(0, 0)
+    function nearLastPick(scenePos) {
+        return Math.hypot(scenePos.x - lastPickedPos.x, scenePos.y - lastPickedPos.y)
+            <= Math.max(Qt.styleHints.mouseDoubleClickDistance, 1)
+    }
     function resumeDoubleClick(modifiers, scenePos) {
         if (modifiers !== Qt.NoModifier || !lastPickedPath)
             return false
         const withinTime = Date.now() - lastPickedAt <= Qt.styleHints.mouseDoubleClickInterval
-        const withinDist = Math.hypot(scenePos.x - lastPickedPos.x, scenePos.y - lastPickedPos.y)
-                        <= Math.max(Qt.styleHints.mouseDoubleClickDistance, 1)
-        if (!withinTime || !withinDist)
+        if (!withinTime || !nearLastPick(scenePos))
             return false
         const target = lastPickedPath
         lastPickedPath = ""
@@ -343,16 +350,29 @@ FocusScope {
     // that declines presses over `row`, so Tap 1's release on a row can never
     // trigger it.
     MouseArea {
+        property point pressPos
+        property bool dragged: false
         anchors.fill: parent
         z: -1
         enabled: view.lastPickedPath.length > 0
         acceptedButtons: Qt.LeftButton
         onPressed: (mouse) => {
             const x = mouse.x + flick.contentX
-            if (x >= row.x && x < row.x + row.width)
+            if ((x >= row.x && x < row.x + row.width) || !view.nearLastPick(mapToItem(null, mouse.x, mouse.y))) {
                 mouse.accepted = false
+                return
+            }
+            pressPos = Qt.point(mouse.x, mouse.y)
+            dragged = false
         }
-        onClicked: (mouse) => view.resumeDoubleClick(mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
+        onPositionChanged: (mouse) => {
+            if (Math.hypot(mouse.x - pressPos.x, mouse.y - pressPos.y) >= Qt.styleHints.startDragDistance)
+                dragged = true
+        }
+        onClicked: (mouse) => {
+            if (!dragged)
+                view.resumeDoubleClick(mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
+        }
     }
 
     Flickable {
@@ -481,7 +501,7 @@ FocusScope {
                 currentIndex: -1
                 highlightFollowsCurrentItem: false
                 model: backend.folder
-                onContentYChanged: if (!backend.navigating) view.lastPickedPath = ""
+                onContentYChanged: if (!backend.navigating && !view.selectingRow) view.lastPickedPath = ""
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
