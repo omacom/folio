@@ -109,6 +109,7 @@ ApplicationWindow {
 
                     ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: 2
                         // Aligned explicitly, so that they're mirrored: left
                         // as they are, a Latin name would stay on the left.
@@ -135,7 +136,9 @@ ApplicationWindow {
                     }
 
                     FolioText {
-                        visible: previewer.count > 1
+                        // Hide the counter in very narrow windows at large text
+                        // scales so the title and action buttons never collide.
+                        visible: previewer.count > 1 && implicitWidth + 4 * openButton.implicitWidth + 160 <= headerRow.width
                         text: {
                             translator.language
                             return qsTr("%1 of %2").arg(Format.integer(previewer.index + 1))
@@ -158,7 +161,7 @@ ApplicationWindow {
                         enabled: previewer.index + 1 < previewer.count
                         onClicked: previewer.next()
                     }
-                    IconButton { objectName: "openButton"; glyph: "open"; text: qsTr("Open (⏎)"); enabled: !win.invalidLink; onClicked: previewer.open() }
+                    IconButton { id: openButton; objectName: "openButton"; glyph: "open"; text: qsTr("Open (⏎)"); enabled: !win.invalidLink; onClicked: previewer.open() }
                     IconButton { glyph: "close"; text: qsTr("Close"); onClicked: Qt.quit() }
                 }
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }

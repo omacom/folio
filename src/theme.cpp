@@ -268,16 +268,18 @@ void Theme::reload() {
 }
 
 // Folio's text sizes are drawn for Omarchy's default text size, 11pt, at
-// which its base text is 13px; the system's size scales them, up to half
-// again or down by a quarter, past which the rows and columns no longer
-// hold their text.
+// which its base text is 13px; the system's size scales them from 0.75x up to
+// 2.0x so every stop of `omarchy display text size` (9–20px) and accessibility
+// scaling fits without clipping.
 static constexpr qreal designPoints = 11;
 static constexpr int designPixels = 13;
 // Omarchy's shell text size (`omarchy display text size`) anchors 12px == 1.0.
 static constexpr qreal shellDefaultPixels = 12;
+static constexpr qreal minTextScale = 0.75;
+static constexpr qreal maxTextScale = 2.0;
 
 qreal Theme::textScaleFor(qreal points) {
-    return points > 0 ? std::clamp(points / designPoints, 0.75, 1.5) : 1.0;
+    return points > 0 ? std::clamp(points / designPoints, minTextScale, maxTextScale) : 1.0;
 }
 
 qreal Theme::shellTextScale(const QString &shellConfig) {
@@ -303,7 +305,7 @@ qreal Theme::shellTextScale(const QString &shellConfig) {
             continue;
         bool ok = false;
         const qreal pixels = line.mid(eq + 1).trimmed().toDouble(&ok);
-        return ok && pixels > 0 ? std::clamp(pixels / shellDefaultPixels, 0.75, 1.5) : 0;
+        return ok && pixels > 0 ? std::clamp(pixels / shellDefaultPixels, minTextScale, maxTextScale) : 0;
     }
     return 0;
 }

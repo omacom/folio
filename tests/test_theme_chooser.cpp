@@ -173,7 +173,8 @@ private slots:
     {
         QCOMPARE(Theme::textScaleFor(11), 1.0);
         QCOMPARE(Theme::textScaleFor(13.2), 1.2);
-        QCOMPARE(Theme::textScaleFor(40), 1.5);
+        QCOMPARE(Theme::textScaleFor(22), 2.0);
+        QCOMPARE(Theme::textScaleFor(40), 2.0);
         QCOMPARE(Theme::textScaleFor(4), 0.75);
         QCOMPARE(Theme::textScaleFor(-1), 1.0);
 
@@ -241,8 +242,13 @@ private slots:
         QCOMPARE(Theme::shellTextScale(probe), 1.25);
         write(probe, "[font]\nbase-size = 9\n");
         QCOMPARE(Theme::shellTextScale(probe), 0.75);
+        // Omarchy's top stop (20px) is not clipped, and larger sizes clamp at 2.0x.
         write(probe, "[font]\nbase-size = 20\n");
-        QCOMPARE(Theme::shellTextScale(probe), 1.5);
+        QVERIFY(qFuzzyCompare(Theme::shellTextScale(probe), 20.0 / 12.0));
+        write(probe, "[font]\nbase-size = 24\n");
+        QCOMPARE(Theme::shellTextScale(probe), 2.0);
+        write(probe, "[font]\nbase-size = 30\n");
+        QCOMPARE(Theme::shellTextScale(probe), 2.0);
         write(probe, "[font]\nbase-size = 5\n");
         QCOMPARE(Theme::shellTextScale(probe), 0.75);
 
@@ -309,6 +315,20 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.5, 2000);
         QCOMPARE(glyph->implicitWidth(), 27.0);
         QCOMPARE(glyph->implicitHeight(), 27.0);
+        QCOMPARE(fixedGlyph->implicitWidth(), 76.0);
+
+        // Omarchy's 20px stop and 2.0x cap (24px) both scale live.
+        write(tmp, "[font]\nbase-size = 20\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(theme.textScale(), 20.0 / 12.0), 2000);
+        QCOMPARE(QGuiApplication::font().pixelSize(), qRound(13 * (20.0 / 12.0)));
+
+        write(tmp, "[font]\nbase-size = 24\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 2.0, 2000);
+        QCOMPARE(QGuiApplication::font().pixelSize(), 26);
+        QCOMPARE(glyph->implicitWidth(), 36.0);
+        QCOMPARE(glyph->implicitHeight(), 36.0);
         QCOMPARE(fixedGlyph->implicitWidth(), 76.0);
     }
 
@@ -2218,6 +2238,25 @@ private slots:
         QVERIFY(saveTopLeft.y() >= -0.5 && saveTopLeft.y() + saveBtn->height() <= barRect->height() + 0.5);
         QVERIFY(fieldTopLeft.y() >= -0.5 && fieldTopLeft.y() + nameField->height() <= barRect->height() + 0.5);
 
+        // 3. Switch live to textScale == 2.0 (base-size = 24): FileRow, PlainButton,
+        // PlainField, and ChooserBar stay unclipped at the raised cap.
+        write(tmp, "[font]\nbase-size = 24\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 2.0, 2000);
+        QCoreApplication::processEvents();
+
+        fileRow->setProperty("depth", 0);
+        QCoreApplication::processEvents();
+        verifyFileRowFits(760, true, false);
+        verifyFileRowFits(960, true, true);
+        QVERIFY2(chooserBar->property("barHeight").toInt() >= 120,
+                 qPrintable(QString("chooserBar height at 2.0x=%1").arg(chooserBar->property("barHeight").toInt())));
+        QVERIFY(saveBtn->height() >= saveLabel->implicitHeight());
+        const QPointF saveTopLeft2 = saveBtn->mapToItem(barRect, QPointF(0, 0));
+        const QPointF fieldTopLeft2 = nameField->mapToItem(barRect, QPointF(0, 0));
+        QVERIFY(saveTopLeft2.y() >= -0.5 && saveTopLeft2.y() + saveBtn->height() <= barRect->height() + 0.5);
+        QVERIFY(fieldTopLeft2.y() >= -0.5 && fieldTopLeft2.y() + nameField->height() <= barRect->height() + 0.5);
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
     }
 
@@ -2742,7 +2781,9 @@ private slots:
         verifyDialogButtonsFit(formatDlg, {QStringLiteral("Cancel"), QStringLiteral("Format")});
         QMetaObject::invokeMethod(formatDlg, "close");
 
-        // 3. PreviewWindow header bar at 1.5x holds its 2-line title/summary and IconButtons without clipping.
+        // 3. PreviewWindow header bar at 1.5x and 2.0x holds its 2-line title/summary
+        // and IconButtons without vertical clipping or horizontal overlap (even at minimumWidth).
+        write(dir.filePath("folder/second.txt"), "second");
         Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
         Previewer previewer;
         previewer.start(dir.filePath("folder/sample.txt"), false, "name");
@@ -2761,6 +2802,34 @@ private slots:
         QVERIFY(headerBar->height() >= openBtn->height());
         QQuickItem *headerRow = openBtn->parentItem();
         QVERIFY(headerBar->height() >= headerRow->implicitHeight());
+
+        write(tmp, "[font]\nbase-size = 24\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 2.0, 2000);
+        previewWin->resize(previewWin->minimumWidth(), previewWin->minimumHeight());
+        QCoreApplication::processEvents();
+        QVERIFY2(headerBar->height() >= 120.0, qPrintable(QString("PreviewWindow header height at 2.0x=%1").arg(headerBar->height())));
+        QVERIFY(headerBar->height() >= openBtn->height());
+        QVERIFY(headerBar->height() >= headerRow->implicitHeight());
+        QList<QQuickItem *> visibleChildren;
+        for (QQuickItem *child : headerRow->childItems())
+            if (child->isVisible() && child->width() > 0)
+                visibleChildren << child;
+        std::sort(visibleChildren.begin(), visibleChildren.end(),
+                  [](QQuickItem *a, QQuickItem *b) { return a->x() < b->x(); });
+        QVERIFY(visibleChildren.size() >= 5);
+        for (int i = 0; i < visibleChildren.size(); ++i) {
+            const QQuickItem *item = visibleChildren.at(i);
+            const QPointF tl = item->mapToItem(headerBar, QPointF(0, 0));
+            const QPointF br = item->mapToItem(headerBar, QPointF(item->width(), item->height()));
+            QVERIFY2(tl.x() >= -0.5 && br.x() <= headerBar->width() + 0.5,
+                     qPrintable(QString("header child %1 overflows width %2").arg(i).arg(headerBar->width())));
+            if (i > 0) {
+                const QQuickItem *prev = visibleChildren.at(i - 1);
+                QVERIFY2(prev->x() + prev->width() <= item->x() + 0.5,
+                         qPrintable(QString("header children %1 and %2 overlap").arg(i - 1).arg(i)));
+            }
+        }
 
         warnings << previewHost.warnings;
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
