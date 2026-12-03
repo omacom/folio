@@ -1007,7 +1007,10 @@ void Backend::followSelection(const QString &path) {
 }
 
 void Backend::showFolder(const QString &path) {
-    go(path, true);
+    if (go(path, true)) {
+        m_pendingSelection.clear();
+        m_arrival = Arrival::First;
+    }
     emit activateRequested();
 }
 

@@ -6336,6 +6336,49 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(backend.path(), dirC);
         QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirEmpty}));
+
+        // 12. User scrolling after promoting an ancestor item cancels any pending
+        // cross-column double-click so a click at the same spot does not open it.
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+        QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
+        QTRY_VERIFY((bInA = findRow(ancA, dirB)) != nullptr);
+        const QPoint bSpot = bInA->mapToScene(QPointF(bInA->width() / 2, bInA->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, bSpot);
+        QTRY_COMPARE(backend.path(), dirA);
+        QTRY_VERIFY((here = findList(dirA)) != nullptr);
+        here->setProperty("contentY", 10.0);
+        QCoreApplication::processEvents();
+        QTest::mouseClick(window, Qt::LeftButton, {}, bSpot);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), dirA);
+
+        // 13. Double-clicking an ancestor folder when promotion exposes blank
+        // viewport space under the pointer still opens that folder.
+        window->resize(700, 500);
+        QTRY_COMPARE(flick->width(), 700.0);
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+        const qreal wideMost = qMax(0.0, flick->property("contentWidth").toReal() - flick->width());
+        flick->setProperty("contentX", mirrored ? wideMost : 0.0);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY((ancB = findList(dirB)) != nullptr);
+        QQuickItem *cInB = nullptr;
+        QTRY_VERIFY((cInB = findRow(ancB, dirC)) != nullptr);
+        // Click the visible leading slice of `ancB` (around x ~ 562 in a 700 px
+        // viewport); promoting `ancB` moves `ancB` + `inside` to [0, 521], exposing
+        // blank viewport space at x ~ 562 for the second tap.
+        const qreal cInBLocalX = mirrored ? cInB->width() - 40.0 : 40.0;
+        const QPoint blankTapPt = cInB->mapToScene(QPointF(cInBLocalX, cInB->height() / 2)).toPoint();
+        QVERIFY(blankTapPt.x() >= 0 && blankTapPt.x() < 700);
+        QTest::mouseDClick(window, Qt::LeftButton, {}, blankTapPt);
+        QTRY_COMPARE(backend.path(), dirC);
+        QTRY_COMPARE(root->property("cursor").toInt(), 0);
+
+        // 14. Same-folder showFolder() clears any queued pending item selection.
+        backend.expectSelection(QStringLiteral("leaf.txt"));
+        backend.showFolder(dirC);
+        QCOMPARE(backend.takeSelection(), QString());
     }
 };
 

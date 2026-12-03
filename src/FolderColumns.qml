@@ -270,10 +270,10 @@ FocusScope {
         if (resumeDoubleClick(modifiers, scenePos))
             return
         here.forceActiveFocus()
+        backend.showItem(path)
         lastPickedPath = path
         lastPickedAt = Date.now()
         lastPickedPos = scenePos
-        backend.showItem(path)
     }
     function focusFolder(folder, modifiers, scenePos) {
         if (scenePos && resumeDoubleClick(modifiers, scenePos))
@@ -337,6 +337,24 @@ FocusScope {
         color: theme.secondaryForeground
     }
 
+    // Catches the second tap of a cross-column double-click if Tap 1
+    // scrolled the promoted column far enough to expose blank viewport
+    // space outside `row` under the pointer. Uses a MouseArea behind `flick`
+    // that declines presses over `row`, so Tap 1's release on a row can never
+    // trigger it.
+    MouseArea {
+        anchors.fill: parent
+        z: -1
+        enabled: view.lastPickedPath.length > 0
+        acceptedButtons: Qt.LeftButton
+        onPressed: (mouse) => {
+            const x = mouse.x + flick.contentX
+            if (x >= row.x && x < row.x + row.width)
+                mouse.accepted = false
+        }
+        onClicked: (mouse) => view.resumeDoubleClick(mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
+    }
+
     Flickable {
         id: flick
         anchors.fill: parent
@@ -353,6 +371,7 @@ FocusScope {
         onContentXChanged: {
             if (view.revealing || view.syncingTrail || backend.navigating)
                 return
+            view.lastPickedPath = ""
             const from = view.currentFrom()
             view.lastFrom = from
             // Raise scrollFloor when scrolling right so a later deselection keeps
@@ -462,6 +481,7 @@ FocusScope {
                 currentIndex: -1
                 highlightFollowsCurrentItem: false
                 model: backend.folder
+                onContentYChanged: if (!backend.navigating) view.lastPickedPath = ""
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
