@@ -481,7 +481,7 @@ ApplicationWindow {
                 Glyph {
                     Layout.alignment: Qt.AlignHCenter
                     name: Format.itemGlyph(win.item)
-                    size: 120
+                    size: Math.min(120, Math.max(48, Math.floor(otherRoot.height * 0.25)))
                     scaled: false
                     stroke: 1.1
                     color: theme.secondaryForeground
