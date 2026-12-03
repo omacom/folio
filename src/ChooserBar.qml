@@ -25,8 +25,9 @@ Item {
     // Something else in the window is asking a question: the bar waits
     // for it, rather than answering the app from under it.
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
-    // The selection, or the item under the cursor, as it changes.
-    readonly property var picked: pane ? (pane.paneBackend.folder.selectedCount, pane.selectedPaths()) : []
+    // The selection, or (outside directory mode) the item under the cursor.
+    readonly property var picked: pane && (pane.paneBackend.folder.selectedCount > 0 || chooser.mode !== "directory")
+                                  ? pane.selectedPaths() : []
 
     function answer(items) {
         const backend = pane.paneBackend
