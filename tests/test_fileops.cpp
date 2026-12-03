@@ -126,7 +126,7 @@ private slots:
         QCOMPARE(other.folder()->sortMode(), QString("modified"));
     }
 
-    void folderListsDirectoriesFirstWithoutHidden()
+    void folderListsMixedByDefaultAndFoldersFirstWhenEnabled()
     {
         QTemporaryDir dir;
         QDir(dir.path()).mkdir("zeta");
@@ -140,12 +140,20 @@ private slots:
         QVERIFY(error.isEmpty());
         QStringList names;
         for (const auto &e : entries) names << e.name;
-        // Folders first, then natural order, so photo9 comes before photo10.
-        QCOMPARE(names, QStringList({"zeta", "alpha.md", "photo9.jpg", "photo10.jpg"}));
-        QCOMPARE(entries.at(0).kind, QString("folder"));
-        QCOMPARE(entries.at(1).kind, QString("text"));
-        QCOMPARE(entries.at(2).kind, QString("image"));
-        QCOMPARE(entries.at(2).extension, QString("JPG"));
+        // Mixed in natural order by default (like macOS Finder), so photo9
+        // comes before photo10 and zeta sorts at the end.
+        QCOMPARE(names, QStringList({"alpha.md", "photo9.jpg", "photo10.jpg", "zeta"}));
+        QCOMPARE(entries.at(0).kind, QString("text"));
+        QCOMPARE(entries.at(1).kind, QString("image"));
+        QCOMPARE(entries.at(1).extension, QString("JPG"));
+        QCOMPARE(entries.at(3).kind, QString("folder"));
+
+        // With foldersFirst enabled, directories group ahead of files.
+        const auto grouped = FolderModel::list(dir.path(), false, "name", &error, {}, QLocale(), true);
+        QVERIFY(error.isEmpty());
+        QStringList groupedNames;
+        for (const auto &e : grouped) groupedNames << e.name;
+        QCOMPARE(groupedNames, QStringList({"zeta", "alpha.md", "photo9.jpg", "photo10.jpg"}));
 
         QCOMPARE(FolderModel::list(dir.path(), true, "name", &error).size(), 5);
     }
@@ -318,7 +326,7 @@ private slots:
         QCOMPARE(model.get(1).value("path").toString(), dir.filePath("Photos/2024/Beach.jpg"));
         model.setQuery("");
         QVERIFY(loaded.wait(3000));
-        QCOMPARE(model.indexOf("Photos"), 0);
+        QCOMPARE(model.indexOf("Photos"), 1);
         model.setQuery("city");
         QVERIFY(loaded.wait(3000));
         model.setPath(dir.filePath("Photos"));
@@ -1490,23 +1498,72 @@ private slots:
 
     void folderSortsFiveWays()
     {
-        QVector<FolderModel::Entry> e(4);
+        QVector<FolderModel::Entry> e(5);
         e[0].name = "b.txt"; e[0].kind = "text"; e[0].extension = "TXT"; e[0].size = 10; e[0].modified = QDateTime::fromSecsSinceEpoch(300);
         e[1].name = "a.png"; e[1].kind = "image"; e[1].extension = "PNG"; e[1].size = 500; e[1].modified = QDateTime::fromSecsSinceEpoch(100);
         e[2].name = "c.txt"; e[2].kind = "text"; e[2].extension = "TXT"; e[2].size = 99; e[2].modified = QDateTime::fromSecsSinceEpoch(200);
-        e[3].name = "Zeta"; e[3].isDir = true; e[3].modified = QDateTime::fromSecsSinceEpoch(50);
-        auto order = [&](const QString &sort) {
+        e[3].name = "Zeta"; e[3].isDir = true; e[3].kind = "folder"; e[3].modified = QDateTime::fromSecsSinceEpoch(150);
+        e[4].name = "pack.zip"; e[4].kind = "archive"; e[4].extension = "ZIP"; e[4].size = 50; e[4].modified = QDateTime::fromSecsSinceEpoch(50);
+        auto order = [&](const QString &sort, bool foldersFirst) {
             auto copy = e;
-            FolderModel::sortEntries(copy, sort);
+            FolderModel::sortEntries(copy, sort, QLocale(), foldersFirst);
             QStringList names;
             for (const auto &x : copy) names << x.name;
             return names.join(' ');
         };
-        QCOMPARE(order("name"), QString("Zeta a.png b.txt c.txt"));
-        QCOMPARE(order("kind"), QString("Zeta a.png b.txt c.txt"));
-        QCOMPARE(order("modified"), QString("Zeta b.txt c.txt a.png"));
-        QCOMPARE(order("oldest"), QString("Zeta a.png c.txt b.txt"));
-        QCOMPARE(order("size"), QString("Zeta a.png c.txt b.txt"));
+        // Default: mixed (macOS Finder style).
+        QCOMPARE(order("name", false), QString("a.png b.txt c.txt pack.zip Zeta"));
+        QCOMPARE(order("kind", false), QString("pack.zip Zeta a.png b.txt c.txt"));
+        QCOMPARE(order("modified", false), QString("b.txt c.txt Zeta a.png pack.zip"));
+        QCOMPARE(order("oldest", false), QString("pack.zip a.png Zeta c.txt b.txt"));
+        QCOMPARE(order("size", false), QString("a.png c.txt pack.zip b.txt Zeta"));
+
+        // Folders first enabled: folders stay at the top in every order.
+        QCOMPARE(order("name", true), QString("Zeta a.png b.txt c.txt pack.zip"));
+        QCOMPARE(order("kind", true), QString("Zeta pack.zip a.png b.txt c.txt"));
+        QCOMPARE(order("modified", true), QString("Zeta b.txt c.txt a.png pack.zip"));
+        QCOMPARE(order("oldest", true), QString("Zeta pack.zip a.png c.txt b.txt"));
+        QCOMPARE(order("size", true), QString("Zeta a.png c.txt pack.zip b.txt"));
+    }
+
+    void backendRemembersFoldersFirst()
+    {
+        QTemporaryDir home, config;
+        QDir(home.path()).mkpath("zdir");
+        write(home.filePath("a.txt"), "x");
+        const QString settings = config.filePath("folio.conf");
+        Backend::setSettingsFile(settings);
+        const auto reset = qScopeGuard([] { Backend::setSettingsFile({}); });
+
+        Backend a(home.path()), b(home.path());
+        QVERIFY(!a.foldersFirst());
+        QVERIFY(!b.foldersFirst());
+        a.navigate(home.path());
+        b.navigate(home.path());
+        QTRY_COMPARE(a.folder()->count(), 2);
+        QTRY_COMPARE(b.folder()->count(), 2);
+        QCOMPARE(a.folder()->get(0).value("name").toString(), QString("a.txt"));
+
+        // Toggling foldersFirst updates live backends and persists to settings.
+        a.setFoldersFirst(true);
+        QVERIFY(a.foldersFirst());
+        QVERIFY(b.foldersFirst());
+        QVERIFY(Backend::foldersFirstDefault());
+        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("zdir"));
+        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("zdir"));
+
+        // A fresh backend picks up the persisted preference.
+        Backend c(home.path());
+        QVERIFY(c.foldersFirst());
+        c.navigate(home.path());
+        QTRY_COMPARE(c.folder()->count(), 2);
+        QCOMPARE(c.folder()->get(0).value("name").toString(), QString("zdir"));
+
+        // Toggling back off restores mixed order.
+        c.setFoldersFirst(false);
+        QVERIFY(!a.foldersFirst());
+        QVERIFY(!Backend::foldersFirstDefault());
+        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("a.txt"));
     }
 
     void folderSortsAsTheCollatorCompares()
@@ -1522,25 +1579,27 @@ private slots:
             e.name = names[i % names.size()];
             e.path = QString::number(i);
             e.isDir = i % 7 == 0;
-            e.size = i % 3;
+            e.size = e.isDir ? 0 : i % 3;
             e.modified = QDateTime::fromSecsSinceEpoch(i % 5);
-            e.extension = QFileInfo(e.name).suffix().toUpper();
-            e.kind = i % 2 ? "text" : "image";
+            e.extension = e.isDir ? QString() : QFileInfo(e.name).suffix().toUpper();
+            e.kind = e.isDir ? QString("folder") : (i % 2 ? QString("text") : QString("image"));
             entries.push_back(e);
         }
         std::mt19937 shuffle(7);
         std::shuffle(entries.begin(), entries.end(), shuffle);
         for (const QLocale &locale : {QLocale("en_US"), QLocale("sv_SE"), QLocale::c()}) {
             for (const QString &sort : FolderModel::sortModes()) {
-                auto keyed = entries, compared = entries;
-                FolderModel::sortEntries(keyed, sort, locale);
-                std::stable_sort(compared.begin(), compared.end(), FolderModel::before(sort, locale));
-                QStringList a, b;
-                for (int i = 0; i < keyed.size(); ++i) {
-                    a << keyed[i].path;
-                    b << compared[i].path;
+                for (bool foldersFirst : {false, true}) {
+                    auto keyed = entries, compared = entries;
+                    FolderModel::sortEntries(keyed, sort, locale, foldersFirst);
+                    std::stable_sort(compared.begin(), compared.end(), FolderModel::before(sort, locale, foldersFirst));
+                    QStringList a, b;
+                    for (int i = 0; i < keyed.size(); ++i) {
+                        a << keyed[i].path;
+                        b << compared[i].path;
+                    }
+                    QCOMPARE(a, b);
                 }
-                QCOMPARE(a, b);
             }
         }
     }

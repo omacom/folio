@@ -48,7 +48,7 @@ public:
 
     // Shows the file right away, then lists its folder in the background so
     // the arrow keys can step to its neighbours.
-    void start(const QString &path, bool showHidden, const QString &sort);
+    void start(const QString &path, bool showHidden, const QString &sort, bool foldersFirst = false);
     // Reads paths from stdin and reports steps on stdout; the tests leave
     // stdin and stdout alone and talk through receive() and reported().
     void connectToFolio(bool overStdio = true);
@@ -132,6 +132,7 @@ private:
     bool m_readingText = false;
     bool m_showHidden = false;
     QString m_sort = "name";
+    bool m_foldersFirst = false;
     quint64 m_generation = 0;
     // Stops an overtaken or orphaned folder listing early.
     std::shared_ptr<std::atomic<quint64>> m_listing = std::make_shared<std::atomic<quint64>>(0);

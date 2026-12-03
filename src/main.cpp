@@ -28,7 +28,7 @@
 #include "windows.h"
 
 static constexpr const char *kPreviewSynopsis =
-    "folio preview [--hidden] [--sort name|kind|modified|oldest|size] [--follow] FILE";
+    "folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE";
 
 static void printPreviewUsage(FILE *out) {
     fprintf(out, "usage: %s\n", kPreviewSynopsis);
@@ -159,12 +159,13 @@ static void setUp(QGuiApplication &app) {
     qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
 }
 
-// `folio preview [--hidden] [--sort name|kind|modified|oldest|size] [--follow] FILE`:
+// `folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE`:
 // the large look at one file, stepping through its folder. Its own process,
 // so a file that crashes a decoder only closes this window.
 static int preview(QGuiApplication &app) {
     QStringList args = app.arguments().mid(2);
     bool showHidden = false;
+    bool foldersFirst = false;
     bool follow = false;
     bool endOfOptions = false;
     QString sort = "name";
@@ -182,6 +183,10 @@ static int preview(QGuiApplication &app) {
             }
             if (arg == "--hidden") {
                 showHidden = true;
+                continue;
+            }
+            if (arg == "--folders-first") {
+                foldersFirst = true;
                 continue;
             }
             if (arg == "--follow") {
@@ -240,7 +245,7 @@ static int preview(QGuiApplication &app) {
     theme.followSystemFont();
     Thumbnails thumbnails;
     Previewer previewer;
-    previewer.start(path, showHidden, sort);
+    previewer.start(path, showHidden, sort, foldersFirst);
     if (follow)
         previewer.connectToFolio();
 

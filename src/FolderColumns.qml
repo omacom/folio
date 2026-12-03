@@ -244,6 +244,7 @@ FocusScope {
                                 path: ancestor.path
                                 showHidden: backend.folder.showHidden
                                 sortMode: { backend.sortsRevision; return backend.sortOf(ancestor.path) }
+                                foldersFirst: backend.folder.foldersFirst
                                 filter: backend.folder.filter
                                 onLoaded: column.revealNext()
                             }
@@ -357,6 +358,7 @@ FocusScope {
                     path: view.selected.isDir === true ? view.selected.path : ""
                     showHidden: backend.folder.showHidden
                     sortMode: { backend.sortsRevision; return backend.sortOf(insideFolder.path) }
+                    foldersFirst: backend.folder.foldersFirst
                     filter: backend.folder.filter
                 }
                 Connections {

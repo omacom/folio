@@ -40,6 +40,8 @@ class Backend : public QObject {
     // Changes whenever an order is chosen, for what shows other folders
     // than the one shown (the columns) to look their orders up again.
     Q_PROPERTY(int sortsRevision READ sortsRevision NOTIFY sortsChanged)
+    // Whether folders sort ahead of files (off by default, like macOS Finder).
+    Q_PROPERTY(bool foldersFirst READ foldersFirst WRITE setFoldersFirst NOTIFY foldersFirstChanged)
     Q_PROPERTY(QVariantMap details READ details NOTIFY detailsChanged)
     Q_PROPERTY(bool describing READ describing NOTIFY describingChanged)
     // True while go() is updating the folder and breadcrumbs together, so
@@ -64,11 +66,15 @@ public:
     // Tests keep theirs in a file of their own.
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
+    static bool foldersFirstDefault();
+    static void rememberFoldersFirst(bool foldersFirst);
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
     // the folder to follow its parent again.
     Q_INVOKABLE void chooseSort(const QString &sort);
+    bool foldersFirst() const { return m_folder.foldersFirst(); }
+    void setFoldersFirst(bool foldersFirst);
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
@@ -166,6 +172,7 @@ public:
 
 signals:
     void sortsChanged();
+    void foldersFirstChanged();
     void pathChanged();
     void placeChanged();
     void messageChanged();

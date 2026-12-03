@@ -30,6 +30,7 @@ class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY showHiddenChanged)
     Q_PROPERTY(QString sortMode READ sortMode WRITE setSortMode NOTIFY sortModeChanged)
+    Q_PROPERTY(bool foldersFirst READ foldersFirst WRITE setFoldersFirst NOTIFY foldersFirstChanged)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     // Set, the folder lists what matches it here and in every folder below.
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
@@ -95,8 +96,10 @@ public:
     void setShowHidden(bool show);
     QString sortMode() const { return m_sort; }
     void setSortMode(const QString &sort);
-    // Goes to `path` already in `sort`, listing it once.
-    void setPath(const QString &path, const QString &sort);
+    bool foldersFirst() const { return m_foldersFirst; }
+    void setFoldersFirst(bool foldersFirst);
+    // Goes to `path` already in `sort` and `foldersFirst`, listing it once.
+    void setPath(const QString &path, const QString &sort, bool foldersFirst = false);
     QString query() const { return m_query; }
     void setQuery(const QString &query);
     QVariantList items() const { return m_items; }
@@ -150,7 +153,8 @@ public:
     // started with, because the default locale may only be read on the
     // thread that sets it.
     static QVector<Entry> list(const QString &path, bool showHidden, const QString &sort, QString *error,
-                               const std::function<bool()> &stop = {}, const QLocale &locale = QLocale());
+                               const std::function<bool()> &stop = {}, const QLocale &locale = QLocale(),
+                               bool foldersFirst = false);
     static Entry entryFor(const QFileInfo &info, const QMimeDatabase &mimes);
     // An entry as QML reads it, by the names of its fields.
     static QVariantMap toMap(const Entry &entry);
@@ -161,9 +165,11 @@ public:
     // it's -1 (unknown).
     static int itemCount(const QString &folder, bool showHidden, const std::function<bool()> &stop = {});
     static QStringList sortModes();
-    static void sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale = QLocale());
+    static void sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale = QLocale(),
+                            bool foldersFirst = false);
     // The order sortEntries() sorts by: whether `a` comes before `b`.
-    static std::function<bool(const Entry &, const Entry &)> before(const QString &sort, const QLocale &locale = QLocale());
+    static std::function<bool(const Entry &, const Entry &)> before(const QString &sort, const QLocale &locale = QLocale(),
+                                                                    bool foldersFirst = false);
     // The Recents view: a path that isn't a folder, listing recently used files.
     static QString recentPath() { return QStringLiteral("recent:"); }
     static QString recentFile();
@@ -179,7 +185,8 @@ public:
     static bool isTrash(const QString &path);
     static QVector<Entry> listTrash(const QStringList &trashDirs, const QString &query, bool showHidden,
                                     const QString &sort, const std::function<bool()> &stop = {}, int limit = 1000,
-                                    const QLocale &locale = QLocale(), const QStringList &filter = {});
+                                    const QLocale &locale = QLocale(), const QStringList &filter = {},
+                                    bool foldersFirst = false);
     // Recents and plugins' views: lists of their own, not folders.
     static bool isView(const QString &path) { return path == recentPath() || isPluginView(path); }
     static QString kindForMime(const QString &mime, const QString &extension = {});
@@ -209,7 +216,8 @@ public:
     static QVector<Entry> search(const QString &root, const QString &query, bool showHidden, const QString &sort,
                                  const std::function<bool()> &stop = {}, int limit = 1000,
                                  const QLocale &locale = QLocale(), const QStringList &filter = {},
-                                 const std::function<void(const QVector<Entry> &)> &found = {});
+                                 const std::function<void(const QVector<Entry> &)> &found = {},
+                                 bool foldersFirst = false);
 
 signals:
     void pathChanged();
@@ -218,6 +226,7 @@ signals:
     void errorChanged();
     void showHiddenChanged();
     void sortModeChanged();
+    void foldersFirstChanged();
     void queryChanged();
     void itemsChanged();
     void filterChanged();
@@ -270,6 +279,7 @@ private:
     QString m_error;
     bool m_showHidden = false;
     QString m_sort = "name";
+    bool m_foldersFirst = false;
     QString m_query;
     QVariantList m_items;
     QStringList m_filter;

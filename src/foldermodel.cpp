@@ -80,8 +80,8 @@ static QCache<QString, QVector<FolderModel::Entry>> &recentListings() {
 
 // The language is part of it: names sort by its alphabet.
 QString FolderModel::cacheKey() const {
-    return m_path + '\n' + (m_showHidden ? "h" : "") + '\n' + m_sort + '\n' + QLocale().name() + '\n'
-           + m_filter.join('\n');
+    return m_path + '\n' + (m_showHidden ? "h" : "") + '\n' + m_sort + '\n' + (m_foldersFirst ? "f" : "") + '\n'
+           + QLocale().name() + '\n' + m_filter.join('\n');
 }
 
 void FolderModel::remember() {
@@ -200,16 +200,30 @@ void FolderModel::setSortMode(const QString &sort) {
         reload();
 }
 
-void FolderModel::setPath(const QString &path, const QString &sort) {
+void FolderModel::setFoldersFirst(bool foldersFirst) {
+    if (foldersFirst == m_foldersFirst)
+        return;
+    m_foldersFirst = foldersFirst;
+    emit foldersFirstChanged();
+    if (!m_parsing)
+        reload();
+}
+
+void FolderModel::setPath(const QString &path, const QString &sort, bool foldersFirst) {
     const bool resort = sort != m_sort && sortModes().contains(sort);
     if (resort) {
         m_sort = sort;
         emit sortModeChanged();
     }
+    const bool groupChanged = foldersFirst != m_foldersFirst;
+    if (groupChanged) {
+        m_foldersFirst = foldersFirst;
+        emit foldersFirstChanged();
+    }
     const QString clean = path.isEmpty() || isView(path) ? path : QDir::cleanPath(path);
     if (clean != m_path)
         setPath(clean);
-    else if (resort && !m_parsing)
+    else if ((resort || groupChanged) && !m_parsing)
         reload();
 }
 
@@ -818,7 +832,7 @@ QString FolderModel::typeName(const QString &mime) {
 
 QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidden, const QString &sort,
                                               QString *error, const std::function<bool()> &stop,
-                                              const QLocale &locale) {
+                                              const QLocale &locale, bool foldersFirst) {
     if (path == recentPath()) {
         // Recents are always most recently used first; that's what they're for.
         return listRecent(recentFile(), showHidden, 200, stop);
@@ -856,7 +870,7 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
         entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError));
     }
     ::closedir(dir);
-    sortEntries(entries, sort, locale);
+    sortEntries(entries, sort, locale, foldersFirst);
     return entries;
 }
 
@@ -866,7 +880,8 @@ bool FolderModel::isTrash(const QString &path) {
 
 QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs, const QString &query, bool showHidden,
                                                    const QString &sort, const std::function<bool()> &stop,
-                                                   int limit, const QLocale &locale, const QStringList &filter) {
+                                                   int limit, const QLocale &locale, const QStringList &filter,
+                                                   bool foldersFirst) {
     // A search's limit is for every trash together, and a listing left
     // behind stops before it reads another drive.
     QVector<Entry> entries;
@@ -875,10 +890,10 @@ QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs,
             return {};
         if (!query.isEmpty() && entries.size() >= limit)
             break;
-        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale)
-                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter);
+        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst)
+                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
     }
-    sortEntries(entries, sort, locale);
+    sortEntries(entries, sort, locale, foldersFirst);
     return entries;
 }
 
@@ -951,7 +966,8 @@ struct SearchFilter {
 QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QString &query, bool showHidden,
                                                 const QString &sort, const std::function<bool()> &stop,
                                                 int limit, const QLocale &locale, const QStringList &filter,
-                                                const std::function<void(const QVector<Entry> &)> &found) {
+                                                const std::function<void(const QVector<Entry> &)> &found,
+                                                bool foldersFirst) {
     QVector<Entry> entries;
     // What's been found since `found` was last told.
     qsizetype told = 0;
@@ -1051,7 +1067,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         ::closedir(dir);
     }
     tell(true);
-    sortEntries(entries, sort, locale);
+    sortEntries(entries, sort, locale, foldersFirst);
     return entries;
 }
 
@@ -1070,44 +1086,49 @@ static QCollator collatorFor(const QLocale &locale) {
 
 // The order a sort mode names, read once rather than on every compare.
 struct Order {
-    explicit Order(const QString &sort)
-        : newest(sort == "modified"), oldest(sort == "oldest"), size(sort == "size"), kind(sort == "kind") {}
-    bool newest, oldest, size, kind;
+    explicit Order(const QString &sort, bool foldersFirst = false)
+        : newest(sort == "modified"), oldest(sort == "oldest"), size(sort == "size"), kind(sort == "kind"),
+          foldersFirst(foldersFirst) {}
+    bool newest, oldest, size, kind, foldersFirst;
 
     // Whether `a` comes before `b`, `collate` comparing their names (or,
     // given true, their extensions) as a collator does.
     template <typename Collate>
     bool operator()(const FolderModel::Entry &a, const FolderModel::Entry &b, const Collate &collate) const {
-        // Folders first in every order, as everywhere else on the desktop.
-        if (a.isDir != b.isDir)
+        if (foldersFirst && a.isDir != b.isDir)
             return a.isDir;
         if (newest && a.modified != b.modified)
             return a.modified > b.modified;
         if (oldest && a.modified != b.modified)
             return a.modified < b.modified;
-        // Biggest first; folders have no size of their own and stay by name.
-        if (size && !a.isDir && a.size != b.size)
-            return a.size > b.size;
-        if (kind && !a.isDir) {
+        // Biggest first; folders have no size of their own, so when mixed with
+        // files they sort after them by name.
+        if (size) {
+            if (a.isDir != b.isDir)
+                return !a.isDir;
+            if (!a.isDir && a.size != b.size)
+                return a.size > b.size;
+        }
+        if (kind) {
             if (a.kind != b.kind)
                 return a.kind < b.kind;
-            if (a.extension != b.extension)
+            if (!a.isDir && !b.isDir && a.extension != b.extension)
                 return collate(true) < 0;
         }
         return collate(false) < 0;
     }
 };
 
-void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale) {
+void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale, bool foldersFirst) {
     if (entries.size() <= 1)
         return;
     // The C locale's keys keep the case its compare ignores.
     if (locale.language() == QLocale::C) {
-        std::stable_sort(entries.begin(), entries.end(), before(sort, locale));
+        std::stable_sort(entries.begin(), entries.end(), before(sort, locale, foldersFirst));
         return;
     }
     const QCollator collator = collatorFor(locale);
-    const Order comesBefore(sort);
+    const Order comesBefore(sort, foldersFirst);
     const bool byNameOnly = !comesBefore.newest && !comesBefore.oldest && !comesBefore.size && !comesBefore.kind;
     // By name, every entry's key is needed up front. By date, size or kind,
     // compute name keys lazily on ties so sorting a large folder by date or
@@ -1144,9 +1165,9 @@ void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, cons
     entries = std::move(sorted);
 }
 
-std::function<bool(const FolderModel::Entry &, const FolderModel::Entry &)> FolderModel::before(const QString &sort, const QLocale &locale) {
+std::function<bool(const FolderModel::Entry &, const FolderModel::Entry &)> FolderModel::before(const QString &sort, const QLocale &locale, bool foldersFirst) {
     auto collator = std::make_shared<QCollator>(collatorFor(locale));
-    return [collator, order = Order(sort)](const Entry &a, const Entry &b) {
+    return [collator, order = Order(sort, foldersFirst)](const Entry &a, const Entry &b) {
         return order(a, b, [&](bool extension) {
             return extension ? collator->compare(a.extension, b.extension) : collator->compare(a.name, b.name);
         });
@@ -1321,6 +1342,7 @@ void FolderModel::reload() {
     const QString path = m_path;
     const bool showHidden = m_showHidden;
     const QString sort = m_sort;
+    const bool foldersFirst = m_foldersFirst;
     const QString query = m_query;
     const QLocale locale;
     const QVariantList items = m_items;
@@ -1369,15 +1391,15 @@ void FolderModel::reload() {
             recentListings().remove(cacheKey());
         countFolders(generation);
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, showHidden, sort, query, items, filter, expanded, latest, generation, locale] {
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, showHidden, sort, foldersFirst, query, items, filter, expanded, latest, generation, locale] {
         QString error;
         const auto overtaken = [&] { return *latest != generation; };
         // Finding the drives' trash looks over every mount, so it's done here,
         // off the window's thread.
         const QStringList trashDirs = isTrash(path) ? FileOps::trashDirs() : QStringList();
         auto entries = isPluginView(path) ? listItems(items, query)
-                     : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter)
-                     : list(path, showHidden, sort, &error, overtaken, locale);
+                     : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter, foldersFirst)
+                     : list(path, showHidden, sort, &error, overtaken, locale, foldersFirst);
         const CompiledFilter compiledFilter(filter);
         if (!isPluginView(path) && !compiledFilter.empty)
             entries.removeIf([&](const Entry &entry) { return !compiledFilter.matches(entry); });
@@ -1389,7 +1411,7 @@ void FolderModel::reload() {
             if (overtaken())
                 break;
             QString why;
-            auto items = list(folder, showHidden, sort, &why, overtaken, locale);
+            auto items = list(folder, showHidden, sort, &why, overtaken, locale, foldersFirst);
             if (!why.isEmpty()) {
                 unread.insert(folder, why);
                 continue;
@@ -1639,6 +1661,7 @@ int FolderModel::indexOf(const QString &name) const {
 void FolderModel::searchHere(quint64 generation) {
     const QString path = m_path, query = m_query, sort = m_sort;
     const bool showHidden = m_showHidden;
+    const bool foldersFirst = m_foldersFirst;
     const QStringList filter = m_filter;
     const QLocale locale;
     const auto latest = m_latest;
@@ -1672,7 +1695,7 @@ void FolderModel::searchHere(quint64 generation) {
             QVector<Entry> all;
             for (const QVector<Entry> &found : watcher->future().results())
                 all += found;
-            sortEntries(all, m_sort);
+            sortEntries(all, m_sort, QLocale(), m_foldersFirst);
             if (!sameListing(m_entries, all))
                 setEntries(all);
             // What was selected and is no longer found isn't selected.
@@ -1682,9 +1705,9 @@ void FolderModel::searchHere(quint64 generation) {
         emit loaded();
         countFolders(generation);
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
         search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter,
-               [&](const QVector<Entry> &found) { promise.addResult(found); });
+               [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst);
     }));
 }
 
@@ -1693,7 +1716,7 @@ void FolderModel::insertFound(const QVector<Entry> &found) {
         return;
     if (m_entries.isEmpty()) {
         QVector<Entry> sorted = found;
-        sortEntries(sorted, m_sort);
+        sortEntries(sorted, m_sort, QLocale(), m_foldersFirst);
         beginInsertRows({}, 0, int(sorted.size()) - 1);
         m_entries = std::move(sorted);
         m_pathIndexDirty = true;
@@ -1701,7 +1724,7 @@ void FolderModel::insertFound(const QVector<Entry> &found) {
         emit countChanged();
         return;
     }
-    const auto order = before(m_sort);
+    const auto order = before(m_sort, QLocale(), m_foldersFirst);
     for (const Entry &e : found) {
         const int row = int(std::upper_bound(m_entries.begin(), m_entries.end(), e, order) - m_entries.begin());
         beginInsertRows({}, row, row);
@@ -1794,6 +1817,7 @@ void FolderModel::setExpanded(int row, bool expanded) {
     const quint64 generation = m_generation;
     const bool showHidden = m_showHidden;
     const QString sort = m_sort;
+    const bool foldersFirst = m_foldersFirst;
     const QStringList filter = m_filter;
     const QLocale locale;
     const auto latest = m_latest;
@@ -1840,9 +1864,9 @@ void FolderModel::setExpanded(int row, bool expanded) {
         emit countChanged();
         countFolders(generation);
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, filter, latest, generation, locale] {
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, filter, latest, generation, locale] {
         QString error;
-        auto items = list(folder, showHidden, sort, &error, [&] { return *latest != generation; }, locale);
+        auto items = list(folder, showHidden, sort, &error, [&] { return *latest != generation; }, locale, foldersFirst);
         const CompiledFilter compiledFilter(filter);
         if (!compiledFilter.empty)
             items.removeIf([&](const Entry &entry) { return !compiledFilter.matches(entry); });

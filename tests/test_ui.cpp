@@ -1800,15 +1800,15 @@ private slots:
         // it, not from where its row was.
         folder->setExpanded(0, false);
         QCOMPARE(folder->rowCount(), 2);
-        QDir(home.path()).mkpath("files/beta");
-        write(home.filePath("files/beta/in-beta.txt"), "x");
+        QDir(home.path()).mkpath("files/bar");
+        write(home.filePath("files/bar/in-bar.txt"), "x");
         QTRY_COMPARE(folder->rowCount(), 3);
         QTRY_VERIFY([&] {
             QVariant path;
             QMetaObject::invokeMethod(root.get(), "rowPath", Q_RETURN_ARG(QVariant, path), Q_ARG(QVariant, 2));
             return path.toString() == home.filePath("files/beside.txt");
         }());
-        // alpha, beta, beside.txt: start on alpha, Shift-click beside.txt.
+        // alpha, bar, beside.txt: start on alpha, Shift-click beside.txt.
         QMetaObject::invokeMethod(root.get(), "clickRow", Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
         QMetaObject::invokeMethod(root.get(), "clickRow", Q_ARG(QVariant, 2), Q_ARG(QVariant, int(Qt::ShiftModifier)));
         QCOMPARE(folder->selectedCount(), 3);
@@ -1817,9 +1817,9 @@ private slots:
         QTRY_VERIFY([&] {
             QVariant path;
             QMetaObject::invokeMethod(root.get(), "rowPath", Q_RETURN_ARG(QVariant, path), Q_ARG(QVariant, 2));
-            return path.toString() == home.filePath("files/beta/in-beta.txt");
+            return path.toString() == home.filePath("files/bar/in-bar.txt");
         }());
-        // alpha, beta, in-beta.txt, beside.txt: Shift-click in-beta.txt
+        // alpha, bar, in-bar.txt, beside.txt: Shift-click in-bar.txt
         // selects alpha through it.
         QMetaObject::invokeMethod(root.get(), "clickRow", Q_ARG(QVariant, 2), Q_ARG(QVariant, int(Qt::ShiftModifier)));
         QCOMPARE(folder->selectedCount(), 3);
@@ -4747,6 +4747,14 @@ private slots:
         setMtime(alphaPath, base);
         setMtime(gammaPath, base.addSecs(3600));
         setMtime(betaPath, base.addSecs(7200));
+        // Put zdir's mtime between alpha.txt and gamma.txt so mixed Newest/Oldest
+        // ordering is deterministic and visibly distinct from folders-first.
+        {
+            const QByteArray dirEncoded = QFile::encodeName(dir.filePath("zdir"));
+            const qint64 secs = base.addSecs(1800).toSecsSinceEpoch();
+            const struct timespec times[2] = {{secs, 0}, {secs, 0}};
+            QCOMPARE(::utimensat(AT_FDCWD, dirEncoded.constData(), times, 0), 0);
+        }
 
         FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 640), 4);
         QVERIFY(f.ready);
@@ -4766,14 +4774,15 @@ private slots:
         QVERIFY(sortBtn && sortLoader);
         QVERIFY(!sortLoader->property("active").toBool());
 
-        // 1. Opening SortMenu lazily populates all 5 sort orders and checks the active one.
+        // 1. Opening SortMenu lazily populates all 5 sort orders + separator + Folders first
+        //    and checks the active order (with Folders first unchecked by default).
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortLoader->property("active").toBool());
         QObject *sortMenu = sortLoader->property("item").value<QObject *>();
         QVERIFY(sortMenu);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
         QVERIFY(sortBtn->property("active").toBool());
-        QCOMPARE(sortMenu->property("count").toInt(), 5);
+        QCOMPARE(sortMenu->property("count").toInt(), 7);
 
         const QStringList expectedLabels{"Name", "Kind", "Newest", "Oldest", "Size"};
         for (int i = 0; i < expectedLabels.size(); ++i) {
@@ -4782,6 +4791,10 @@ private slots:
             QCOMPARE(entry->property("text").toString(), expectedLabels.at(i));
             QCOMPARE(entry->property("checked").toBool(), i == 0);
         }
+        QQuickItem *foldersFirstItem = menuItemAt(sortMenu, 6);
+        QVERIFY(foldersFirstItem);
+        QCOMPARE(foldersFirstItem->property("text").toString(), QStringLiteral("Folders first"));
+        QVERIFY(!foldersFirstItem->property("checked").toBool());
 
         // First open positions SortMenu cleanly above sortButton (never overlapping it).
         auto *firstBg = sortMenu->property("background").value<QQuickItem *>();
@@ -4808,9 +4821,9 @@ private slots:
         };
 
         // 2. Selecting each sort order updates sortMode, button glyph/tip, checked state,
-        //    and reorders files while keeping folders first (zdir stays at index 0).
+        //    and reorders files and folders mixed together by default (macOS style).
         chooseFromMenu(4, QStringLiteral("size"), QStringLiteral("sort-size"), QStringLiteral("Biggest first"));
-        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "gamma.txt", "beta.png", "alpha.txt"}));
+        QTRY_COMPARE(folderNames(), (QStringList{"gamma.txt", "beta.png", "alpha.txt", "zdir"}));
 
         // Re-open to verify active checked indicator moved to Size.
         clickItem(f.window, sortBtn);
@@ -4824,16 +4837,32 @@ private slots:
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
 
         chooseFromMenu(2, QStringLiteral("modified"), QStringLiteral("sort-newest"), QStringLiteral("Newest first"));
+        QTRY_COMPARE(folderNames(), (QStringList{"beta.png", "gamma.txt", "zdir", "alpha.txt"}));
+
+        // Toggling "Folders first" in SortMenu moves zdir to the top in Newest order.
+        clickItem(f.window, sortBtn);
+        clickMenuItem(f.window, sortMenu, 6);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_VERIFY(f.backend->foldersFirst());
         QTRY_COMPARE(folderNames(), (QStringList{"zdir", "beta.png", "gamma.txt", "alpha.txt"}));
 
+        // Toggling it back off restores mixed chronological ordering.
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        QVERIFY(menuItemAt(sortMenu, 6)->property("checked").toBool());
+        clickMenuItem(f.window, sortMenu, 6);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_VERIFY(!f.backend->foldersFirst());
+        QTRY_COMPARE(folderNames(), (QStringList{"beta.png", "gamma.txt", "zdir", "alpha.txt"}));
+
         chooseFromMenu(3, QStringLiteral("oldest"), QStringLiteral("sort-oldest"), QStringLiteral("Oldest first"));
-        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "alpha.txt", "gamma.txt", "beta.png"}));
+        QTRY_COMPARE(folderNames(), (QStringList{"alpha.txt", "zdir", "gamma.txt", "beta.png"}));
 
         chooseFromMenu(1, QStringLiteral("kind"), QStringLiteral("sort-kind"), QStringLiteral("Sorted by kind"));
         QTRY_COMPARE(folderNames(), (QStringList{"zdir", "beta.png", "alpha.txt", "gamma.txt"}));
 
         chooseFromMenu(0, QStringLiteral("name"), QStringLiteral("sort-name"), QStringLiteral("Sorted by name"));
-        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "alpha.txt", "beta.png", "gamma.txt"}));
+        QTRY_COMPARE(folderNames(), (QStringList{"alpha.txt", "beta.png", "gamma.txt", "zdir"}));
 
         // 3. Keyboard sort stepping: S steps forward, Shift+S steps backward.
         QMetaObject::invokeMethod(f.pane, "focusView");

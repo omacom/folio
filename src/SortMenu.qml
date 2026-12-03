@@ -1,7 +1,7 @@
 import QtQuick
 
-// The orders a folder can be in. Folders stay first in each; S steps
-// through them from the keyboard.
+// The orders a folder can be in, plus whether folders group ahead of files
+// (off by default, like macOS Finder). S steps through the orders from the keyboard.
 FolioMenu {
     id: menu
 
@@ -10,13 +10,23 @@ FolioMenu {
     // The backend of the pane whose folder it sorts.
     property var target: backend
 
-    Repeater {
+    Instantiator {
         model: menu.orders
-        FolioMenuItem {
+        delegate: FolioMenuItem {
             required property var modelData
             text: modelData.label
             checked: menu.target.folder.sortMode === modelData.mode
             onTriggered: menu.target.chooseSort(modelData.mode)
         }
+        onObjectAdded: (index, object) => menu.insertItem(index, object)
+        onObjectRemoved: (index, object) => menu.removeItem(object)
+    }
+
+    MenuLine { }
+
+    FolioMenuItem {
+        text: qsTr("Folders first")
+        checked: !!menu.target.foldersFirst
+        onTriggered: menu.target.foldersFirst = !menu.target.foldersFirst
     }
 }

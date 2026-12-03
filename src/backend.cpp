@@ -23,8 +23,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+namespace {
+QList<Backend *> &liveBackends() {
+    static QList<Backend *> list;
+    return list;
+}
+}
+
 Backend::Backend(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home) {
+    liveBackends().append(this);
+    m_folder.setFoldersFirst(foldersFirstDefault());
+    connect(&m_folder, &FolderModel::foldersFirstChanged, this, &Backend::foldersFirstChanged);
     m_noticeTimer.setSingleShot(true);
     m_noticeTimer.setInterval(4000);
     connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
@@ -204,6 +214,7 @@ struct SortsCache {
     QString file;
     FileStamp stamp;
     QHash<QString, QString> sorts;
+    bool foldersFirst = false;
 };
 
 SortsCache &sortsCache() {
@@ -211,28 +222,52 @@ SortsCache &sortsCache() {
     return cache;
 }
 
-const QHash<QString, QString> &cachedSorts(const QString &file) {
+const SortsCache &cachedSettings(const QString &file) {
     static const QString defaultPath = QSettings().fileName();
     const QString path = file.isEmpty() ? defaultPath : file;
     const FileStamp stamp = FileStamp::of(path);
     auto &cache = sortsCache();
     if (cache.file == path && cache.stamp == stamp)
-        return cache.sorts;
+        return cache;
     cache.file = path;
     cache.stamp = stamp;
     if (stamp.existed) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
+        cache.foldersFirst = settings.value("foldersFirst", false).toBool();
     } else {
         cache.sorts.clear();
+        cache.foldersFirst = false;
     }
-    return cache.sorts;
+    return cache;
 }
 }
 
 QString Backend::sortFor(const QString &path) {
-    const auto &sorts = cachedSorts(s_settingsFile);
+    const auto &sorts = cachedSettings(s_settingsFile).sorts;
     return sorts.contains(path) ? sorts.value(path) : inherited(sorts, path);
+}
+
+bool Backend::foldersFirstDefault() {
+    return cachedSettings(s_settingsFile).foldersFirst;
+}
+
+void Backend::rememberFoldersFirst(bool foldersFirst) {
+    QSettings settings = sortSettings(s_settingsFile);
+    const QString filePath = settings.fileName();
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
+    QLockFile lock(filePath + ".sorts.lock");
+    if (!lock.lock())
+        return;
+    settings.sync();
+    auto sorts = readSorts(settings);
+    settings.setValue("foldersFirst", foldersFirst);
+    settings.sync();
+    auto &cache = sortsCache();
+    cache.file = filePath;
+    cache.stamp = FileStamp::of(filePath);
+    cache.sorts = std::move(sorts);
+    cache.foldersFirst = foldersFirst;
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
@@ -249,6 +284,7 @@ void Backend::rememberSort(const QString &path, const QString &sort) {
         return;
     settings.sync();
     auto sorts = readSorts(settings);
+    const bool foldersFirst = settings.value("foldersFirst", false).toBool();
     // An order the folder would take anyway is left to its parent, so
     // changing the parent's later changes it too.
     if (sort == inherited(sorts, path))
@@ -272,6 +308,7 @@ void Backend::rememberSort(const QString &path, const QString &sort) {
     cache.file = filePath;
     cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
+    cache.foldersFirst = foldersFirst;
 }
 
 void Backend::chooseSort(const QString &sort) {
@@ -282,6 +319,15 @@ void Backend::chooseSort(const QString &sort) {
         rememberSort(path(), sort);
     ++m_sortsRevision;
     emit sortsChanged();
+}
+
+void Backend::setFoldersFirst(bool foldersFirst) {
+    rememberFoldersFirst(foldersFirst);
+    for (Backend *b : liveBackends()) {
+        b->m_folder.setFoldersFirst(foldersFirst);
+        ++b->m_sortsRevision;
+        emit b->sortsChanged();
+    }
 }
 
 void Backend::navigate(const QString &path) {
@@ -325,7 +371,7 @@ bool Backend::go(const QString &path, bool record) {
             emit navigatingChanged();
         }
     });
-    m_folder.setPath(clean, sortFor(clean));
+    m_folder.setPath(clean, sortFor(clean), foldersFirstDefault());
     if (s_working == this)
         moveWorkingDirectory();
     emit pathChanged();
@@ -832,6 +878,7 @@ bool Backend::askPlugins() {
 }
 
 Backend::~Backend() {
+    liveBackends().removeOne(this);
     // Cancel any queued details reads, archive listings, or plugin details
     // commands before they start work for a window that is going away.
     ++*m_describing;
@@ -945,6 +992,8 @@ void Backend::togglePreview(const QString &path) {
     if (path.isEmpty())
         return;
     QStringList args{"preview", "--follow", "--sort", m_folder.sortMode()};
+    if (m_folder.foldersFirst())
+        args << "--folders-first";
     if (m_folder.showHidden())
         args << "--hidden";
     args << "--" << path;

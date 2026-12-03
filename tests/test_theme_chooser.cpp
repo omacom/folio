@@ -680,9 +680,9 @@ private slots:
         };
         model.setFilter({"*.png"});
         model.setPath(dir.path());
-        QTRY_COMPARE(listed(), QStringList({"sub", "a.png", "b.PNG"}));
+        QTRY_COMPARE(listed(), QStringList({"a.png", "b.PNG", "sub"}));
         model.setFilter({"image/jpeg", "text/plain"});
-        QTRY_COMPARE(listed(), QStringList({"sub", "c.txt", "d.jpg"}));
+        QTRY_COMPARE(listed(), QStringList({"c.txt", "d.jpg", "sub"}));
         model.setFilter({});
         QTRY_COMPARE(listed().size(), 5);
     }
@@ -751,7 +751,7 @@ private slots:
         Theme theme(home.filePath("theme"));
         Places places(home.path());
         Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
-        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
         QQmlEngine engine;
         engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
         engine.addImageProvider("plugin-icon", new PluginIconProvider);
@@ -806,7 +806,7 @@ private slots:
         request.filter = 0;
         QQuickWindow *window = open(request);
         QVERIFY(window);
-        QTRY_COMPARE(listed(window), QStringList({"sub", "b.png", "c.png"}));
+        QTRY_COMPARE(listed(window), QStringList({"b.png", "c.png", "sub"}));
         // The columns show a file's details as a column after it, and the
         // details offer no way to open the file in its app instead.
         const auto column = [&]() -> QQuickItem * {
@@ -820,9 +820,7 @@ private slots:
             find(window->contentItem());
             return found;
         };
-        // On the folder, there's what's inside it instead.
-        QVERIFY(!column());
-        QTest::keyClick(window, Qt::Key_Down);
+        // On a file (row 0, b.png), the details column shows without an Open button.
         QTRY_VERIFY(column() && column()->isVisible());
         {
             QQuickItem *open = nullptr;
@@ -837,6 +835,14 @@ private slots:
             QTRY_VERIFY((find(column()), open));
             QVERIFY(!open->isVisible());
         }
+        // Stepping down onto the folder (sub) replaces the details with its contents.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(!column());
+        // Step back up to b.png and press Return to choose it.
+        QTest::keyClick(window, Qt::Key_Up);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_VERIFY(column() && column()->isVisible());
         QPointer<QQuickWindow> closing(window);
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("b.png")}}}));
@@ -849,14 +855,14 @@ private slots:
         request.filter = 0;
         window = open(request);
         QVERIFY(window);
-        QTRY_COMPARE(listed(window), QStringList({"sub", "b.png", "c.png"}));
+        QTRY_COMPARE(listed(window), QStringList({"b.png", "c.png", "sub"}));
         QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Return);
         // Return went to the menu, not to the bar's answer.
         QVERIFY(replies.isEmpty());
-        QTRY_COMPARE(listed(window), QStringList({"sub", "a.txt"}));
+        QTRY_COMPARE(listed(window), QStringList({"a.txt", "sub"}));
         // From a path being typed too: the menu, not the files, takes the
         // arrows and Return.
         QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
@@ -865,7 +871,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Return);
         QVERIFY(replies.isEmpty());
-        QTRY_COMPARE(listed(window), QStringList({"sub", "b.png", "c.png"}));
+        QTRY_COMPARE(listed(window), QStringList({"b.png", "c.png", "sub"}));
         // And from a path typed in the right pane of a split, whose bar
         // leaves the filters to the left one's.
         QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
@@ -877,7 +883,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Return);
         QVERIFY(replies.isEmpty());
-        QTRY_COMPARE(listed(window), QStringList({"sub", "a.txt"}));
+        QTRY_COMPARE(listed(window), QStringList({"a.txt", "sub"}));
         window->close();
         QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
 
@@ -1475,6 +1481,13 @@ private slots:
             QVERIFY(r.finished);
             QCOMPARE(r.code, 1);
             QVERIFY2(!r.err.contains("invalid sort mode"), r.err.constData());
+            QVERIFY2(r.err.contains("no such file: /nonexistent/file"), r.err.constData());
+        }
+        {
+            const auto r = run({"preview", "--folders-first", "--sort", "modified", "/nonexistent/file"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(!r.err.contains("unknown option"), r.err.constData());
             QVERIFY2(r.err.contains("no such file: /nonexistent/file"), r.err.constData());
         }
     }
