@@ -26,7 +26,6 @@ Item {
     // for it, rather than answering the app from under it.
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
     // The selection, or (outside directory mode) the item under the cursor.
-    // Ignore rows still left over from the previous folder while a new one loads.
     function picked() {
         if (!pane || pane.loadedPath !== pane.paneBackend.folder.path)
             return []
@@ -35,6 +34,10 @@ Item {
 
     function answer(items) {
         const backend = pane.paneBackend
+        // Wait until the new folder's rows have loaded before confirming a
+        // directory choice, rather than misreading stale rows as empty.
+        if (chooser.mode === "directory" && pane.loadedPath !== backend.folder.path)
+            return
         const paths = chooser.answer(backend.path, items, nameField.text)
         if (paths.length === 0) {
             // Nothing to answer with yet: a folder typed as the name is gone
