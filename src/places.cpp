@@ -2,6 +2,7 @@
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
+#include "mounter.h"
 
 #include <QCollator>
 #include <QDir>
@@ -169,6 +170,24 @@ bool isPhysicalMount(const QString &root, const QString &device, const QString &
     const bool block = device.startsWith("/dev/") && !device.startsWith("/dev/loop")
                        && !device.startsWith("/dev/zram");
     return block && !Disks::isSystemMount(root) && !pseudo.contains(type);
+}
+
+// Whether a mount's free space is safe and meaningful to read off the UI
+// thread: local block devices (including /, /home, etc.) and tmpfs, never
+// network or FUSE filesystems that might block on statvfs().
+bool isLocalSpaceMount(const QString &device, const QString &type) {
+    if (type == QLatin1String("tmpfs"))
+        return true;
+    static const QStringList skipped{"devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
+                                     "fuse.gvfsd-fuse", "efivarfs", "autofs"};
+    const bool block = device.startsWith("/dev/") && !device.startsWith("/dev/loop")
+                       && !device.startsWith("/dev/zram");
+    return block && !skipped.contains(type);
+}
+
+bool isGvfsPath(const QString &cleanPath) {
+    const QString gvfs = Mounter::root();
+    return !gvfs.isEmpty() && (cleanPath == gvfs || cleanPath.startsWith(gvfs + '/'));
 }
 
 } // namespace
@@ -451,6 +470,31 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts, const QString &s
     return drives;
 }
 
+qint64 Places::freeSpaceFor(const QString &path, const QList<Mount> &mounts) {
+    if (!path.startsWith('/'))
+        return -1;
+    const QString clean = QDir::cleanPath(path);
+    if (isGvfsPath(clean))
+        return -1;
+    qint64 bestFree = -1;
+    qsizetype bestLen = -1;
+    for (const Mount &m : mounts) {
+        if (m.root.isEmpty())
+            continue;
+        const QString root = QDir::cleanPath(m.root);
+        const bool matches = root == QLatin1String("/") || clean == root || clean.startsWith(root + '/');
+        if (matches && root.size() > bestLen) {
+            bestLen = root.size();
+            bestFree = m.free;
+        }
+    }
+    return bestFree;
+}
+
+qint64 Places::freeSpaceFor(const QString &path) const {
+    return freeSpaceFor(path, m_spaceMounts);
+}
+
 QList<Places::Mount> Places::readMounts() {
     QList<Mount> mounts;
     auto volumes = QStorageInfo::mountedVolumes();
@@ -461,9 +505,9 @@ QList<Places::Mount> Places::readMounts() {
         const QString root = v.rootPath();
         const QString device = QString::fromUtf8(v.device());
         const QString type = QString::fromUtf8(v.fileSystemType());
-        // Skip pseudo, non-block and system mounts before calling isReady()/bytesAvailable()
+        // Skip pseudo, non-block and network mounts before calling isReady()/bytesAvailable()
         // so we never issue statvfs() on virtual or unresponsive network filesystems.
-        if (!isPhysicalMount(root, device, type))
+        if (!isPhysicalMount(root, device, type) && !isLocalSpaceMount(device, type))
             continue;
         if (!v.isValid() || !v.isReady())
             continue;
@@ -518,6 +562,14 @@ void Places::mountsRead() {
                     mount.label = it->name;
             }
         }
+    }
+    const bool spaceDiffered = mounts.size() != m_spaceMounts.size()
+        || !std::equal(mounts.cbegin(), mounts.cend(), m_spaceMounts.cbegin(),
+                       [](const Mount &a, const Mount &b) { return a.root == b.root && a.free == b.free; });
+    if (spaceDiffered) {
+        m_spaceMounts = mounts;
+        ++m_spaceRevision;
+        emit spaceChanged();
     }
     const QVariantList devices = physicalDrives(mounts, m_systemDevice);
     if (devices != m_devices) {

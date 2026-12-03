@@ -118,6 +118,7 @@ void FolderModel::setEntries(const QVector<Entry> &entries) {
     m_entries = entries;
     m_pathIndexDirty = true;
     endResetModel();
+    updateSelectedSize();
     emit countChanged();
 }
 
@@ -1531,6 +1532,48 @@ void FolderModel::emitRowsChanged(QVector<int> rows, int role) {
     }
 }
 
+void FolderModel::updateSelectedSize() {
+    qint64 total = -1;
+    if (!m_selected.isEmpty() && !m_entries.isEmpty()) {
+        total = 0;
+        int matched = 0;
+        auto accumulate = [&](const Entry &e) {
+            if (e.isDir || e.kind == QLatin1String("item") || isInvalidLinkKind(e.kind) || e.size < 0)
+                return false;
+            total += e.size;
+            ++matched;
+            return true;
+        };
+        if (m_selected.size() <= 32) {
+            ensurePathIndex();
+            for (const QString &path : std::as_const(m_selected)) {
+                const auto it = m_pathIndex.constFind(path);
+                if (it == m_pathIndex.cend())
+                    continue;
+                if (!accumulate(m_entries.at(*it))) {
+                    total = -1;
+                    break;
+                }
+            }
+        } else {
+            for (const Entry &e : std::as_const(m_entries)) {
+                if (!m_selected.contains(e.path))
+                    continue;
+                if (!accumulate(e)) {
+                    total = -1;
+                    break;
+                }
+            }
+        }
+        if (matched == 0)
+            total = -1;
+    }
+    if (total != m_selectedSize) {
+        m_selectedSize = total;
+        emit selectedSizeChanged();
+    }
+}
+
 void FolderModel::pruneSelection() {
     if (m_selected.isEmpty())
         return;
@@ -1540,6 +1583,7 @@ void FolderModel::pruneSelection() {
             still.insert(e.path);
     if (still != m_selected) {
         m_selected = std::move(still);
+        updateSelectedSize();
         emit selectionChanged();
     }
 }
@@ -1568,6 +1612,7 @@ void FolderModel::setSelected(const QSet<QString> &paths) {
             emit dataChanged(index(0), index(m_entries.size() - 1), {SelectedRole});
         }
     }
+    updateSelectedSize();
     emit selectionChanged();
 }
 
@@ -1698,6 +1743,7 @@ void FolderModel::insertFound(const QVector<Entry> &found) {
         m_entries = std::move(sorted);
         m_pathIndexDirty = true;
         endInsertRows();
+        updateSelectedSize();
         emit countChanged();
         return;
     }
@@ -1709,6 +1755,7 @@ void FolderModel::insertFound(const QVector<Entry> &found) {
         m_pathIndexDirty = true;
         endInsertRows();
     }
+    updateSelectedSize();
     emit countChanged();
 }
 

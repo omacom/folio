@@ -2020,6 +2020,31 @@ private slots:
             QCOMPARE(f.sidebar->property("targetFileOps").value<QObject *>(), leftOps);
         }
     }
+
+    void placesFreeSpaceForPicksDeepestLocalMount()
+    {
+        const QList<Places::Mount> mounts{
+            {"/", "/dev/nvme0n1p2", "btrfs", "", false, false, 50'000'000'000LL},
+            {"/home", "/dev/nvme0n1p3", "btrfs", "", false, false, 120'000'000'000LL},
+            {"/run/media/u/USB", "/dev/sda1", "vfat", "USB", true, true, 4'000'000'000LL},
+            {"/run/media/u/DVD", "/dev/sr0", "iso9660", "DVD", true, true, -1},
+        };
+
+        QCOMPARE(Places::freeSpaceFor("/etc/hosts", mounts), 50'000'000'000LL);
+        QCOMPARE(Places::freeSpaceFor("/home", mounts), 120'000'000'000LL);
+        QCOMPARE(Places::freeSpaceFor("/home/alice/Docs", mounts), 120'000'000'000LL);
+        // Boundary check: /home2 must not match /home.
+        QCOMPARE(Places::freeSpaceFor("/home2/alice", mounts), 50'000'000'000LL);
+        QCOMPARE(Places::freeSpaceFor("/run/media/u/USB/photos", mounts), 4'000'000'000LL);
+        // Read-only mount shadows / so it reports -1 rather than the root filesystem's free space.
+        QCOMPARE(Places::freeSpaceFor("/run/media/u/DVD/VIDEO_TS", mounts), -1);
+        QCOMPARE(Places::freeSpaceFor("", mounts), -1);
+        QCOMPARE(Places::freeSpaceFor("recent:", mounts), -1);
+        QCOMPARE(Places::freeSpaceFor("plugin:tailscale", mounts), -1);
+        const QString gvfs = Mounter::root();
+        if (!gvfs.isEmpty())
+            QCOMPARE(Places::freeSpaceFor(gvfs + "/sftp:host=box/home/alice", mounts), -1);
+    }
 };
 
 QTEST_MAIN(PlacesDisksTests)

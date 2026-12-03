@@ -31,6 +31,9 @@ class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY showHiddenChanged)
     Q_PROPERTY(QString sortMode READ sortMode WRITE setSortMode NOTIFY sortModeChanged)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    // Total bytes of the selected files when every selected item is a regular
+    // file; -1 when nothing is selected or any folder/virtual item is included.
+    Q_PROPERTY(qint64 selectedSize READ selectedSize NOTIFY selectedSizeChanged)
     // Set, the folder lists what matches it here and in every folder below.
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
     // The items a plugin's view lists, as Plugins::views gives them.
@@ -117,6 +120,7 @@ public:
     // The selection, kept by path so it survives a re-read or a re-sort.
     // The views keep the cursor (the current item) themselves.
     int selectedCount() const { return m_selected.size(); }
+    qint64 selectedSize() const { return m_selectedSize; }
     Q_INVOKABLE void selectOnly(int row);
     Q_INVOKABLE void toggleSelected(int row);
     Q_INVOKABLE void selectRange(int from, int to, bool add);
@@ -222,6 +226,7 @@ signals:
     void itemsChanged();
     void filterChanged();
     void selectionChanged();
+    void selectedSizeChanged();
     void loaded();
     void expandableChanged();
     // A folder opened in place couldn't be read (or read again), and was
@@ -251,6 +256,8 @@ private:
     mutable bool m_pathIndexDirty = true;
     void ensurePathIndex() const;
     QSet<QString> m_selected;
+    qint64 m_selectedSize = -1;
+    void updateSelectedSize();
     // The folders opened in place, by path, and what each was last read to
     // hold. One just opened is in m_expanded until its listing arrives.
     QSet<QString> m_expanded;

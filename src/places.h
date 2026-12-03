@@ -15,6 +15,9 @@ class Places : public QObject {
     Q_PROPERTY(QVariantList pinned READ pinned NOTIFY changed)
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    // Incremented whenever a local mount's free space changes, without
+    // rebuilding the sidebar's rows.
+    Q_PROPERTY(int spaceRevision READ spaceRevision NOTIFY spaceChanged)
 
 public:
     // `home` is overridable for tests; the real home also consults the XDG
@@ -26,6 +29,10 @@ public:
     QVariantList pinned() const { return m_pinned; }
     QVariantList views() const { return m_views; }
     QVariantList devices() const { return m_devices; }
+    int spaceRevision() const { return m_spaceRevision; }
+    // Bytes free on the local filesystem holding `path`, or -1 for virtual
+    // views, remote GVfs mounts, read-only media, or before mounts are read.
+    Q_INVOKABLE qint64 freeSpaceFor(const QString &path) const;
 
     Q_INVOKABLE void refresh();
 
@@ -72,9 +79,13 @@ public:
     // says how it's let go of ("release": "eject", "unmount", or empty when
     // it can't be) and how much is free.
     static QVariantList physicalDrives(const QList<Mount> &mounts, const QString &systemDevice);
+    // Free space on the deepest mount root holding `path`, or -1 when none
+    // matches (or `path` is not local).
+    static qint64 freeSpaceFor(const QString &path, const QList<Mount> &mounts);
 
 signals:
     void changed();
+    void spaceChanged();
     // A drive is about to be let go of: whatever shows a folder on it
     // leaves, so Folio itself doesn't keep it busy.
     void releasing(const QString &root);
@@ -101,6 +112,8 @@ private:
     QString m_home;
     bool m_realHome;
     QVariantList m_places, m_pinned, m_views, m_devices;
+    QList<Mount> m_spaceMounts;
+    int m_spaceRevision = 0;
     // The names of home's folders left out of its section.
     QStringList m_hidden;
     QTimer m_poll;

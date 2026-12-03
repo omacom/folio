@@ -592,6 +592,12 @@ FocusScope {
                 }
             }
         }
+
+        StatusBar {
+            id: statusBar
+            objectName: "statusBar"
+            Layout.fillWidth: true
+        }
     }
 
     // Drawn over the window's top bar. It reaches back over the sidebar for

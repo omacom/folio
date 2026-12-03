@@ -5691,6 +5691,148 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
         QVERIFY2(scrollHost.warnings.isEmpty(), qPrintable(scrollHost.warnings.join("\n")));
     }
+
+    void statusBarTracksItemsSelectionSizeAndFreeSpace()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString emptyDir = dir.filePath("empty");
+        const QString workDir = dir.filePath("work");
+        QVERIFY(QDir().mkpath(emptyDir));
+        QVERIFY(QDir().mkpath(workDir + "/Subfolder"));
+        write(workDir + "/alpha.bin", QByteArray(1500, 'a'));
+        write(workDir + "/beta.bin", QByteArray(2500, 'b'));
+
+        // 1. FolderModel::selectedSize tracks exact file byte sums and returns -1 when
+        // nothing is selected or any folder is part of the selection.
+        {
+            FolderModel model;
+            model.setPath(workDir);
+            QTRY_COMPARE(model.count(), 3);
+            QCOMPARE(model.selectedCount(), 0);
+            QCOMPARE(model.selectedSize(), -1);
+
+            const int folderRow = model.indexOf("Subfolder");
+            const int alphaRow = model.indexOf("alpha.bin");
+            const int betaRow = model.indexOf("beta.bin");
+            QVERIFY(folderRow >= 0 && alphaRow >= 0 && betaRow >= 0);
+
+            model.selectOnly(folderRow);
+            QCOMPARE(model.selectedCount(), 1);
+            QCOMPARE(model.selectedSize(), -1);
+
+            model.selectOnly(alphaRow);
+            QCOMPARE(model.selectedCount(), 1);
+            QCOMPARE(model.selectedSize(), 1500);
+
+            model.selectRows({alphaRow, betaRow});
+            QCOMPARE(model.selectedCount(), 2);
+            QCOMPARE(model.selectedSize(), 4000);
+
+            model.selectRows({folderRow, alphaRow});
+            QCOMPARE(model.selectedCount(), 2);
+            QCOMPARE(model.selectedSize(), -1);
+
+            model.clearSelection();
+            QCOMPARE(model.selectedCount(), 0);
+            QCOMPARE(model.selectedSize(), -1);
+        }
+
+        // 2. StatusBar inside a real Main.qml window shows counts, selection size,
+        // local free space, scales with textScale, and stays hidden in chooser mode.
+        {
+            const auto configEnv = envGuard("XDG_CONFIG_HOME", dir.path());
+            QVERIFY(QDir(dir.path()).mkpath("omarchy"));
+            const QString shellPath = dir.filePath("omarchy/shell.toml");
+            write(shellPath, "[font]\nbase-size = 12\n");
+
+            FolioWindowFixture f(dir.path(), emptyDir, QStringLiteral("list"), QSize(1024, 640), 0);
+            QVERIFY(f.ready);
+            f.theme.followSystemFont();
+
+            QQuickItem *statusBar = f.leftPane->findChild<QQuickItem *>("statusBar");
+            QQuickItem *summary = f.leftPane->findChild<QQuickItem *>("statusSummary");
+            QQuickItem *freeSpace = f.leftPane->findChild<QQuickItem *>("statusFreeSpace");
+            QVERIFY(statusBar && summary && freeSpace);
+            QVERIFY(statusBar->isVisible());
+            QCOMPARE(statusBar->height(), 30.0);
+            QTRY_COMPARE(summary->property("text").toString(), QStringLiteral("Empty"));
+            QTRY_VERIFY(freeSpace->isVisible());
+            QVERIFY(freeSpace->property("text").toString().endsWith(QStringLiteral("free")));
+
+            auto *paneBackend = f.leftPane->property("paneBackend").value<Backend *>();
+            QVERIFY(paneBackend);
+            paneBackend->navigate(workDir);
+            QTRY_COMPARE(paneBackend->folder()->count(), 3);
+
+            paneBackend->folder()->clearSelection();
+            QTRY_COMPARE(summary->property("text").toString(), QStringLiteral("3 items"));
+
+            const int folderRow = paneBackend->folder()->indexOf("Subfolder");
+            const int alphaRow = paneBackend->folder()->indexOf("alpha.bin");
+            const int betaRow = paneBackend->folder()->indexOf("beta.bin");
+            QVERIFY(folderRow >= 0 && alphaRow >= 0 && betaRow >= 0);
+
+            paneBackend->folder()->selectOnly(folderRow);
+            QTRY_COMPARE(summary->property("text").toString(), QStringLiteral("3 items · 1 selected"));
+
+            paneBackend->folder()->selectOnly(alphaRow);
+            QTRY_COMPARE(summary->property("text").toString(), QStringLiteral("3 items · 1 selected · 1.5 KB"));
+
+            paneBackend->folder()->selectRows({alphaRow, betaRow});
+            QTRY_COMPARE(summary->property("text").toString(), QStringLiteral("3 items · 2 selected · 4.0 KB"));
+
+            paneBackend->folder()->selectRows({folderRow, alphaRow});
+            QTRY_COMPARE(summary->property("text").toString(), QStringLiteral("3 items · 2 selected"));
+
+            // Virtual views (Recents) have no local disk free space to report.
+            paneBackend->navigate(FolderModel::recentPath());
+            QTRY_VERIFY(!freeSpace->isVisible());
+
+            // Live textScale change expands StatusBar without clipping its text.
+            const QString tmp = dir.filePath("shell.tmp");
+            write(tmp, "[font]\nbase-size = 18\n");
+            QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
+            QTRY_VERIFY2(statusBar->height() >= 45.0,
+                         qPrintable(QString("statusBar height at 1.5x=%1").arg(statusBar->height())));
+            QVERIFY(statusBar->height() >= summary->implicitHeight());
+        }
+
+        // 3. In chooser mode, StatusBar is hidden so ChooserBar owns the bottom edge.
+        {
+            Theme theme(dir.filePath("theme"));
+            Translator translator(dir.filePath("language"), dir.path());
+            Backend backend(dir.path());
+            FileOps fileOps;
+            Places places(dir.path());
+            Plugins plugins(QStringLiteral("en"), {}, dir.filePath("folio.conf"));
+            Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+            QmlTestHost chooserHost(&thumbnails, false);
+            chooserHost.setContextProperty("theme", &theme);
+            chooserHost.setContextProperty("translator", &translator);
+            chooserHost.setContextProperty("backend", &backend);
+            chooserHost.setContextProperty("fileOps", &fileOps);
+            chooserHost.setContextProperty("places", &places);
+            chooserHost.setContextProperty("plugins", &plugins);
+            QQmlComponent fakeChooserComp(&chooserHost.engine);
+            fakeChooserComp.setData("import QtQuick\nQtObject { property string mode: 'open' }", QUrl("qrc:/FolioUI/FakeChooser.qml"));
+            std::unique_ptr<QObject> fakeChooser(fakeChooserComp.create());
+            QVERIFY(fakeChooser);
+            chooserHost.setContextProperty("chooser", fakeChooser.get());
+            QVERIFY2(chooserHost.loadData(R"qml(
+                import QtQuick
+                Window {
+                    width: 640; height: 480; visible: true
+                    StatusBar { id: sb; objectName: "statusBar"; width: parent.width }
+                }
+            )qml", QUrl("qrc:/FolioUI/StatusBarChooserTest.qml")), qPrintable(chooserHost.lastError));
+            QQuickItem *sb = chooserHost.window->findChild<QQuickItem *>("statusBar");
+            QVERIFY(sb);
+            QVERIFY(!sb->isVisible());
+            QCOMPARE(sb->height(), 0.0);
+            QVERIFY2(chooserHost.warnings.isEmpty(), qPrintable(chooserHost.warnings.join("\n")));
+        }
+    }
 };
 
 QTEST_MAIN(UiTests)
