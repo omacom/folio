@@ -14,6 +14,7 @@ FocusScope {
     property alias currentIndex: here.currentIndex
     readonly property int columnWidth: Math.round(260 * theme.textScale)
     readonly property int columnStep: columnWidth + 1
+    onColumnStepChanged: Qt.callLater(view.revealIfNeeded)
     readonly property int rowHeight: Math.round(32 * theme.textScale)
     // PreviewPane's minimum readable width, scaled with the font so scaled
     // labels and controls stay legible.
@@ -28,11 +29,12 @@ FocusScope {
     // space in `here` never bounces `here` sideways.
     readonly property int fitCols: Math.max(1, Math.floor((flick.width - minDetailsWidth) / columnStep))
     // When showing a file's details, let the flexible details column absorb
-    // the room right of as many whole visible columns (ancestors + here) as
-    // fit beside minDetailsWidth, aligning the viewport to whole column
-    // boundaries without clipping an ancestor or leaving blank space.
+    // the room right of the visible whole columns (ancestors + here) that fit
+    // beside minDetailsWidth, aligning the viewport to whole column boundaries
+    // without clipping an ancestor or leaving blank space.
     readonly property int detailsWidth: {
-        const cols = Math.max(1, Math.min(trail.count - hidden + 1, fitCols))
+        const offscreen = Math.max(hidden, Math.floor(scrollFloor / columnStep))
+        const cols = Math.max(1, Math.min(trail.count - offscreen + 1, fitCols))
         return Math.max(minDetailsWidth, flick.width - cols * columnStep)
     }
     // The pane whose selected file the details column describes.
@@ -68,17 +70,13 @@ FocusScope {
     property string lastPath: ""
     property bool syncingTrail: false
     property bool revealing: false
-    property bool pendingReveal: false
-    property bool pendingSnap: false
+    // 0 = none, 1 = reveal if needed, 2 = snap to canonical offset.
+    property int pendingReveal: 0
     // Minimum logical scroll offset kept so clearing selection or shrinking
     // the preview column never forces Flickable to yank `here` rightward and
-    // slide ancestor columns back under the pointer. Lowered when the user
-    // manually scrolls toward older ancestors, and reset when jumping to a
-    // different root or sidebar place.
+    // slide ancestor columns back under the pointer.
     property int scrollFloor: 0
     property real lastFrom: 0
-    property string lastSelectedPath: ""
-    property bool lastSelectedIsDir: false
     function startAt(path) {
         startingAt = path
         if (backend.path === path)
@@ -87,7 +85,7 @@ FocusScope {
     function started() {
         startingAt = ""
         hidden = trail.count
-        revealEnd(true)
+        reveal(true, true)
     }
     function syncTrail() {
         syncingTrail = true
@@ -121,14 +119,10 @@ FocusScope {
         syncingTrail = false
         const snap = startedNow || (navigated && same === 0)
         if (startedNow || navigated) {
-            if (backend.navigating) {
-                pendingReveal = true
-                pendingSnap = pendingSnap || snap
-            } else if (snap) {
-                revealEnd(true)
-            } else {
-                revealIfNeeded(true)
-            }
+            if (backend.navigating)
+                pendingReveal = Math.max(pendingReveal, snap ? 2 : 1)
+            else
+                reveal(snap, true)
         }
     }
     onCrumbsChanged: syncTrail()
@@ -136,19 +130,10 @@ FocusScope {
     // Held steady while Backend::go() updates folder and breadcrumbs so
     // insideFolder and PreviewPane never flash on a transient row 0.
     property var selected: ({})
-    onSelectedChanged: {
-        const path = selected.path || ""
-        const isDir = selected.isDir === true
-        if (path === lastSelectedPath && isDir === lastSelectedIsDir)
-            return
-        lastSelectedPath = path
-        lastSelectedIsDir = isDir
-        // Clearing selection (clicking empty space under the files) must leave
-        // the columns completely still. Selecting an item only scrolls if
-        // `here` or its right-hand preview is currently off-screen.
-        if (path.length > 0)
-            revealIfNeeded(true)
-    }
+    // Value-compared key so background folder-count reloads on the same item
+    // don't re-trigger reveal, and clearing selection leaves columns still.
+    readonly property string selectedKey: (selected.path ?? "") + (selected.isDir === true ? "/" : "")
+    onSelectedKeyChanged: if (selected.path && !pendingReveal) reveal(false, true)
     Binding {
         target: view
         property: "selected"
@@ -162,14 +147,10 @@ FocusScope {
     Connections {
         target: backend
         function onNavigatingChanged() {
-            if (!backend.navigating && view.pendingReveal) {
-                const snap = view.pendingSnap
-                view.pendingReveal = false
-                view.pendingSnap = false
-                if (snap)
-                    view.revealEnd(true)
-                else
-                    view.revealIfNeeded(true)
+            if (!backend.navigating && view.pendingReveal > 0) {
+                const snap = view.pendingReveal === 2
+                view.pendingReveal = 0
+                view.reveal(snap, true)
             }
         }
     }
@@ -196,65 +177,54 @@ FocusScope {
         const most = Math.max(0, flick.contentWidth - flick.width)
         return view.LayoutMirroring.enabled ? Math.max(0, most - flick.contentX) : Math.max(0, flick.contentX)
     }
+    function rightSlot() {
+        return view.selected.isDir === true ? columnWidth
+             : (view.hasDetails && view.selected.path !== undefined) ? view.detailsWidth : 0
+    }
     // Logical offset from the leading edge that shows `here` and its
     // right-hand slot. When a preview pane can appear beside `here`, align
     // to whole column boundaries with room for `minDetailsWidth` so alternating
     // between a folder, a file, and empty space keeps `here` stationary.
     function targetFrom() {
-        if (view.hasDetails) {
-            const visibleCols = trail.count - hidden + 1
-            if (visibleCols <= fitCols)
-                return view.hiddenWidth
-            return Math.min(view.hereStart, (trail.count + 1 - fitCols) * columnStep)
-        }
-        return Math.min(view.hereStart, Math.max(view.hiddenWidth, row.width - flick.width))
+        if (view.hasDetails)
+            return Math.max(view.hiddenWidth, (trail.count + 1 - fitCols) * columnStep)
+        return Math.min(view.hereStart, Math.max(view.hiddenWidth, view.hereStart + columnStep + rightSlot() - flick.width))
     }
-    function setFrom(from, forceLayout) {
-        if (syncingTrail || revealing || backend.navigating || flick.width <= 0)
-            return
+    function setFrom(from) {
         revealing = true
-        pendingReveal = false
-        pendingSnap = false
-        if (forceLayout)
-            row.forceLayout()
-        const clamped = Math.max(0, Math.min(view.hereStart, Math.round(from)))
-        view.scrollFloor = Math.max(view.hiddenWidth, clamped)
-        const contentWidth = Math.max(flick.width, row.width, view.scrollFloor + flick.width)
+        const clamped = Math.max(view.hiddenWidth, Math.min(view.hereStart, Math.round(from)))
+        view.scrollFloor = clamped
+        const contentWidth = Math.max(flick.width, row.width, clamped + flick.width)
         const most = Math.max(0, contentWidth - flick.width)
         flick.contentX = view.LayoutMirroring.enabled ? most - clamped : clamped
         view.lastFrom = clamped
         revealing = false
         loadColumns()
     }
-    // Keeps the newest columns in view as the trail grows, and the hidden
-    // ones out of it: on the left, when mirrored. Never pushes the active
-    // column past the leading edge in a narrow viewport.
-    function revealEnd(forceLayout) {
-        if (forceLayout && !syncingTrail && !revealing && !backend.navigating)
-            row.forceLayout()
-        setFrom(targetFrom(), false)
-    }
-    // Scrolls only when `here` or its active right-hand column doesn't fit in
-    // the current viewport, keeping `here` stationary when already on screen.
-    function revealIfNeeded(forceLayout) {
+    // Keeps the newest columns in view (`snap = true`), or only scrolls when
+    // `here` or its active right-hand column doesn't fit in the viewport
+    // (`snap = false`), leaving `here` stationary when already on screen.
+    function reveal(snap, forceLayout) {
         if (syncingTrail || revealing || backend.navigating || flick.width <= 0)
             return
         if (forceLayout)
             row.forceLayout()
-        const cur = currentFrom()
-        const rightWidth = view.selected.isDir === true ? columnWidth
-            : (view.hasDetails && view.selected.path !== undefined) ? view.detailsWidth : 0
-        const rightEnd = view.hereStart + columnStep + rightWidth
-        if (view.hereStart < cur - 1 || rightEnd > cur + flick.width + 1) {
-            setFrom(targetFrom(), false)
+        if (snap) {
+            setFrom(targetFrom())
             return
         }
-        const keep = Math.max(view.hiddenWidth, Math.min(view.hereStart, Math.round(cur)))
-        if (view.scrollFloor !== keep)
-            setFrom(keep, false)
-        else
-            loadColumns()
+        const cur = currentFrom()
+        if (view.hereStart < cur - 1 || view.hereStart + columnStep + rightSlot() > cur + flick.width + 1) {
+            setFrom(targetFrom())
+            return
+        }
+        // Already on screen: never move contentX; sync scrollFloor to cur so
+        // shrinking the trail doesn't hold dead trailing space past `here`.
+        view.scrollFloor = Math.max(view.hiddenWidth, Math.min(view.hereStart, Math.round(cur)))
+        loadColumns()
     }
+    function revealEnd(forceLayout) { reveal(true, forceLayout) }
+    function revealIfNeeded() { reveal(false, true) }
     LayoutMirroring.onEnabledChanged: Qt.callLater(view.revealEnd, true)
     function enter() {
         if (view.selected.isDir && (insideFolder.loading || insideFolder.count > 0 || insideFolder.error.length > 0))
@@ -295,14 +265,11 @@ FocusScope {
                 return
             const from = view.currentFrom()
             view.lastFrom = from
-            if (from < view.scrollFloor)
-                Qt.callLater(() => {
-                    if (!view.revealing && !view.syncingTrail) {
-                        const cur = view.currentFrom()
-                        if (cur < view.scrollFloor)
-                            view.scrollFloor = Math.max(view.hiddenWidth, Math.floor(cur))
-                    }
-                })
+            // Raise scrollFloor when scrolling right so a later deselection keeps
+            // `here` in place, without shrinking contentWidth mid-scroll (which
+            // would interrupt RTL KineticScroll wheel animations).
+            if (from > view.scrollFloor)
+                view.scrollFloor = Math.min(view.hereStart, Math.floor(from))
             view.loadColumns()
         }
         onContentWidthChanged: {
@@ -491,7 +458,7 @@ FocusScope {
             // a readable preview.
             Loader {
                 id: detailsColumn
-                active: view.detailsFit && !!view.detailsPane && view.selected.path !== undefined && view.selected.isDir !== true
+                active: view.hasDetails && view.selected.path !== undefined && view.selected.isDir !== true
                 visible: active
                 onVisibleChanged: Qt.callLater(row.forceLayout)
                 width: view.detailsWidth

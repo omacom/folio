@@ -5716,7 +5716,14 @@ private slots:
         backend.navigate(dirB);
         QTRY_COMPARE(backend.folder()->rowCount(), 2);
 
+        QTemporaryDir cfgDir;
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", cfgDir.path());
+        QDir(cfgDir.path()).mkpath("omarchy");
+        const QString shellPath = cfgDir.filePath("omarchy/shell.toml");
+        write(shellPath, "[font]\nbase-size = 12\n");
         Theme theme(home.filePath("theme"));
+        theme.followSystemFont();
+        QCOMPARE(theme.textScale(), 1.0);
         FileOps fileOps;
         Translator translator(home.filePath("language"), home.path());
         Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
@@ -5877,7 +5884,8 @@ private slots:
         QCOMPARE(xInColumns(here), deepX);
 
         // Clicking `in-a.txt` in visible ancestor `a` keeps `a` at the same x
-        // instead of sliding `home` back in and pushing `a` out from under the pointer.
+        // instead of sliding `home` back in, and PreviewPane fills the full
+        // remaining width edge-to-edge (no blank gap).
         QQuickItem *ancA = nullptr;
         QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
         QQuickItem *inARow = nullptr;
@@ -5888,6 +5896,58 @@ private slots:
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a/in-a.txt")}));
         QTRY_VERIFY((here = findList(dirA)) != nullptr);
         QCOMPARE(xInColumns(here), ancAX);
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        QCOMPARE(detailsItem()->width(), 1089.0 - 261.0);
+
+        // 3. Scroll-left, scroll-right, then empty-space deselect keeps `here` still,
+        // and a horizontal wheel notch toward older ancestors after deselecting
+        // animates cleanly without KineticScroll stopping early (LTR and RTL).
+        window->resize(769, 500);
+        backend.navigate(dirB);
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+        QTRY_VERIFY((here = findList(dirB)) != nullptr);
+        QQuickItem *flick = findVisibleItem(columns, [](QQuickItem *item) {
+            return item->property("contentX").isValid() && item->property("contentWidth").isValid()
+                   && !item->inherits("QQuickListView");
+        });
+        QVERIFY(flick);
+        QTRY_VERIFY((fileRow = findRow(here, home.filePath("a/b/note.txt"))) != nullptr);
+        clickItem(window, fileRow);
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
+        const qreal beforeScrollX = xInColumns(here);
+
+        // Scroll left toward oldest ancestor, then back right to `here`, then deselect.
+        const qreal oldestX = mirrored ? flick->property("contentWidth").toReal() - flick->width() : 0.0;
+        const qreal newestX = mirrored ? 0.0 : flick->property("contentWidth").toReal() - flick->width();
+        flick->setProperty("contentX", oldestX);
+        QCoreApplication::processEvents();
+        flick->setProperty("contentX", newestX);
+        QCoreApplication::processEvents();
+        const QPoint emptyPt2 = here->mapToScene(QPointF(here->width() / 2, here->height() - 40)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, emptyPt2);
+        QTRY_COMPARE(root->property("cursor").toInt(), -1);
+        QCOMPARE(xInColumns(here), beforeScrollX);
+
+        // Wheel scroll toward older ancestors after deselecting moves at least one
+        // notch's distance (~120 px) instead of being cancelled on frame 1 in RTL.
+        const qreal startContentX = flick->property("contentX").toReal();
+        const QPointF wheelPos(columns->width() / 2, columns->height() / 2);
+        const QPoint angleDelta = mirrored ? QPoint(-120, 0) : QPoint(120, 0);
+        QWheelEvent wheel(wheelPos, window->mapToGlobal(wheelPos), QPoint(), angleDelta,
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QGuiApplication::sendEvent(window, &wheel);
+        QTRY_VERIFY2(qAbs(flick->property("contentX").toReal() - startContentX) >= 80.0,
+                     qPrintable(QString("wheel moved only %1 px").arg(qAbs(flick->property("contentX").toReal() - startContentX))));
+
+        // 4. Live textScale increase widens ancestors and keeps `here` fully visible.
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+        QTRY_VERIFY((here = findList(dirC)) != nullptr);
+        write(shellPath, "[font]\nbase-size = 18\n");
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.5, 2000);
+        QTRY_VERIFY2(xInColumns(here) >= -0.5 && xInColumns(here) + here->width() <= columns->width() + 0.5,
+                     qPrintable(QString("scaled: here=[%1,%2] in [0,%3]")
+                                    .arg(xInColumns(here)).arg(xInColumns(here) + here->width()).arg(columns->width())));
     }
 };
 
