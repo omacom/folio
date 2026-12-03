@@ -36,7 +36,7 @@ public:
     Backend *open(const QString &folder, const QString &select = {}, QObject *chooser = nullptr,
                   const QString &parentWindow = {});
 
-    // The window used most recently, for "Show in folder" from other apps.
+    // The most recently opened window.
     Backend *latest() const;
 
     // Splits a window: a second folder pane, with its own folder, history

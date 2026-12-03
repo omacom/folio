@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QUrl>
 
+#include "backend.h"
 #include "windows.h"
 
 FileManager1::FileManager1(Windows *windows) : QDBusAbstractAdaptor(windows), m_windows(windows) {}
@@ -34,13 +35,23 @@ static QString firstLocalPath(const QStringList &uris) {
     return {};
 }
 
+// Open a new window so the compositor places it on the active workspace
+// instead of reusing a window on another workspace (#261). If the requested
+// folder is gone, open Home first so the error banner appears over a usable
+// folder rather than an empty window.
+static void openInNewWindow(Windows *windows, const QString &folder, const QString &select = {}) {
+    if (QFileInfo(folder).isDir()) {
+        windows->open(folder, select);
+    } else if (Backend *backend = windows->open(QDir::homePath())) {
+        backend->showFolder(folder);
+    }
+}
+
 void FileManager1::ShowFolders(const QStringList &uris, const QString &) {
     const QString path = firstLocalPath(uris);
     if (path.isEmpty())
         return;
-    // Open a new window so the compositor places it on the active workspace
-    // instead of reusing a window on another workspace (#261).
-    m_windows->open(path);
+    openInNewWindow(m_windows, path);
 }
 
 void FileManager1::ShowItems(const QStringList &uris, const QString &) {
@@ -49,9 +60,9 @@ void FileManager1::ShowItems(const QStringList &uris, const QString &) {
         return;
     const QFileInfo info(path);
     if (info.fileName().isEmpty())
-        m_windows->open(path);
+        openInNewWindow(m_windows, path);
     else
-        m_windows->open(info.absolutePath(), info.fileName());
+        openInNewWindow(m_windows, info.absolutePath(), info.fileName());
 }
 
 // There is no properties dialog; the preview pane shows the same details.

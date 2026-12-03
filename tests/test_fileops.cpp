@@ -4434,6 +4434,13 @@ private slots:
         QCOMPARE(opened().size(), 5);
         QCOMPARE(windows.latest()->path(), QString("/"));
 
+        // A stale/deleted folder URI opens Home with the error banner instead
+        // of leaving a blank window with no folder loaded.
+        fm.ShowFolders({QUrl::fromLocalFile(dir.filePath("gone-folder")).toString()}, {});
+        QCOMPARE(opened().size(), 6);
+        QCOMPARE(windows.latest()->path(), QDir::homePath());
+        QVERIFY(!windows.latest()->message().isEmpty());
+
         // A failed showFolder preserves pending item selection; a successful
         // showFolder (including root `/`) clears it.
         Backend pending(dir.filePath("sub"));
