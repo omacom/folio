@@ -1104,6 +1104,119 @@ private slots:
         QCOMPARE(ForeignParent::parse("other:123").kind, ForeignParent::ParsedHandle::Kind::None);
     }
 
+    void chooserKeepsBothColumnsVisibleAtLargeTextScale_data()
+    {
+        QTest::addColumn<int>("textPixels");
+        QTest::addColumn<bool>("choose");
+        QTest::newRow("chooser-1.5x") << 18 << true;
+        QTest::newRow("chooser-1.0x") << 12 << true;
+        QTest::newRow("window-1.5x") << 18 << false;
+    }
+
+    void chooserKeepsBothColumnsVisibleAtLargeTextScale()
+    {
+        QFETCH(int, textPixels);
+        QFETCH(bool, choose);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("Parent/Current/Selected folder"));
+        QVERIFY(QDir(dir.path()).mkpath("config/omarchy"));
+        write(dir.filePath("Parent/Current/Selected folder/Inside.txt"), "hello");
+        write(dir.filePath("Parent/Current/Notes.txt"), "notes");
+
+        const QFont oldFont = QGuiApplication::font();
+        const auto configGuard = envGuard("XDG_CONFIG_HOME", dir.filePath("config"));
+        const auto restoreFont = qScopeGuard([&] { QGuiApplication::setFont(oldFont); });
+        write(dir.filePath("config/omarchy/shell.toml"), "[font]\nbase-size = " + QByteArray::number(textPixels) + '\n');
+
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.filePath("theme"));
+        theme.followSystemFont();
+        QCOMPARE(theme.textScale(), textPixels / 12.0);
+        Places places(dir.path());
+        Plugins plugins("en", {}, dir.filePath("folio.conf"));
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins);
+        ChooserRequest request;
+        request.title = "Open a file";
+        request.folder = dir.filePath("Parent/Current");
+        ChooserDialog dialog(request, ":1.1", [](uint, const QVariantMap &) {});
+        Backend *backend = windows.open(request.folder, {}, choose ? &dialog : nullptr);
+        QVERIFY(backend);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        const auto close = qScopeGuard([&] {
+            window->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            FolderModel::listingPool().waitForDone();
+            QThreadPool::globalInstance()->waitForDone();
+        });
+        window->setProperty("viewMode", "columns");
+        if (!choose)
+            window->resize(875, 600);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        QCOMPARE(window->width(), 875);
+        QTRY_COMPARE(backend->folder()->count(), 2);
+
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        QQuickItem *here = nullptr;
+        for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+            if (item->inherits("QQuickListView") && item->property("model").value<QObject *>() == backend->folder()) {
+                here = item;
+                break;
+            }
+        }
+        QVERIFY(here);
+        QQuickItem *viewport = here->parentItem();
+        while (viewport && !viewport->property("contentX").isValid())
+            viewport = viewport->parentItem();
+        QVERIFY(viewport);
+
+        const QString selectedPath = dir.filePath("Parent/Current/Selected folder");
+        const int folderRow = backend->folder()->indexOfPath(selectedPath);
+        QVERIFY(folderRow >= 0);
+        for (int i = 0; i <= folderRow; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(here->property("currentIndex").toInt(), folderRow);
+        QTRY_VERIFY(here->mapToItem(viewport, QPointF()).x() >= -1);
+        if (!choose)
+            QCOMPARE(here->width(), 390.0);
+        if (textPixels == 12)
+            QCOMPARE(here->width(), 260.0);
+
+        QQuickItem *inside = nullptr;
+        for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+            if (item->inherits("QQuickListView")) {
+                const auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                if (model && model->path() == selectedPath && item->isVisible()) {
+                    inside = item;
+                    break;
+                }
+            }
+        }
+        QVERIFY(inside);
+        QTRY_VERIFY(qobject_cast<FolderModel *>(inside->property("model").value<QObject *>())->count() == 1);
+        if (choose) {
+            QTRY_VERIFY(inside->mapToItem(viewport, QPointF(inside->width(), 0)).x() <= viewport->width() + 1);
+        } else {
+            QCOMPARE(inside->width(), here->width());
+            QTRY_VERIFY(inside->mapToItem(viewport, QPointF()).x() < viewport->width());
+        }
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(backend->path(), selectedPath);
+    }
+
     void columnsScaleDetailsMinimumWidthWithTextScale()
     {
         QTemporaryDir home, config;

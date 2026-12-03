@@ -12,7 +12,14 @@ FocusScope {
     id: view
 
     property alias currentIndex: here.currentIndex
-    readonly property int columnWidth: Math.round(260 * theme.textScale)
+    property bool fitTwoColumns: false
+    readonly property int preferredColumnWidth: Math.round(260 * theme.textScale)
+    // Keep both the current folder and the selected folder's contents legible
+    // in the narrower file chooser when enlarged text would otherwise push a
+    // column out of view (#243).
+    readonly property int columnWidth: fitTwoColumns && flick.width > 1
+                                       ? Math.min(preferredColumnWidth, Math.floor((flick.width - 1) / 2))
+                                       : preferredColumnWidth
     readonly property int columnStep: columnWidth + 1
     onColumnStepChanged: Qt.callLater(view.revealIfNeeded)
     readonly property int rowHeight: Math.round(32 * theme.textScale)
