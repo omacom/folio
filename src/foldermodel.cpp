@@ -1217,9 +1217,12 @@ QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool sh
                 if (url.isLocalFile()) {
                     // Fully decoded URLs can replace invalid percent-encoded
                     // bytes with U+FFFD, pointing Recents at another item.
+                    const QString host = url.host();
+                    const QString path = url.path(QUrl::FullyDecoded);
                     const QByteArray raw = QByteArray::fromPercentEncoding(url.path(QUrl::FullyEncoded).toLatin1());
-                    if (!raw.contains('\0') && QFile::encodeName(url.path(QUrl::FullyDecoded)) == raw)
-                        used.push_back({url.toLocalFile(), when});
+                    if ((host.isEmpty() || host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0)
+                        && path.startsWith(QLatin1Char('/')) && !raw.contains('\0') && QFile::encodeName(path) == raw)
+                        used.push_back({path, when});
                 }
             }
         }
