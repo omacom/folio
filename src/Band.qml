@@ -27,6 +27,7 @@ MouseArea {
     property point start
     property point end
     property bool dragging: false
+    property bool adding: false
     property var before: []
 
     z: -1
@@ -50,7 +51,7 @@ MouseArea {
         start = Qt.point(mouse.x, mouse.y)
         end = start
         dragging = false
-        const adding = (mouse.modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
+        adding = (mouse.modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         before = []
         if (adding && backend.folder.selectedCount > 0)
             for (let i = 0; i < view.count; ++i)
@@ -83,9 +84,10 @@ MouseArea {
             view.contentY = Math.max(0, view.contentY - 16)
     }
     onReleased: {
-        // A click on empty space lets go of the cursor too, so keys that act
-        // on the cursor's item (Delete, F2, Return) have nothing to act on.
-        if (!dragging) {
+        // A plain click on empty space lets go of the cursor too, so keys that
+        // act on the cursor's item (Delete, F2, Return) have nothing to act on.
+        // Holding Ctrl or Alt preserves the current selection.
+        if (!dragging && !adding) {
             backend.folder.clearSelection()
             view.letGo()
         }

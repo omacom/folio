@@ -219,7 +219,7 @@ Item {
     TapHandler {
         id: tap
         onTapped: row.clicked(tap.point.modifiers)
-        onDoubleTapped: row.activated()
+        onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) row.activated()
     }
 
     // Like the tiles: dragged, a row is a file for the sidebar or another

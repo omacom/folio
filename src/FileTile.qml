@@ -184,7 +184,7 @@ Item {
         TapHandler {
             id: tap
             onTapped: tile.clicked(tap.point.modifiers)
-            onDoubleTapped: tile.activated()
+            onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) tile.activated()
         }
     }
 

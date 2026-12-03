@@ -2250,11 +2250,21 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(100, 60));
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
 
-        // Ctrl+click adds another one, and clicking it again takes it out.
-        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 60));
-        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a"), home.filePath("c")}));
-        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 120));
+        // Ctrl+click adds another one, and rapidly Ctrl+clicking the exact same
+        // spot again removes it without triggering double-click activation.
+        QVERIFY(QDir(home.path()).mkdir("zdir"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 8);
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(100, 60));
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 260));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a"), home.filePath("zdir")}));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 260));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
+        QCOMPARE(backend.path(), home.path());
+
+        // Ctrl+clicking empty space between tiles preserves the selection.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(200, 100));
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a")}));
 
         // Ctrl+Shift+click adds a disjoint range without dropping the first selection.
         QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 60));
@@ -2271,7 +2281,8 @@ private slots:
                               QPoint(200 + step * 30, 100 + step * 15));
         QTest::mouseRelease(window, Qt::LeftButton, Qt::ControlModifier, QPoint(500, 250));
         QTRY_COMPARE(backend.folder()->selectedPaths(),
-                     QStringList({home.filePath("a"), home.filePath("b"), home.filePath("c"), home.filePath("g")}));
+                     QStringList({home.filePath("a"), home.filePath("b"), home.filePath("c"),
+                                  home.filePath("g"), home.filePath("zdir")}));
     }
 
     void folderViewsKeepNoCacheBuffer_data()
