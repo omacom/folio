@@ -1564,6 +1564,19 @@ private slots:
         QVERIFY(!a.foldersFirst());
         QVERIFY(!Backend::foldersFirstDefault());
         QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("a.txt"));
+
+        // An external Folio process (e.g. a portal file chooser) changing the
+        // preference on disk syncs across all live panes when activated.
+        {
+            QSettings ext(settings, QSettings::IniFormat);
+            ext.setValue("foldersFirst", true);
+            ext.sync();
+        }
+        a.keepWorkingDirectory();
+        QVERIFY(a.foldersFirst());
+        QVERIFY(b.foldersFirst());
+        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("zdir"));
+        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("zdir"));
     }
 
     void folderSortsAsTheCollatorCompares()

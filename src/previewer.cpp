@@ -386,10 +386,17 @@ void Previewer::stepped() {
 }
 
 void Previewer::receive(const QString &line) {
-    if (line == "stepped")
+    if (line == "stepped") {
         stepped();
-    else if (!line.isEmpty())
+    } else if (line == "folders-first 1" || line == "folders-first 0") {
+        const bool foldersFirst = line.endsWith('1');
+        if (foldersFirst != m_foldersFirst) {
+            m_foldersFirst = foldersFirst;
+            relist();
+        }
+    } else if (!line.isEmpty()) {
         show(line);
+    }
 }
 
 void Previewer::report(const QString &line) {

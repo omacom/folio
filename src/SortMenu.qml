@@ -26,7 +26,7 @@ FolioMenu {
 
     FolioMenuItem {
         text: qsTr("Folders first")
-        checked: !!menu.target.foldersFirst
-        onTriggered: menu.target.foldersFirst = !menu.target.foldersFirst
+        checked: !!menu.target.folder.foldersFirst
+        onTriggered: menu.target.setFoldersFirst(!menu.target.folder.foldersFirst)
     }
 }

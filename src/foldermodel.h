@@ -99,7 +99,7 @@ public:
     bool foldersFirst() const { return m_foldersFirst; }
     void setFoldersFirst(bool foldersFirst);
     // Goes to `path` already in `sort` and `foldersFirst`, listing it once.
-    void setPath(const QString &path, const QString &sort, bool foldersFirst = false);
+    void setPath(const QString &path, const QString &sort, bool foldersFirst);
     QString query() const { return m_query; }
     void setQuery(const QString &query);
     QVariantList items() const { return m_items; }

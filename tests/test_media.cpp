@@ -966,6 +966,19 @@ private slots:
         grouped.previous();
         QCOMPARE(grouped.viewer(), QString("folder"));
 
+        // Live toggle over stdin updates sibling order without changing what's shown.
+        grouped.show(dir.filePath("a.md"));
+        QCOMPARE(grouped.index(), 1);
+        QSignalSpy relisted(&grouped, &Previewer::listed);
+        grouped.receive("folders-first 0");
+        QVERIFY(relisted.wait(3000));
+        QCOMPARE(grouped.item().value("name").toString(), QString("a.md"));
+        QCOMPARE(grouped.index(), 0);
+        grouped.receive("folders-first 1");
+        QVERIFY(relisted.wait(3000));
+        QCOMPARE(grouped.item().value("name").toString(), QString("a.md"));
+        QCOMPARE(grouped.index(), 1);
+
         // Folio pointing at a sibling keeps the list; another folder starts over.
         previewer.show(dir.filePath("a.md"));
         QCOMPARE(previewer.index(), 0);
