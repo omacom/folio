@@ -61,6 +61,7 @@ Rectangle {
             [qsTr("Copy, cut, paste"), [["Ctrl", "C"], ["Ctrl", "X"], ["Ctrl", "V"]]],
             [qsTr("Copy the path as text"), [["Ctrl", "Shift", "C"]]],
             [qsTr("Rename"), [["F2"]]],
+            [qsTr("Properties: size, dates, owner, permissions"), [["Ctrl", "I"]]],
             [qsTr("Duplicate"), [["Ctrl", "Shift", "D"]]],
             [qsTr("New folder"), [["Ctrl", "Shift", "N"]]],
             [qsTr("Preview the selected file"), [["Space"]]],

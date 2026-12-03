@@ -1,4 +1,5 @@
 {
+  "%1 (%2 bytes)": "%1 (%2 bytes)",
   "%1 (%2)": "%1 (%2)",
   "%1 (copy %2)%3": "%1 (copy %2)%3",
   "%1 (copy)%2": "%1 (copy)%2",
@@ -27,12 +28,25 @@
   "%1 isn't a folder.": "%1 isn't a folder.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 keeps at most %2 characters of a drive's name.",
   "%1 of %2": "%1 of %2",
+  "%1 on disk": "%1 on disk",
   "%1 printed too much.": "%1 printed too much.",
   "%1 stopped with code %2.": "%1 stopped with code %2.",
   "%1 will be deleted permanently. This can't be undone.": "%1 will be deleted permanently. This can't be undone.",
   "%1 · %2": "%1 · %2",
   "%1 × %2": "%1 × %2",
   "%1: %2": "%1: %2",
+  "%Ln Items": {
+    "one": "%Ln Item",
+    "other": "%Ln Items"
+  },
+  "%Ln files": {
+    "one": "%Ln file",
+    "other": "%Ln files"
+  },
+  "%Ln folders": {
+    "one": "%Ln folder",
+    "other": "%Ln folders"
+  },
   "%Ln items": {
     "one": "%Ln item",
     "other": "%Ln items"
@@ -41,10 +55,16 @@
     "one": "%Ln item will be deleted permanently. This can't be undone.",
     "other": "%Ln items will be deleted permanently. This can't be undone."
   },
+  "%Ln unreadable": {
+    "one": "%Ln unreadable",
+    "other": "%Ln unreadable"
+  },
+  "(missing)": "(missing)",
   "A folder here is already called %1.": "A folder here is already called %1.",
   "A folder, or a server's address like sftp://host/": "A folder, or a server's address like sftp://host/",
   "A name can't contain \"/\".": "A name can't contain \"/\".",
   "A screenful up or down": "A screenful up or down",
+  "Accessed": "Accessed",
   "Add or remove one": "Add or remove one",
   "Add the exported folder, as in nfs://%1/export.": "Add the exported folder, as in nfs://%1/export.",
   "Archive": "Archive",
@@ -88,6 +108,7 @@
   "Connect": "Connect",
   "Connect as Guest": "Connect as Guest",
   "Connecting to %1…": "Connecting to %1…",
+  "Contains": "Contains",
   "Copied %1, but couldn't remove the original.": "Copied %1, but couldn't remove the original.",
   "Copy": "Copy",
   "Copy Path": "Copy Path",
@@ -142,6 +163,7 @@
   "Couldn't save the pin to %1.": "Couldn't save the pin to %1.",
   "Couldn't start a terminal: xdg-terminal-exec isn't installed.": "Couldn't start a terminal: xdg-terminal-exec isn't installed.",
   "Couldn't unmount %1: %2": "Couldn't unmount %1: %2",
+  "Counting…": "Counting…",
   "Created": "Created",
   "Cut": "Cut",
   "Delete": "Delete",
@@ -231,16 +253,19 @@
   "Hide Hidden Files": "Hide Hidden Files",
   "Home": "Home",
   "Into a folder / back out": "Into a folder / back out",
+  "It's no longer there.": "It's no longer there.",
   "Keep Both": "Keep Both",
   "Keyboard shortcuts": "Keyboard shortcuts",
   "Kind": "Kind",
   "Leave the password out of the address; enter it when asked to sign in.": "Leave the password out of the address; enter it when asked to sign in.",
   "Link loop": "Link loop",
+  "Location": "Location",
   "Make Executable": "Make Executable",
   "Make Not Executable": "Make Not Executable",
   "Making a preview…": "Making a preview…",
   "Merge": "Merge",
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.",
+  "Missing": "Missing",
   "Modified": "Modified",
   "Mount": "Mount",
   "Move the selection": "Move the selection",
@@ -292,6 +317,7 @@
   "Opening %1…": "Opening %1…",
   "Opens with": "Opens with",
   "Original location": "Original location",
+  "Owner": "Owner",
   "Page %1 of %2": "Page %1 of %2",
   "Password": "Password",
   "Paste": "Paste",
@@ -310,6 +336,8 @@
   "Previewing PDFs needs Qt PDF, from the qt6-webengine package.": "Previewing PDFs needs Qt PDF, from the qt6-webengine package.",
   "Previous (%1)": "Previous (%1)",
   "Previous / next file": "Previous / next file",
+  "Properties": "Properties",
+  "Properties: size, dates, owner, permissions": "Properties: size, dates, owner, permissions",
   "Recents": "Recents",
   "Redid compressing into %1.": "Redid compressing into %1.",
   "Redid copying %Ln items.": {
@@ -429,6 +457,7 @@
   "This folder no longer exists.": "This folder no longer exists.",
   "Trash": "Trash",
   "Try again once the work under way is done.": "Try again once the work under way is done.",
+  "Type": "Type",
   "Type a path or a server's address": "Type a path or a server's address",
   "Undid compressing into %1.": "Undid compressing into %1.",
   "Undid copying %Ln items.": {

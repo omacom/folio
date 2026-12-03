@@ -1482,6 +1482,62 @@ private slots:
         QCOMPARE(window->property("answer").toString(), QString());
     }
 
+    void propertiesSaysHowBigAFolderIs()
+    {
+        // Properties counts a folder in the background, and Escape closes it.
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("work/old"));
+        write(home.filePath("work/plan.md"), QByteArray(1200, 'p'));
+        write(home.filePath("work/old/plan.md"), QByteArray(800, 'o'));
+        Theme theme(home.filePath("theme"));
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+        Backend backend(home.path());
+        Places places(home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\n"
+                          "Window {\n"
+                          "    width: 800; height: 600; visible: true\n"
+                          "    PropertiesDialog { id: dialog; objectName: 'dialog'; anchors.fill: parent }\n"
+                          "    function open(paths) { dialog.open(paths) }\n"
+                          "}\n",
+                          QUrl::fromLocalFile(sourceFolder() + "/PropertiesDialogTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        auto *dialog = root->findChild<QQuickItem *>("dialog");
+        QVERIFY(dialog);
+
+        QMetaObject::invokeMethod(window, "open", Q_ARG(QVariant, QStringList{home.filePath("work")}));
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(dialog->property("title").toString(), QString("work"));
+        QTRY_VERIFY(dialog->property("facts").toMap().value("measured").toBool());
+        const QVariantMap facts = dialog->property("facts").toMap();
+        QCOMPARE(facts.value("bytes").toLongLong(), qint64(2000));
+        QCOMPARE(facts.value("files").toLongLong(), qint64(2));
+        QCOMPARE(facts.value("folders").toLongLong(), qint64(1));
+        auto *size = dialog->findChild<QQuickItem *>("sizeValue");
+        QVERIFY(size);
+        QVERIFY2(size->property("text").toString().contains(" bytes)"), qPrintable(size->property("text").toString()));
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!dialog->isVisible());
+
+        // Two items: how many, together.
+        const QStringList two{home.filePath("work/plan.md"), home.filePath("work/old")};
+        QMetaObject::invokeMethod(window, "open", Q_ARG(QVariant, two));
+        QCOMPARE(dialog->property("title").toString(), QString("2 Items"));
+        QTRY_VERIFY(dialog->property("facts").toMap().value("measured").toBool());
+        QCOMPARE(dialog->property("facts").toMap().value("bytes").toLongLong(), qint64(2000));
+        QCOMPARE(dialog->property("facts").toMap().value("location").toString(), home.filePath("work"));
+    }
+
     void folderKeyboardScrolls_data()
     {
         QTest::addColumn<QString>("viewType");
