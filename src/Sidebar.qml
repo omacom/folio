@@ -160,14 +160,24 @@ Rectangle {
     function pinAt(scenePosition) {
         if (!flick.contains(flick.mapFromItem(null, scenePosition)))
             return null
-        const at = column.mapFromItem(null, scenePosition)
-        const row = column.childAt(at.x, at.y)
-        return row && row.index !== undefined && pinRows.itemAt(row.index) === row ? row : null
+        const y = column.mapFromItem(null, scenePosition).y
+        for (let i = 0; i < pinRows.count; ++i) {
+            const row = pinRows.itemAt(i)
+            if (!row)
+                continue
+            const bottom = row.y + row.height + (i + 1 < pinRows.count ? column.spacing : 0)
+            if (y >= row.y && y < bottom)
+                return row
+        }
+        return null
     }
     function movePin(path, destination) {
-        const keepCursor = rows[cursor]?.path === path
-        if (places.movePin(path, destination) && keepCursor)
-            cursor = pinnedAt + places.pinned.findIndex(pin => pin.path === path)
+        const keepCursor = cursor >= pinnedAt && cursor < viewsAt && rows[cursor]?.path === path
+        if (!places.movePin(path, destination) || !keepCursor)
+            return
+        const at = places.pinned.findIndex(pin => pin.path === path)
+        if (at >= 0)
+            cursor = pinnedAt + at
     }
 
     Loader {
@@ -374,6 +384,7 @@ Rectangle {
         anchors.bottomMargin: viewButtons.item ? viewButtons.implicitHeight + viewButtons.anchors.bottomMargin * 2 : 0
         contentHeight: column.implicitHeight + 20 + fade.height
         clip: true
+        acceptedButtons: Qt.NoButton
         boundsBehavior: Flickable.StopAtBounds
 
         ColumnLayout {
@@ -437,6 +448,7 @@ Rectangle {
                     opacity: pinDrag.active ? 0.5 : 1
                     DragHandler {
                         id: pinDrag
+                        enabled: places.pinned.length > 1
                         target: null
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                         cursorShape: Qt.ClosedHandCursor

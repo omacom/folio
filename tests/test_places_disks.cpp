@@ -234,12 +234,13 @@ private slots:
         Places places(home.path());
         QCOMPARE(places.pinned().size(), 2);
 
-        // A GTK app adds entries between sidebar refreshes.
+        // A GTK app adds entries between sidebar refreshes. Moving a pin keeps
+        // untouched bookmarks in place and duplicate lines contiguous.
         write(bookmarks, firstLine + duplicate + downloads + secondLine + remote + thirdLine + missing);
         QVERIFY(places.movePin(first, third));
         QFile file(bookmarks);
         QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(file.readAll(), secondLine + thirdLine + downloads + firstLine + remote + duplicate + missing);
+        QCOMPARE(file.readAll(), downloads + secondLine + remote + thirdLine + firstLine + duplicate + missing);
         file.close();
 
         const Places reloaded(home.path());
@@ -258,13 +259,18 @@ private slots:
             const QString folder = QFileInfo(bookmarks).absolutePath();
             const auto permissions = QFile::permissions(folder);
             QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+            const auto restore = qScopeGuard([&] { QFile::setPermissions(folder, permissions); });
             QSignalSpy failed(&places, &Places::failed);
-            const bool moved = places.movePin(first, second);
-            QVERIFY(QFile::setPermissions(folder, permissions));
-            QVERIFY(!moved);
+            QVERIFY(!places.movePin(first, second));
             QCOMPARE(failed.count(), 1);
             QCOMPARE(places.pinned(), reloaded.pinned());
         }
+
+        // Moving back up places the moved pin's lines before the destination.
+        QVERIFY(places.movePin(first, second));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), downloads + firstLine + duplicate + secondLine + remote + thirdLine + missing);
+        file.close();
     }
 
     void placesUnpinReportsSaveFailure()
@@ -529,7 +535,6 @@ private slots:
             QVERIFY(QDir(home.path()).mkpath(dir));
             QCOMPARE(places.pin(home.filePath(dir)), QString());
         }
-        places.refresh();
         Theme theme(home.filePath("theme"));
         FileOps fileOps;
         Backend backend(home.path());
@@ -550,8 +555,10 @@ private slots:
         component.setData(R"(
             import QtQuick
             Window {
+                id: win
+                property int sidebarHeight: 480
                 width: 650; height: 480; visible: true
-                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: parent.height }
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: win.sidebarHeight }
                 function rowNamed(name) {
                     const stack = [sidebar]
                     while (stack.length > 0) {
@@ -562,6 +569,9 @@ private slots:
                     }
                     return null
                 }
+                function flickable() {
+                    return Array.from(sidebar.children).find(c => c.contentHeight !== undefined)
+                }
             }
         )", QUrl::fromLocalFile(sourceFolder() + "/SidebarPinsTest.qml"));
         std::unique_ptr<QObject> root(component.create());
@@ -570,6 +580,10 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         auto *sidebar = root->findChild<QQuickItem *>("sidebar");
         QVERIFY(sidebar);
+        QVariant flickResult;
+        QMetaObject::invokeMethod(root.get(), "flickable", Q_RETURN_ARG(QVariant, flickResult));
+        auto *flick = flickResult.value<QQuickItem *>();
+        QVERIFY(flick);
         auto position = [&](const QString &name) {
             QVariant result;
             QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
@@ -604,6 +618,20 @@ private slots:
         drag(position("First"), position("Second"), position("Second"));
         QTRY_COMPARE(order(), QStringList({"First", "Second", "Third"}));
 
+        // Vertical pin drags still work when the sidebar is scrollable, and
+        // drops inside the sidebar's horizontal margin still hit the pin.
+        root->setProperty("sidebarHeight", 220);
+        QTRY_VERIFY(flick->property("contentHeight").toReal() > flick->height());
+        QTRY_VERIFY(position("First").y() < position("Third").y());
+        const QPoint thirdMargin(4, position("Third").y());
+        drag(position("First"), thirdMargin, thirdMargin);
+        QTRY_COMPARE(order(), QStringList({"Second", "Third", "First"}));
+        QCOMPARE(flick->property("contentY").toReal(), 0.0);
+        QTRY_VERIFY(position("Second").y() < position("First").y());
+        drag(position("First"), position("Second"), position("Second"));
+        QTRY_COMPARE(order(), QStringList({"First", "Second", "Third"}));
+        root->setProperty("sidebarHeight", 480);
+
         // The first pin can move down. The keyboard cursor follows it so it
         // can be moved back up using the menu again.
         QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
@@ -621,6 +649,19 @@ private slots:
         QTRY_VERIFY(position("First").y() < position("Second").y());
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, position("Second"));
         QTRY_COMPARE(backend.path(), home.filePath("Work/Second"));
+
+        // A lone pin isn't draggable.
+        places.unpin(home.filePath("Work/Second"));
+        places.unpin(home.filePath("Work/Third"));
+        QTRY_COMPARE(order(), QStringList({"First"}));
+        QTRY_VERIFY(!position("First").isNull());
+        const QPoint lone = position("First");
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, lone);
+        QTest::mouseMove(window, lone + QPoint(0, 20));
+        QTest::mouseMove(window, lone + QPoint(0, 40));
+        QCoreApplication::processEvents();
+        QVERIFY(!sidebar->property("draggedPin").value<QQuickItem *>());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, lone + QPoint(0, 40));
     }
 
     void sidebarMenusSurviveDelegateRebuildAndPositionInLtrAndRtl()

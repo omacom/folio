@@ -6,7 +6,6 @@
 #include <QCollator>
 #include <QDir>
 #include <QFile>
-#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -435,38 +434,49 @@ void Places::unpin(const QString &path) {
 }
 
 bool Places::movePin(const QString &path, const QString &destination) {
-    // GTK may have changed its bookmarks since the sidebar last refreshed.
-    QStringList lines = readBookmarkLines();
-    QStringList order;
-    for (const QVariant &pin : parseBookmarks(lines, m_home, m_hidden))
-        order << pin.toMap().value("path").toString();
-    const qsizetype from = order.indexOf(QDir::cleanPath(path));
-    const qsizetype to = order.indexOf(QDir::cleanPath(destination));
-    if (from < 0 || to < 0 || from == to)
+    const QString fromPath = QDir::cleanPath(path);
+    const QString toPath = QDir::cleanPath(destination);
+    auto isPin = [&](const QString &candidate) {
+        return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
+               && QFileInfo(candidate).isDir();
+    };
+    if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
-    order.move(from, to);
 
-    // Put the pins back into their existing slots. Keep all lines for a
-    // duplicate pin together so its first label and its new order survive.
-    QHash<QString, QStringList> linesByPath;
-    for (const QString &pin : order)
-        linesByPath.insert(pin, {});
-    QList<qsizetype> pinSlots;
+    // GTK may have changed its bookmarks since the sidebar last refreshed.
+    const QStringList lines = readBookmarkLines();
+    QStringList moved, kept;
+    qsizetype fromFirst = -1, toFirst = -1, toInKept = -1;
     for (qsizetype i = 0; i < lines.size(); ++i) {
-        const QString pin = parseBookmarkLine(lines[i]).localPath;
-        auto entry = linesByPath.find(pin);
-        if (entry != linesByPath.end()) {
-            entry.value() << lines[i];
-            pinSlots << i;
+        const QString localPath = parseBookmarkLine(lines[i]).localPath;
+        if (localPath == fromPath) {
+            if (fromFirst < 0)
+                fromFirst = i;
+            moved << lines[i];
+        } else {
+            if (localPath == toPath && toFirst < 0) {
+                toFirst = i;
+                toInKept = kept.size();
+            }
+            kept << lines[i];
         }
     }
-    qsizetype slot = 0;
-    for (const QString &pin : order) {
-        const auto entry = linesByPath.constFind(pin);
-        for (const QString &line : entry.value())
-            lines[pinSlots[slot++]] = line;
-    }
-    if (!writeBookmarkLines(lines)) {
+    if (fromFirst < 0 || toFirst < 0)
+        return false;
+
+    // Keep duplicate lines for the moved pin together and place them right
+    // before or after the destination's first line, leaving untouched
+    // bookmarks where they are.
+    const qsizetype insertAt = fromFirst < toFirst ? toInKept + 1 : toInKept;
+    QStringList reordered;
+    reordered.reserve(lines.size());
+    for (qsizetype i = 0; i < insertAt; ++i)
+        reordered << kept[i];
+    reordered << moved;
+    for (qsizetype i = insertAt; i < kept.size(); ++i)
+        reordered << kept[i];
+
+    if (!writeBookmarkLines(reordered)) {
         emit failed(tr("Couldn't save the pin order to %1.").arg(bookmarksPath()));
         return false;
     }
