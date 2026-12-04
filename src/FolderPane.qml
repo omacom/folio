@@ -607,8 +607,7 @@ FocusScope {
             onLoaded: {
                 if (pane.viewMode === "columns")
                     item.detailsPane = pane
-                else
-                    item.zoom = Qt.binding(() => pane.zoom)
+                item.zoom = Qt.binding(() => pane.zoom)
                 if (pane.cursorLetGo)
                     item.letGo()
                 else
@@ -653,7 +652,7 @@ FocusScope {
             // handler without a parent is the garbage collector's to delete.
             WheelHandler {
                 parent: view.item || view
-                enabled: pane.viewMode !== "columns" && !pane.modalOpen
+                enabled: !pane.modalOpen
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 acceptedModifiers: Qt.ControlModifier
                 // A touchpad sends many small deltas: a step per notch's worth

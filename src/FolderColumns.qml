@@ -27,7 +27,8 @@ FocusScope {
     }
     readonly property int columnStep: columnWidth + 1
     onColumnStepChanged: Qt.callLater(view.revealEnd, true)
-    readonly property int rowHeight: Math.round(32 * theme.textScale)
+    property real zoom: 1
+    readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
     // PreviewPane's minimum readable width, scaled with the font so scaled
     // labels and controls stay legible.
     readonly property int minDetailsWidth: Math.round(300 * theme.textScale)
@@ -491,6 +492,7 @@ FocusScope {
                         }
                         delegate: FileRow {
                             width: column.width
+                            zoom: view.zoom
                             chevron: true
                             trail: name === ancestor.next
                             onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
@@ -539,6 +541,7 @@ FocusScope {
 
                 delegate: FileRow {
                     width: here.width
+                    zoom: view.zoom
                     chevron: true
                     current: selected
                     onClicked: (modifiers) => {
@@ -591,6 +594,7 @@ FocusScope {
                 ColumnEmptyClick { items: inside; folder: view.selected.path ?? "" }
                 delegate: FileRow {
                     width: inside.width
+                    zoom: view.zoom
                     chevron: true
                     onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                     onActivated: backend.open(path)
