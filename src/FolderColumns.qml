@@ -29,6 +29,8 @@ FocusScope {
     onColumnStepChanged: Qt.callLater(view.revealEnd, true)
     property real zoom: 1
     readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
+    // The rows reflow, so bring the cursor's row back into view, as the list does.
+    onRowHeightChanged: Qt.callLater(() => { if (here.currentIndex >= 0) { here.forceLayout(); here.positionViewAtIndex(here.currentIndex, ListView.Contain) } })
     // PreviewPane's minimum readable width, scaled with the font so scaled
     // labels and controls stay legible.
     readonly property int minDetailsWidth: Math.round(300 * theme.textScale)
@@ -468,6 +470,10 @@ FocusScope {
                         Connections {
                             target: translator
                             function onChanged() { if (column.model) column.model.reload() }
+                        }
+                        Connections {
+                            target: view
+                            function onRowHeightChanged() { Qt.callLater(column.revealNext) }
                         }
                         function revealNext() {
                             if (!model || model.count === 0 || height <= 0)

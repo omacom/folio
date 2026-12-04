@@ -1909,6 +1909,108 @@ private slots:
         QTRY_COMPARE(rowHeight(), 24.0);
     }
 
+    // The columns follow the same size step as the list: their rows grow
+    // with Ctrl+=, Ctrl+scroll and shrink back with Ctrl+0.
+    void columnRowsFollowTheSizeStep()
+    {
+        QTemporaryDir home, plugins;
+        QDir(home.path()).mkpath("files");
+        for (int i = 0; i < 60; ++i)
+            write(home.filePath(QString("files/f%1.txt").arg(i, 2, 10, QChar('0'))), "x");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        Plugins bundled("en", {plugins.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &bundled);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", &places);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 900; height: 620; visible: true
+                property string viewMode: "columns"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnSizeTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *pane = root->property("paneItem").value<QObject *>();
+        backend.navigate(home.filePath("files"));
+        QTRY_COMPARE(backend.folder()->count(), 60);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+        QQuickItem *columns = nullptr;
+        for (auto *item : root->findChildren<QQuickItem *>())
+            if (item->metaObject()->indexOfProperty("rowHeight") >= 0
+                && item->metaObject()->indexOfProperty("columnStep") >= 0)
+                columns = item;
+        QVERIFY(columns);
+        // A row of the active column, as drawn.
+        const std::function<qreal(QQuickItem *)> rowIn = [&](QQuickItem *parent) -> qreal {
+            for (auto *item : parent->childItems()) {
+                if (item->metaObject()->indexOfProperty("picture") >= 0 && item->isVisible())
+                    return item->height();
+                if (const qreal found = rowIn(item))
+                    return found;
+            }
+            return 0.0;
+        };
+        const auto firstRowHeight = [&] { return rowIn(columns); };
+        QTRY_COMPARE(columns->property("rowHeight").toReal(), 32.0);
+        QTRY_COMPARE(firstRowHeight(), 32.0);
+
+        QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+        QTRY_COMPARE(columns->property("rowHeight").toReal(), 40.0);
+        QTRY_COMPARE(firstRowHeight(), 40.0);
+        const QPointF middle(columns->width() / 2, columns->height() / 2);
+        QWheelEvent up(columns->mapToScene(middle), columns->mapToScene(middle), QPoint(), QPoint(0, 240), Qt::NoButton,
+                       Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QGuiApplication::sendEvent(window, &up);
+        QTRY_COMPARE(columns->property("rowHeight").toReal(), 64.0);
+        QCOMPARE(root->property("zoom").toReal(), 2.0);
+        QTest::keyClick(window, Qt::Key_0, Qt::ControlModifier);
+        QTRY_COMPARE(columns->property("rowHeight").toReal(), 32.0);
+        QTRY_COMPARE(firstRowHeight(), 32.0);
+
+        // Zooming in keeps the selected row on screen, even from the end of a long column.
+        QTest::keyClick(window, Qt::Key_End);
+        QQuickItem *active = nullptr;
+        for (auto *item : root->findChildren<QQuickItem *>())
+            if (item->metaObject()->indexOfProperty("currentItem") >= 0 && item->property("currentIndex").toInt() == 59)
+                active = item;
+        QVERIFY(active);
+        const auto selectedRowShown = [&] {
+            auto *row = active->property("currentItem").value<QQuickItem *>();
+            if (!row)
+                return false;
+            const QRectF rect = row->mapRectToItem(active, QRectF(0, 0, row->width(), row->height()));
+            return rect.top() >= 0 && rect.bottom() <= active->height();
+        };
+        QTRY_VERIFY(selectedRowShown());
+        QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+        QTRY_COMPARE(columns->property("rowHeight").toReal(), 48.0);
+        QTRY_VERIFY(selectedRowShown());
+    }
+
     void listKeepsARenamedNestedItemSelected()
     {
         QTemporaryDir home, plugins;
