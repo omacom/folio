@@ -23,6 +23,7 @@ class QMimeData;
 class FileOps : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
     Q_PROPERTY(int cutCount READ cutCount NOTIFY clipboardChanged)
     Q_PROPERTY(QVariantMap clash READ clash NOTIFY clashChanged)
@@ -33,6 +34,9 @@ public:
     ~FileOps() override;
 
     QString busy() const { return m_busy; }
+    // How far the work under way has got (0..1), or -1 when there is no
+    // known fraction yet (idle, measuring folders, or open-ended work).
+    qreal progress() const { return m_progress; }
     bool canPaste() const;
     // How many items the clipboard holds cut, and whether `path` is one or inside one, which the views draw dimmer.
     int cutCount() const { return int(m_cut.size()); }
@@ -43,8 +47,9 @@ public:
     struct Job {
         std::atomic<bool> cancelled = false;
         std::atomic<int> done = 0, total = 0;
-        // Bytes copied so far, for showing progress through one big file.
-        std::atomic<qint64> bytes = 0;
+        // Bytes copied so far, and total bytes to copy (-1 while measuring
+        // folders before copying starts, 0 when not measured in bytes).
+        std::atomic<qint64> bytes = 0, totalBytes = 0;
         // A single folder counts what's in it as its items, set by the
         // worker once it has listed it.
         QString countIn;
@@ -294,6 +299,8 @@ public:
 
 signals:
     void busyChanged();
+    void progressChanged();
+    void jobFinished();
     void clipboardChanged();
     void failed(const QString &message);
     // Files whose permissions setExecutable changed.
@@ -316,6 +323,7 @@ signals:
 
 private:
     void setBusy(const QString &busy);
+    void setProgress(qreal progress);
     void deleteIfDone();
     // What a piece of work takes part in beside other panes' (see
     // canStart()): file work, an undo or redo, or changing a drive.
@@ -336,7 +344,13 @@ private:
     // returns to `done`, back on this one. Refused (saying so) when other
     // panes' work came first.
     template <typename Work, typename Done>
-    bool inBackground(const std::function<QString(const Job &)> &label, Work work, Done done, Lane lane = Lane::Files);
+    bool inBackground(const std::function<QString(const Job &)> &label, Work work, Done done, Lane lane = Lane::Files,
+                      QStringList activePaths = {});
+    // Runs a quick delete/trash off the UI thread alongside active file work
+    // in this pane, as long as its paths don't overlap any active or pending work.
+    template <typename Work, typename Done>
+    bool runBeside(const QStringList &paths, Work work, Done done);
+    static bool overlapsActiveWork(const QStringList &paths);
     // Copies or moves, first asking about each name that's taken, then off
     // the UI thread, showing how far it's got meanwhile.
     void transferInBackground(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard);
@@ -354,11 +368,17 @@ private:
     void sayStopped(const Job &job);
 
     QString m_busy;
+    qreal m_progress = -1;
     // The clipboard's cut items, read once each time it changes.
     QSet<QString> m_cut;
     std::shared_ptr<Job> m_job;
     // The lane this pane's work under way is counted in.
     std::optional<Lane> m_lane;
+    // Paths touched by this pane's running job or side deletes, so a delete
+    // beside an active copy never touches what's being copied or deleted.
+    QStringList m_activePaths;
+    QList<std::pair<int, QStringList>> m_sideWork;
+    int m_nextSideId = 0;
     // Work waiting on answers about the names it would take: each item
     // whose name is taken, with the folder it's going into, and what
     // carries on once the last answer is in.
@@ -366,6 +386,7 @@ private:
         QList<std::pair<QString, QString>> clashing;
         QHash<QString, Choice> choices;
         std::function<void(const QHash<QString, Choice> &)> then;
+        QStringList activePaths;
     };
     std::optional<Pending> m_pending;
 };

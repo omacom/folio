@@ -94,9 +94,14 @@
   "Copy the path as text": "Copy the path as text",
   "Copy, cut, paste": "Copy, cut, paste",
   "Copying %1: %2 of %3…": "Copying %1: %2 of %3…",
+  "Copying %1…": "Copying %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Copying %L1 of %Ln item…",
     "other": "Copying %L1 of %Ln items…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Copying %Ln item: %1 of %2…",
+    "other": "Copying %Ln items: %1 of %2…"
   },
   "Copying %Ln items…": {
     "one": "Copying %Ln item…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Move to the trash",
   "Moved only part of %1: %2": "Moved only part of %1: %2",
   "Moving %1: %2 of %3…": "Moving %1: %2 of %3…",
+  "Moving %1…": "Moving %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Moving %L1 of %Ln item to the trash…",
     "other": "Moving %L1 of %Ln items to the trash…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "Moving %Ln item to the trash…",
     "other": "Moving %Ln items to the trash…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Moving %Ln item: %1 of %2…",
+    "other": "Moving %Ln items: %1 of %2…"
   },
   "Moving %Ln items…": {
     "one": "Moving %Ln item…",

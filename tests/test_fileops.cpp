@@ -4528,6 +4528,196 @@ private slots:
         QCOMPARE(obj->property("loadedCount").toInt(), 2);
         QCOMPARE(model->rowCount(), 2);
     }
+
+    void fileOpsFolderCopyReportsByteProgress()
+    {
+        QTemporaryDir from, to;
+        QVERIFY(from.isValid() && to.isValid());
+        QVERIFY(QDir(from.path()).mkpath("bios"));
+        QVERIFY(QDir(from.path()).mkpath("roms/sub"));
+        write(from.filePath("bios/a.bin"), QByteArray(4000, 'a'));
+        write(from.filePath("roms/sub/b.bin"), QByteArray(6000, 'b'));
+        // Symlink loop inside a copied folder must not hang sizing or inflate totalBytes.
+        QVERIFY(QFile::link(from.filePath("roms"), from.filePath("roms/loop")));
+
+        // Direct transfer() measures nested folder bytes without following symlinks.
+        {
+            FileOps::Job job;
+            QString error;
+            const QStringList made = FileOps::transfer({from.filePath("bios"), from.filePath("roms")}, to.path(),
+                                                       FileOps::Copy, &error, {}, &job);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(made, QStringList({"bios", "roms"}));
+            QCOMPARE(job.totalBytes.load(), qint64(10000));
+            QCOMPARE(job.bytes.load(), qint64(10000));
+        }
+
+        // Skipped clashes are excluded from totalBytes.
+        {
+            FileOps::Job job;
+            QString error;
+            const QHash<QString, FileOps::Choice> choices{{from.filePath("bios"), FileOps::Skip},
+                                                          {from.filePath("roms"), FileOps::KeepBoth}};
+            const QStringList made = FileOps::transfer({from.filePath("bios"), from.filePath("roms")}, to.path(),
+                                                       FileOps::Copy, &error, choices, &job);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(made.size(), 1);
+            QCOMPARE(job.totalBytes.load(), qint64(6000));
+            QCOMPARE(job.bytes.load(), qint64(6000));
+        }
+
+        // Same-drive move renames in place without scanning, while a fallback copy
+        // measures bytes and honours cancellation before creating the destination.
+        {
+            QTemporaryDir mvFrom, mvTo;
+            QVERIFY(QDir(mvFrom.path()).mkpath("folder"));
+            write(mvFrom.filePath("folder/data.bin"), QByteArray(5000, 'm'));
+            FileOps::Job job;
+            QString error;
+            const QStringList made = FileOps::transfer({mvFrom.filePath("folder")}, mvTo.path(), FileOps::Move, &error, {}, &job);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(made, QStringList({"folder"}));
+            QCOMPARE(job.totalBytes.load(), qint64(0));
+            QCOMPARE(job.bytes.load(), qint64(0));
+
+            FileOps::drivesRefuseNoReplace = true;
+            const auto restoreFlag = qScopeGuard([] { FileOps::drivesRefuseNoReplace = false; });
+            FileOps::Job fallbackJob;
+            const QStringList movedBack = FileOps::transfer({mvTo.filePath("folder")}, mvFrom.path(), FileOps::Move, &error, {}, &fallbackJob);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(movedBack, QStringList({"folder"}));
+            QCOMPARE(fallbackJob.totalBytes.load(), qint64(5000));
+            QCOMPARE(fallbackJob.bytes.load(), qint64(5000));
+
+            FileOps::Job cancelledJob;
+            cancelledJob.cancelled = true;
+            const QStringList none = FileOps::transfer({mvFrom.filePath("folder")}, mvTo.path(), FileOps::Move, &error, {}, &cancelledJob);
+            QVERIFY(none.isEmpty());
+            QVERIFY(!QFileInfo::exists(mvTo.filePath("folder")));
+        }
+
+        // Copying two folders reports byte progress and a determinate fraction instead
+        // of sticking on "Copying 2 of 2 items…".
+        {
+            QTemporaryDir liveTo;
+            const QByteArray pipe = QFile::encodeName(from.filePath("roms/pipe"));
+            QVERIFY(mkfifo(pipe.constData(), 0600) == 0);
+            const auto removePipe = qScopeGuard([&] { QFile::remove(from.filePath("roms/pipe")); });
+
+            FileOps ops;
+            QCOMPARE(ops.progress(), qreal(-1));
+            ops.copy({from.filePath("bios"), from.filePath("roms")});
+            ops.paste(liveTo.path());
+
+            int writer = -1;
+            const auto finish = qScopeGuard([&] {
+                if (writer >= 0)
+                    close(writer);
+                QTRY_VERIFY(ops.busy().isEmpty());
+            });
+            QVERIFY(QTest::qWaitFor([&] { return (writer = open(pipe.constData(), O_WRONLY | O_NONBLOCK)) >= 0; }));
+            QTRY_VERIFY(ops.progress() >= 0.4 && ops.progress() <= 1.0);
+            QVERIFY2(ops.busy().startsWith(QStringLiteral("Copying 2 items:")), qPrintable(ops.busy()));
+            QVERIFY2(ops.busy().contains(QStringLiteral(" of ")), qPrintable(ops.busy()));
+
+            close(std::exchange(writer, -1));
+            QTRY_VERIFY(ops.busy().isEmpty());
+            QCOMPARE(ops.progress(), qreal(-1));
+        }
+
+        // Copying a single folder reports its name and byte progress.
+        {
+            QTemporaryDir oneFrom, oneTo;
+            QVERIFY(QDir(oneFrom.path()).mkpath("huge/sub"));
+            write(oneFrom.filePath("huge/sub/data.bin"), QByteArray(8000, 'h'));
+            const QByteArray pipe = QFile::encodeName(oneFrom.filePath("huge/pipe"));
+            QVERIFY(mkfifo(pipe.constData(), 0600) == 0);
+
+            FileOps ops;
+            ops.copy({oneFrom.filePath("huge")});
+            ops.paste(oneTo.path());
+
+            int writer = -1;
+            const auto finish = qScopeGuard([&] {
+                if (writer >= 0)
+                    close(writer);
+                QTRY_VERIFY(ops.busy().isEmpty());
+            });
+            QVERIFY(QTest::qWaitFor([&] { return (writer = open(pipe.constData(), O_WRONLY | O_NONBLOCK)) >= 0; }));
+            QCOMPARE(::write(writer, "1234", 4), 4);
+            QTRY_VERIFY(ops.progress() > 0.0 && ops.progress() <= 1.0);
+            QVERIFY2(ops.busy().startsWith(QStringLiteral("Copying huge:")), qPrintable(ops.busy()));
+            QVERIFY2(ops.busy().contains(QStringLiteral(" of ")), qPrintable(ops.busy()));
+
+            close(std::exchange(writer, -1));
+            QTRY_VERIFY(ops.busy().isEmpty());
+            QCOMPARE(ops.progress(), qreal(-1));
+        }
+    }
+
+    void fileOpsDeleteRunsBesideAnActiveCopy()
+    {
+        QTemporaryDir data, from, to;
+        QVERIFY(data.isValid() && from.isValid() && to.isValid());
+        const auto restore = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        QVERIFY(QDir(from.path()).mkpath("huge"));
+        QVERIFY(QDir(from.path()).mkpath("other"));
+        QVERIFY(QDir(from.path()).mkpath("permanent"));
+        write(from.filePath("huge/data.bin"), QByteArray(4000, 'a'));
+        write(from.filePath("other/note.txt"), "trash me");
+        write(from.filePath("permanent/old.txt"), "delete me");
+        const QByteArray pipe = QFile::encodeName(from.filePath("huge/pipe"));
+        QVERIFY(mkfifo(pipe.constData(), 0600) == 0);
+
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QSignalSpy finished(&ops, &FileOps::jobFinished);
+
+        ops.copy({from.filePath("huge")});
+        ops.paste(to.path());
+        int writer = -1;
+        const auto cleanup = qScopeGuard([&] {
+            if (writer >= 0)
+                close(writer);
+            QTRY_VERIFY(ops.busy().isEmpty());
+        });
+        QVERIFY(QTest::qWaitFor([&] { return (writer = open(pipe.constData(), O_WRONLY | O_NONBLOCK)) >= 0; }));
+
+        // Trashing and permanently deleting other folders succeed while the copy runs.
+        ops.trash({from.filePath("other")});
+        ops.deleteForever({from.filePath("permanent")});
+        QTRY_VERIFY(!QFileInfo::exists(from.filePath("other")));
+        QTRY_VERIFY(!QFileInfo::exists(from.filePath("permanent")));
+        QTRY_VERIFY(finished.count() >= 2);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(!ops.busy().isEmpty());
+
+        // Deleting the folder currently being copied is refused.
+        ops.trash({from.filePath("huge")});
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.last().first().toString(), QString("Try again once the work under way is done."));
+
+        close(std::exchange(writer, -1));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFile::exists(to.filePath("huge/data.bin")));
+
+        // Another pane cannot delete a source reserved by a pending clash dialog.
+        QTemporaryDir clashFrom, clashTo;
+        write(clashFrom.filePath("dup.txt"), "new");
+        write(clashTo.filePath("dup.txt"), "old");
+        FileOps otherPane;
+        QSignalSpy otherFailed(&otherPane, &FileOps::failed);
+        ops.copy({clashFrom.filePath("dup.txt")});
+        ops.paste(clashTo.path());
+        QVERIFY(!ops.clash().isEmpty());
+        otherPane.trash({clashFrom.filePath("dup.txt")});
+        QCOMPARE(otherFailed.count(), 1);
+        QCOMPARE(otherFailed.last().first().toString(), QString("Try again once the work under way is done."));
+        QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
+        ops.dropClash();
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

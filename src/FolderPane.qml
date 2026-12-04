@@ -362,7 +362,7 @@ FocusScope {
         function onActivateRequested() { if (pane.host) { pane.host.raise(); pane.host.requestActivate() } }
         // Work done (a folder of home's trashed, say) shows in the sidebar
         // at once, not at its next look in 15 seconds.
-        function onBusyChanged() { if (!fileOps.busy) places.refresh() }
+        function onJobFinished() { places.refresh() }
         // A drive about to be formatted or burned is left first, by every
         // pane, and the sidebar shows it as it is afterwards.
         function onReleasing(root) { places.leave(root) }
@@ -467,15 +467,36 @@ FocusScope {
         }
         // Problems and slow work are said in the window, not swallowed.
         Rectangle {
+            id: statusBanner
+            readonly property bool showingFileWork: fileOps.busy.length > 0 && bannerText.text === fileOps.busy
+            readonly property bool showingWork: showingFileWork || (backend.busy.length > 0 && bannerText.text === backend.busy)
+            readonly property real workProgress: showingFileWork && typeof fileOps.progress === "number" ? fileOps.progress : -1
             Layout.fillWidth: true
-            implicitHeight: Math.max(Math.round(40 * theme.textScale), Math.ceil(bannerRow.implicitHeight) + 4)
+            implicitHeight: Math.max(Math.round(40 * theme.textScale),
+                                     Math.ceil(bannerRow.implicitHeight) + (showingWork ? progressTrack.height + 4 : 4))
             visible: bannerText.text.length > 0
+            clip: true
             color: backend.message.length > 0 || backend.folder.error.length > 0 ? Qt.alpha(theme.red, 0.14) : Qt.alpha(theme.accent, 0.10)
+
+            // Subtle banner sweep behind determinate file work, reinforcing
+            // the bar along the bottom edge.
+            Rectangle {
+                id: progressWash
+                visible: statusBanner.showingWork && statusBanner.workProgress >= 0
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                width: Math.round(parent.width * Math.max(0, Math.min(1, statusBanner.workProgress)))
+                color: Qt.alpha(theme.accent, 0.10)
+                Behavior on width { enabled: progressWash.visible; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            }
+
             RowLayout {
                 id: bannerRow
                 anchors.fill: parent
                 anchors.leftMargin: 24
                 anchors.rightMargin: 12
+                anchors.bottomMargin: statusBanner.showingWork ? progressTrack.height : 0
                 FolioText {
                     id: bannerText
                     Layout.fillWidth: true
@@ -487,7 +508,7 @@ FocusScope {
                 // the keyboard with the files, since the button goes once
                 // the work stops.
                 PlainButton {
-                    visible: fileOps.busy.length > 0 && bannerText.text === fileOps.busy
+                    visible: statusBanner.showingFileWork
                     focusPolicy: Qt.NoFocus
                     implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                     text: qsTr("Cancel")
@@ -498,6 +519,57 @@ FocusScope {
                     glyph: "close"
                     text: qsTr("Dismiss")
                     onClicked: backend.dismissMessage()
+                }
+            }
+
+            // Progress bar along the bottom edge of the banner: determinate
+            // when total bytes or items are known, sliding while measuring a
+            // huge folder or running open-ended work.
+            Item {
+                id: progressTrack
+                objectName: "progressBar"
+                visible: statusBanner.showingWork
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Math.max(3, Math.round(3 * theme.textScale))
+                clip: true
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: Qt.alpha(theme.foreground, 0.12)
+                }
+                Rectangle {
+                    id: progressFill
+                    objectName: "progressFill"
+                    visible: statusBanner.workProgress >= 0
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    width: Math.round(parent.width * Math.max(0, Math.min(1, statusBanner.workProgress)))
+                    color: theme.accent
+                    Behavior on width { enabled: progressFill.visible; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                }
+                Rectangle {
+                    id: indeterminateFill
+                    objectName: "indeterminateFill"
+                    visible: statusBanner.workProgress < 0
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: Math.round(parent.width * 0.28)
+                    color: theme.accent
+                    property real phase: 0
+                    x: LayoutMirroring.enabled
+                       ? Math.round(parent.width - (parent.width + width) * phase)
+                       : Math.round((parent.width + width) * phase - width)
+                    NumberAnimation on phase {
+                        running: progressTrack.visible && indeterminateFill.visible
+                        from: 0
+                        to: 1
+                        duration: 1400
+                        loops: Animation.Infinite
+                        easing.type: Easing.InOutSine
+                    }
                 }
             }
         }

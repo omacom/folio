@@ -24,6 +24,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <optional>
 #include <poll.h>
@@ -77,6 +78,7 @@ FileOps::FileOps(QObject *parent) : QObject(parent) {
 
 FileOps::~FileOps() {
     s_everyone.removeOne(this);
+    s_working -= int(m_sideWork.size());
     release();
 }
 
@@ -84,11 +86,12 @@ void FileOps::deleteWhenDone() {
     // Checked once each piece of work has finished, and what it went on
     // to (an extraction placing what it unpacked) has started.
     connect(this, &FileOps::busyChanged, this, &FileOps::deleteIfDone, Qt::QueuedConnection);
+    connect(this, &FileOps::jobFinished, this, &FileOps::deleteIfDone, Qt::QueuedConnection);
     deleteIfDone();
 }
 
 void FileOps::deleteIfDone() {
-    if (!m_busy.isEmpty())
+    if (!m_busy.isEmpty() || !m_sideWork.isEmpty())
         return;
     // There's no one left to answer a clash.
     dropClash();
@@ -544,18 +547,77 @@ static bool renameNoReplace(const QString &from, const QString &to) {
     return false;
 }
 
+// Total bytes of regular files in `path` (or `path` itself), walking folders
+// without following symlinks and stopping early if `job` is cancelled.
+static qint64 measureBytes(const QString &path, const FileOps::Job *job) {
+    const QByteArray root = QFile::encodeName(path);
+    struct stat st;
+    if (::lstat(root.constData(), &st) != 0)
+        return 0;
+    if (S_ISREG(st.st_mode))
+        return qMax<qint64>(0, st.st_size);
+    if (!S_ISDIR(st.st_mode))
+        return 0;
+    qint64 total = 0;
+    QList<QByteArray> stack{root};
+    while (!stack.isEmpty()) {
+        if (job && job->cancelled)
+            return 0;
+        const QByteArray dirPath = stack.takeLast();
+        DIR *dir = ::opendir(dirPath.constData());
+        if (!dir)
+            continue;
+        const int fd = ::dirfd(dir);
+        while (dirent *entry = ::readdir(dir)) {
+            if (job && job->cancelled)
+                break;
+            const char *name = entry->d_name;
+            if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+                continue;
+            if (entry->d_type == DT_LNK)
+                continue;
+            if (entry->d_type == DT_DIR) {
+                stack << (dirPath.endsWith('/') ? dirPath + name : dirPath + '/' + name);
+                continue;
+            }
+            if (entry->d_type != DT_REG && entry->d_type != DT_UNKNOWN)
+                continue;
+            if (::fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+                continue;
+            if (S_ISREG(st.st_mode))
+                total += qMax<qint64>(0, st.st_size);
+            else if (S_ISDIR(st.st_mode))
+                stack << (dirPath.endsWith('/') ? dirPath + name : dirPath + '/' + name);
+        }
+        ::closedir(dir);
+    }
+    return total;
+}
+
 // Puts one item at `to`. A rename is instant on the same drive; across
 // drives a move is a copy that removes each original once it's copied. A
 // link is made again rather than renamed, which across drives would copy
 // what it leads to. `made` says whether anything arrived at `to`, even when
 // it didn't all, and `moved` the steps that undo what did.
 static bool put(const QString &from, const QString &to, bool move, QString *error, FileOps::Job *job,
-                bool *made = nullptr, QList<FileOps::Step> *moved = nullptr) {
+                bool *made = nullptr, QList<FileOps::Step> *moved = nullptr, bool measured = true) {
     const QFileInfo info(from);
     if (move && !info.isSymLink() && renameNoReplace(from, to)) {
         if (made)
             *made = true;
         return true;
+    }
+    // A same-drive move that fell back to copying (e.g. a network drive that
+    // rejects RENAME_NOREPLACE for folders) wasn't pre-sized to keep instant
+    // renames fast: measure it now so byte progress still works.
+    if (job && !measured) {
+        const qint64 prev = job->totalBytes.load();
+        if (prev == 0 && job->bytes.load() == 0 && isFolder(from))
+            job->totalBytes = -1;
+        const qint64 bytes = measureBytes(from, job);
+        if (job->cancelled)
+            return false;
+        job->totalBytes = (prev > 0 ? prev : 0) + bytes;
     }
     if (!FileOps::copyRecursively(from, to, error, move, job, made, moved)) {
         // Each original went as it was copied, so what arrived is now the
@@ -585,7 +647,7 @@ static bool sameAsLeft(const FileOps::Step &step, const QString &path) {
 // read, a full drive, a cancel), what was there is put back, so a replace
 // that fails never leaves the place empty.
 static bool putReplacing(const QString &from, const QString &to, bool move, bool replacing, QString *error,
-                         FileOps::Job *job, QList<FileOps::Step> *steps, bool *made = nullptr) {
+                         FileOps::Job *job, QList<FileOps::Step> *steps, bool *made = nullptr, bool measured = true) {
     QString trashed;
     if (replacing) {
         QString why;
@@ -600,7 +662,7 @@ static bool putReplacing(const QString &from, const QString &to, bool move, bool
     }
     bool arrived = false;
     QList<FileOps::Step> moved;
-    const bool finished = put(from, to, move, error, job, &arrived, &moved);
+    const bool finished = put(from, to, move, error, job, &arrived, &moved, measured);
     // Noted for undo: a move that finished can be moved back, as can what
     // moved of one that didn't, and a copy that made something (even one
     // that stopped partway, or a move whose original couldn't go) can go to
@@ -628,7 +690,7 @@ static bool putReplacing(const QString &from, const QString &to, bool move, bool
 // folder goes once it's empty, noted with its permissions and modified time
 // from before anything left it, for undo to make it again as it was.
 static bool merge(const QString &from, const QString &to, bool move, QString *error, FileOps::Job *job,
-                  QList<FileOps::Step> *steps) {
+                  QList<FileOps::Step> *steps, bool measured = true) {
     if (!QFileInfo(from).isReadable()) {
         *error = QObject::tr("Couldn't read %1.").arg(QFileInfo(from).fileName());
         return false;
@@ -642,11 +704,11 @@ static bool merge(const QString &from, const QString &to, bool move, QString *er
         const QString there = QDir(to).filePath(entry.fileName());
         const bool occupied = taken(there);
         if (occupied && isFolder(entry.filePath()) && isFolder(there)) {
-            if (!merge(entry.filePath(), there, move, error, job, steps))
+            if (!merge(entry.filePath(), there, move, error, job, steps, measured))
                 return false;
             continue;
         }
-        if (!putReplacing(entry.filePath(), there, move, occupied, error, job, steps))
+        if (!putReplacing(entry.filePath(), there, move, occupied, error, job, steps, nullptr, measured))
             return false;
     }
     if (move && QDir().rmdir(from) && steps && known) {
@@ -703,8 +765,46 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
     QStringList made;
     const QString target = QDir::cleanPath(folder);
     const QStringList outer = outermost(paths);
-    if (job)
+    QSet<QString> measuredPaths;
+    if (job) {
         job->total = outer.size();
+        // Measure total bytes for items that will be copied (never same-drive
+        // renames or skipped clashes), so folders and multi-item copies report
+        // real byte progress instead of sticking on item counts.
+        QStringList toMeasure;
+        bool hasDir = false;
+        for (const QString &path : outer) {
+            const QFileInfo info(path);
+            if (!info.exists() && !info.isSymLink())
+                continue;
+            const bool move = mode == Move || (mode == Drop && sameDrive(path, target));
+            const QString there = QDir(target).filePath(info.fileName());
+            if (move && sameItem(path, there))
+                continue;
+            if (inside(target, path))
+                continue;
+            if (taken(there) && clashing(path, there) && choices.value(path, KeepBoth) == Skip)
+                continue;
+            if (move && sameDrive(path, target))
+                continue;
+            toMeasure << path;
+            measuredPaths.insert(path);
+            if (info.isDir() && !info.isSymLink())
+                hasDir = true;
+        }
+        if (!toMeasure.isEmpty()) {
+            if (hasDir)
+                job->totalBytes = -1;
+            qint64 bytes = 0;
+            for (const QString &path : toMeasure) {
+                if (job->cancelled)
+                    break;
+                bytes += measureBytes(path, job);
+            }
+            if (!job->cancelled)
+                job->totalBytes = bytes;
+        }
+    }
     for (const QString &path : outer) {
         if (job && job->cancelled)
             break;
@@ -714,6 +814,7 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
             break;
         }
         const bool move = mode == Move || (mode == Drop && sameDrive(path, target));
+        const bool measured = !job || measuredPaths.contains(path);
         QString name = info.fileName();
         const QString there = QDir(target).filePath(name);
         // Moving something into the folder it's already in does nothing.
@@ -737,7 +838,7 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
                 continue;
             }
             if (choice == Replace && isFolder(path) && isFolder(there)) {
-                const bool merged = merge(path, there, move, error, job, steps);
+                const bool merged = merge(path, there, move, error, job, steps, measured);
                 made << name;
                 if (!merged)
                     break;
@@ -755,7 +856,7 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
         if (job && outer.size() == 1 && isFolder(path))
             job->countIn = QDir::cleanPath(path);
         bool arrived = false;
-        const bool finished = putReplacing(path, destination, move, replacing, error, job, steps, &arrived);
+        const bool finished = putReplacing(path, destination, move, replacing, error, job, steps, &arrived, measured);
         if (!finished) {
             // What arrived of a move is now the only copy of it, and what was
             // copied before a cancel stays: either is shown.
@@ -832,21 +933,77 @@ QStringList FileOps::localPaths(const QList<QUrl> &urls) const {
     return paths;
 }
 
+static QStringList cleanPaths(const QStringList &paths) {
+    QStringList out;
+    out.reserve(paths.size());
+    for (const QString &path : paths)
+        if (!path.isEmpty())
+            out << QDir::cleanPath(path);
+    return out;
+}
+
+static bool pathsOverlap(const QString &a, const QString &b) {
+    return a == b || a.startsWith(b + '/') || b.startsWith(a + '/');
+}
+
+static bool anyOverlap(const QStringList &a, const QStringList &b) {
+    for (const QString &one : a)
+        for (const QString &other : b)
+            if (pathsOverlap(one, other))
+                return true;
+    return false;
+}
+
+bool FileOps::overlapsActiveWork(const QStringList &paths) {
+    const QStringList clean = cleanPaths(paths);
+    if (clean.isEmpty())
+        return false;
+    for (const FileOps *ops : s_everyone) {
+        if (anyOverlap(clean, ops->m_activePaths))
+            return true;
+        if (ops->m_pending && anyOverlap(clean, ops->m_pending->activePaths))
+            return true;
+        for (const auto &[id, sidePaths] : ops->m_sideWork)
+            if (anyOverlap(clean, sidePaths))
+                return true;
+    }
+    return false;
+}
+
+// How far a job has got as a fraction (0..1), or -1 when indeterminate.
+static qreal jobProgress(const FileOps::Job &job) {
+    const qint64 totalBytes = job.totalBytes.load();
+    if (totalBytes < 0)
+        return -1;
+    if (totalBytes > 0)
+        return std::clamp(qreal(job.bytes.load()) / qreal(totalBytes), qreal(0), qreal(1));
+    const int total = job.total.load();
+    if (total > 1)
+        return std::clamp(qreal(job.done.load()) / qreal(total), qreal(0), qreal(1));
+    return -1;
+}
+
 template <typename Work, typename Done>
-bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Work work, Done done, Lane lane) {
+bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Work work, Done done, Lane lane,
+                           QStringList activePaths) {
     // Asked about first, work can find another pane's under way by now.
     if (!canStart(lane)) {
         emit failed(tr("Try again once the work under way is done."));
         return false;
     }
     claim(lane);
+    m_activePaths = cleanPaths(activePaths);
     auto job = std::make_shared<Job>();
     m_job = job;
     setBusy(label(*job));
+    setProgress(jobProgress(*job));
     auto *watcher = new QFutureWatcher<std::invoke_result_t<Work, Job &>>(this);
     // How far it's got, a few times a second.
     auto *timer = new QTimer(watcher);
-    connect(timer, &QTimer::timeout, this, [this, job, label] { setBusy(label(*job)); });
+    connect(timer, &QTimer::timeout, this, [this, job, label] {
+        setBusy(label(*job));
+        setProgress(jobProgress(*job));
+    });
     timer->start(200);
     // Closing the last window doesn't quit Folio under the work: it runs on
     // until `done` has finished it, and whatever `done` starts holds on too.
@@ -855,9 +1012,35 @@ bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Wor
         timer->stop();
         watcher->deleteLater();
         m_job.reset();
+        m_activePaths.clear();
         release();
+        setProgress(-1);
         setBusy({});
+        emit jobFinished();
         renumber(*job);
+        done(watcher->result(), *job);
+    });
+    watcher->setFuture(QtConcurrent::run([job, work = std::move(work)]() mutable { return work(*job); }));
+    return true;
+}
+
+template <typename Work, typename Done>
+bool FileOps::runBeside(const QStringList &paths, Work work, Done done) {
+    if (!canStart(Lane::Files) || m_pending || overlapsActiveWork(paths)) {
+        emit failed(tr("Try again once the work under way is done."));
+        return false;
+    }
+    ++s_working;
+    const int id = ++m_nextSideId;
+    m_sideWork << std::pair{id, cleanPaths(paths)};
+    auto job = std::make_shared<Job>();
+    auto *watcher = new QFutureWatcher<std::invoke_result_t<Work, Job &>>(this);
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id, job, running, done = std::move(done)] {
+        watcher->deleteLater();
+        m_sideWork.removeIf([id](const auto &entry) { return entry.first == id; });
+        --s_working;
+        emit jobFinished();
         done(watcher->result(), *job);
     });
     watcher->setFuture(QtConcurrent::run([job, work = std::move(work)]() mutable { return work(*job); }));
@@ -878,6 +1061,14 @@ void FileOps::sayStopped(const Job &job) {
     emit notice(tr("Stopped after %L1 of %Ln items.", "", job.total).arg(job.done.load()));
 }
 
+static QStringList transferPaths(const QStringList &paths, const QString &folder) {
+    QStringList active = cleanPaths(paths);
+    const QDir target(QDir::cleanPath(folder));
+    for (const QString &path : paths)
+        active << QDir::cleanPath(target.filePath(QFileInfo(path).fileName()));
+    return active;
+}
+
 void FileOps::transferInBackground(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard) {
     // Each name that's taken is asked about before anything moves; the
     // last answer starts it.
@@ -885,7 +1076,7 @@ void FileOps::transferInBackground(const QStringList &paths, const QString &fold
     if (!clashing.isEmpty()) {
         Pending pending{{}, {}, [=, this](const QHash<QString, Choice> &choices) {
                             startTransfer(paths, folder, mode, releaseClipboard, choices);
-                        }};
+                        }, transferPaths(paths, folder)};
         for (const QString &path : clashing)
             pending.clashing << std::pair{path, folder};
         m_pending = std::move(pending);
@@ -948,21 +1139,28 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
     // A drop says what its first item does; each is moved or copied by its
     // own drive.
     const bool moving = mode == Move || (mode == Drop && sameDrive(paths.first(), folder));
-    const QFileInfo first(paths.first());
-    // A single file shows how much of it is copied, its size known now.
-    const qint64 size = paths.size() == 1 && first.isFile() && !first.isSymLink() ? first.size() : 0;
-    const QString name = first.fileName();
+    const QString name = QFileInfo(paths.first()).fileName();
     const int count = paths.size();
     inBackground(
         [=](const Job &job) {
             const auto bytes = [](qint64 n) { return QLocale().formattedDataSize(n, 1, QLocale::DataSizeSIFormat); };
-            const QString one = size > 0 && job.bytes > 0
-                                    ? (duplicating ? tr("Duplicating %1: %2 of %3…").arg(name, bytes(job.bytes), bytes(size))
-                                       : moving    ? tr("Moving %1: %2 of %3…").arg(name, bytes(job.bytes), bytes(size))
-                                                   : tr("Copying %1: %2 of %3…").arg(name, bytes(job.bytes), bytes(size)))
-                                : duplicating ? tr("Duplicating %1…").arg(name)
-                                : moving      ? tr("Moving %Ln items…", "", count)
-                                              : tr("Copying %Ln items…", "", count);
+            const qint64 totalBytes = job.totalBytes.load();
+            const qint64 doneBytes = job.bytes.load();
+            if (totalBytes > 0 && doneBytes > 0) {
+                const qint64 shown = qMin(doneBytes, totalBytes);
+                if (count == 1)
+                    return duplicating ? tr("Duplicating %1: %2 of %3…").arg(name, bytes(shown), bytes(totalBytes))
+                           : moving    ? tr("Moving %1: %2 of %3…").arg(name, bytes(shown), bytes(totalBytes))
+                                       : tr("Copying %1: %2 of %3…").arg(name, bytes(shown), bytes(totalBytes));
+                return moving ? tr("Moving %Ln items: %1 of %2…", "", count).arg(bytes(shown), bytes(totalBytes))
+                              : tr("Copying %Ln items: %1 of %2…", "", count).arg(bytes(shown), bytes(totalBytes));
+            }
+            const QString one = duplicating  ? tr("Duplicating %1…").arg(name)
+                                : count == 1 ? (moving ? tr("Moving %1…").arg(name) : tr("Copying %1…").arg(name))
+                                : moving     ? tr("Moving %Ln items…", "", count)
+                                             : tr("Copying %Ln items…", "", count);
+            if (totalBytes != 0)
+                return one;
             return moving ? counting(job, tr("Moving %L1 of %Ln items…", "", job.total), one)
                           : counting(job, tr("Copying %L1 of %Ln items…", "", job.total), one);
         },
@@ -987,7 +1185,8 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
                 sayStopped(job);
             if (!result.made.isEmpty())
                 emit done(folder, result.made.first());
-        });
+        },
+        Lane::Files, transferPaths(paths, folder));
 }
 
 void FileOps::duplicate(const QString &path) {
@@ -1135,7 +1334,8 @@ void FileOps::compress(const QStringList &selected) {
                 remember({Compressing, result.made.first(), 1, result.steps});
                 emit done(folder, result.made.first());
             }
-        });
+        },
+        Lane::Files, paths);
 }
 
 // Only the owner may change a file's mode, so it's offered for one's own.
@@ -1415,40 +1615,52 @@ void FileOps::extract(const QStringList &archives) {
                 place({});
                 return;
             }
-            m_pending = Pending{clashing, {}, place};
+            m_pending = Pending{clashing, {}, place, QStringList(placed.begin(), placed.end())};
             emit clashChanged();
-        });
+        },
+        Lane::Files, archives);
 }
 
 void FileOps::trash(const QStringList &paths) {
-    if (paths.isEmpty() || !idle())
+    if (paths.isEmpty())
         return;
     const int count = paths.size();
+    auto work = [paths](Job &job) {
+        Outcome result;
+        eachOutermost(paths, job, [&](const QString &path) {
+            QString why;
+            // In the trash, but not found there, it can't be undone.
+            if (const QString trashed = trashOne(path, &why); !trashed.isEmpty())
+                result.steps << identified({true, path, trashed});
+            else if (!why.isEmpty())
+                result.failures << tr("%1 (%2)").arg(QFileInfo(path).fileName(), why);
+        });
+        return result;
+    };
+    auto done = [this, name = QFileInfo(paths.first()).fileName()](const Outcome &result, const Job &job) {
+        if (!result.steps.isEmpty())
+            remember({Trashing, name, int(result.steps.size()), result.steps});
+        if (!result.failures.isEmpty())
+            emit failed(tr("Couldn't move to the trash: %1").arg(QLocale().createSeparatedList(result.failures)));
+        else if (job.cancelled)
+            sayStopped(job);
+    };
+    if (!m_busy.isEmpty()) {
+        runBeside(paths, std::move(work), std::move(done));
+        return;
+    }
+    if (!idle())
+        return;
+    if (overlapsActiveWork(paths)) {
+        emit failed(tr("Try again once the work under way is done."));
+        return;
+    }
     inBackground(
         [count](const Job &job) {
             return counting(job, tr("Moving %L1 of %Ln items to the trash…", "", job.total),
                             tr("Moving %Ln items to the trash…", "", count));
         },
-        [paths](Job &job) {
-            Outcome result;
-            eachOutermost(paths, job, [&](const QString &path) {
-                QString why;
-                // In the trash, but not found there, it can't be undone.
-                if (const QString trashed = trashOne(path, &why); !trashed.isEmpty())
-                    result.steps << identified({true, path, trashed});
-                else if (!why.isEmpty())
-                    result.failures << tr("%1 (%2)").arg(QFileInfo(path).fileName(), why);
-            });
-            return result;
-        },
-        [this, name = QFileInfo(paths.first()).fileName()](const Outcome &result, const Job &job) {
-            if (!result.steps.isEmpty())
-                remember({Trashing, name, int(result.steps.size()), result.steps});
-            if (!result.failures.isEmpty())
-                emit failed(tr("Couldn't move to the trash: %1").arg(QLocale().createSeparatedList(result.failures)));
-            else if (job.cancelled)
-                sayStopped(job);
-        });
+        std::move(work), std::move(done), Lane::Files, paths);
 }
 
 QStringList FileOps::trashedFrom(const QString &original) {
@@ -1734,28 +1946,40 @@ static void forgetRedos() {
 }
 
 void FileOps::deleteForever(const QStringList &paths) {
-    if (paths.isEmpty() || !idle())
+    if (paths.isEmpty())
         return;
-    forgetRedos();
     const int count = paths.size();
+    auto work = [paths](Job &job) {
+        Outcome result;
+        eachOutermost(paths, job, [&](const QString &path) {
+            if (!deleteTrashed(path))
+                result.failures << path;
+        });
+        return result;
+    };
+    auto done = [this](const Outcome &result, const Job &job) {
+        if (!result.failures.isEmpty())
+            emit failed(tr("Couldn't delete %Ln items.", "", result.failures.size()));
+        else if (job.cancelled)
+            sayStopped(job);
+    };
+    if (!m_busy.isEmpty()) {
+        if (runBeside(paths, std::move(work), std::move(done)))
+            forgetRedos();
+        return;
+    }
+    if (!idle())
+        return;
+    if (overlapsActiveWork(paths)) {
+        emit failed(tr("Try again once the work under way is done."));
+        return;
+    }
+    forgetRedos();
     inBackground(
         [count](const Job &job) {
             return counting(job, tr("Deleting %L1 of %Ln items…", "", job.total), tr("Deleting %Ln items…", "", count));
         },
-        [paths](Job &job) {
-            Outcome result;
-            eachOutermost(paths, job, [&](const QString &path) {
-                if (!deleteTrashed(path))
-                    result.failures << path;
-            });
-            return result;
-        },
-        [this](const Outcome &result, const Job &job) {
-            if (!result.failures.isEmpty())
-                emit failed(tr("Couldn't delete %Ln items.", "", result.failures.size()));
-            else if (job.cancelled)
-                sayStopped(job);
-        });
+        std::move(work), std::move(done), Lane::Files, paths);
 }
 
 void FileOps::emptyTrash() {
@@ -2548,7 +2772,10 @@ void FileOps::burn(const QString &image, const QString &id) {
             return job.bytes > 0 ? tr("Burning %1 to %2: %3 of %4…").arg(file, drive, Disks::size(job.bytes), Disks::size(size))
                                  : tr("Burning %1 to %2…").arg(file, drive);
         },
-        [disks, disk = *disk, image](Job &job) { return disks->burnImage(disk, image, job.cancelled, job.bytes); },
+        [disks, disk = *disk, image, size](Job &job) {
+            job.totalBytes = size;
+            return disks->burnImage(disk, image, job.cancelled, job.bytes);
+        },
         [this, file, drive](const Disks::WorkResult &result, const Job &job) {
             emit drivesChanged();
             // Said on the desktop too when it ends while Folio's away, but not
@@ -2588,4 +2815,11 @@ void FileOps::setBusy(const QString &busy) {
         return;
     m_busy = busy;
     emit busyChanged();
+}
+
+void FileOps::setProgress(qreal progress) {
+    if (progress == m_progress)
+        return;
+    m_progress = progress;
+    emit progressChanged();
 }

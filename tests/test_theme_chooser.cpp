@@ -2473,6 +2473,7 @@ private slots:
             QtObject {
                 property QtObject fileOps: QtObject {
                     property string busy: ""
+                    property real progress: -1
                     property bool trashFlag: true
                     property int cutCount: 0
                     property var clash: ({ name: "report.pdf", folder: "Documents", merge: false, others: 5 })
@@ -2483,6 +2484,7 @@ private slots:
                     signal activateRequested()
                     signal releasing(string root)
                     signal drivesChanged()
+                    signal jobFinished()
                     function inTrash() { return trashFlag }
                     function isCut() { return false }
                     function cancel() {}
@@ -2549,8 +2551,13 @@ private slots:
         QVERIFY(statusBanner && trashBanner);
         QCOMPARE(statusBanner->height(), 40.0);
         QCOMPARE(trashBanner->height(), 48.0);
+        QQuickItem *progressBar = statusBanner->findChild<QQuickItem *>("progressBar");
+        QQuickItem *progressFill = statusBanner->findChild<QQuickItem *>("progressFill");
+        QQuickItem *indeterminateFill = statusBanner->findChild<QQuickItem *>("indeterminateFill");
+        QVERIFY(progressBar && progressFill && indeterminateFill);
+        QVERIFY(!progressBar->isVisible());
 
-        // Switch to busy + Cancel banner at textScale == 1.0.
+        // Switch to busy + Cancel banner at textScale == 1.0: indeterminate bar shows while progress < 0.
         backend.dismissMessage();
         mockFileOps->setProperty("busy", QStringLiteral("Copying 42 files…"));
         backend.showNotice(QStringLiteral("Copying 42 files…"));
@@ -2558,6 +2565,16 @@ private slots:
         QQuickItem *cancelBtn = findButton(pane, "Cancel");
         QVERIFY(cancelBtn);
         QCOMPARE(cancelBtn->height(), 28.0);
+        QVERIFY(progressBar->isVisible());
+        QVERIFY(indeterminateFill->isVisible());
+        QVERIFY(!progressFill->isVisible());
+
+        // Determinate progress switches from indeterminate sweep to filled width.
+        mockFileOps->setProperty("progress", 0.5);
+        QCoreApplication::processEvents();
+        QVERIFY(progressFill->isVisible());
+        QVERIFY(!indeterminateFill->isVisible());
+        QTRY_VERIFY(qAbs(progressFill->width() - std::round(progressBar->width() * 0.5)) <= 1.0);
 
         // Switch live to textScale == 1.5 (base-size = 18).
         const QString tmp = dir.filePath("shell.tmp");
@@ -2573,11 +2590,12 @@ private slots:
         QVERIFY(cancelBtn->height() >= cancelLabel->implicitHeight());
         QVERIFY2(statusBanner->height() >= 60.0, qPrintable(QString("statusBanner height=%1").arg(statusBanner->height())));
         const QPointF cancelPos = cancelBtn->mapToItem(statusBanner, QPointF(0, 0));
-        QVERIFY(cancelPos.y() >= -0.5 && cancelPos.y() + cancelBtn->height() <= statusBanner->height() + 0.5);
+        QVERIFY(cancelPos.y() >= -0.5 && cancelPos.y() + cancelBtn->height() <= progressBar->y() + 0.5);
 
-        // Message banner & Dismiss IconButton (54px at 1.5x) fit inside statusBanner.
+        // Message banner & Dismiss IconButton (54px at 1.5x) fit inside statusBanner, and progressBar hides.
         backend.showMessage("Permission denied while opening folder");
         QCoreApplication::processEvents();
+        QVERIFY(!progressBar->isVisible());
         dismissBtn = findButton(pane, "Dismiss");
         QVERIFY(dismissBtn);
         QQuickItem *bannerText = findVisibleItem(statusBanner, [](QQuickItem *it) {
