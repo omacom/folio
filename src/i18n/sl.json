@@ -100,11 +100,18 @@
   "Copy the path as text": "Kopiraj pot kot besedilo",
   "Copy, cut, paste": "Kopiraj, izreži, prilepi",
   "Copying %1: %2 of %3…": "Kopiranje %1: %2 od %3…",
+  "Copying %1…": "Kopiranje %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Kopiranje %L1 od %Ln elementa…",
     "two": "Kopiranje %L1 od %Ln elementov…",
     "few": "Kopiranje %L1 od %Ln elementov…",
     "other": "Kopiranje %L1 od %Ln elementov…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Kopiranje %Ln elementa: %1 od %2…",
+    "two": "Kopiranje %Ln elementov: %1 od %2…",
+    "few": "Kopiranje %Ln elementov: %1 od %2…",
+    "other": "Kopiranje %Ln elementov: %1 od %2…"
   },
   "Copying %Ln items…": {
     "one": "Kopiranje %Ln elementa…",
@@ -277,6 +284,7 @@
   "Move to the trash": "Premakni v smeti",
   "Moved only part of %1: %2": "Premaknjen je bil le del %1: %2",
   "Moving %1: %2 of %3…": "Premikanje %1: %2 od %3…",
+  "Moving %1…": "Premikanje %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Premikanje %L1 od %Ln elementa v smeti…",
     "two": "Premikanje %L1 od %Ln elementov v smeti…",
@@ -294,6 +302,12 @@
     "two": "Premikanje %Ln elementov v smeti…",
     "few": "Premikanje %Ln elementov v smeti…",
     "other": "Premikanje %Ln elementov v smeti…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Premikanje %Ln elementa: %1 od %2…",
+    "two": "Premikanje %Ln elementov: %1 od %2…",
+    "few": "Premikanje %Ln elementov: %1 od %2…",
+    "other": "Premikanje %Ln elementov: %1 od %2…"
   },
   "Moving %Ln items…": {
     "one": "Premikanje %Ln elementa…",

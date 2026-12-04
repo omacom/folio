@@ -94,9 +94,14 @@
   "Copy the path as text": "Útvonal másolása szövegként",
   "Copy, cut, paste": "Másolás, kivágás, beillesztés",
   "Copying %1: %2 of %3…": "%1 másolása: %2 / %3…",
+  "Copying %1…": "%1 másolása…",
   "Copying %L1 of %Ln items…": {
     "one": "%L1 / %Ln elem másolása…",
     "other": "%L1 / %Ln elem másolása…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "%Ln elem másolása: %1 / %2…",
+    "other": "%Ln elem másolása: %1 / %2…"
   },
   "Copying %Ln items…": {
     "one": "%Ln elem másolása…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Áthelyezés a Kukába",
   "Moved only part of %1: %2": "%1 csak részben lett áthelyezve: %2",
   "Moving %1: %2 of %3…": "%1 áthelyezése: %2 / %3…",
+  "Moving %1…": "%1 áthelyezése…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "%L1 / %Ln elem áthelyezése a Kukába…",
     "other": "%L1 / %Ln elem áthelyezése a Kukába…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "%Ln elem áthelyezése a Kukába…",
     "other": "%Ln elem áthelyezése a Kukába…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "%Ln elem áthelyezése: %1 / %2…",
+    "other": "%Ln elem áthelyezése: %1 / %2…"
   },
   "Moving %Ln items…": {
     "one": "%Ln elem áthelyezése…",

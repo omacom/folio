@@ -97,10 +97,16 @@
   "Copy the path as text": "Copiază calea ca text",
   "Copy, cut, paste": "Copiază, taie, lipește",
   "Copying %1: %2 of %3…": "Se copiază %1: %2 din %3…",
+  "Copying %1…": "Se copiază %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Se copiază %L1 din %Ln element…",
     "few": "Se copiază %L1 din %Ln elemente…",
     "other": "Se copiază %L1 din %Ln de elemente…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Se copiază un element: %1 din %2…",
+    "few": "Se copiază %Ln elemente: %1 din %2…",
+    "other": "Se copiază %Ln de elemente: %1 din %2…"
   },
   "Copying %Ln items…": {
     "one": "Se copiază %Ln element…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Mută în coșul de gunoi",
   "Moved only part of %1: %2": "S-a mutat doar o parte din %1: %2",
   "Moving %1: %2 of %3…": "Se mută %1: %2 din %3…",
+  "Moving %1…": "Se mută %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Se mută %L1 din %Ln element în coșul de gunoi…",
     "few": "Se mută %L1 din %Ln elemente în coșul de gunoi…",
@@ -276,6 +283,11 @@
     "one": "Se mută %Ln element în coșul de gunoi…",
     "few": "Se mută %Ln elemente în coșul de gunoi…",
     "other": "Se mută %Ln de elemente în coșul de gunoi…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Se mută un element: %1 din %2…",
+    "few": "Se mută %Ln elemente: %1 din %2…",
+    "other": "Se mută %Ln de elemente: %1 din %2…"
   },
   "Moving %Ln items…": {
     "one": "Se mută %Ln element…",

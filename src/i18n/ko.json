@@ -91,8 +91,12 @@
   "Copy the path as text": "경로를 텍스트로 복사",
   "Copy, cut, paste": "복사, 잘라내기, 붙여넣기",
   "Copying %1: %2 of %3…": "%1 복사 중: %3 중 %2…",
+  "Copying %1…": "%1 복사 중…",
   "Copying %L1 of %Ln items…": {
     "other": "%Ln개 항목 중 %L1개 복사 중…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "other": "%Ln개 항목 복사 중: %2 중 %1…"
   },
   "Copying %Ln items…": {
     "other": "%Ln개 항목 복사 중…"
@@ -232,6 +236,7 @@
   "Move to the trash": "휴지통으로 이동",
   "Moved only part of %1: %2": "%1의 일부만 이동했습니다: %2",
   "Moving %1: %2 of %3…": "%1 이동 중: %3 중 %2…",
+  "Moving %1…": "%1 이동 중…",
   "Moving %L1 of %Ln items to the trash…": {
     "other": "%Ln개 항목 중 %L1개 휴지통으로 이동 중…"
   },
@@ -240,6 +245,9 @@
   },
   "Moving %Ln items to the trash…": {
     "other": "%Ln개 항목 휴지통으로 이동 중…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "other": "%Ln개 항목 이동 중: %2 중 %1…"
   },
   "Moving %Ln items…": {
     "other": "%Ln개 항목 이동 중…"

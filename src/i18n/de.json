@@ -94,9 +94,14 @@
   "Copy the path as text": "Pfad als Text kopieren",
   "Copy, cut, paste": "Kopieren, Ausschneiden, Einfügen",
   "Copying %1: %2 of %3…": "%1 wird kopiert: %2 von %3…",
+  "Copying %1…": "%1 wird kopiert…",
   "Copying %L1 of %Ln items…": {
     "one": "%L1 von %Ln Element wird kopiert…",
     "other": "%L1 von %Ln Elementen werden kopiert…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "%Ln Element wird kopiert: %1 von %2…",
+    "other": "%Ln Elemente werden kopiert: %1 von %2…"
   },
   "Copying %Ln items…": {
     "one": "%Ln Element wird kopiert…",
@@ -247,6 +252,7 @@
   "Move to the trash": "In den Papierkorb verschieben",
   "Moved only part of %1: %2": "Nur ein Teil von %1 wurde verschoben: %2",
   "Moving %1: %2 of %3…": "%1 wird verschoben: %2 von %3…",
+  "Moving %1…": "%1 wird verschoben…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "%L1 von %Ln Element wird in den Papierkorb verschoben…",
     "other": "%L1 von %Ln Elementen werden in den Papierkorb verschoben…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "%Ln Element wird in den Papierkorb verschoben…",
     "other": "%Ln Elemente werden in den Papierkorb verschoben…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "%Ln Element wird verschoben: %1 von %2…",
+    "other": "%Ln Elemente werden verschoben: %1 von %2…"
   },
   "Moving %Ln items…": {
     "one": "%Ln Element wird verschoben…",

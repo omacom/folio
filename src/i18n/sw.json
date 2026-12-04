@@ -94,9 +94,14 @@
   "Copy the path as text": "Nakili njia kama maandishi",
   "Copy, cut, paste": "Nakili, kata, bandika",
   "Copying %1: %2 of %3…": "Inanakili %1: %2 kati ya %3…",
+  "Copying %1…": "Inanakili %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Inanakili %L1 kati ya %Ln kipengee…",
     "other": "Inanakili %L1 kati ya %Ln vipengee…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Inanakili %Ln kipengee: %1 kati ya %2…",
+    "other": "Inanakili %Ln vipengee: %1 kati ya %2…"
   },
   "Copying %Ln items…": {
     "one": "Inanakili %Ln kipengee…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Hamishia kwenye takataka",
   "Moved only part of %1: %2": "Sehemu tu ya %1 ndiyo iliyohamishwa: %2",
   "Moving %1: %2 of %3…": "Inahamisha %1: %2 kati ya %3…",
+  "Moving %1…": "Inahamisha %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Inahamisha %L1 kati ya %Ln kipengee kwenye takataka…",
     "other": "Inahamisha %L1 kati ya %Ln vipengee kwenye takataka…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "Inahamisha %Ln kipengee kwenye takataka…",
     "other": "Inahamisha %Ln vipengee kwenye takataka…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Inahamisha %Ln kipengee: %1 kati ya %2…",
+    "other": "Inahamisha %Ln vipengee: %1 kati ya %2…"
   },
   "Moving %Ln items…": {
     "one": "Inahamisha %Ln kipengee…",

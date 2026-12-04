@@ -91,8 +91,12 @@
   "Copy the path as text": "Sao chép đường dẫn dưới dạng văn bản",
   "Copy, cut, paste": "Sao chép, cắt, dán",
   "Copying %1: %2 of %3…": "Đang sao chép %1: %2 trong số %3…",
+  "Copying %1…": "Đang sao chép %1…",
   "Copying %L1 of %Ln items…": {
     "other": "Đang sao chép %L1 trong số %Ln mục…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "other": "Đang sao chép %Ln mục: %1 trong số %2…"
   },
   "Copying %Ln items…": {
     "other": "Đang sao chép %Ln mục…"
@@ -232,6 +236,7 @@
   "Move to the trash": "Chuyển vào thùng rác",
   "Moved only part of %1: %2": "Chỉ di chuyển được một phần của %1: %2",
   "Moving %1: %2 of %3…": "Đang di chuyển %1: %2 trong số %3…",
+  "Moving %1…": "Đang di chuyển %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "other": "Đang di chuyển %L1 trong số %Ln mục vào thùng rác…"
   },
@@ -240,6 +245,9 @@
   },
   "Moving %Ln items to the trash…": {
     "other": "Đang di chuyển %Ln mục vào thùng rác…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "other": "Đang di chuyển %Ln mục: %1 trong số %2…"
   },
   "Moving %Ln items…": {
     "other": "Đang di chuyển %Ln mục…"

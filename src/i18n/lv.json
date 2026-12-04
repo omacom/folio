@@ -97,10 +97,16 @@
   "Copy the path as text": "Kopēt ceļu kā tekstu",
   "Copy, cut, paste": "Kopēt, izgriezt, ielīmēt",
   "Copying %1: %2 of %3…": "Kopē %1: %2 no %3…",
+  "Copying %1…": "Kopē %1…",
   "Copying %L1 of %Ln items…": {
     "zero": "Kopē %L1 no %Ln vienumu…",
     "one": "Kopē %L1 no %Ln vienuma…",
     "other": "Kopē %L1 no %Ln vienumu…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "zero": "Kopē %Ln vienumu: %1 no %2…",
+    "one": "Kopē %Ln vienumu: %1 no %2…",
+    "other": "Kopē %Ln vienumus: %1 no %2…"
   },
   "Copying %Ln items…": {
     "zero": "Kopē %Ln vienumu…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Pārvietot uz atkritni",
   "Moved only part of %1: %2": "Pārvietota tikai daļa no %1: %2",
   "Moving %1: %2 of %3…": "Pārvieto %1: %2 no %3…",
+  "Moving %1…": "Pārvieto %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "zero": "Pārvieto %L1 no %Ln vienumu uz atkritni…",
     "one": "Pārvieto %L1 no %Ln vienuma uz atkritni…",
@@ -276,6 +283,11 @@
     "zero": "Pārvieto %Ln vienumu uz atkritni…",
     "one": "Pārvieto %Ln vienumu uz atkritni…",
     "other": "Pārvieto %Ln vienumus uz atkritni…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "zero": "Pārvieto %Ln vienumu: %1 no %2…",
+    "one": "Pārvieto %Ln vienumu: %1 no %2…",
+    "other": "Pārvieto %Ln vienumus: %1 no %2…"
   },
   "Moving %Ln items…": {
     "zero": "Pārvieto %Ln vienumu…",

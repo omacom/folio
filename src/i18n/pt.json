@@ -97,10 +97,16 @@
   "Copy the path as text": "Copiar o caminho como texto",
   "Copy, cut, paste": "Copiar, cortar, colar",
   "Copying %1: %2 of %3…": "A copiar %1: %2 de %3…",
+  "Copying %1…": "A copiar %1…",
   "Copying %L1 of %Ln items…": {
     "one": "A copiar %L1 de %Ln item…",
     "many": "A copiar %L1 de %Ln itens…",
     "other": "A copiar %L1 de %Ln itens…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "A copiar %Ln item: %1 de %2…",
+    "many": "A copiar %Ln itens: %1 de %2…",
+    "other": "A copiar %Ln itens: %1 de %2…"
   },
   "Copying %Ln items…": {
     "one": "A copiar %Ln item…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Mover para o lixo",
   "Moved only part of %1: %2": "Só foi movida parte de %1: %2",
   "Moving %1: %2 of %3…": "A mover %1: %2 de %3…",
+  "Moving %1…": "A mover %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "A mover %L1 de %Ln item para o lixo…",
     "many": "A mover %L1 de %Ln itens para o lixo…",
@@ -276,6 +283,11 @@
     "one": "A mover %Ln item para o lixo…",
     "many": "A mover %Ln itens para o lixo…",
     "other": "A mover %Ln itens para o lixo…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "A mover %Ln item: %1 de %2…",
+    "many": "A mover %Ln itens: %1 de %2…",
+    "other": "A mover %Ln itens: %1 de %2…"
   },
   "Moving %Ln items…": {
     "one": "A mover %Ln item…",

@@ -97,10 +97,16 @@
   "Copy the path as text": "Copiar o caminho como texto",
   "Copy, cut, paste": "Copiar, recortar, colar",
   "Copying %1: %2 of %3…": "Copiando %1: %2 de %3…",
+  "Copying %1…": "Copiando %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Copiando %L1 de %Ln item…",
     "many": "Copiando %L1 de %Ln itens…",
     "other": "Copiando %L1 de %Ln itens…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Copiando %Ln item: %1 de %2…",
+    "many": "Copiando %Ln itens: %1 de %2…",
+    "other": "Copiando %Ln itens: %1 de %2…"
   },
   "Copying %Ln items…": {
     "one": "Copiando %Ln item…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Mover para a lixeira",
   "Moved only part of %1: %2": "Moveu apenas parte de %1: %2",
   "Moving %1: %2 of %3…": "Movendo %1: %2 de %3…",
+  "Moving %1…": "Movendo %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Movendo %L1 de %Ln item para a lixeira…",
     "many": "Movendo %L1 de %Ln itens para a lixeira…",
@@ -276,6 +283,11 @@
     "one": "Movendo %Ln item para a lixeira…",
     "many": "Movendo %Ln itens para a lixeira…",
     "other": "Movendo %Ln itens para a lixeira…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Movendo %Ln item: %1 de %2…",
+    "many": "Movendo %Ln itens: %1 de %2…",
+    "other": "Movendo %Ln itens: %1 de %2…"
   },
   "Moving %Ln items…": {
     "one": "Movendo %Ln item…",

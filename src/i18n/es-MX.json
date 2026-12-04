@@ -97,10 +97,16 @@
   "Copy the path as text": "Copiar la ruta como texto",
   "Copy, cut, paste": "Copiar, cortar, pegar",
   "Copying %1: %2 of %3…": "Copiando %1: %2 de %3…",
+  "Copying %1…": "Copiando %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Copiando %L1 de %Ln elemento…",
     "many": "Copiando %L1 de %Ln elementos…",
     "other": "Copiando %L1 de %Ln elementos…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Copiando %Ln elemento: %1 de %2…",
+    "many": "Copiando %Ln elementos: %1 de %2…",
+    "other": "Copiando %Ln elementos: %1 de %2…"
   },
   "Copying %Ln items…": {
     "one": "Copiando %Ln elemento…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Mover a la papelera",
   "Moved only part of %1: %2": "Solo se movió una parte de %1: %2",
   "Moving %1: %2 of %3…": "Moviendo %1: %2 de %3…",
+  "Moving %1…": "Moviendo %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Moviendo %L1 de %Ln elemento a la papelera…",
     "many": "Moviendo %L1 de %Ln elementos a la papelera…",
@@ -276,6 +283,11 @@
     "one": "Moviendo %Ln elemento a la papelera…",
     "many": "Moviendo %Ln elementos a la papelera…",
     "other": "Moviendo %Ln elementos a la papelera…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Moviendo %Ln elemento: %1 de %2…",
+    "many": "Moviendo %Ln elementos: %1 de %2…",
+    "other": "Moviendo %Ln elementos: %1 de %2…"
   },
   "Moving %Ln items…": {
     "one": "Moviendo %Ln elemento…",

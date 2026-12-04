@@ -94,9 +94,14 @@
   "Copy the path as text": "Kopyahin ang path bilang teksto",
   "Copy, cut, paste": "Kopyahin, gupitin, idikit",
   "Copying %1: %2 of %3…": "Kinokopya ang %1: %2 ng %3…",
+  "Copying %1…": "Kinokopya ang %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Kinokopya ang %L1 ng isang item…",
     "other": "Kinokopya ang %L1 ng %Ln item…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Kinokopya ang isang item: %1 ng %2…",
+    "other": "Kinokopya ang %Ln item: %1 ng %2…"
   },
   "Copying %Ln items…": {
     "one": "Kinokopya ang isang item…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Ilipat sa Basurahan",
   "Moved only part of %1: %2": "Bahagi lang ng %1 ang nailipat: %2",
   "Moving %1: %2 of %3…": "Inililipat ang %1: %2 ng %3…",
+  "Moving %1…": "Inililipat ang %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Inililipat ang %L1 ng isang item sa Basurahan…",
     "other": "Inililipat ang %L1 ng %Ln item sa Basurahan…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "Inililipat ang isang item sa Basurahan…",
     "other": "Inililipat ang %Ln item sa Basurahan…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Inililipat ang isang item: %1 ng %2…",
+    "other": "Inililipat ang %Ln item: %1 ng %2…"
   },
   "Moving %Ln items…": {
     "one": "Inililipat ang isang item…",

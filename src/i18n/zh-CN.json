@@ -91,8 +91,12 @@
   "Copy the path as text": "以文本形式复制路径",
   "Copy, cut, paste": "复制、剪切、粘贴",
   "Copying %1: %2 of %3…": "正在复制 %1：%2 / %3…",
+  "Copying %1…": "正在复制 %1…",
   "Copying %L1 of %Ln items…": {
     "other": "正在复制第 %L1 个，共 %Ln 个项目…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "other": "正在复制 %Ln 个项目：%1 / %2…"
   },
   "Copying %Ln items…": {
     "other": "正在复制 %Ln 个项目…"
@@ -232,6 +236,7 @@
   "Move to the trash": "移到回收站",
   "Moved only part of %1: %2": "仅移动了 %1 的一部分：%2",
   "Moving %1: %2 of %3…": "正在移动 %1：%2 / %3…",
+  "Moving %1…": "正在移动 %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "other": "正在将第 %L1 个，共 %Ln 个项目移到回收站…"
   },
@@ -240,6 +245,9 @@
   },
   "Moving %Ln items to the trash…": {
     "other": "正在将 %Ln 个项目移到回收站…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "other": "正在移动 %Ln 个项目：%1 / %2…"
   },
   "Moving %Ln items…": {
     "other": "正在移动 %Ln 个项目…"

@@ -97,10 +97,16 @@
   "Copy the path as text": "Copia il percorso come testo",
   "Copy, cut, paste": "Copia, taglia, incolla",
   "Copying %1: %2 of %3…": "Copia di %1: %2 di %3…",
+  "Copying %1…": "Copia di %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Copia di %L1 di %Ln elemento…",
     "many": "Copia di %L1 di %Ln elementi…",
     "other": "Copia di %L1 di %Ln elementi…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Copia di %Ln elemento: %1 di %2…",
+    "many": "Copia di %Ln elementi: %1 di %2…",
+    "other": "Copia di %Ln elementi: %1 di %2…"
   },
   "Copying %Ln items…": {
     "one": "Copia di %Ln elemento…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Sposta nel cestino",
   "Moved only part of %1: %2": "Spostamento parziale di %1: %2",
   "Moving %1: %2 of %3…": "Spostamento di %1: %2 di %3…",
+  "Moving %1…": "Spostamento di %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Spostamento di %L1 di %Ln elemento nel cestino…",
     "many": "Spostamento di %L1 di %Ln elementi nel cestino…",
@@ -276,6 +283,11 @@
     "one": "Spostamento di %Ln elemento nel cestino…",
     "many": "Spostamento di %Ln elementi nel cestino…",
     "other": "Spostamento di %Ln elementi nel cestino…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Spostamento di %Ln elemento: %1 di %2…",
+    "many": "Spostamento di %Ln elementi: %1 di %2…",
+    "other": "Spostamento di %Ln elementi: %1 di %2…"
   },
   "Moving %Ln items…": {
     "one": "Spostamento di %Ln elemento…",

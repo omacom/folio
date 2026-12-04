@@ -97,10 +97,16 @@
   "Copy the path as text": "Kopírovať cestu ako text",
   "Copy, cut, paste": "Kopírovať, vystrihnúť, prilepiť",
   "Copying %1: %2 of %3…": "Kopírovanie %1: %2 z %3…",
+  "Copying %1…": "Kopíruje sa %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Kopírovanie %L1 z %Ln položky…",
     "few": "Kopírovanie %L1 z %Ln položiek…",
     "other": "Kopírovanie %L1 z %Ln položiek…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Kopíruje sa %Ln položka: %1 z %2…",
+    "few": "Kopírujú sa %Ln položky: %1 z %2…",
+    "other": "Kopíruje sa %Ln položiek: %1 z %2…"
   },
   "Copying %Ln items…": {
     "one": "Kopírovanie %Ln položky…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Presunúť do koša",
   "Moved only part of %1: %2": "Z %1 sa presunula len časť: %2",
   "Moving %1: %2 of %3…": "Presúvanie %1: %2 z %3…",
+  "Moving %1…": "Presúva sa %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Presúvanie %L1 z %Ln položky do koša…",
     "few": "Presúvanie %L1 z %Ln položiek do koša…",
@@ -276,6 +283,11 @@
     "one": "Presúvanie %Ln položky do koša…",
     "few": "Presúvanie %Ln položiek do koša…",
     "other": "Presúvanie %Ln položiek do koša…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Presúva sa %Ln položka: %1 z %2…",
+    "few": "Presúvajú sa %Ln položky: %1 z %2…",
+    "other": "Presúva sa %Ln položiek: %1 z %2…"
   },
   "Moving %Ln items…": {
     "one": "Presúvanie %Ln položky…",

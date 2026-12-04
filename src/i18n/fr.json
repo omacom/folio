@@ -97,10 +97,16 @@
   "Copy the path as text": "Copier le chemin sous forme de texte",
   "Copy, cut, paste": "Copier, couper, coller",
   "Copying %1: %2 of %3…": "Copie de %1 : %2 sur %3…",
+  "Copying %1…": "Copie de %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Copie de %L1 sur %Ln élément…",
     "many": "Copie de %L1 sur %Ln éléments…",
     "other": "Copie de %L1 sur %Ln éléments…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Copie de %Ln élément : %1 sur %2…",
+    "many": "Copie de %Ln éléments : %1 sur %2…",
+    "other": "Copie de %Ln éléments : %1 sur %2…"
   },
   "Copying %Ln items…": {
     "one": "Copie de %Ln élément…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Mettre à la corbeille",
   "Moved only part of %1: %2": "Seule une partie de %1 a été déplacée : %2",
   "Moving %1: %2 of %3…": "Déplacement de %1 : %2 sur %3…",
+  "Moving %1…": "Déplacement de %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Déplacement de %L1 sur %Ln élément vers la corbeille…",
     "many": "Déplacement de %L1 sur %Ln éléments vers la corbeille…",
@@ -276,6 +283,11 @@
     "one": "Déplacement de %Ln élément vers la corbeille…",
     "many": "Déplacement de %Ln éléments vers la corbeille…",
     "other": "Déplacement de %Ln éléments vers la corbeille…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Déplacement de %Ln élément : %1 sur %2…",
+    "many": "Déplacement de %Ln éléments : %1 sur %2…",
+    "other": "Déplacement de %Ln éléments : %1 sur %2…"
   },
   "Moving %Ln items…": {
     "one": "Déplacement de %Ln élément…",

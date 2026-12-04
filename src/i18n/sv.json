@@ -94,9 +94,14 @@
   "Copy the path as text": "Kopiera sökvägen som text",
   "Copy, cut, paste": "Kopiera, klipp ut, klistra in",
   "Copying %1: %2 of %3…": "Kopierar %1: %2 av %3…",
+  "Copying %1…": "Kopierar %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Kopierar %L1 av %Ln objekt…",
     "other": "Kopierar %L1 av %Ln objekt…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Kopierar %Ln objekt: %1 av %2…",
+    "other": "Kopierar %Ln objekt: %1 av %2…"
   },
   "Copying %Ln items…": {
     "one": "Kopierar %Ln objekt…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Flytta till papperskorgen",
   "Moved only part of %1: %2": "Flyttade bara en del av %1: %2",
   "Moving %1: %2 of %3…": "Flyttar %1: %2 av %3…",
+  "Moving %1…": "Flyttar %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Flyttar %L1 av %Ln objekt till papperskorgen…",
     "other": "Flyttar %L1 av %Ln objekt till papperskorgen…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "Flyttar %Ln objekt till papperskorgen…",
     "other": "Flyttar %Ln objekt till papperskorgen…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Flyttar %Ln objekt: %1 av %2…",
+    "other": "Flyttar %Ln objekt: %1 av %2…"
   },
   "Moving %Ln items…": {
     "one": "Flyttar %Ln objekt…",

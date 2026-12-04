@@ -103,12 +103,20 @@
   "Copy the path as text": "Cóipeáil an chonair mar théacs",
   "Copy, cut, paste": "Cóipeáil, gearr, greamaigh",
   "Copying %1: %2 of %3…": "Ag cóipeáil %1: %2 de %3…",
+  "Copying %1…": "Ag cóipeáil %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Ag cóipeáil %L1 de %Ln mír…",
     "two": "Ag cóipeáil %L1 de %Ln mhír…",
     "few": "Ag cóipeáil %L1 de %Ln mhír…",
     "many": "Ag cóipeáil %L1 de %Ln mír…",
     "other": "Ag cóipeáil %L1 de %Ln míreanna…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Ag cóipeáil %Ln mír: %1 de %2…",
+    "two": "Ag cóipeáil %Ln mhír: %1 de %2…",
+    "few": "Ag cóipeáil %Ln mhír: %1 de %2…",
+    "many": "Ag cóipeáil %Ln mír: %1 de %2…",
+    "other": "Ag cóipeáil %Ln míreanna: %1 de %2…"
   },
   "Copying %Ln items…": {
     "one": "Ag cóipeáil %Ln mír…",
@@ -292,6 +300,7 @@
   "Move to the trash": "Bog chuig an mBruscar",
   "Moved only part of %1: %2": "Bogadh cuid de %1 amháin: %2",
   "Moving %1: %2 of %3…": "Ag bogadh %1: %2 de %3…",
+  "Moving %1…": "Ag bogadh %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Ag bogadh %L1 de %Ln mír chuig an mBruscar…",
     "two": "Ag bogadh %L1 de %Ln mhír chuig an mBruscar…",
@@ -312,6 +321,13 @@
     "few": "Ag bogadh %Ln mhír chuig an mBruscar…",
     "many": "Ag bogadh %Ln mír chuig an mBruscar…",
     "other": "Ag bogadh %Ln míreanna chuig an mBruscar…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Ag bogadh %Ln mír: %1 de %2…",
+    "two": "Ag bogadh %Ln mhír: %1 de %2…",
+    "few": "Ag bogadh %Ln mhír: %1 de %2…",
+    "many": "Ag bogadh %Ln mír: %1 de %2…",
+    "other": "Ag bogadh %Ln míreanna: %1 de %2…"
   },
   "Moving %Ln items…": {
     "one": "Ag bogadh %Ln mír…",

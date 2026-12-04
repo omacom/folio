@@ -97,10 +97,16 @@
   "Copy the path as text": "Copia el camí com a text",
   "Copy, cut, paste": "Copia, retalla, enganxa",
   "Copying %1: %2 of %3…": "S'està copiant %1: %2 de %3…",
+  "Copying %1…": "S'està copiant %1…",
   "Copying %L1 of %Ln items…": {
     "one": "S'està copiant %L1 d'un element…",
     "many": "S'està copiant %L1 de %Ln elements…",
     "other": "S'està copiant %L1 de %Ln elements…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "S'està copiant un element: %1 de %2…",
+    "many": "S'està copiant %Ln elements: %1 de %2…",
+    "other": "S'està copiant %Ln elements: %1 de %2…"
   },
   "Copying %Ln items…": {
     "one": "S'està copiant un element…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Mou a la paperera",
   "Moved only part of %1: %2": "Només s'ha mogut una part de %1: %2",
   "Moving %1: %2 of %3…": "S'està movent %1: %2 de %3…",
+  "Moving %1…": "S'està movent %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "S'està movent %L1 d'un element a la paperera…",
     "many": "S'està movent %L1 de %Ln elements a la paperera…",
@@ -276,6 +283,11 @@
     "one": "S'està movent un element a la paperera…",
     "many": "S'està movent %Ln elements a la paperera…",
     "other": "S'està movent %Ln elements a la paperera…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "S'està movent un element: %1 de %2…",
+    "many": "S'està movent %Ln elements: %1 de %2…",
+    "other": "S'està movent %Ln elements: %1 de %2…"
   },
   "Moving %Ln items…": {
     "one": "S'està movent un element…",

@@ -91,8 +91,12 @@
   "Copy the path as text": "Salin laluan sebagai teks",
   "Copy, cut, paste": "Salin, potong, tampal",
   "Copying %1: %2 of %3…": "Menyalin %1: %2 daripada %3…",
+  "Copying %1…": "Menyalin %1…",
   "Copying %L1 of %Ln items…": {
     "other": "Menyalin %L1 daripada %Ln item…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "other": "Menyalin %Ln item: %1 daripada %2…"
   },
   "Copying %Ln items…": {
     "other": "Menyalin %Ln item…"
@@ -232,6 +236,7 @@
   "Move to the trash": "Pindahkan ke tong sampah",
   "Moved only part of %1: %2": "Hanya sebahagian daripada %1 dipindahkan: %2",
   "Moving %1: %2 of %3…": "Memindahkan %1: %2 daripada %3…",
+  "Moving %1…": "Memindahkan %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "other": "Memindahkan %L1 daripada %Ln item ke tong sampah…"
   },
@@ -240,6 +245,9 @@
   },
   "Moving %Ln items to the trash…": {
     "other": "Memindahkan %Ln item ke tong sampah…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "other": "Memindahkan %Ln item: %1 daripada %2…"
   },
   "Moving %Ln items…": {
     "other": "Memindahkan %Ln item…"

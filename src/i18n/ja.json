@@ -91,8 +91,12 @@
   "Copy the path as text": "パスをテキストとしてコピー",
   "Copy, cut, paste": "コピー、切り取り、貼り付け",
   "Copying %1: %2 of %3…": "%1 をコピー中: %3 のうち %2…",
+  "Copying %1…": "%1 をコピー中…",
   "Copying %L1 of %Ln items…": {
     "other": "%Ln 項目のうち %L1 項目をコピー中…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "other": "%Ln 項目をコピー中: %2 のうち %1…"
   },
   "Copying %Ln items…": {
     "other": "%Ln 項目をコピー中…"
@@ -232,6 +236,7 @@
   "Move to the trash": "ゴミ箱へ移動",
   "Moved only part of %1: %2": "%1 の一部のみ移動しました: %2",
   "Moving %1: %2 of %3…": "%1 を移動中: %3 のうち %2…",
+  "Moving %1…": "%1 を移動中…",
   "Moving %L1 of %Ln items to the trash…": {
     "other": "%Ln 項目のうち %L1 項目をゴミ箱へ移動中…"
   },
@@ -240,6 +245,9 @@
   },
   "Moving %Ln items to the trash…": {
     "other": "%Ln 項目をゴミ箱へ移動中…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "other": "%Ln 項目を移動中: %2 のうち %1…"
   },
   "Moving %Ln items…": {
     "other": "%Ln 項目を移動中…"

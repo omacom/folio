@@ -94,9 +94,14 @@
   "Copy the path as text": "Yolu metin olarak kopyala",
   "Copy, cut, paste": "Kopyala, kes, yapıştır",
   "Copying %1: %2 of %3…": "%1 kopyalanıyor: %2 / %3…",
+  "Copying %1…": "%1 kopyalanıyor…",
   "Copying %L1 of %Ln items…": {
     "one": "%Ln ögeden %L1 tanesi kopyalanıyor…",
     "other": "%Ln ögeden %L1 tanesi kopyalanıyor…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "%Ln öge kopyalanıyor: %2 ögeden %1 tanesi…",
+    "other": "%Ln öge kopyalanıyor: %2 ögeden %1 tanesi…"
   },
   "Copying %Ln items…": {
     "one": "%Ln öge kopyalanıyor…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Çöpe taşı",
   "Moved only part of %1: %2": "%1 yalnızca kısmen taşındı: %2",
   "Moving %1: %2 of %3…": "%1 taşınıyor: %2 / %3…",
+  "Moving %1…": "%1 taşınıyor…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "%Ln ögeden %L1 tanesi çöpe taşınıyor…",
     "other": "%Ln ögeden %L1 tanesi çöpe taşınıyor…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "%Ln öge çöpe taşınıyor…",
     "other": "%Ln öge çöpe taşınıyor…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "%Ln öge taşınıyor: %2 ögeden %1 tanesi…",
+    "other": "%Ln öge taşınıyor: %2 ögeden %1 tanesi…"
   },
   "Moving %Ln items…": {
     "one": "%Ln öge taşınıyor…",

@@ -100,11 +100,18 @@
   "Copy the path as text": "Kopiuj ścieżkę jako tekst",
   "Copy, cut, paste": "Kopiuj, wytnij, wklej",
   "Copying %1: %2 of %3…": "Kopiowanie %1: %2 z %3…",
+  "Copying %1…": "Kopiowanie %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Kopiowanie %L1 z %Ln elementu…",
     "few": "Kopiowanie %L1 z %Ln elementów…",
     "many": "Kopiowanie %L1 z %Ln elementów…",
     "other": "Kopiowanie %L1 z %Ln elementu…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Kopiowanie %Ln elementu: %1 z %2…",
+    "few": "Kopiowanie %Ln elementów: %1 z %2…",
+    "many": "Kopiowanie %Ln elementów: %1 z %2…",
+    "other": "Kopiowanie %Ln elementu: %1 z %2…"
   },
   "Copying %Ln items…": {
     "one": "Kopiowanie %Ln elementu…",
@@ -277,6 +284,7 @@
   "Move to the trash": "Przenieś do kosza",
   "Moved only part of %1: %2": "Przeniesiono tylko część %1: %2",
   "Moving %1: %2 of %3…": "Przenoszenie %1: %2 z %3…",
+  "Moving %1…": "Przenoszenie %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Przenoszenie %L1 z %Ln elementu do kosza…",
     "few": "Przenoszenie %L1 z %Ln elementów do kosza…",
@@ -294,6 +302,12 @@
     "few": "Przenoszenie %Ln elementów do kosza…",
     "many": "Przenoszenie %Ln elementów do kosza…",
     "other": "Przenoszenie %Ln elementu do kosza…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Przenoszenie %Ln elementu: %1 z %2…",
+    "few": "Przenoszenie %Ln elementów: %1 z %2…",
+    "many": "Przenoszenie %Ln elementów: %1 z %2…",
+    "other": "Przenoszenie %Ln elementu: %1 z %2…"
   },
   "Moving %Ln items…": {
     "one": "Przenoszenie %Ln elementu…",

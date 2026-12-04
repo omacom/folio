@@ -94,9 +94,14 @@
   "Copy the path as text": "Kopiér stien som tekst",
   "Copy, cut, paste": "Kopiér, klip, indsæt",
   "Copying %1: %2 of %3…": "Kopierer %1: %2 af %3…",
+  "Copying %1…": "Kopierer %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Kopierer %L1 af %Ln element…",
     "other": "Kopierer %L1 af %Ln elementer…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Kopierer %Ln element: %1 af %2…",
+    "other": "Kopierer %Ln elementer: %1 af %2…"
   },
   "Copying %Ln items…": {
     "one": "Kopierer %Ln element…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Flyt til papirkurven",
   "Moved only part of %1: %2": "Flyttede kun en del af %1: %2",
   "Moving %1: %2 of %3…": "Flytter %1: %2 af %3…",
+  "Moving %1…": "Flytter %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Flytter %L1 af %Ln element til papirkurven…",
     "other": "Flytter %L1 af %Ln elementer til papirkurven…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "Flytter %Ln element til papirkurven…",
     "other": "Flytter %Ln elementer til papirkurven…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Flytter %Ln element: %1 af %2…",
+    "other": "Flytter %Ln elementer: %1 af %2…"
   },
   "Moving %Ln items…": {
     "one": "Flytter %Ln element…",

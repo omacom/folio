@@ -94,9 +94,14 @@
   "Copy the path as text": "Yoʻlni matn sifatida nusxalash",
   "Copy, cut, paste": "Nusxalash, kesish, joylashtirish",
   "Copying %1: %2 of %3…": "%1 nusxalanmoqda: %3dan %2…",
+  "Copying %1…": "%1 nusxalanmoqda…",
   "Copying %L1 of %Ln items…": {
     "one": "%Ln ta elementdan %L1 tasi nusxalanmoqda…",
     "other": "%Ln ta elementdan %L1 tasi nusxalanmoqda…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "%Ln ta element nusxalanmoqda: %2 dan %1…",
+    "other": "%Ln ta element nusxalanmoqda: %2 dan %1…"
   },
   "Copying %Ln items…": {
     "one": "%Ln ta element nusxalanmoqda…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Chiqindi qutisiga koʻchirish",
   "Moved only part of %1: %2": "%1ning faqat bir qismi koʻchirildi: %2",
   "Moving %1: %2 of %3…": "%1 koʻchirilmoqda: %3dan %2…",
+  "Moving %1…": "%1 koʻchirilmoqda…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "%Ln ta elementdan %L1 tasi chiqindi qutisiga koʻchirilmoqda…",
     "other": "%Ln ta elementdan %L1 tasi chiqindi qutisiga koʻchirilmoqda…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "%Ln ta element chiqindi qutisiga koʻchirilmoqda…",
     "other": "%Ln ta element chiqindi qutisiga koʻchirilmoqda…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "%Ln ta element koʻchirilmoqda: %2 dan %1…",
+    "other": "%Ln ta element koʻchirilmoqda: %2 dan %1…"
   },
   "Moving %Ln items…": {
     "one": "%Ln ta element koʻchirilmoqda…",

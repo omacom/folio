@@ -91,8 +91,12 @@
   "Copy the path as text": "คัดลอกพาธเป็นข้อความ",
   "Copy, cut, paste": "คัดลอก ตัด วาง",
   "Copying %1: %2 of %3…": "กำลังคัดลอก %1: %2 จาก %3…",
+  "Copying %1…": "กำลังคัดลอก %1…",
   "Copying %L1 of %Ln items…": {
     "other": "กำลังคัดลอก %L1 จาก %Ln รายการ…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "other": "กำลังคัดลอก %Ln รายการ: %1 จาก %2…"
   },
   "Copying %Ln items…": {
     "other": "กำลังคัดลอก %Ln รายการ…"
@@ -232,6 +236,7 @@
   "Move to the trash": "ย้ายไปถังขยะ",
   "Moved only part of %1: %2": "ย้าย %1 ได้เพียงบางส่วน: %2",
   "Moving %1: %2 of %3…": "กำลังย้าย %1: %2 จาก %3…",
+  "Moving %1…": "กำลังย้าย %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "other": "กำลังย้าย %L1 จาก %Ln รายการไปถังขยะ…"
   },
@@ -240,6 +245,9 @@
   },
   "Moving %Ln items to the trash…": {
     "other": "กำลังย้าย %Ln รายการไปถังขยะ…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "other": "กำลังย้าย %Ln รายการ: %1 จาก %2…"
   },
   "Moving %Ln items…": {
     "other": "กำลังย้าย %Ln รายการ…"

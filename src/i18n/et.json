@@ -94,9 +94,14 @@
   "Copy the path as text": "Kopeeri tee tekstina",
   "Copy, cut, paste": "Kopeeri, lõika, kleebi",
   "Copying %1: %2 of %3…": "%1 kopeerimine: %2 / %3…",
+  "Copying %1…": "%1 kopeerimine…",
   "Copying %L1 of %Ln items…": {
     "one": "%L1 / %Ln üksuse kopeerimine…",
     "other": "%L1 / %Ln üksuste kopeerimine…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "%Ln üksuse kopeerimine: %1 / %2…",
+    "other": "%Ln üksuste kopeerimine: %1 / %2…"
   },
   "Copying %Ln items…": {
     "one": "%Ln üksuse kopeerimine…",
@@ -247,6 +252,7 @@
   "Move to the trash": "Teisalda prügikasti",
   "Moved only part of %1: %2": "%1 teisaldati ainult osaliselt: %2",
   "Moving %1: %2 of %3…": "%1 teisaldamine: %2 / %3…",
+  "Moving %1…": "%1 teisaldamine…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "%L1 / %Ln üksuse teisaldamine prügikasti…",
     "other": "%L1 / %Ln üksuste teisaldamine prügikasti…"
@@ -258,6 +264,10 @@
   "Moving %Ln items to the trash…": {
     "one": "%Ln üksuse teisaldamine prügikasti…",
     "other": "%Ln üksuste teisaldamine prügikasti…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "%Ln üksuse teisaldamine: %1 / %2…",
+    "other": "%Ln üksuste teisaldamine: %1 / %2…"
   },
   "Moving %Ln items…": {
     "one": "%Ln üksuse teisaldamine…",

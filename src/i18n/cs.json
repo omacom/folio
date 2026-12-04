@@ -97,10 +97,16 @@
   "Copy the path as text": "Kopírovat cestu jako text",
   "Copy, cut, paste": "Kopírovat, vyjmout, vložit",
   "Copying %1: %2 of %3…": "Kopíruje se %1: %2 z %3…",
+  "Copying %1…": "Kopíruje se %1…",
   "Copying %L1 of %Ln items…": {
     "one": "Kopíruje se %L1 z %Ln položky…",
     "few": "Kopíruje se %L1 z %Ln položek…",
     "other": "Kopíruje se %L1 z %Ln položek…"
+  },
+  "Copying %Ln items: %1 of %2…": {
+    "one": "Kopíruje se %Ln položka: %1 z %2…",
+    "few": "Kopírují se %Ln položky: %1 z %2…",
+    "other": "Kopíruje se %Ln položek: %1 z %2…"
   },
   "Copying %Ln items…": {
     "one": "Kopírování %Ln položky…",
@@ -262,6 +268,7 @@
   "Move to the trash": "Přesunout do koše",
   "Moved only part of %1: %2": "Přesunuta byla pouze část %1: %2",
   "Moving %1: %2 of %3…": "Přesouvá se %1: %2 z %3…",
+  "Moving %1…": "Přesouvá se %1…",
   "Moving %L1 of %Ln items to the trash…": {
     "one": "Přesouvá se %L1 z %Ln položky do koše…",
     "few": "Přesouvá se %L1 z %Ln položek do koše…",
@@ -276,6 +283,11 @@
     "one": "Přesouvání %Ln položky do koše…",
     "few": "Přesouvání %Ln položek do koše…",
     "other": "Přesouvání %Ln položek do koše…"
+  },
+  "Moving %Ln items: %1 of %2…": {
+    "one": "Přesouvá se %Ln položka: %1 z %2…",
+    "few": "Přesouvají se %Ln položky: %1 z %2…",
+    "other": "Přesouvá se %Ln položek: %1 z %2…"
   },
   "Moving %Ln items…": {
     "one": "Přesouvání %Ln položky…",
