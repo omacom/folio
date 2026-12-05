@@ -292,6 +292,25 @@ std::optional<Plugins::Manifest> Plugins::parseManifest(const QByteArray &json, 
         action.under = *under;
         action.types = *types;
         action.toItems = entry.value("to").toString() == "items";
+        if (entry.contains("targets")) {
+            if (action.toItems)
+                return fail("an action can't have both \"to\": \"items\" and \"targets\"");
+            if (!entry.value("targets").isArray())
+                return fail("\"targets\" isn't a list of targets");
+            QSet<QString> seen;
+            for (const QJsonValue &tv : entry.value("targets").toArray()) {
+                const QJsonObject t = tv.toObject();
+                const Action::Target target{t.value("id").toString(), t.value("name").toString()};
+                if (!tv.isObject() || target.id.isEmpty() || target.name.isEmpty())
+                    return fail("a target needs an id and a name");
+                if (seen.contains(target.id))
+                    return fail("two targets are called " + target.id);
+                seen.insert(target.id);
+                action.targets << target;
+            }
+            if (action.targets.isEmpty())
+                return fail("\"targets\" can't be empty");
+        }
         action.files = entry.value("files").toBool();
         action.single = entry.value("single").toBool();
         action.detach = entry.value("detach").toBool();
@@ -782,13 +801,18 @@ QVariantList Plugins::actionsFor(const QStringList &paths) const {
                 continue;
             QVariantMap shown{{"plugin", m.id}, {"id", entry.id}, {"label", text(m, entry.label)},
                               {"menu", entry.share ? "share" : "main"}};
-            if (!entry.toItems) {
+            if (!entry.toItems && entry.targets.isEmpty()) {
                 plain << shown;
                 continue;
             }
             QVariantList targets;
-            for (const Item &item : m_outputs.value(m.id).items)
-                targets << QVariantMap{{"id", item.id}, {"name", item.name}};
+            if (entry.toItems) {
+                for (const Item &item : m_outputs.value(m.id).items)
+                    targets << QVariantMap{{"id", item.id}, {"name", item.name}};
+            } else {
+                for (const Action::Target &target : entry.targets)
+                    targets << QVariantMap{{"id", target.id}, {"name", text(m, target.name)}};
+            }
             if (targets.isEmpty())
                 continue;
             shown.insert("targets", targets);
@@ -811,7 +835,16 @@ QString Plugins::perform(const QString &plugin, const QString &action, const QSt
         }
     }
     const auto chosen = item(pathOf(plugin, target));
-    if (!picked || paths.isEmpty() || (picked->toItems && !chosen)) {
+    const Action::Target *fixed = nullptr;
+    if (picked && !picked->targets.isEmpty()) {
+        for (const Action::Target &t : picked->targets) {
+            if (t.id == target) {
+                fixed = &t;
+                break;
+            }
+        }
+    }
+    if (!picked || paths.isEmpty() || (picked->toItems && !chosen) || (!picked->targets.isEmpty() && !fixed)) {
         finish(done, {});
         return {};
     }
@@ -821,6 +854,11 @@ QString Plugins::perform(const QString &plugin, const QString &action, const QSt
         environment.insert("FOLIO_TARGET", chosen->id);
         environment.insert("FOLIO_TARGET_NAME", chosen->name);
         name = chosen->name;
+    } else if (fixed) {
+        const QString targetName = text(*m, fixed->name);
+        environment.insert("FOLIO_TARGET", fixed->id);
+        environment.insert("FOLIO_TARGET_NAME", targetName);
+        name = targetName;
     }
     act(*m, plugin + "/" + action, text(*m, picked->label), picked->command + paths, environment, picked->detach, done);
     return picked->busy.isEmpty() ? QString() : text(*m, QJsonArray{picked->busy, name});

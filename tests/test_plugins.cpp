@@ -107,6 +107,13 @@ private slots:
                                                                {"id": "a", "label": "B", "command": ["y"]}]})",
                                    R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "menu": "top"}]})",
                                    R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "types": "image/png"}]})",
+                                   R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "to": "items", "targets": [{"id": "t", "name": "T"}]}]})",
+                                   R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": "t"}]})",
+                                   R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": []}]})",
+                                   R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": ["t"]}]})",
+                                   R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": [{"id": "t"}]}]})",
+                                   R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": [{"name": "T"}]}]})",
+                                   R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": [{"id": "t", "name": "T"}, {"id": "t", "name": "U"}]}]})",
                                    R"({"folio": 1, "actions": {"id": "a", "label": "A", "command": ["x"]}})",
                                    R"({"folio": 1, "details": {"under": ["~/Dropbox/"]}})",
                                    R"({"folio": 1, "details": {"command": ["./x"], "types": [""]}})"}) {
@@ -1312,6 +1319,193 @@ private slots:
         QCOMPARE(plugin.actions[0].label, QString("LocalSend…"));
         QCOMPARE(plugin.actions[0].command, QStringList({"localsend", "--headless", "send"}));
         QVERIFY(plugin.actions[0].detach);
+    }
+
+    void pluginActionsWithStaticTargetsTranslateAndPerform()
+    {
+        QTemporaryDir folder, files;
+        const QString photo = files.filePath("photo.png");
+        write(photo, "x");
+        writePlugin(folder.path(), "convert", R"json({"folio": 1, "actions": [
+            {"id": "plain", "label": "Plain", "command": ["./run"]},
+            {"id": "export", "label": "Export", "command": ["./run"], "busy": "Exporting to %1…",
+             "targets": [{"id": "jpg-low", "name": "JPG (Low)"}, {"id": "png-high", "name": "PNG (High)"}]}]})json",
+                    {{"run", "#!/bin/sh\nprintf '%s|' \"$FOLIO_TARGET\" \"$FOLIO_TARGET_NAME\" \"$@\" > ran\n"
+                             "echo '{\"notice\": \"Exported.\"}'\n"},
+                     {"i18n/da.json", R"json({"Export": "Eksportér", "Exporting to %1…": "Eksporterer til %1…",
+                                              "JPG (Low)": "JPG (Lav)", "PNG (High)": "PNG (Høj)", "Exported.": "Eksporteret."})json"}});
+
+        Plugins plugins("da", {folder.path()}, files.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({photo}).size(), 2);
+
+        // Plain actions come before static-target submenus; label and target names are translated.
+        const QVariantList list = plugins.actionsFor({photo});
+        QCOMPARE(list[0].toMap().value("id").toString(), QString("plain"));
+        QVERIFY(!list[0].toMap().contains("targets"));
+
+        const QVariantMap menu = list[1].toMap();
+        QCOMPARE(menu.value("id").toString(), QString("export"));
+        QCOMPARE(menu.value("label").toString(), QString("Eksportér"));
+        QCOMPARE(menu.value("menu").toString(), QString("main"));
+        const QVariantList targets = menu.value("targets").toList();
+        QCOMPARE(targets.size(), 2);
+        QCOMPARE(targets[0].toMap().value("id").toString(), QString("jpg-low"));
+        QCOMPARE(targets[0].toMap().value("name").toString(), QString("JPG (Lav)"));
+        QCOMPARE(targets[1].toMap().value("id").toString(), QString("png-high"));
+        QCOMPARE(targets[1].toMap().value("name").toString(), QString("PNG (Høj)"));
+
+        // perform() passes FOLIO_TARGET and translated FOLIO_TARGET_NAME and fills busy with the target name.
+        std::optional<Plugins::Result> result;
+        const QString busy = plugins.perform("convert", "export", {photo}, "jpg-low",
+                                             [&](const Plugins::Result &r) { result = r; });
+        QCOMPARE(busy, QString("Eksporterer til JPG (Lav)…"));
+        QTRY_VERIFY(result);
+        QCOMPARE(result->notice, QString("Eksporteret."));
+        QVERIFY(result->error.isEmpty());
+        QFile ran(folder.filePath("convert/ran"));
+        QVERIFY(ran.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(ran.readAll()), "jpg-low|JPG (Lav)|" + photo + "|");
+
+        // Unknown or missing target for a static-target action finishes cleanly without running.
+        result.reset();
+        QCOMPARE(plugins.perform("convert", "export", {photo}, "no-such-target",
+                                 [&](const Plugins::Result &r) { result = r; }), QString());
+        QTRY_VERIFY(result);
+        QVERIFY(result->error.isEmpty() && result->notice.isEmpty());
+    }
+
+    void transcodePluginTranscodesImagesAndMatchesMediaTypes()
+    {
+        QTemporaryDir dir;
+        // Without magick and ffmpeg on PATH, the bundled plugin is skipped.
+        {
+            const auto path = pathAt(dir.filePath("nothing"));
+            QVERIFY(bundledPlugin("transcode").id.isEmpty());
+        }
+        {
+            const QString onlyMagick = binWith(dir.filePath("only-magick"), {{"magick", "#!/bin/sh\n"}});
+            const auto path = pathAt(onlyMagick);
+            QVERIFY(bundledPlugin("transcode").id.isEmpty());
+        }
+
+        // Verify actionsFor() matching against image, video, text, mixed, and folder selections.
+        const QString stubBin = binWith(dir.filePath("stub-bin"), {{"magick", "#!/bin/sh\n"}, {"ffmpeg", "#!/bin/sh\n"}});
+        const QString pluginsDir = dir.filePath("plugins");
+        QDir().mkpath(pluginsDir);
+        QVERIFY(QProcess::execute("cp", {"-r", bundled() + "/transcode", pluginsDir}) == 0);
+        const QString pngPath = dir.filePath("photo.png");
+        const QString png2Path = dir.filePath("second.png");
+        const QString mp4Path = dir.filePath("clip.mp4");
+        const QString txtPath = dir.filePath("note.txt");
+        const QString subDir = dir.filePath("folder");
+        QVERIFY(QDir().mkpath(subDir));
+        write(mp4Path, "not-a-real-video");
+        write(txtPath, "hello");
+
+        // Synthesize two real PNGs (1600x900) so magick actually resizes and converts them.
+        QImage synthetic(1600, 900, QImage::Format_RGB32);
+        synthetic.fill(QColor(40, 120, 200));
+        QVERIFY(synthetic.save(pngPath, "PNG"));
+        QVERIFY(synthetic.save(png2Path, "PNG"));
+
+        {
+            const auto path = pathAt(stubBin);
+            Plugins plugins("en", {pluginsDir}, dir.filePath("folio.conf"));
+            QTRY_COMPARE(plugins.actionsFor({pngPath}).size(), 1);
+
+            const QVariantMap imgAction = plugins.actionsFor({pngPath}).first().toMap();
+            QCOMPARE(imgAction.value("plugin").toString(), QString("transcode"));
+            QCOMPARE(imgAction.value("id").toString(), QString("transcode-image"));
+            QCOMPARE(imgAction.value("label").toString(), QString("Transcode"));
+            QCOMPARE(imgAction.value("menu").toString(), QString("main"));
+            QCOMPARE(namesOf(imgAction.value("targets").toList()),
+                     QStringList({"JPG (High)", "JPG (Medium)", "JPG (Low)", "PNG (High)", "PNG (Medium)", "PNG (Low)"}));
+
+            const QVariantList vidActions = plugins.actionsFor({mp4Path});
+            QCOMPARE(vidActions.size(), 1);
+            const QVariantMap vidAction = vidActions.first().toMap();
+            QCOMPARE(vidAction.value("id").toString(), QString("transcode-video"));
+            QCOMPARE(vidAction.value("label").toString(), QString("Transcode"));
+            QCOMPARE(namesOf(vidAction.value("targets").toList()),
+                     QStringList({"MP4 (4K)", "MP4 (1080p)", "MP4 (720p)", "GIF (1080p)", "GIF (720p)"}));
+
+            // Non-media, mixed image+video, and folders do not match.
+            QVERIFY(plugins.actionsFor({txtPath}).isEmpty());
+            QVERIFY(plugins.actionsFor({pngPath, mp4Path}).isEmpty());
+            QVERIFY(plugins.actionsFor({subDir}).isEmpty());
+        }
+
+        // Run the real transcode script with real magick on the synthetic PNGs.
+        if (QStandardPaths::findExecutable("magick").isEmpty() || QStandardPaths::findExecutable("ffmpeg").isEmpty())
+            QSKIP("magick or ffmpeg not installed");
+
+        Plugins realPlugins("en", {pluginsDir}, dir.filePath("folio-real.conf"));
+        QTRY_COMPARE(realPlugins.actionsFor({pngPath}).size(), 1);
+
+        // Single-file transcode to jpg-low: produces photo-low.jpg scaled to width <= 1080.
+        std::optional<Plugins::Result> result;
+        const QString busy = realPlugins.perform("transcode", "transcode-image", {pngPath}, "jpg-low",
+                                                 [&](const Plugins::Result &r) { result = r; });
+        QCOMPARE(busy, QString("Transcoding to JPG (Low)…"));
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 15000);
+        QVERIFY2(result->error.isEmpty(), qPrintable(result->error));
+        QCOMPARE(result->notice, QString("Transcoded."));
+
+        const QString firstOut = dir.filePath("photo-low.jpg");
+        QVERIFY(QFileInfo::exists(firstOut));
+        QImage firstImg(firstOut);
+        QVERIFY(!firstImg.isNull());
+        QCOMPARE(firstImg.width(), 1080);
+
+        // Running again on the same file does not clobber photo-low.jpg; writes photo-low-2.jpg.
+        QFile firstOrig(firstOut);
+        QVERIFY(firstOrig.open(QIODevice::ReadOnly));
+        const QByteArray firstBytes = firstOrig.readAll();
+        firstOrig.close();
+        result.reset();
+        realPlugins.perform("transcode", "transcode-image", {pngPath}, "jpg-low",
+                            [&](const Plugins::Result &r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 15000);
+        QVERIFY2(result->error.isEmpty(), qPrintable(result->error));
+        QCOMPARE(result->notice, QString("Transcoded."));
+        const QString secondOut = dir.filePath("photo-low-2.jpg");
+        QVERIFY(QFileInfo::exists(secondOut));
+        QFile firstCheck(firstOut);
+        QVERIFY(firstCheck.open(QIODevice::ReadOnly));
+        QCOMPARE(firstCheck.readAll(), firstBytes);
+
+        // Multi-file transcode produces outputs for both files and reports the file count.
+        result.reset();
+        realPlugins.perform("transcode", "transcode-image", {pngPath, png2Path}, "jpg-low",
+                            [&](const Plugins::Result &r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 15000);
+        QVERIFY2(result->error.isEmpty(), qPrintable(result->error));
+        QCOMPARE(result->notice, QString("Transcoded 2 files."));
+        QVERIFY(QFileInfo::exists(dir.filePath("photo-low-3.jpg")));
+        QVERIFY(QFileInfo::exists(dir.filePath("second-low.jpg")));
+
+        // Multi-frame animated GIF transcodes cleanly to a single still JPEG.
+        const QString gifPath = dir.filePath("anim.gif");
+        QCOMPARE(QProcess::execute("magick", {"-size", "120x80", "xc:red", "-size", "120x80", "xc:blue", gifPath}), 0);
+        result.reset();
+        realPlugins.perform("transcode", "transcode-image", {gifPath}, "jpg-low",
+                            [&](const Plugins::Result &r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 15000);
+        QVERIFY2(result->error.isEmpty(), qPrintable(result->error));
+        QCOMPARE(result->notice, QString("Transcoded."));
+        QVERIFY(QFileInfo::exists(dir.filePath("anim-low.jpg")));
+        QVERIFY(!QImage(dir.filePath("anim-low.jpg")).isNull());
+
+        // Failed transcode reports an error and cleans up its temporary directory.
+        const QString corruptPng = dir.filePath("corrupt.png");
+        write(corruptPng, "not a valid png");
+        result.reset();
+        realPlugins.perform("transcode", "transcode-image", {corruptPng}, "jpg-low",
+                            [&](const Plugins::Result &r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 15000);
+        QVERIFY(!result->error.isEmpty());
+        QVERIFY(!QFileInfo::exists(dir.filePath("corrupt-low.jpg")));
+        QVERIFY(QDir(dir.path()).entryList({".transcode.*"}, QDir::Dirs | QDir::Hidden).isEmpty());
     }
 
     void bundledPluginsTranslateTheirText()

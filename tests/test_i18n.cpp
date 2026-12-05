@@ -332,8 +332,12 @@ private slots:
             QStringList shown{manifest.value("section").toObject().value("title").toString(),
                               view.value("title").toString(), view.value("label").toString(),
                               view.value("empty").toString()};
-            for (const QJsonValue &action : manifest.value("actions").toArray())
-                shown << action.toObject().value("label").toString() << action.toObject().value("busy").toString();
+            for (const QJsonValue &action : manifest.value("actions").toArray()) {
+                const QJsonObject obj = action.toObject();
+                shown << obj.value("label").toString() << obj.value("busy").toString();
+                for (const QJsonValue &target : obj.value("targets").toArray())
+                    shown << target.toObject().value("name").toString();
+            }
             for (const QString &text : std::as_const(shown))
                 if (!text.isEmpty() && !english.contains(text))
                     problems << id + ": missing from en.json: " + text;

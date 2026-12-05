@@ -47,8 +47,12 @@ class Plugins : public QObject {
 public:
     // An entry in the right-click menu: at its top level, or under Share.
     struct Action {
+        struct Target {
+            QString id, name;
+        };
         QString id, label, busy;
         QStringList command, under, types;
+        QList<Target> targets;
         bool share = false, toItems = false, files = false, single = false, detach = false;
     };
     struct Manifest {

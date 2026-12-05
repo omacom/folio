@@ -1,0 +1,37 @@
+{
+  "folio": 1,
+  "requires": ["magick", "ffmpeg"],
+  "actions": [
+    {
+      "id": "transcode-image",
+      "label": "Transcode",
+      "types": ["image/*"],
+      "files": true,
+      "command": ["./transcode"],
+      "busy": "Transcoding to %1…",
+      "targets": [
+        { "id": "jpg-high", "name": "JPG (High)" },
+        { "id": "jpg-medium", "name": "JPG (Medium)" },
+        { "id": "jpg-low", "name": "JPG (Low)" },
+        { "id": "png-high", "name": "PNG (High)" },
+        { "id": "png-medium", "name": "PNG (Medium)" },
+        { "id": "png-low", "name": "PNG (Low)" }
+      ]
+    },
+    {
+      "id": "transcode-video",
+      "label": "Transcode",
+      "types": ["video/*"],
+      "files": true,
+      "command": ["./transcode"],
+      "busy": "Transcoding to %1…",
+      "targets": [
+        { "id": "mp4-4k", "name": "MP4 (4K)" },
+        { "id": "mp4-1080p", "name": "MP4 (1080p)" },
+        { "id": "mp4-720p", "name": "MP4 (720p)" },
+        { "id": "gif-1080p", "name": "GIF (1080p)" },
+        { "id": "gif-720p", "name": "GIF (720p)" }
+      ]
+    }
+  ]
+}
