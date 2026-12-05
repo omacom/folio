@@ -3370,6 +3370,93 @@ private slots:
         QVERIFY(flick->property("contentY").toReal() <= 1500.0 + 0.5);
     }
 
+    void kineticScrollAnimatesWaylandHiResWheelNotches()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Folio 1.0
+            Window {
+                width: 300; height: 200; visible: true
+                Flickable {
+                    id: flick
+                    objectName: "flick"
+                    property int movements: 0
+                    anchors.fill: parent
+                    contentWidth: width
+                    contentHeight: 2000
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 1800
+                    maximumFlickVelocity: 5000
+                    onMovementStarted: movements += 1
+                    KineticScroll { target: flick }
+                }
+            }
+        )", QUrl("file:///KineticScrollWaylandTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *flick = window->findChild<QQuickItem *>("flick");
+        QVERIFY(flick);
+
+        // Qt's Wayland plugin gives physical wheel events (axis_source_wheel) a
+        // pixelDelta from wl_pointer.axis as well as an angleDelta from
+        // axis_value120, and marks them MouseEventNotSynthesized. A hi-res wheel
+        // (here a Logitech G502 X Plus, as logged by qt.qpa.wayland.input) sends
+        // one notch as seven events: angleDelta 30 + 6 x 15 = 120, with the
+        // whole 15 px of pixelDelta on the first and none on the rest. They came
+        // on the "touchpad" device Qt registers when the compositor offers
+        // pointer gestures, so that's the device used here too.
+        const QPointF center(150, 100);
+        QPointingDevice waylandPointer(QStringLiteral("touchpad"), 4242, QInputDevice::DeviceType::TouchPad,
+                                       QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position,
+                                       1, 0);
+        const QPointingDevice *mouse = &waylandPointer;
+        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, quint64 ts) {
+            QWheelEvent ev(center, window->mapToGlobal(center), pixelDelta, angleDelta, Qt::NoButton,
+                           Qt::NoModifier, Qt::NoScrollPhase, false, Qt::MouseEventNotSynthesized, mouse);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+        const auto sendNotch = [&](int direction, quint64 ts) {
+            sendWheel(QPoint(0, -15 * direction), QPoint(0, -30 * direction), ts);
+            for (int i = 1; i < 7; ++i)
+                sendWheel(QPoint(), QPoint(0, -15 * direction), ts + quint64(i) * 2);
+        };
+
+        // One notch is one smooth wheel step (96 px), not a native flick that
+        // the pixel-delta event starts and the next sub-notch event cancels.
+        flick->setProperty("contentY", 500);
+        sendNotch(1, 1000);
+        // Wait past kWheelDurationMs (110 ms) for the step to settle.
+        QTest::qWait(200);
+        QCOMPARE(qRound(flick->property("contentY").toReal()), 596);
+        QVERIFY(!flick->property("moving").toBool());
+        // No native flick starts and stops within the notch.
+        QCOMPARE(flick->property("movements").toInt(), 0);
+
+        // Notches in a row add up to one target rather than restarting short.
+        sendNotch(1, 2000);
+        sendNotch(1, 2020);
+        sendNotch(1, 2040);
+        QTest::qWait(200);
+        QCOMPARE(qRound(flick->property("contentY").toReal()), 596 + 3 * 96);
+
+        // Touchpad-style continuous scrolling without phases (synthesized by
+        // the platform) still goes to the Flickable, not the wheel animation.
+        QMetaObject::invokeMethod(flick, "cancelFlick");
+        flick->setProperty("contentY", 500);
+        QWheelEvent pad(center, window->mapToGlobal(center), QPoint(0, -7), QPoint(0, -84), Qt::NoButton,
+                        Qt::NoModifier, Qt::NoScrollPhase, false, Qt::MouseEventSynthesizedBySystem, mouse);
+        pad.setTimestamp(3000);
+        QCoreApplication::sendEvent(window, &pad);
+        QTRY_VERIFY(flick->property("movements").toInt() >= 1);
+    }
+
     void columnsBandSelectsFromEmptySpaceWithoutNegativeScroll()
     {
         QTemporaryDir dir;

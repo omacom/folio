@@ -195,7 +195,18 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
         return false;
     }
 
-    if (phase == Qt::ScrollUpdate || (phase == Qt::NoScrollPhase && !we->pixelDelta().isNull())) {
+    // A physical mouse wheel. Qt's Wayland plugin gives these a pixelDelta
+    // (from wl_pointer.axis) as well as the angleDelta (from axis_value120),
+    // and a hi-res wheel splits one notch into several events of which only
+    // some carry pixels, so pixelDelta can't tell a wheel from a touchpad
+    // there. Nor can the device: the wheel can arrive on Qt's "touchpad"
+    // device. The source can: wheel axes arrive MouseEventNotSynthesized,
+    // finger and continuous ones MouseEventSynthesizedBySystem.
+    const bool physicalWheel = phase == Qt::NoScrollPhase && !we->angleDelta().isNull()
+                               && (we->pixelDelta().isNull()
+                                   || we->source() == Qt::MouseEventNotSynthesized);
+
+    if (phase == Qt::ScrollUpdate || (phase == Qt::NoScrollPhase && !we->pixelDelta().isNull() && !physicalWheel)) {
         stopWheelAnimation();
         if (m_coasting) {
             m_coasting = false;
@@ -236,8 +247,8 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
         return false;
     }
 
-    // Discrete mouse wheel (no phase, no pixelDelta): smooth ease-out scroll.
-    if (phase == Qt::NoScrollPhase && we->pixelDelta().isNull() && !we->angleDelta().isNull()) {
+    // Discrete mouse wheel: smooth ease-out scroll.
+    if (physicalWheel) {
         if (handleDiscreteWheel(we->angleDelta())) {
             we->accept();
             return true;
