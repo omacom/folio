@@ -3457,6 +3457,39 @@ private slots:
         QTRY_VERIFY(flick->property("movements").toInt() >= 1);
     }
 
+    void sidebarEasesWheelNotchesLikeTheViews()
+    {
+        QTemporaryDir dir;
+        for (int i = 0; i < 40; ++i)
+            QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("folder%1").arg(i, 2, 10, QLatin1Char('0'))));
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("grid"), QSize(900, 400), 40);
+        QVERIFY(f.ready);
+        auto *flick = f.sidebar->findChild<QQuickItem *>(QStringLiteral("sidebarFlick"));
+        QVERIFY(flick);
+        QTRY_VERIFY(flick->property("contentHeight").toReal() > flick->height() + 200);
+        QCOMPARE(flick->property("contentY").toReal(), 0.0);
+
+        // One hi-res notch as Qt's Wayland plugin delivers it (see
+        // kineticScrollAnimatesWaylandHiResWheelNotches).
+        QPointingDevice waylandPointer(QStringLiteral("touchpad"), 4243, QInputDevice::DeviceType::TouchPad,
+                                       QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position,
+                                       1, 0);
+        const QPointF at = flick->mapToScene(QPointF(flick->width() / 2, flick->height() / 2));
+        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, quint64 ts) {
+            QWheelEvent ev(at, f.window->mapToGlobal(at), pixelDelta, angleDelta, Qt::NoButton, Qt::NoModifier,
+                           Qt::NoScrollPhase, false, Qt::MouseEventNotSynthesized, &waylandPointer);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(f.window, &ev);
+        };
+        sendWheel(QPoint(0, -15), QPoint(0, -30), 1000);
+        for (int i = 1; i < 7; ++i)
+            sendWheel(QPoint(), QPoint(0, -15), 1000 + quint64(i) * 2);
+        // Wait past kWheelDurationMs (110 ms) for the step to settle.
+        QTest::qWait(200);
+        QCOMPARE(qRound(flick->property("contentY").toReal()), 96);
+        QVERIFY(!flick->property("moving").toBool());
+    }
+
     void columnsBandSelectsFromEmptySpaceWithoutNegativeScroll()
     {
         QTemporaryDir dir;
