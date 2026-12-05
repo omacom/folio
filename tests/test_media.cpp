@@ -2204,6 +2204,52 @@ private slots:
         window->close();
     }
 
+    // vimKeys=true: h and l step through the folder as ← and → do, through
+    // the preview's own shortcuts.
+    void previewWindowTakesVimKeys()
+    {
+#ifndef FOLIO_QPA_KEYS
+        QSKIP("Without Qt's QPA header, Vim's keys don't reach the preview's shortcuts");
+#endif
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("a.txt"), "alpha\n");
+        write(dir.filePath("b.txt"), "bravo\n");
+        write(dir.filePath("c.txt"), "charlie\n");
+
+        QSettings().setValue("vimKeys", true);
+        VimKeys::install(qApp);
+        auto removeKeys = qScopeGuard([] { delete qApp->findChild<VimKeys *>(QString(), Qt::FindDirectChildrenOnly); });
+
+        Previewer previewer([](const QString &) { return QString(); });
+        previewer.start(dir.filePath("b.txt"), false, "name");
+        QTRY_COMPARE(previewer.count(), 3);
+        QTRY_COMPARE(previewer.index(), 1);
+
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"), dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("previewer", &previewer);
+        QVERIFY2(host.loadUrl(QUrl("qrc:/FolioUI/PreviewWindow.qml")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        window->show();
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QTest::keyClick(window, Qt::Key_L);
+        QTRY_COMPARE(previewer.index(), 2);
+        QTest::keyClick(window, Qt::Key_H);
+        QTRY_COMPARE(previewer.index(), 1);
+        QTest::keyClick(window, Qt::Key_H);
+        QTRY_COMPARE(previewer.index(), 0);
+
+        window->close();
+    }
+
     void describeSniffsExtensionlessMediaAndRepairedSymlinks()
     {
         QTemporaryDir dir;
