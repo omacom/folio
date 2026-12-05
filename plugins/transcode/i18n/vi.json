@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Cao)",
+  "JPG (Low)": "JPG (Thấp)",
+  "JPG (Medium)": "JPG (Trung bình)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Cao)",
+  "PNG (Low)": "PNG (Thấp)",
+  "PNG (Medium)": "PNG (Trung bình)",
+  "Transcode": "Chuyển mã",
+  "Transcoded %1 files.": "Đã chuyển mã %1 tệp.",
+  "Transcoded.": "Đã chuyển mã.",
+  "Transcoding to %1…": "Đang chuyển mã sang %1…"
+}

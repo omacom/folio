@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Tinggi)",
+  "JPG (Low)": "JPG (Rendah)",
+  "JPG (Medium)": "JPG (Sederhana)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Tinggi)",
+  "PNG (Low)": "PNG (Rendah)",
+  "PNG (Medium)": "PNG (Sederhana)",
+  "Transcode": "Transkod",
+  "Transcoded %1 files.": "%1 fail telah ditranskod.",
+  "Transcoded.": "Ditranskod.",
+  "Transcoding to %1…": "Mentranskod ke %1…"
+}

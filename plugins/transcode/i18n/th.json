@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (สูง)",
+  "JPG (Low)": "JPG (ต่ำ)",
+  "JPG (Medium)": "JPG (ปานกลาง)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (สูง)",
+  "PNG (Low)": "PNG (ต่ำ)",
+  "PNG (Medium)": "PNG (ปานกลาง)",
+  "Transcode": "แปลงไฟล์",
+  "Transcoded %1 files.": "แปลงไฟล์ %1 ไฟล์แล้ว",
+  "Transcoded.": "แปลงไฟล์แล้ว",
+  "Transcoding to %1…": "กำลังแปลงเป็น %1…"
+}

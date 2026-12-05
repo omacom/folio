@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (высокое)",
+  "JPG (Low)": "JPG (низкое)",
+  "JPG (Medium)": "JPG (среднее)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (высокое)",
+  "PNG (Low)": "PNG (низкое)",
+  "PNG (Medium)": "PNG (среднее)",
+  "Transcode": "Перекодировать",
+  "Transcoded %1 files.": "Перекодировано %1 файлов.",
+  "Transcoded.": "Перекодировано.",
+  "Transcoding to %1…": "Перекодирование в %1…"
+}

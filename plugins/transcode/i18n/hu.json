@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Magas)",
+  "JPG (Low)": "JPG (Alacsony)",
+  "JPG (Medium)": "JPG (Közepes)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Magas)",
+  "PNG (Low)": "PNG (Alacsony)",
+  "PNG (Medium)": "PNG (Közepes)",
+  "Transcode": "Átkódolás",
+  "Transcoded %1 files.": "%1 fájl átkódolva.",
+  "Transcoded.": "Átkódolva.",
+  "Transcoding to %1…": "Átkódolás erre: %1…"
+}

@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (উচ্চ)",
+  "JPG (Low)": "JPG (নিম্ন)",
+  "JPG (Medium)": "JPG (মাঝারি)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (উচ্চ)",
+  "PNG (Low)": "PNG (নিম্ন)",
+  "PNG (Medium)": "PNG (মাঝারি)",
+  "Transcode": "ট্রান্সকোড করুন",
+  "Transcoded %1 files.": "%1টি ফাইল ট্রান্সকোড করা হয়েছে।",
+  "Transcoded.": "ট্রান্সকোড করা হয়েছে।",
+  "Transcoding to %1…": "%1-এ ট্রান্সকোড করা হচ্ছে…"
+}

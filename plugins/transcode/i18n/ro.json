@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Înaltă)",
+  "JPG (Low)": "JPG (Scăzută)",
+  "JPG (Medium)": "JPG (Medie)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Înaltă)",
+  "PNG (Low)": "PNG (Scăzută)",
+  "PNG (Medium)": "PNG (Medie)",
+  "Transcode": "Transcodează",
+  "Transcoded %1 files.": "S-au transcodat %1 fișiere.",
+  "Transcoded.": "S-a transcodat.",
+  "Transcoding to %1…": "Se transcodează în %1…"
+}

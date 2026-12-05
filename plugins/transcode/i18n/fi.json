@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Korkea)",
+  "JPG (Low)": "JPG (Matala)",
+  "JPG (Medium)": "JPG (Keskitaso)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Korkea)",
+  "PNG (Low)": "PNG (Matala)",
+  "PNG (Medium)": "PNG (Keskitaso)",
+  "Transcode": "Muunna",
+  "Transcoded %1 files.": "%1 tiedostoa muunnettu.",
+  "Transcoded.": "Muunnettu.",
+  "Transcoding to %1…": "Muunnetaan muotoon %1…"
+}

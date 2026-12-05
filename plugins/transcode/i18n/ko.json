@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (높음)",
+  "JPG (Low)": "JPG (낮음)",
+  "JPG (Medium)": "JPG (중간)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (높음)",
+  "PNG (Low)": "PNG (낮음)",
+  "PNG (Medium)": "PNG (중간)",
+  "Transcode": "변환",
+  "Transcoded %1 files.": "%1개 파일을 변환했습니다.",
+  "Transcoded.": "변환했습니다.",
+  "Transcoding to %1…": "%1(으)로 변환 중…"
+}

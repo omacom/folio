@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Hög)",
+  "JPG (Low)": "JPG (Låg)",
+  "JPG (Medium)": "JPG (Medel)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Hög)",
+  "PNG (Low)": "PNG (Låg)",
+  "PNG (Medium)": "PNG (Medel)",
+  "Transcode": "Omkoda",
+  "Transcoded %1 files.": "Omkodade %1 filer.",
+  "Transcoded.": "Omkodat.",
+  "Transcoding to %1…": "Omkodar till %1…"
+}

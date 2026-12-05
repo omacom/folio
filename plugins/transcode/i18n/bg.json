@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Високо)",
+  "JPG (Low)": "JPG (Ниско)",
+  "JPG (Medium)": "JPG (Средно)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Високо)",
+  "PNG (Low)": "PNG (Ниско)",
+  "PNG (Medium)": "PNG (Средно)",
+  "Transcode": "Конвертирай",
+  "Transcoded %1 files.": "Конвертирани са %1 файла.",
+  "Transcoded.": "Конвертирано.",
+  "Transcoding to %1…": "Конвертиране в %1…"
+}

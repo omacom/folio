@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (vysoká)",
+  "JPG (Low)": "JPG (nízka)",
+  "JPG (Medium)": "JPG (stredná)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (vysoká)",
+  "PNG (Low)": "PNG (nízka)",
+  "PNG (Medium)": "PNG (stredná)",
+  "Transcode": "Prekódovať",
+  "Transcoded %1 files.": "Prekódovalo sa %1 súborov.",
+  "Transcoded.": "Prekódované.",
+  "Transcoding to %1…": "Prekódováva sa do %1…"
+}

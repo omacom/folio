@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (உயர்)",
+  "JPG (Low)": "JPG (குறைவு)",
+  "JPG (Medium)": "JPG (நடுத்தரம்)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (உயர்)",
+  "PNG (Low)": "PNG (குறைவு)",
+  "PNG (Medium)": "PNG (நடுத்தரம்)",
+  "Transcode": "வடிவமாற்று",
+  "Transcoded %1 files.": "%1 கோப்புகள் வடிவமாற்றப்பட்டன.",
+  "Transcoded.": "வடிவமாற்றப்பட்டது.",
+  "Transcoding to %1…": "%1 ஆக வடிவமாற்றுகிறது…"
+}

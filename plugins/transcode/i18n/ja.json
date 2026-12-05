@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG（高）",
+  "JPG (Low)": "JPG（低）",
+  "JPG (Medium)": "JPG（中）",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG（高）",
+  "PNG (Low)": "PNG（低）",
+  "PNG (Medium)": "PNG（中）",
+  "Transcode": "変換",
+  "Transcoded %1 files.": "%1 ファイルを変換しました。",
+  "Transcoded.": "変換しました。",
+  "Transcoding to %1…": "%1 へ変換中…"
+}

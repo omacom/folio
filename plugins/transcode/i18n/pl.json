@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Wysoka)",
+  "JPG (Low)": "JPG (Niska)",
+  "JPG (Medium)": "JPG (Średnia)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Wysoka)",
+  "PNG (Low)": "PNG (Niska)",
+  "PNG (Medium)": "PNG (Średnia)",
+  "Transcode": "Konwertuj",
+  "Transcoded %1 files.": "Skonwertowano %1 plików.",
+  "Transcoded.": "Skonwertowano.",
+  "Transcoding to %1…": "Konwertowanie do %1…"
+}

@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Augsta)",
+  "JPG (Low)": "JPG (Zema)",
+  "JPG (Medium)": "JPG (Vidēja)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Augsta)",
+  "PNG (Low)": "PNG (Zema)",
+  "PNG (Medium)": "PNG (Vidēja)",
+  "Transcode": "Pārkodēt",
+  "Transcoded %1 files.": "Pārkodēti %1 faili.",
+  "Transcoded.": "Pārkodēts.",
+  "Transcoding to %1…": "Pārkodē uz %1…"
+}

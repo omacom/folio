@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (高)",
+  "JPG (Low)": "JPG (低)",
+  "JPG (Medium)": "JPG (中)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (高)",
+  "PNG (Low)": "PNG (低)",
+  "PNG (Medium)": "PNG (中)",
+  "Transcode": "轉碼",
+  "Transcoded %1 files.": "已轉碼 %1 個檔案。",
+  "Transcoded.": "已轉碼。",
+  "Transcoding to %1…": "正在轉碼為 %1…"
+}

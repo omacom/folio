@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (visoka)",
+  "JPG (Low)": "JPG (niska)",
+  "JPG (Medium)": "JPG (srednja)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (visoka)",
+  "PNG (Low)": "PNG (niska)",
+  "PNG (Medium)": "PNG (srednja)",
+  "Transcode": "Prekodiraj",
+  "Transcoded %1 files.": "Prekodirano %1 datoteka.",
+  "Transcoded.": "Prekodirano.",
+  "Transcoding to %1…": "Prekodiranje u %1…"
+}

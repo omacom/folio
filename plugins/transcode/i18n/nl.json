@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Hoog)",
+  "JPG (Low)": "JPG (Laag)",
+  "JPG (Medium)": "JPG (Gemiddeld)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Hoog)",
+  "PNG (Low)": "PNG (Laag)",
+  "PNG (Medium)": "PNG (Gemiddeld)",
+  "Transcode": "Transcoderen",
+  "Transcoded %1 files.": "%1 bestanden getranscodeerd.",
+  "Transcoded.": "Getranscodeerd.",
+  "Transcoding to %1…": "Transcoderen naar %1…"
+}

@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (Mataas)",
+  "JPG (Low)": "JPG (Mababa)",
+  "JPG (Medium)": "JPG (Katamtaman)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (Mataas)",
+  "PNG (Low)": "PNG (Mababa)",
+  "PNG (Medium)": "PNG (Katamtaman)",
+  "Transcode": "I-transcode",
+  "Transcoded %1 files.": "Na-transcode ang %1 file.",
+  "Transcoded.": "Na-transcode.",
+  "Transcoding to %1…": "Nagta-transcode sa %1…"
+}

@@ -1,0 +1,17 @@
+{
+  "GIF (1080p)": "GIF (1080p)",
+  "GIF (720p)": "GIF (720p)",
+  "JPG (High)": "JPG (alta)",
+  "JPG (Low)": "JPG (baixa)",
+  "JPG (Medium)": "JPG (mitjana)",
+  "MP4 (1080p)": "MP4 (1080p)",
+  "MP4 (4K)": "MP4 (4K)",
+  "MP4 (720p)": "MP4 (720p)",
+  "PNG (High)": "PNG (alta)",
+  "PNG (Low)": "PNG (baixa)",
+  "PNG (Medium)": "PNG (mitjana)",
+  "Transcode": "Transcodifica",
+  "Transcoded %1 files.": "S'han transcodificat %1 fitxers.",
+  "Transcoded.": "S'ha transcodificat.",
+  "Transcoding to %1…": "S'està transcodificant a %1…"
+}
