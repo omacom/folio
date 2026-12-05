@@ -2399,7 +2399,9 @@ private slots:
         QCOMPARE(folder->selectedCount(), 2);
         folder->setExpanded(0, true);
         QTRY_COMPARE(folder->rowCount(), 3);
-        QCOMPARE(root->property("cursor").toInt(), 2);
+        // The list moves its cursor when it next lays out the rows, not as
+        // the model inserts them.
+        QTRY_COMPARE(root->property("cursor").toInt(), 2);
         QCOMPARE(folder->get(2).value("name").toString(), QString("beside.txt"));
         QCOMPARE(folder->selectedCount(), 2);
 
@@ -5868,6 +5870,8 @@ private slots:
             QVERIFY(!pathBar->property("narrowing").toBool());
             QTRY_VERIFY(!pathBar->property("searching").toBool());
             QTRY_VERIFY(f.pane->property("keys").toBool());
+            // Projects itself, not the folder left still shown while it's read.
+            QTRY_VERIFY(!m->loading());
             QTRY_COMPARE(m->count(), 1);
             typeText(f.window, QStringLiteral("b"));
             QTRY_COMPARE(m->narrow(), QStringLiteral("b"));
@@ -5895,6 +5899,17 @@ private slots:
             QTRY_VERIFY2(findVisibleItem(f.pane, [&](QQuickItem *item) {
                 return item->property("text").toString() == expectedEmpty;
             }) != nullptr, qPrintable(mode + ": missing " + expectedEmpty));
+            QTest::keyClick(f.window, Qt::Key_Escape);
+            QTRY_COMPARE(m->narrow(), QString());
+            QCOMPARE(m->selectedPaths(), beforeQ);
+
+            // Read again while narrowed to nothing (a file changing on disk),
+            // Escape still goes back to that item.
+            typeText(f.window, QStringLiteral("q"));
+            QTRY_COMPARE(m->narrow(), QStringLiteral("q"));
+            QSignalSpy reloaded(m, &FolderModel::loaded);
+            m->reload();
+            QVERIFY(reloaded.wait(3000));
             QTest::keyClick(f.window, Qt::Key_Escape);
             QTRY_COMPARE(m->narrow(), QString());
             QCOMPARE(m->selectedPaths(), beforeQ);
