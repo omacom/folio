@@ -77,13 +77,15 @@ static bool isQtPass2Valued(const char *name) {
 struct PreQtArgs {
     int helpExit = -1;
     bool chooser = false;
+    bool preview = false;
     std::vector<char *> chooserArgv;
 };
 
 // Single pre-Qt scan mirroring Qt's Pass 1 (`createPlatformIntegration`) and
 // Pass 2 (`processCommandLine`): handles `-h`/`--help` before constructing
 // QGuiApplication (so help works without a display server) and detects
-// `folio chooser` while stripping explicit `-platformtheme` flags for it.
+// `folio preview` / `folio chooser` (stripping explicit `-platformtheme` flags
+// for the chooser).
 static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
     PreQtArgs result;
     std::vector<char *> pass2;
@@ -116,7 +118,6 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
 
     // Pass 2 locates the subcommand and checks for pre-`--` `-h`/`--help`.
     bool hasSubcommand = false;
-    bool isPreview = false;
     for (size_t i = 1; i < pass2.size(); ++i) {
         if (qstrcmp(pass2[i], "--") == 0)
             break;
@@ -132,17 +133,17 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
         if (!hasSubcommand) {
             hasSubcommand = true;
-            isPreview = qstrcmp(pass2[i], "preview") == 0;
+            result.preview = qstrcmp(pass2[i], "preview") == 0;
             result.chooser = qstrcmp(pass2[i], "chooser") == 0;
-            if (isPreview || result.chooser)
+            if (result.preview || result.chooser)
                 continue;
         }
         if (qstrcmp(pass2[i], "-h") == 0 || qstrcmp(pass2[i], "--help") == 0) {
-            isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
+            result.preview ? printPreviewUsage(stdout) : printUsage(stdout);
             result.helpExit = 0;
             return result;
         }
-        if (isPreview && qstrcmp(pass2[i], "--sort") == 0) {
+        if (result.preview && qstrcmp(pass2[i], "--sort") == 0) {
             if (i + 1 < pass2.size() && qstrcmp(pass2[i + 1], "--") != 0)
                 ++i;
         }
@@ -237,10 +238,6 @@ static int preview(QGuiApplication &app) {
         if (!qEnvironmentVariableIsSet(name))
             qputenv(name, "none");
 
-    // Its own app id, so window rules can float it the way Omarchy floats
-    // Sushi's previewer.
-    app.setDesktopFileName("folio-preview");
-
     Translator translator;
     app.installTranslator(&translator);
     Theme theme;
@@ -305,6 +302,14 @@ int main(int argc, char *argv[]) {
     if (preQt.helpExit >= 0)
         return preQt.helpExit;
 
+    // Matches the window to folio.desktop, so the compositor (Wayland app_id)
+    // and the launcher pick up the installed icon; chooser and preview have
+    // their own so window rules can float them. Set before construction: a
+    // platform theme's portal settings read can otherwise bind the connection
+    // to an empty app ID and block later registration.
+    QGuiApplication::setDesktopFileName(
+        preQt.preview ? "folio-preview" : preQt.chooser ? "folio-chooser" : "folio");
+
     int appArgc = argc;
     char **appArgv = argv;
     if (preQt.chooser) {
@@ -351,11 +356,6 @@ int main(int argc, char *argv[]) {
     }
 
     setUp(app);
-
-    // Matches the window to folio.desktop, so the compositor (Wayland app_id)
-    // and the launcher pick up the installed icon. A chooser's windows have
-    // their own, so a window rule can float them.
-    app.setDesktopFileName(chooser ? "folio-chooser" : "folio");
 
     std::unique_ptr<Session> session;
     const auto ensureSession = [&]() -> Windows * {
