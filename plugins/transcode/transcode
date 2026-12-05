@@ -26,11 +26,27 @@ resolution="${target#*-}"
 
 tmp_dir=""
 cleanup() {
+  local pids
+  pids=$(jobs -p)
+  if [[ -n "$pids" ]]; then
+    kill $pids 2>/dev/null || true
+    wait $pids 2>/dev/null || true
+  fi
   if [[ -n "$tmp_dir" ]]; then
     rm -rf -- "$tmp_dir"
   fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+run_child() {
+  "$@" &
+  local pid=$! rc=0
+  wait "$pid" || rc=$?
+  return "$rc"
+}
 
 publish_output() {
   local src="$1" dir="${2%/}" stem="$3" resolution="$4" format="$5"
@@ -61,9 +77,9 @@ transcode_picture() {
   esac
   case "$format" in
     jpg)
-      magick "$input" -delete 1--1 -resize "$resize" -quality 85 -strip "$output" ;;
+      run_child magick "$input" -delete 1--1 -auto-orient -resize "$resize" -quality 85 -strip "$output" ;;
     png)
-      magick "$input" -delete 1--1 -resize "$resize" -strip \
+      run_child magick "$input" -delete 1--1 -auto-orient -resize "$resize" -strip \
         -define png:compression-filter=5 \
         -define png:compression-level=9 \
         -define png:compression-strategy=1 \
@@ -83,14 +99,14 @@ transcode_video() {
   case "$format" in
     mp4)
       if [[ "$resolution" == "4k" ]]; then
-        ffmpeg -nostdin -hide_banner -loglevel error -y -i "$input" -vf "$scale" \
+        run_child ffmpeg -nostdin -hide_banner -loglevel error -y -i "$input" -vf "$scale" \
           -c:v libx265 -preset slow -crf 24 -c:a aac -b:a 192k -movflags +faststart "$output"
       else
-        ffmpeg -nostdin -hide_banner -loglevel error -y -i "$input" -vf "$scale" \
+        run_child ffmpeg -nostdin -hide_banner -loglevel error -y -i "$input" -vf "$scale" \
           -c:v libx264 -preset fast -crf 23 -c:a aac -b:a 192k -movflags +faststart "$output"
       fi ;;
     gif)
-      ffmpeg -nostdin -hide_banner -loglevel error -y -i "$input" \
+      run_child ffmpeg -nostdin -hide_banner -loglevel error -y -i "$input" \
         -vf "fps=10,${scale}:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" \
         "$output" ;;
   esac
@@ -107,6 +123,8 @@ for input in "$@"; do
     stem="$base"
   fi
 
+  # Stage on the destination filesystem so large videos never fill /tmp
+  # and publishing is an atomic rename; TERM/INT/HUP traps clean up promptly.
   tmp_dir=$(mktemp -d --tmpdir="$dir" ".transcode.XXXXXX")
   tmp_out="${tmp_dir}/out.${format}"
 

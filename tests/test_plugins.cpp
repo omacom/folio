@@ -1496,7 +1496,19 @@ private slots:
         QVERIFY(QFileInfo::exists(dir.filePath("anim-low.jpg")));
         QVERIFY(!QImage(dir.filePath("anim-low.jpg")).isNull());
 
-        // Failed transcode reports an error and cleans up its temporary directory.
+        // EXIF-rotated portrait photo (stored 400x200 with RightTop orientation) rotates upright before stripping.
+        const QString rotatedPath = dir.filePath("portrait.tif");
+        QCOMPARE(QProcess::execute("magick", {"-size", "400x200", "xc:red", "-orient", "RightTop", rotatedPath}), 0);
+        result.reset();
+        realPlugins.perform("transcode", "transcode-image", {rotatedPath}, "jpg-low",
+                            [&](const Plugins::Result &r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 15000);
+        QVERIFY2(result->error.isEmpty(), qPrintable(result->error));
+        QImage uprightImg(dir.filePath("portrait-low.jpg"));
+        QVERIFY(!uprightImg.isNull());
+        QCOMPARE(uprightImg.size(), QSize(200, 400));
+
+        // Failed transcode reports an error and leaves no hidden files in the source folder.
         const QString corruptPng = dir.filePath("corrupt.png");
         write(corruptPng, "not a valid png");
         result.reset();
@@ -1506,6 +1518,47 @@ private slots:
         QVERIFY(!result->error.isEmpty());
         QVERIFY(!QFileInfo::exists(dir.filePath("corrupt-low.jpg")));
         QVERIFY(QDir(dir.path()).entryList({".transcode.*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+
+        // Real video transcoding: generate a tiny synthetic MP4 and test mp4-720p and gif-720p
+        // when ffmpeg is built with libx264.
+        QProcess encoders;
+        encoders.start("ffmpeg", {"-hide_banner", "-encoders"});
+        if (encoders.waitForFinished(5000) && encoders.readAllStandardOutput().contains("libx264")) {
+            const QString realVideo = dir.filePath("sample.mp4");
+            QCOMPARE(QProcess::execute("ffmpeg", {"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                                                  "-f", "lavfi", "-i", "color=c=blue:s=160x90:d=0.2",
+                                                  "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-shortest",
+                                                  "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", realVideo}), 0);
+            result.reset();
+            realPlugins.perform("transcode", "transcode-video", {realVideo}, "mp4-720p",
+                                [&](const Plugins::Result &r) { result = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 20000);
+            QVERIFY2(result->error.isEmpty(), qPrintable(result->error));
+            QCOMPARE(result->notice, QString("Transcoded."));
+            const QString mp4Out = dir.filePath("sample-720p.mp4");
+            QVERIFY(QFileInfo::exists(mp4Out));
+            QVERIFY(QFileInfo(mp4Out).size() > 0);
+            if (!QStandardPaths::findExecutable("ffprobe").isEmpty()) {
+                QProcess probe;
+                probe.start("ffprobe", {"-v", "error", "-select_streams", "v:0",
+                                        "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", mp4Out});
+                QVERIFY(probe.waitForFinished(5000));
+                QCOMPARE(probe.exitCode(), 0);
+                QCOMPARE(QString::fromUtf8(probe.readAllStandardOutput()).trimmed(), QString("1280x720"));
+            }
+
+            result.reset();
+            realPlugins.perform("transcode", "transcode-video", {realVideo}, "gif-720p",
+                                [&](const Plugins::Result &r) { result = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 20000);
+            QVERIFY2(result->error.isEmpty(), qPrintable(result->error));
+            QCOMPARE(result->notice, QString("Transcoded."));
+            const QString gifOut = dir.filePath("sample-720p.gif");
+            QVERIFY(QFileInfo::exists(gifOut));
+            QImage gifImg(gifOut);
+            QVERIFY(!gifImg.isNull());
+            QCOMPARE(gifImg.size(), QSize(1280, 720));
+        }
     }
 
     void bundledPluginsTranslateTheirText()
