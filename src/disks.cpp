@@ -83,31 +83,7 @@ public:
                                         "GetManagedObjects", {}, 5000);
         if (reply.type() == QDBusMessage::ErrorMessage)
             return {};
-        Objects objects;
-        const QDBusArgument arg = reply.arguments().value(0).value<QDBusArgument>();
-        arg.beginMap();
-        while (!arg.atEnd()) {
-            QDBusObjectPath path;
-            arg.beginMapEntry();
-            arg >> path;
-            arg.beginMap();
-            while (!arg.atEnd()) {
-                QString interface;
-                QVariantMap properties;
-                arg.beginMapEntry();
-                arg >> interface >> properties;
-                arg.endMapEntry();
-                if (!interface.startsWith(prefix))
-                    continue;
-                for (auto it = properties.begin(); it != properties.end(); ++it)
-                    it.value() = plain(it.value());
-                objects[path.path()][interface.mid(prefix.size())] = properties;
-            }
-            arg.endMap();
-            arg.endMapEntry();
-        }
-        arg.endMap();
-        return parse(objects);
+        return parse(decodeObjects(reply.arguments().value(0).value<QDBusArgument>()));
     }
 
     QString unmount(const QString &filesystem) override {
@@ -347,6 +323,33 @@ std::shared_ptr<Disks> Disks::instance() {
 void Disks::replace(std::shared_ptr<Disks> disks) {
     QMutexLocker locker(&s_lock);
     s_instance = std::move(disks);
+}
+
+Disks::Objects Disks::decodeObjects(const QDBusArgument &arg) {
+    Objects objects;
+    arg.beginMap();
+    while (!arg.atEnd()) {
+        QDBusObjectPath path;
+        arg.beginMapEntry();
+        arg >> path;
+        arg.beginMap();
+        while (!arg.atEnd()) {
+            QString interface;
+            QVariantMap properties;
+            arg.beginMapEntry();
+            arg >> interface >> properties;
+            arg.endMapEntry();
+            if (!interface.startsWith(prefix))
+                continue;
+            for (auto it = properties.begin(); it != properties.end(); ++it)
+                it.value() = plain(it.value());
+            objects[path.path()][interface.mid(prefix.size())] = properties;
+        }
+        arg.endMap();
+        arg.endMapEntry();
+    }
+    arg.endMap();
+    return objects;
 }
 
 QList<Disk> Disks::parse(const Objects &objects) {

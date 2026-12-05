@@ -10,6 +10,8 @@
 #include <memory>
 #include <optional>
 
+class QDBusArgument;
+
 // A whole disk (a USB stick, an SD card, an internal drive) as udisks
 // describes it, with what's on it gathered from its partitions and whatever
 // is unlocked on top of them.
@@ -165,6 +167,7 @@ public:
     // Object paths and byte strings are plain strings here, MountPoints a
     // string list.
     using Objects = QMap<QString, QMap<QString, QVariantMap>>;
+    static Objects decodeObjects(const QDBusArgument &managedObjects);
     static QList<Disk> parse(const Objects &objects);
 
     // Whether a filesystem mounted at `root` is part of the system itself

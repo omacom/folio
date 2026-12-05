@@ -1,5 +1,12 @@
 #include "test_helpers.h"
 
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusObjectPath>
+#include <QDBusPendingCallWatcher>
+#include <QDBusServer>
 #include <QDBusVariant>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -16,6 +23,79 @@
 #undef signals
 #include <gio/gio.h>
 #define signals Q_SIGNALS
+
+struct UDisksConfigItem {
+    QString kind;
+    QVariantMap details;
+};
+using UDisksConfiguration = QList<UDisksConfigItem>;
+using UDisksInterfaces = QMap<QString, QVariantMap>;
+using UDisksManagedObjects = QMap<QDBusObjectPath, UDisksInterfaces>;
+
+Q_DECLARE_METATYPE(UDisksConfigItem)
+Q_DECLARE_METATYPE(UDisksConfiguration)
+Q_DECLARE_METATYPE(UDisksInterfaces)
+Q_DECLARE_METATYPE(UDisksManagedObjects)
+
+static QDBusArgument &operator<<(QDBusArgument &arg, const UDisksConfigItem &item)
+{
+    arg.beginStructure();
+    arg << item.kind << item.details;
+    arg.endStructure();
+    return arg;
+}
+
+static const QDBusArgument &operator>>(const QDBusArgument &arg, UDisksConfigItem &item)
+{
+    arg.beginStructure();
+    arg >> item.kind >> item.details;
+    arg.endStructure();
+    return arg;
+}
+
+class FakeObjectManager : public QObject {
+    Q_OBJECT
+
+public:
+    UDisksManagedObjects wire;
+
+public slots:
+    UDisksManagedObjects GetManagedObjects() const { return wire; }
+};
+
+static Disks::Objects decodeManagedObjectsOverDBus(const UDisksManagedObjects &wireObjects)
+{
+    qDBusRegisterMetaType<QByteArrayList>();
+    qDBusRegisterMetaType<UDisksConfigItem>();
+    qDBusRegisterMetaType<UDisksConfiguration>();
+    qDBusRegisterMetaType<UDisksInterfaces>();
+    qDBusRegisterMetaType<UDisksManagedObjects>();
+
+    QDBusServer server;
+    FakeObjectManager manager;
+    manager.wire = wireObjects;
+    QString peer;
+    QObject::connect(&server, &QDBusServer::newConnection, &manager, [&](const QDBusConnection &connection) {
+        QDBusConnection(connection).registerObject("/org/freedesktop/UDisks2", &manager,
+                                                   QDBusConnection::ExportAllSlots);
+        peer = connection.name();
+    });
+    QDBusConnection client = QDBusConnection::connectToPeer(server.address(), "udisks-decode-test-client");
+    if (!QTest::qWaitFor([&] { return !peer.isEmpty(); }))
+        return {};
+    const QDBusMessage call = QDBusMessage::createMethodCall({}, "/org/freedesktop/UDisks2", {}, "GetManagedObjects");
+    QDBusPendingCallWatcher watcher(client.asyncCall(call));
+    const bool finished = QTest::qWaitFor([&] { return watcher.isFinished(); });
+    Disks::Objects decoded;
+    if (finished) {
+        const QDBusMessage reply = watcher.reply();
+        if (reply.type() != QDBusMessage::ErrorMessage && !reply.arguments().isEmpty())
+            decoded = Disks::decodeObjects(reply.arguments().constFirst().value<QDBusArgument>());
+    }
+    QDBusConnection::disconnectFromPeer("udisks-decode-test-client");
+    QDBusConnection::disconnectFromPeer(peer);
+    return decoded;
+}
 
 class PlacesDisksTests : public FolioTestBase {
     Q_OBJECT
@@ -3020,6 +3100,101 @@ private slots:
         QCOMPARE(ordered.at(0).toMap().value("path").toString(), QString("/run/media/me/Photos"));
         QCOMPARE(ordered.at(1).toMap().value("name").toString(), QString("Backup"));
         QCOMPARE(ordered.at(1).toMap().value("volume").toString(), at + "sda1");
+    }
+
+    void disksDecodeUdisksFstabConfigurationOverDBus()
+    {
+        // Round-trip real UDisks2 GetManagedObjects D-Bus wire types
+        // (a{oa{sa{sv}}}, QDBusObjectPath, NUL-terminated ay, aay MountPoints,
+        // and a(sa{sv}) Block.Configuration with fstab/crypttab entries) over a
+        // real peer-to-peer D-Bus connection and verify fstab system mounts
+        // (like noauto /boot) are decoded and hidden when unmounted while
+        // non-system and mounted partitions stay visible.
+        const QString at = "/org/freedesktop/UDisks2/block_devices/";
+        const QString drv = "/org/freedesktop/UDisks2/drives/";
+        const QString blockIface = "org.freedesktop.UDisks2.Block";
+        const QString partIface = "org.freedesktop.UDisks2.Partition";
+        const QString fsIface = "org.freedesktop.UDisks2.Filesystem";
+        const QString driveIface = "org.freedesktop.UDisks2.Drive";
+
+        auto nul = [](const char *s) { return QByteArray(s, qstrlen(s) + 1); };
+        auto fstabEntry = [&](const char *dir) {
+            return UDisksConfigItem{"fstab", {{"dir", nul(dir)}, {"opts", nul("noauto")}}};
+        };
+
+        UDisksManagedObjects wire;
+        wire[QDBusObjectPath(drv + "nvme")] = {
+            {driveIface, {{"Id", "NVME-WIRE"}, {"Model", "Wire NVMe"}}},
+        };
+        wire[QDBusObjectPath(at + "nvme0n1")] = {
+            {blockIface, {{"Device", nul("/dev/nvme0n1")},
+                          {"Drive", QVariant::fromValue(QDBusObjectPath(drv + "nvme"))},
+                          {"Size", 1'000'000'000'000LL},
+                          {"HintSystem", true}}},
+            {"org.freedesktop.UDisks2.PartitionTable", {{"Type", "gpt"}}},
+        };
+        // Unmounted noauto /boot with HintIgnore=false: decoded from a(sa{sv}) and hidden.
+        wire[QDBusObjectPath(at + "nvme0n1p1")] = {
+            {blockIface, {{"Device", nul("/dev/nvme0n1p1")},
+                          {"Drive", QVariant::fromValue(QDBusObjectPath(drv + "nvme"))},
+                          {"Size", 1'000'000'000LL},
+                          {"IdUsage", "filesystem"},
+                          {"IdLabel", "BootNoAuto"},
+                          {"HintIgnore", false},
+                          {"Configuration", QVariant::fromValue(UDisksConfiguration{fstabEntry("/boot")})}}},
+            {partIface, {{"Table", QVariant::fromValue(QDBusObjectPath(at + "nvme0n1"))}}},
+            {fsIface, {{"MountPoints", QVariant::fromValue(QByteArrayList{})}}},
+        };
+        // Unmounted non-system /mnt/data plus a non-fstab crypttab entry: kept and visible.
+        wire[QDBusObjectPath(at + "nvme0n1p2")] = {
+            {blockIface, {{"Device", nul("/dev/nvme0n1p2")},
+                          {"Drive", QVariant::fromValue(QDBusObjectPath(drv + "nvme"))},
+                          {"Size", 200'000'000'000LL},
+                          {"IdUsage", "filesystem"},
+                          {"IdLabel", "Data"},
+                          {"HintIgnore", false},
+                          {"Configuration", QVariant::fromValue(UDisksConfiguration{
+                              {"crypttab", {{"name", nul("ignored")}}},
+                              fstabEntry("/mnt/data"),
+                          })}}},
+            {partIface, {{"Table", QVariant::fromValue(QDBusObjectPath(at + "nvme0n1"))}}},
+            {fsIface, {{"MountPoints", QVariant::fromValue(QByteArrayList{})}}},
+        };
+        // Mounted at /run/media/me/Archive even though fstab mentions /home/archive: stays visible.
+        wire[QDBusObjectPath(at + "nvme0n1p3")] = {
+            {blockIface, {{"Device", nul("/dev/nvme0n1p3")},
+                          {"Drive", QVariant::fromValue(QDBusObjectPath(drv + "nvme"))},
+                          {"Size", 200'000'000'000LL},
+                          {"IdUsage", "filesystem"},
+                          {"IdLabel", "Archive"},
+                          {"HintIgnore", false},
+                          {"Configuration", QVariant::fromValue(UDisksConfiguration{fstabEntry("/home/archive")})}}},
+            {partIface, {{"Table", QVariant::fromValue(QDBusObjectPath(at + "nvme0n1"))}}},
+            {fsIface, {{"MountPoints", QVariant::fromValue(QByteArrayList{nul("/run/media/me/Archive")})}}},
+        };
+
+        const Disks::Objects decoded = decodeManagedObjectsOverDBus(wire);
+        QCOMPARE(decoded.value(at + "nvme0n1p1").value("Block").value("Configuration").toStringList(),
+                 QStringList{"/boot"});
+        QCOMPARE(decoded.value(at + "nvme0n1p2").value("Block").value("Configuration").toStringList(),
+                 QStringList{"/mnt/data"});
+        QCOMPARE(decoded.value(at + "nvme0n1p3").value("Block").value("Configuration").toStringList(),
+                 QStringList{"/home/archive"});
+        QCOMPARE(decoded.value(at + "nvme0n1p3").value("Filesystem").value("MountPoints").toStringList(),
+                 QStringList{"/run/media/me/Archive"});
+
+        const QList<Disk> disks = Disks::parse(decoded);
+        QCOMPARE(disks.size(), 1);
+        const QList<Places::Mount> mounted{
+            {"/run/media/me/Archive", "/dev/nvme0n1p3", "ext4", "Archive"},
+        };
+        const QVariantList rows = Places::physicalDrives(Places::mountsForDisks(disks, mounted));
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).toMap().value("name").toString(), QString("Archive"));
+        QCOMPARE(rows.at(0).toMap().value("path").toString(), QString("/run/media/me/Archive"));
+        QCOMPARE(rows.at(1).toMap().value("name").toString(), QString("Data"));
+        QCOMPARE(rows.at(1).toMap().value("path").toString(), QString());
+        QCOMPARE(rows.at(1).toMap().value("volume").toString(), at + "nvme0n1p2");
     }
 
     void placesMountThroughUDisks()
