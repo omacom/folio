@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 kon niet worden uitgepakt: het is beschadigd of geen archief dat Folio kan lezen.",
   "Couldn't extract %1: it's protected by a password.": "%1 kon niet worden uitgepakt: het is beveiligd met een wachtwoord.",
   "Couldn't format %1. %2": "%1 kon niet worden geformatteerd. %2",
+  "Couldn't import pins to %1.": "Kon vastgemaakte items niet naar %1 importeren.",
   "Couldn't list this archive.": "Kon de inhoud van dit archief niet weergeven.",
   "Couldn't make %1 executable.": "Kon %1 niet uitvoerbaar maken.",
   "Couldn't make %1 not executable.": "Kon %1 niet niet-uitvoerbaar maken.",

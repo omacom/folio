@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 не може да се извлече: повреден е или не е архив, който Folio може да прочете.",
   "Couldn't extract %1: it's protected by a password.": "%1 не може да се извлече: защитен е с парола.",
   "Couldn't format %1. %2": "%1 не може да се форматира. %2",
+  "Couldn't import pins to %1.": "Не можа да се импортират закачените елементи в %1.",
   "Couldn't list this archive.": "Не можа да се покаже съдържанието на този архив.",
   "Couldn't make %1 executable.": "Не можа да се направи %1 изпълним.",
   "Couldn't make %1 not executable.": "Не можа да се направи %1 неизпълним.",

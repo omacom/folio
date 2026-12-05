@@ -119,6 +119,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "無法解壓縮 %1：已損毀，或不是 Folio 可讀取的封存檔。",
   "Couldn't extract %1: it's protected by a password.": "無法解壓縮 %1：受密碼保護。",
   "Couldn't format %1. %2": "無法格式化 %1。%2",
+  "Couldn't import pins to %1.": "無法將釘選匯入至 %1。",
   "Couldn't list this archive.": "無法列出此封存檔。",
   "Couldn't make %1 executable.": "無法將 %1 設為可執行。",
   "Couldn't make %1 not executable.": "無法取消 %1 的可執行狀態。",

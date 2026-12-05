@@ -140,6 +140,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 ni bilo mogoče razpakirati: poškodovan je ali ni arhiv, ki ga Folio zna prebrati.",
   "Couldn't extract %1: it's protected by a password.": "%1 ni bilo mogoče razpakirati: zaščiten je z geslom.",
   "Couldn't format %1. %2": "%1 ni bilo mogoče formatirati. %2",
+  "Couldn't import pins to %1.": "Pripetih elementov ni bilo mogoče uvoziti v %1.",
   "Couldn't list this archive.": "Tega arhiva ni bilo mogoče izpisati.",
   "Couldn't make %1 executable.": "%1 ni bilo mogoče narediti izvedljivo.",
   "Couldn't make %1 not executable.": "%1 ni bilo mogoče narediti neizvedljivo.",

@@ -119,6 +119,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Không thể giải nén %1: tệp bị hỏng hoặc không phải là tệp lưu trữ Folio đọc được.",
   "Couldn't extract %1: it's protected by a password.": "Không thể giải nén %1: tệp được bảo vệ bằng mật khẩu.",
   "Couldn't format %1. %2": "Không thể định dạng %1. %2",
+  "Couldn't import pins to %1.": "Không thể nhập các mục ghim vào %1.",
   "Couldn't list this archive.": "Không thể liệt kê tệp lưu trữ này.",
   "Couldn't make %1 executable.": "Không thể đặt quyền thực thi cho %1.",
   "Couldn't make %1 not executable.": "Không thể bỏ quyền thực thi của %1.",

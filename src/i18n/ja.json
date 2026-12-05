@@ -119,6 +119,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 を展開できませんでした: 破損しているか、Folio で読み取れるアーカイブではありません。",
   "Couldn't extract %1: it's protected by a password.": "%1 を展開できませんでした: パスワードで保護されています。",
   "Couldn't format %1. %2": "%1 をフォーマットできませんでした。%2",
+  "Couldn't import pins to %1.": "%1 にピン留めをインポートできませんでした。",
   "Couldn't list this archive.": "このアーカイブの内容を表示できませんでした。",
   "Couldn't make %1 executable.": "%1 を実行可能にできませんでした。",
   "Couldn't make %1 not executable.": "%1 を実行不可にできませんでした。",

@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Impossible d’extraire %1 : l’archive est endommagée, ou Folio ne peut pas la lire.",
   "Couldn't extract %1: it's protected by a password.": "Impossible d’extraire %1 : l’archive est protégée par un mot de passe.",
   "Couldn't format %1. %2": "Impossible de formater %1. %2",
+  "Couldn't import pins to %1.": "Impossible d’importer les éléments épinglés dans %1.",
   "Couldn't list this archive.": "Impossible de lister cette archive.",
   "Couldn't make %1 executable.": "Impossible de rendre %1 exécutable.",
   "Couldn't make %1 not executable.": "Impossible de rendre %1 non exécutable.",

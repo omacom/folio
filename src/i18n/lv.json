@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Neizdevās izvilkt %1: tas ir bojāts vai nav arhīvs, ko Folio var lasīt.",
   "Couldn't extract %1: it's protected by a password.": "Neizdevās izvilkt %1: tas ir aizsargāts ar paroli.",
   "Couldn't format %1. %2": "Neizdevās formatēt %1. %2",
+  "Couldn't import pins to %1.": "Neizdevās importēt spraudes uz %1.",
   "Couldn't list this archive.": "Neizdevās parādīt šī arhīva saturu.",
   "Couldn't make %1 executable.": "Neizdevās padarīt %1 izpildāmu.",
   "Couldn't make %1 not executable.": "Neizdevās padarīt %1 neizpildāmu.",

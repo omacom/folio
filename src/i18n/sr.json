@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Није могуће издвојити %1: оштећено је или није архива коју Folio може да прочита.",
   "Couldn't extract %1: it's protected by a password.": "Није могуће издвојити %1: заштићено је лозинком.",
   "Couldn't format %1. %2": "Није могуће форматирати %1. %2",
+  "Couldn't import pins to %1.": "Није могуће увести закачене ставке у %1.",
   "Couldn't list this archive.": "Није могуће излистати ову архиву.",
   "Couldn't make %1 executable.": "Није могуће учинити %1 извршним.",
   "Couldn't make %1 not executable.": "Није могуће учинити %1 неизвршним.",

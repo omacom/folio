@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "No s'ha pogut extreure %1: està malmès o no és un arxiu que Folio pugui llegir.",
   "Couldn't extract %1: it's protected by a password.": "No s'ha pogut extreure %1: està protegit per una contrasenya.",
   "Couldn't format %1. %2": "No s'ha pogut formatar %1. %2",
+  "Couldn't import pins to %1.": "No s'han pogut importar els elements fixats a %1.",
   "Couldn't list this archive.": "No s'ha pogut llistar aquest arxiu.",
   "Couldn't make %1 executable.": "No s'ha pogut fer executable %1.",
   "Couldn't make %1 not executable.": "No s'ha pogut fer no executable %1.",

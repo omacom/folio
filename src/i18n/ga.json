@@ -147,6 +147,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Níorbh fhéidir %1 a bhaint amach: tá sé damáistithe, nó ní chartlann é is féidir le Folio a léamh.",
   "Couldn't extract %1: it's protected by a password.": "Níorbh fhéidir %1 a bhaint amach: tá sé cosanta le pasfhocal.",
   "Couldn't format %1. %2": "Níorbh fhéidir %1 a fhormáidiú. %2",
+  "Couldn't import pins to %1.": "Níorbh fhéidir pionnaí a iompórtáil chuig %1.",
   "Couldn't list this archive.": "Níorbh fhéidir an chartlann seo a liostú.",
   "Couldn't make %1 executable.": "Níorbh fhéidir %1 a dhéanamh inrite.",
   "Couldn't make %1 not executable.": "Níorbh fhéidir %1 a dhéanamh neamh-inrite.",

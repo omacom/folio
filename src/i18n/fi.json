@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1:tä ei voitu purkaa: se on vahingoittunut tai ei ole arkisto, jota Folio voi lukea.",
   "Couldn't extract %1: it's protected by a password.": "%1:tä ei voitu purkaa: se on suojattu salasanalla.",
   "Couldn't format %1. %2": "%1:tä ei voitu alustaa. %2",
+  "Couldn't import pins to %1.": "Kiinnityksiä ei voitu tuoda kohteeseen %1.",
   "Couldn't list this archive.": "Tätä arkistoa ei voitu listata.",
   "Couldn't make %1 executable.": "Kohdetta %1 ei voitu tehdä suoritettavaksi.",
   "Couldn't make %1 not executable.": "Kohteen %1 suoritettavuutta ei voitu poistaa.",

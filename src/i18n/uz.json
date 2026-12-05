@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1ni yoyib boʻlmadi: u shikastlangan yoki Folio oʻqiy oladigan arxiv emas.",
   "Couldn't extract %1: it's protected by a password.": "%1ni yoyib boʻlmadi: u parol bilan himoyalangan.",
   "Couldn't format %1. %2": "%1ni formatlab boʻlmadi. %2",
+  "Couldn't import pins to %1.": "%1ga mahkamlanganlarni import qilib boʻlmadi.",
   "Couldn't list this archive.": "Bu arxivni roʻyxatlab boʻlmadi.",
   "Couldn't make %1 executable.": "%1ni bajariluvchi qilib boʻlmadi.",
   "Couldn't make %1 not executable.": "%1ni bajariluvchi emas qilib boʻlmadi.",

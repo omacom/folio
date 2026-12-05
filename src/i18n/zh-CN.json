@@ -119,6 +119,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "无法解压 %1：该文件已损坏，或不是 Folio 能读取的归档文件。",
   "Couldn't extract %1: it's protected by a password.": "无法解压 %1：该文件受密码保护。",
   "Couldn't format %1. %2": "无法格式化 %1。%2",
+  "Couldn't import pins to %1.": "无法将固定项导入到 %1。",
   "Couldn't list this archive.": "无法列出此归档文件。",
   "Couldn't make %1 executable.": "无法将 %1 设为可执行。",
   "Couldn't make %1 not executable.": "无法将 %1 设为不可执行。",

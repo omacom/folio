@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "לא ניתן היה לחלץ את %1: הוא פגום, או שאינו ארכיון ש־Folio יכול לקרוא.",
   "Couldn't extract %1: it's protected by a password.": "לא ניתן היה לחלץ את %1: הוא מוגן בסיסמה.",
   "Couldn't format %1. %2": "לא ניתן היה לאתחל את %1. %2",
+  "Couldn't import pins to %1.": "לא ניתן היה לייבא את ההצמדות ל־%1.",
   "Couldn't list this archive.": "לא ניתן היה להציג את תוכן הארכיון הזה.",
   "Couldn't make %1 executable.": "לא ניתן היה להגדיר את %1 כקובץ הפעלה.",
   "Couldn't make %1 not executable.": "לא ניתן היה לבטל את הגדרת %1 כקובץ הפעלה.",

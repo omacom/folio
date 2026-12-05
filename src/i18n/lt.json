@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Nepavyko išskleisti %1: jis sugadintas arba nėra archyvas, kurį Folio gali perskaityti.",
   "Couldn't extract %1: it's protected by a password.": "Nepavyko išskleisti %1: jis apsaugotas slaptažodžiu.",
   "Couldn't format %1. %2": "Nepavyko suformatuoti %1. %2",
+  "Couldn't import pins to %1.": "Nepavyko importuoti prisegtų elementų į %1.",
   "Couldn't list this archive.": "Nepavyko išvardyti šio archyvo.",
   "Couldn't make %1 executable.": "Nepavyko padaryti %1 vykdomuoju.",
   "Couldn't make %1 not executable.": "Nepavyko padaryti %1 nevykdomuoju.",

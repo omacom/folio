@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 ei õnnestunud lahti pakkida: see on kahjustatud või pole arhiiv, mida Folio oskab lugeda.",
   "Couldn't extract %1: it's protected by a password.": "%1 ei õnnestunud lahti pakkida: see on parooliga kaitstud.",
   "Couldn't format %1. %2": "%1 ei õnnestunud vormindada. %2",
+  "Couldn't import pins to %1.": "Kinnitusi ei õnnestunud %1-sse importida.",
   "Couldn't list this archive.": "Seda arhiivi ei õnnestunud loetleda.",
   "Couldn't make %1 executable.": "%1 ei õnnestunud käivitatavaks muuta.",
   "Couldn't make %1 not executable.": "%1 ei õnnestunud mittekäivitatavaks muuta.",

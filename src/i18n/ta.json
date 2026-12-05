@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 ஐப் பிரித்தெடுக்க முடியவில்லை: அது சேதமடைந்துள்ளது, அல்லது Folio படிக்கக்கூடிய காப்பகம் அல்ல.",
   "Couldn't extract %1: it's protected by a password.": "%1 ஐப் பிரித்தெடுக்க முடியவில்லை: அது கடவுச்சொல்லால் பாதுகாக்கப்பட்டுள்ளது.",
   "Couldn't format %1. %2": "%1 ஐ வடிவமைக்க முடியவில்லை. %2",
+  "Couldn't import pins to %1.": "%1 க்குப் பொருத்தியவற்றை இறக்குமதி செய்ய முடியவில்லை.",
   "Couldn't list this archive.": "இந்தக் காப்பகத்தைப் பட்டியலிட முடியவில்லை.",
   "Couldn't make %1 executable.": "%1 ஐ இயக்கக்கூடியதாக்க முடியவில்லை.",
   "Couldn't make %1 not executable.": "%1 ஐ இயக்க முடியாததாக்க முடியவில்லை.",

@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 nem bontható ki: sérült, vagy nem a Folio által beolvasható archívum.",
   "Couldn't extract %1: it's protected by a password.": "%1 nem bontható ki: jelszóval védett.",
   "Couldn't format %1. %2": "%1 nem formázható. %2",
+  "Couldn't import pins to %1.": "Nem sikerült importálni a kitűzéseket ide: %1.",
   "Couldn't list this archive.": "Nem sikerült listázni ezt az archívumot.",
   "Couldn't make %1 executable.": "Nem sikerült futtathatóvá tenni: %1.",
   "Couldn't make %1 not executable.": "Nem sikerült visszavonni %1 futtathatóságát.",

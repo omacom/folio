@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Kunde inte extrahera %1: det är skadat eller är inte ett arkiv som Folio kan läsa.",
   "Couldn't extract %1: it's protected by a password.": "Kunde inte extrahera %1: det skyddas av ett lösenord.",
   "Couldn't format %1. %2": "Kunde inte formatera %1. %2",
+  "Couldn't import pins to %1.": "Kunde inte importera fästade objekt till %1.",
   "Couldn't list this archive.": "Kunde inte lista detta arkiv.",
   "Couldn't make %1 executable.": "Kunde inte göra %1 körbar.",
   "Couldn't make %1 not executable.": "Kunde inte ta bort körbarheten för %1.",

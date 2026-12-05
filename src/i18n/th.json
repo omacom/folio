@@ -119,6 +119,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "แตกไฟล์ %1 ไม่ได้: ไฟล์เสียหาย หรือไม่ใช่ไฟล์เก็บถาวรที่ Folio อ่านได้",
   "Couldn't extract %1: it's protected by a password.": "แตกไฟล์ %1 ไม่ได้: มีรหัสผ่านป้องกันอยู่",
   "Couldn't format %1. %2": "ฟอร์แมต %1 ไม่ได้ %2",
+  "Couldn't import pins to %1.": "นำเข้าหมุดไปยัง %1 ไม่ได้.",
   "Couldn't list this archive.": "แสดงรายการไฟล์เก็บถาวรนี้ไม่ได้",
   "Couldn't make %1 executable.": "ทำให้ %1 เรียกใช้งานได้ไม่สำเร็จ",
   "Couldn't make %1 not executable.": "ทำให้ %1 เรียกใช้งานไม่ได้ไม่สำเร็จ",

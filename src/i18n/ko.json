@@ -119,6 +119,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1의 압축을 풀 수 없습니다: 손상되었거나 Folio에서 읽을 수 없는 압축 파일입니다.",
   "Couldn't extract %1: it's protected by a password.": "%1의 압축을 풀 수 없습니다: 비밀번호로 보호되어 있습니다.",
   "Couldn't format %1. %2": "%1을(를) 포맷할 수 없습니다. %2",
+  "Couldn't import pins to %1.": "%1(으)로 고정 항목을 가져올 수 없습니다.",
   "Couldn't list this archive.": "이 압축 파일의 목록을 표시할 수 없습니다.",
   "Couldn't make %1 executable.": "%1을(를) 실행 가능하게 만들 수 없습니다.",
   "Couldn't make %1 not executable.": "%1을(를) 실행 불가능하게 만들 수 없습니다.",

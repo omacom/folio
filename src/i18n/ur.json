@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 نکالا نہیں جا سکا: یہ خراب ہے، یا ایسا آرکائیو نہیں ہے جسے Folio پڑھ سکے۔",
   "Couldn't extract %1: it's protected by a password.": "%1 نکالا نہیں جا سکا: یہ پاس ورڈ سے محفوظ ہے۔",
   "Couldn't format %1. %2": "%1 فارمیٹ نہیں کیا جا سکا۔ %2",
+  "Couldn't import pins to %1.": "%1 میں پن درآمد نہیں کیے جا سکے۔",
   "Couldn't list this archive.": "اس آرکائیو کی فہرست نہیں بن سکی۔",
   "Couldn't make %1 executable.": "%1 کو قابلِ اجرا نہیں بنایا جا سکا۔",
   "Couldn't make %1 not executable.": "%1 کو غیر قابلِ اجرا نہیں بنایا جا سکا۔",

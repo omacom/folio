@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Hindi ma-extract ang %1: sira ito, o hindi ito archive na mababasa ng Folio.",
   "Couldn't extract %1: it's protected by a password.": "Hindi ma-extract ang %1: protektado ito ng password.",
   "Couldn't format %1. %2": "Hindi ma-format ang %1. %2",
+  "Couldn't import pins to %1.": "Hindi ma-import ang mga pin sa %1.",
   "Couldn't list this archive.": "Hindi mailista ang archive na ito.",
   "Couldn't make %1 executable.": "Hindi nagawang gawing executable ang %1.",
   "Couldn't make %1 not executable.": "Hindi nagawang gawing hindi executable ang %1.",

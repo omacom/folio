@@ -119,6 +119,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Tidak dapat mengekstrak %1: ia rosak, atau bukan arkib yang boleh dibaca oleh Folio.",
   "Couldn't extract %1: it's protected by a password.": "Tidak dapat mengekstrak %1: ia dilindungi oleh kata laluan.",
   "Couldn't format %1. %2": "Tidak dapat memformat %1. %2",
+  "Couldn't import pins to %1.": "Tidak dapat mengimport pin ke %1.",
   "Couldn't list this archive.": "Tidak dapat menyenaraikan arkib ini.",
   "Couldn't make %1 executable.": "Tidak dapat menjadikan %1 boleh laksana.",
   "Couldn't make %1 not executable.": "Tidak dapat menjadikan %1 tidak boleh laksana.",

@@ -154,6 +154,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "تعذّر استخراج %1: إنه تالف، أو ليس أرشيفًا يمكن لـ Folio قراءته.",
   "Couldn't extract %1: it's protected by a password.": "تعذّر استخراج %1: إنه محمي بكلمة مرور.",
   "Couldn't format %1. %2": "تعذّرت تهيئة %1. %2",
+  "Couldn't import pins to %1.": "تعذّر استيراد العناصر المثبتة إلى %1.",
   "Couldn't list this archive.": "تعذّر سرد هذا الأرشيف.",
   "Couldn't make %1 executable.": "تعذّر جعل %1 قابلًا للتنفيذ.",
   "Couldn't make %1 not executable.": "تعذّر جعل %1 غير قابل للتنفيذ.",

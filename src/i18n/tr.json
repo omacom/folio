@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 çıkarılamadı: hasarlı veya Folio'nun okuyabildiği bir arşiv değil.",
   "Couldn't extract %1: it's protected by a password.": "%1 çıkarılamadı: parolayla korunuyor.",
   "Couldn't format %1. %2": "%1 biçimlendirilemedi. %2",
+  "Couldn't import pins to %1.": "%1 için sabitlemeler içe aktarılamadı.",
   "Couldn't list this archive.": "Bu arşiv listelenemedi.",
   "Couldn't make %1 executable.": "%1 çalıştırılabilir yapılamadı.",
   "Couldn't make %1 not executable.": "%1'in çalıştırılabilirliği kaldırılamadı.",

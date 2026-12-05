@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "%1 nu a putut fi extras: este deteriorat sau nu este o arhivă pe care Folio o poate citi.",
   "Couldn't extract %1: it's protected by a password.": "%1 nu a putut fi extras: este protejat cu parolă.",
   "Couldn't format %1. %2": "%1 nu a putut fi formatat. %2",
+  "Couldn't import pins to %1.": "Nu s-au putut importa elementele fixate în %1.",
   "Couldn't list this archive.": "Nu s-a putut lista această arhivă.",
   "Couldn't make %1 executable.": "Nu s-a putut face %1 executabil.",
   "Couldn't make %1 not executable.": "Nu s-a putut face %1 neexecutabil.",

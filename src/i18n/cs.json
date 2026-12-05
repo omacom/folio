@@ -133,6 +133,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Nepodařilo se rozbalit %1: je poškozený, nebo nejde o archiv, který Folio umí přečíst.",
   "Couldn't extract %1: it's protected by a password.": "Nepodařilo se rozbalit %1: je chráněný heslem.",
   "Couldn't format %1. %2": "Nepodařilo se naformátovat %1. %2",
+  "Couldn't import pins to %1.": "Připnuté položky do %1 se nepodařilo importovat.",
   "Couldn't list this archive.": "Tento archiv se nepodařilo zobrazit.",
   "Couldn't make %1 executable.": "%1 se nepodařilo nastavit jako spustitelný.",
   "Couldn't make %1 not executable.": "%1 se nepodařilo nastavit jako nespustitelný.",

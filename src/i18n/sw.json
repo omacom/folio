@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Haikuweza kupanua %1: imeharibika, au si hifadhi inayoweza kusomwa na Folio.",
   "Couldn't extract %1: it's protected by a password.": "Haikuweza kupanua %1: imelindwa kwa nywila.",
   "Couldn't format %1. %2": "Haikuweza kuumbiza %1. %2",
+  "Couldn't import pins to %1.": "Haikuweza kuingiza vipengee vilivyobandikwa kwenye %1.",
   "Couldn't list this archive.": "Haikuweza kuorodhesha hifadhi hii.",
   "Couldn't make %1 executable.": "Haikuweza kufanya %1 itekelezeke.",
   "Couldn't make %1 not executable.": "Haikuweza kufanya %1 isitekelezeke.",

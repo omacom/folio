@@ -126,6 +126,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Ekki tókst að afþjappa %1: það er skemmt, eða er ekki safn sem Folio getur lesið.",
   "Couldn't extract %1: it's protected by a password.": "Ekki tókst að afþjappa %1: það er varið með lykilorði.",
   "Couldn't format %1. %2": "Ekki tókst að forsníða %1. %2",
+  "Couldn't import pins to %1.": "Ekki tókst að flytja inn festingar í %1.",
   "Couldn't list this archive.": "Ekki tókst að lista upp innihald þessa safns.",
   "Couldn't make %1 executable.": "Ekki tókst að gera %1 keyranlegt.",
   "Couldn't make %1 not executable.": "Ekki tókst að gera %1 ekki keyranlegt.",

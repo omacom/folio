@@ -140,6 +140,7 @@
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Не удалось распаковать %1: файл повреждён или не является архивом, который может прочитать Folio.",
   "Couldn't extract %1: it's protected by a password.": "Не удалось распаковать %1: архив защищён паролем.",
   "Couldn't format %1. %2": "Не удалось отформатировать %1. %2",
+  "Couldn't import pins to %1.": "Не удалось импортировать закреплённые элементы в %1.",
   "Couldn't list this archive.": "Не удалось отобразить содержимое архива.",
   "Couldn't make %1 executable.": "Не удалось сделать %1 исполняемым.",
   "Couldn't make %1 not executable.": "Не удалось сделать %1 неисполняемым.",
