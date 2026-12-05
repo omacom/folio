@@ -18,6 +18,7 @@
 
 #include "chooser.h"
 #include "dragpicture.h"
+#include "fileicons.h"
 #include "filemanager1.h"
 #include "foldermodel.h"
 #include "kineticscroll.h"
@@ -285,6 +286,7 @@ struct Session {
         QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
         engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
         engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.addImageProvider("fileicon", new FileIconProvider);
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("places", &places);
