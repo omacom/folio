@@ -7054,26 +7054,30 @@ private slots:
         auto *sidebar = window->findChild<QQuickItem *>("sidebar");
         QVERIFY(bar && sidebar);
 
-        // 1. PathBar: no dead right-side spacer when closable is false (crumbsFlick
-        // includes 4 px of horizontal bleed for crumb drop highlights).
+        // 1. PathBar: no dead right-side spacer when closable is false; back/forward
+        // sit flush against the right margin and crumbsFlick stretches right up to them.
         QQuickItem *crumbsFlick = findVisibleItem(bar, [](QQuickItem *it) {
             return it->inherits("QQuickFlickable");
         });
-        QVERIFY(crumbsFlick);
+        QQuickItem *backBtn = bar->findChild<QQuickItem *>("backButton");
+        QQuickItem *forwardBtn = bar->findChild<QQuickItem *>("forwardButton");
+        QVERIFY(crumbsFlick && backBtn && forwardBtn);
         const qreal nonClosableRight = crumbsFlick->mapToItem(bar, QPointF(crumbsFlick->width(), 0)).x();
-        QCOMPARE(nonClosableRight, bar->width() - 16.0);
+        QCOMPARE(forwardBtn->mapToItem(bar, QPointF(forwardBtn->width(), 0)).x(), bar->width() - 14.0);
+        QVERIFY(backBtn->mapToItem(bar, QPointF(0, 0)).x() > nonClosableRight);
 
         bar->setProperty("closable", true);
         QQuickItem *closeBtn = findChildProp(bar, "glyph", QStringLiteral("close"));
         QVERIFY(closeBtn);
         QTRY_VERIFY(closeBtn->isVisible());
         QTRY_COMPARE(closeBtn->mapToItem(bar, QPointF(0, 0)).x()
-                     - crumbsFlick->mapToItem(bar, QPointF(crumbsFlick->width(), 0)).x(), 20.0);
+                     - forwardBtn->mapToItem(bar, QPointF(forwardBtn->width(), 0)).x(), 22.0);
         const qreal closableRight = crumbsFlick->mapToItem(bar, QPointF(crumbsFlick->width(), 0)).x();
         QVERIFY(nonClosableRight > closableRight);
 
         bar->setProperty("closable", false);
-        QTRY_COMPARE(crumbsFlick->mapToItem(bar, QPointF(crumbsFlick->width(), 0)).x(), bar->width() - 16.0);
+        QTRY_COMPARE(forwardBtn->mapToItem(bar, QPointF(forwardBtn->width(), 0)).x(), bar->width() - 14.0);
+        QTRY_COMPARE(crumbsFlick->mapToItem(bar, QPointF(crumbsFlick->width(), 0)).x(), nonClosableRight);
 
         // 2. Sidebar: flickable bottom margin binds directly to the footer ViewButtons height.
         QQuickItem *sidebarFlick = findVisibleItem(sidebar, [](QQuickItem *it) {
@@ -7098,6 +7102,112 @@ private slots:
         QCOMPARE(sidebarFlick->height(), sidebar->height());
 
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
+    // The path bar's back and forward buttons go through the history, as
+    // Alt+← and Alt+→ do, and are greyed out with nowhere to go.
+    void pathBarBackAndForwardButtons()
+    {
+        {
+            QTemporaryDir home;
+            QVERIFY(QDir(home.path()).mkpath("one/two"));
+            const auto configEnv = envGuard("XDG_CONFIG_HOME", home.path());
+            QVERIFY(QDir(home.path()).mkpath("omarchy"));
+            const QString shellPath = home.filePath("omarchy/shell.toml");
+            write(shellPath, "[font]\nbase-size = 12\n");
+            Backend backend(home.path());
+            Theme theme(home.filePath("theme"));
+            theme.followSystemFont();
+            QCOMPARE(theme.textScale(), 1.0);
+            Translator translator(home.filePath("language"), home.path());
+            FileOps fileOps;
+
+            QmlTestHost host;
+            host.setContextProperty("fileOps", &fileOps);
+            host.setContextProperty("theme", &theme);
+            host.setContextProperty("translator", &translator);
+            host.setContextProperty("backend", &backend);
+            QVERIFY2(host.loadData(R"qml(
+                import QtQuick
+                Window {
+                    width: 600; height: 200; visible: true
+                    PathBar { objectName: "bar"; width: 600 }
+                }
+            )qml", QUrl("qrc:/FolioUI/PathBarHistoryTest.qml")), qPrintable(host.lastError));
+            QQuickWindow *window = host.window;
+            QVERIFY(window);
+            auto *bar = window->findChild<QQuickItem *>("bar");
+            auto *back = window->findChild<QQuickItem *>("backButton");
+            auto *forward = window->findChild<QQuickItem *>("forwardButton");
+            QQuickItem *crumbsFlick = findVisibleItem(bar, [](QQuickItem *it) {
+                return it->inherits("QQuickFlickable");
+            });
+            QVERIFY(bar && back && forward && crumbsFlick);
+            QVERIFY(back->mapToItem(bar, QPointF(0, 0)).x()
+                    > crumbsFlick->mapToItem(bar, QPointF(crumbsFlick->width(), 0)).x());
+            QVERIFY(forward->mapToItem(bar, QPointF(0, 0)).x()
+                    > back->mapToItem(bar, QPointF(0, 0)).x());
+            const auto click = [&](QQuickItem *button) {
+                QTest::mouseClick(window, Qt::LeftButton, {},
+                                  button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+            };
+
+            backend.navigate(home.path());
+            QVERIFY(!back->isEnabled());
+            QVERIFY(!forward->isEnabled());
+            backend.navigate(home.filePath("one"));
+            backend.navigate(home.filePath("one/two"));
+            QTRY_VERIFY(back->isEnabled());
+            QVERIFY(!forward->isEnabled());
+
+            // Clicking back while editing the path closes the text field first.
+            QMetaObject::invokeMethod(bar, "editPath");
+            QVERIFY(bar->property("editing").toBool());
+            click(back);
+            QTRY_COMPARE(backend.path(), home.filePath("one"));
+            QVERIFY(!bar->property("editing").toBool());
+            QVERIFY(forward->isEnabled());
+            click(back);
+            QTRY_COMPARE(backend.path(), home.path());
+            QVERIFY(!back->isEnabled());
+            click(forward);
+            QTRY_COMPARE(backend.path(), home.filePath("one"));
+            QVERIFY(back->isEnabled());
+
+            // Narrow closable pane at 2x textScale hides back/forward so close stays inside the bar.
+            bar->setProperty("closable", true);
+            bar->setProperty("width", 200);
+            QTRY_VERIFY(back->isVisible());
+            const QString tmpShell = home.filePath("omarchy/shell.tmp");
+            write(tmpShell, "[font]\nbase-size = 24\n");
+            QCOMPARE(::rename(QFile::encodeName(tmpShell).constData(), QFile::encodeName(shellPath).constData()), 0);
+            QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 2.0, 2000);
+            bar->setProperty("width", 169);
+            QTRY_VERIFY(!back->isVisible());
+            QVERIFY(!forward->isVisible());
+            QQuickItem *closeBtn = findChildProp(bar, "glyph", QStringLiteral("close"));
+            QVERIFY(closeBtn && closeBtn->isVisible());
+            QTRY_COMPARE(closeBtn->width(), 72.0);
+            QTRY_VERIFY(closeBtn->mapToItem(bar, QPointF(closeBtn->width(), 0)).x() <= bar->width());
+            QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+        }
+
+        // Clicking back in an inactive split pane activates that pane too.
+        QTemporaryDir splitHome;
+        QVERIFY(QDir(splitHome.path()).mkpath("sub"));
+        write(splitHome.filePath("a.txt"), "a");
+        FolioWindowFixture f(splitHome.path(), splitHome.path(), QStringLiteral("list"), QSize(1100, 640), 2, 200);
+        QVERIFY(f.ready);
+        f.rightBackend->navigate(splitHome.filePath("sub"));
+        QTRY_COMPARE(f.rightBackend->path(), splitHome.filePath("sub"));
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+
+        auto *rightBack = f.rightPane->findChild<QQuickItem *>("backButton");
+        QVERIFY(rightBack && rightBack->isVisible() && rightBack->isEnabled());
+        clickItem(f.window, rightBack);
+        QTRY_COMPARE(f.rightBackend->path(), splitHome.path());
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.rightPane);
     }
 
     void folioMenuWrapsAroundAtTopAndBottom()
