@@ -3064,20 +3064,22 @@ private slots:
         QCOMPARE(rows.at(2).toMap().value("path").toString(), QString("/run/media/me/Transition"));
 
         // Unmounted rows follow: Windows (on system NVMe), sda1, sda2, SanDisk Ultra (sdb2), Vault (dm-2).
-        auto expectUnmounted = [&](int idx, const QString &name, const QString &volume) {
+        auto expectUnmounted = [&](int idx, const QString &name, const QString &volume,
+                                   const QString &release = {}, const QStringList &expectedMounts = {}) {
             const QVariantMap row = rows.at(idx).toMap();
             QCOMPARE(row.value("name").toString(), name);
             QCOMPARE(row.value("path").toString(), QString());
-            QCOMPARE(row.value("release").toString(), QString());
+            QCOMPARE(row.value("release").toString(), release);
             QCOMPARE(row.value("free").toLongLong(), -1);
             QCOMPARE(row.value("volume").toString(), volume);
+            QCOMPARE(row.value("mounts").toStringList(), expectedMounts);
             QVERIFY(!row.value("identity").toString().isEmpty());
         };
         expectUnmounted(3, "Windows", at + "nvme0n1p3");
         expectUnmounted(4, "sda1", at + "sda1");
         expectUnmounted(5, "sda2", at + "sda2");
-        expectUnmounted(6, "SanDisk Ultra", at + "sdb2");
-        expectUnmounted(7, "Vault", at + "dm_2d2");
+        expectUnmounted(6, "SanDisk Ultra", at + "sdb2", "eject", {"/run/media/me/Photos"});
+        expectUnmounted(7, "Vault", at + "dm_2d2", "eject");
 
         // physicalDrives also puts mounted rows before unmounted regardless of input order
         // and filters loop, zram, usb bus nodes, and duplicates.
@@ -3505,6 +3507,188 @@ private slots:
         QCOMPARE(fake->calls, QStringList{"unmount " + at + "nvme0n1p4"});
     }
 
+    void placesEjectUnmountedDrivesThroughUDisks()
+    {
+        QTemporaryDir home;
+        const QString at = "/org/freedesktop/UDisks2/block_devices/";
+
+        // 1. Unmounted external USB HDD (CanPowerOff=true, Ejectable=false).
+        Disk usbHdd;
+        usbHdd.block = at + "sda";
+        usbHdd.drive = "/org/freedesktop/UDisks2/drives/Toshiba_USB";
+        usbHdd.device = "/dev/sda";
+        usbHdd.identity = at + "sda Toshiba-1";
+        usbHdd.vendor = "TOSHIBA";
+        usbHdd.model = "External USB 3.0";
+        usbHdd.size = 2'000'000'000'000LL;
+        usbHdd.bus = "usb";
+        usbHdd.removable = true;
+        usbHdd.canPowerOff = true;
+        usbHdd.ejectable = false;
+        usbHdd.volumes = {
+            {at + "sda1", "/dev/sda1", "ntfs", "EXTERNAL_USB", "u-hdd", {}, false},
+        };
+
+        // 2. Unmounted unlocked LUKS USB stick.
+        Disk luksStick = sanDisk();
+        luksStick.block = at + "sdc";
+        luksStick.drive = "/org/freedesktop/UDisks2/drives/Kingston_LUKS";
+        luksStick.device = "/dev/sdc";
+        luksStick.identity = at + "sdc Kingston-1";
+        luksStick.mounts.clear();
+        luksStick.filesystems.clear();
+        luksStick.unlocked = {at + "sdc1"};
+        luksStick.volumes = {
+            {at + "dm_2d2", "/dev/dm-2", "ext4", "Vault", "u-vault", {}, false, at + "sdc1"},
+        };
+
+        // 3. Multi-partition USB stick: sdb1 mounted, sdb2 unmounted.
+        Disk multiStick = sanDisk();
+        multiStick.mounts = {"/run/media/me/Photos"};
+        multiStick.filesystems = {at + "sdb1"};
+        multiStick.volumes = {
+            {at + "sdb1", "/dev/sdb1", "exfat", "Photos", "u-p1", {"/run/media/me/Photos"}, false},
+            {at + "sdb2", "/dev/sdb2", "ext4", "Backup", "u-p2", {}, false},
+        };
+
+        // 4. Non-ejectable unmounted internal disk.
+        Disk internal;
+        internal.block = at + "sdd";
+        internal.drive = "/org/freedesktop/UDisks2/drives/Samsung_Internal";
+        internal.device = "/dev/sdd";
+        internal.identity = at + "sdd Samsung-1";
+        internal.hintSystem = true;
+        internal.volumes = {
+            {at + "sdd1", "/dev/sdd1", "ext4", "Archive", "u-int", {}, false},
+        };
+
+        auto fake = fakeDisks({usbHdd, luksStick, multiStick, internal});
+        Places places(home.path());
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+
+        const QList<Places::Mount> mounted{
+            {"/run/media/me/Photos", "/dev/sdb1", "exfat", "Photos"},
+        };
+        const QVariantList rows = Places::physicalDrives(
+            Places::mountsForDisks({usbHdd, luksStick, multiStick, internal}, mounted));
+        places.m_devices = rows;
+
+        QSignalSpy releasing(&places, &Places::releasing), failed(&places, &Places::failed);
+
+        // 1. Ejecting an unmounted USB HDD powers it off directly without emitting
+        //    releasing("") or changing the working directory.
+        const QString cwdBefore = QDir::currentPath();
+        places.eject("", usbHdd.identity, at + "sda1");
+        QTRY_VERIFY(places.m_releasingIdentities.isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(releasing.count(), 0);
+        QCOMPARE(QDir::currentPath(), cwdBefore);
+        QCOMPARE(fake->calls, QStringList{"eject " + at + "sda"});
+
+        // 2. Ejecting an unmounted unlocked LUKS stick locks it before ejecting.
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+        places.m_devices = rows;
+        fake->calls.clear();
+        places.eject("", luksStick.identity, at + "dm_2d2");
+        QTRY_VERIFY(places.m_releasingIdentities.isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(releasing.count(), 0);
+        QCOMPARE(fake->calls, (QStringList{"lock " + at + "sdc1", "eject " + at + "sdc"}));
+
+        // 3. Ejecting the unmounted partition row of a multi-partition USB stick
+        //    leaves and unmounts the mounted sibling partition, then ejects the drive.
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+        places.m_devices = rows;
+        fake->calls.clear();
+        places.eject("", multiStick.identity, at + "sdb2");
+        QTRY_VERIFY(places.m_releasingIdentities.isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(releasing.count(), 1);
+        QCOMPARE(releasing.at(0).at(0).toString(), QString("/run/media/me/Photos"));
+        QCOMPARE(fake->calls, (QStringList{"unmount " + at + "sdb1", "eject " + at + "sdb"}));
+
+        // 4. Non-ejectable internal unmounted disk and stale/empty identities are ignored.
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+        places.m_devices = rows;
+        fake->calls.clear();
+        places.eject("", internal.identity, at + "sdd1");
+        places.eject("", "stale-identity", at + "sda1");
+        places.eject("", "", at + "sda1");
+        QVERIFY(fake->calls.isEmpty());
+        QVERIFY(places.m_releasingIdentities.isEmpty());
+        QVERIFY(places.m_releasingRoots.isEmpty());
+
+        // 5. Eject is blocked while a mount is in flight on the same disk,
+        //    and duplicate ejects while an eject is in flight are ignored.
+        places.m_mounting.insert(at + "sda1", {usbHdd.identity, QString()});
+        places.eject("", usbHdd.identity, at + "sda1");
+        QVERIFY(fake->calls.isEmpty());
+        places.m_mounting.remove(at + "sda1");
+
+        std::atomic<bool> inEject = false, proceed = false;
+        fake->during = [&](const QString &method) {
+            if (method == "eject" && !inEject.exchange(true)) {
+                while (!proceed)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        };
+        places.eject("", usbHdd.identity, at + "sda1");
+        QTRY_VERIFY(inEject);
+        places.eject("", usbHdd.identity, at + "sda1");
+        proceed = true;
+        QTRY_VERIFY(places.m_releasingIdentities.isEmpty());
+        QCOMPARE(fake->calls, QStringList{"eject " + at + "sda"});
+        fake->during = nullptr;
+
+        // 6. Automount race: if an unmounted partition was mounted before eject("", id, vol)
+        //    ran, it still matches the mounted row by filesystem, leaves, unmounts, and ejects.
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+        places.m_devices = rows;
+        fake->calls.clear();
+        releasing.clear();
+        places.eject("", multiStick.identity, at + "sdb1");
+        QTRY_VERIFY(places.m_releasingIdentities.isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(releasing.count(), 1);
+        QCOMPARE(releasing.at(0).at(0).toString(), QString("/run/media/me/Photos"));
+        QCOMPARE(fake->calls, (QStringList{"unmount " + at + "sdb1", "eject " + at + "sdb"}));
+
+        // 7. Stale unmounted row after external mount: if a drive is mounted externally and
+        //    opened before the sidebar refreshes (cached row still has empty roots), eject
+        //    reads the fresh mount points and leaves them on the UI thread before unmounting.
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+        QTemporaryDir externalMount(QStringLiteral("/dev/shm/folio-ext-mount-XXXXXX"));
+        QVERIFY(externalMount.isValid());
+        Disk mountedHdd = usbHdd;
+        mountedHdd.mounts = {externalMount.path()};
+        mountedHdd.filesystems = {at + "sda1"};
+        mountedHdd.volumes[0].mounts = {externalMount.path()};
+        fake->disks = {mountedHdd, luksStick, multiStick, internal};
+        places.m_devices = rows; // stale unmounted row for usbHdd (empty path & mounts)
+        fake->calls.clear();
+        releasing.clear();
+
+        struct RestoreCwd {
+            QString path;
+            ~RestoreCwd() { QDir::setCurrent(path); }
+        } restoreCwd{cwdBefore};
+        QVERIFY(QDir::setCurrent(externalMount.path()));
+
+        QString cwdDuringUnmount;
+        fake->during = [&](const QString &method) {
+            if (method == "unmount")
+                cwdDuringUnmount = QDir::currentPath();
+        };
+        places.eject("", usbHdd.identity, at + "sda1");
+        QTRY_VERIFY(places.m_releasingIdentities.isEmpty());
+        fake->during = nullptr;
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(releasing.count(), 1);
+        QCOMPARE(releasing.at(0).at(0).toString(), QDir::cleanPath(externalMount.path()));
+        QCOMPARE(cwdDuringUnmount, QDir::cleanPath(home.path()));
+        QCOMPARE(fake->calls, (QStringList{"unmount " + at + "sda1", "eject " + at + "sda"}));
+    }
+
     void sidebarUnmountedDriveMountingAndMenu()
     {
         QTemporaryDir dir;
@@ -3521,8 +3705,12 @@ private slots:
             Window {
                 id: win
                 width: 600; height: 480; visible: true
+                property bool mirrored: false
+                LayoutMirroring.enabled: mirrored
+                LayoutMirroring.childrenInherit: true
                 property var mountCalls: []
                 property var mountIdentities: []
+                property var ejectCalls: []
                 property var driveAtCalls: []
                 property QtObject fileOps: QtObject {
                     function driveAt(p) {
@@ -3544,13 +3732,16 @@ private slots:
                     property var views: []
                     property var devices: [
                         { name: "USB Drive", path: "/run/media/me/USB", icon: "drive", release: "eject", free: 2 * 1024 * 1024 * 1024, identity: "usb-1" },
-                        { name: "Backup", path: "", icon: "drive", release: "", free: -1, identity: "disk-1", volume: "/org/freedesktop/UDisks2/block_devices/sda1" }
+                        { name: "Backup", path: "", icon: "drive", release: "", free: -1, identity: "disk-1", volume: "/org/freedesktop/UDisks2/block_devices/sda1" },
+                        { name: "USB Stick", path: "", icon: "drive", release: "eject", free: -1, identity: "usb-unmounted", volume: "/org/freedesktop/UDisks2/block_devices/sdc1" }
                     ]
                     function mount(volume, identity, volumeKey) {
                         win.mountCalls = win.mountCalls.concat([volume])
                         win.mountIdentities = win.mountIdentities.concat([identity || ""])
                     }
-                    function eject(path, identity) {}
+                    function eject(path, identity, volume) {
+                        win.ejectCalls = win.ejectCalls.concat([[path || "", identity || "", volume || ""].join("|")])
+                    }
                     function unpin(path) {}
                     function hideFromHome(path) {}
                 }
@@ -3853,6 +4044,68 @@ private slots:
         QCOMPARE(root->property("mountCalls").toStringList().size(), mountsBefore + 1);
         QCOMPARE(root->property("mountCalls").toStringList().last(), vol1);
         QCOMPARE(root->property("mountIdentities").toStringList().last(), QString("disk-1"));
+        QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
+        QTRY_VERIFY(!driveMenu->property("visible").toBool());
+
+        // 6. Unmounted removable drive ("USB Stick", release: "eject") stays dimmed at rest,
+        //    reveals both Mount (leading) and Eject (trailing) buttons when focused, hides the
+        //    trailing Eject button while mounting, and offers Eject in DriveMenu.
+        const QString vol3 = "/org/freedesktop/UDisks2/block_devices/sdc1";
+        QQuickItem *removableRow = rowNamed("USB Stick");
+        QVERIFY(removableRow);
+        QCOMPARE(removableRow->property("dimmed").toBool(), true);
+        QCOMPARE(removableRow->property("detail").toString(), QString());
+        // Internal unmounted Backup keeps its trailing button hidden even when focused.
+        QQuickItem *backupEjectButton = actionButton(unmountedRow, "eject");
+        QVERIFY(!backupEjectButton || !backupEjectButton->isVisible());
+
+        QQuickItem *usbMountButton = actionButton(removableRow, "mount");
+        QQuickItem *usbEjectButton = actionButton(removableRow, "eject");
+        QVERIFY(usbMountButton && usbEjectButton);
+        QCOMPARE(usbMountButton->isVisible(), false);
+        QCOMPARE(usbEjectButton->isVisible(), false);
+
+        sidebar->setProperty("cursor", sidebar->property("devicesAt").toInt() + 2);
+        QCOMPARE(usbMountButton->isVisible(), true);
+        QCOMPARE(usbEjectButton->isVisible(), true);
+        QCOMPARE(usbEjectButton->property("text").toString(), QString("Eject"));
+
+        // RTL mirroring keeps the leading Mount button aligned to leading padding (14)
+        // even while the trailing Eject button increases endPadding.
+        const qreal expectedMargin = 14.0 + std::round(9.0 * theme.textScale()) - usbMountButton->width() / 2.0;
+        const qreal ltrMargin = usbMountButton->property("anchors").value<QObject *>()->property("leftMargin").toReal();
+        QCOMPARE(ltrMargin, expectedMargin);
+        root->setProperty("mirrored", true);
+        QTRY_COMPARE(removableRow->property("mirrored").toBool(), true);
+        const qreal rtlMargin = usbMountButton->property("anchors").value<QObject *>()->property("leftMargin").toReal();
+        QCOMPARE(rtlMargin, expectedMargin);
+        root->setProperty("mirrored", false);
+        QTRY_COMPARE(removableRow->property("mirrored").toBool(), false);
+
+        // Clicking trailing Eject invokes places.eject("", "usb-unmounted", vol3).
+        QVERIFY(QMetaObject::invokeMethod(usbEjectButton, "clicked"));
+        QCOMPARE(root->property("ejectCalls").toStringList(), QStringList{"|usb-unmounted|" + vol3});
+
+        // While mounting, the trailing Eject button hides.
+        QVERIFY(QMetaObject::invokeMethod(usbMountButton, "clicked"));
+        QCOMPARE(usbEjectButton->isVisible(), false);
+        QVERIFY(QMetaObject::invokeMethod(places, "mounted",
+                                          Q_ARG(QString, vol3), Q_ARG(QString, ""),
+                                          Q_ARG(QString, "usb-unmounted"), Q_ARG(QString, "")));
+        QCOMPARE(usbEjectButton->isVisible(), true);
+
+        // DriveMenu on unmounted removable drive shows Mount and Eject (hides Format…)
+        // and triggering Eject calls places.eject("", "usb-unmounted", vol3).
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(driveMenu->property("visible").toBool());
+        QCOMPARE(mountItem->property("shown").toBool(), true);
+        QCOMPARE(releaseItem->property("shown").toBool(), true);
+        QCOMPARE(releaseItem->property("text").toString(), QString("Eject"));
+        QCOMPARE(sepItem->property("shown").toBool(), false);
+        QCOMPARE(formatItem->property("shown").toBool(), false);
+        QVERIFY(QMetaObject::invokeMethod(releaseItem, "triggered"));
+        QCOMPARE(root->property("ejectCalls").toStringList(),
+                 (QStringList{"|usb-unmounted|" + vol3, "|usb-unmounted|" + vol3}));
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
     }

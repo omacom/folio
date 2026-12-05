@@ -32,7 +32,7 @@ FolioMenu {
     FolioMenuItem {
         shown: !!menu.drive.release
         text: menu.drive.release === "eject" ? qsTr("Eject") : qsTr("Unmount")
-        onTriggered: places.eject(menu.drive.path, menu.drive.identity)
+        onTriggered: places.eject(menu.drive.path, menu.drive.identity, menu.drive.volume || "")
     }
     MenuLine { shown: menu.disk.id !== undefined }
     FolioMenuItem {

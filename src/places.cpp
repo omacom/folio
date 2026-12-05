@@ -589,9 +589,10 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
         seenDevices << m.device;
         seenVolumes.insert(m.filesystem);
         const QString name = m.label.isEmpty() ? QFileInfo(m.device).fileName() : m.label;
-        drives << QVariantMap{{"name", name}, {"path", QString()}, {"icon", "drive"}, {"release", QString()},
+        const QString release = m.canEject ? QStringLiteral("eject") : QString();
+        drives << QVariantMap{{"name", name}, {"path", QString()}, {"icon", "drive"}, {"release", release},
                               {"free", qint64(-1)}, {"identity", m.identity}, {"disk", m.disk},
-                              {"volume", m.filesystem}, {"volumeKey", m.volumeKey}};
+                              {"volume", m.filesystem}, {"volumeKey", m.volumeKey}, {"mounts", m.mounts}};
     }
     return drives;
 }
@@ -666,10 +667,12 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                         label = hardware;
                 }
                 Mount entry{QString(), volume.device, volume.type, label};
+                entry.canEject = ejectable;
                 entry.identity = disk.identity;
                 entry.disk = Disks::activityKey(disk);
                 entry.filesystem = volume.block;
                 entry.volumeKey = volumeKeyFor(volume);
+                entry.mounts = ejectable ? disk.mounts : QStringList();
                 unmounted << entry;
                 continue;
             }
@@ -810,108 +813,181 @@ void Places::leave(const QString &root) {
         QDir::setCurrent(m_home);
 }
 
-void Places::eject(const QString &path, const QString &expectedIdentity) {
+void Places::eject(const QString &path, const QString &expectedIdentity, const QString &expectedVolume) {
     QVariantMap drive;
-    for (const QVariant &d : m_devices) {
-        if (d.toMap().value("path").toString() == path) {
-            drive = d.toMap();
+    if (!path.isEmpty()) {
+        for (const QVariant &d : m_devices) {
+            if (d.toMap().value("path").toString() == path) {
+                drive = d.toMap();
+                break;
+            }
+        }
+    } else if (!expectedIdentity.isEmpty()) {
+        for (const QVariant &d : m_devices) {
+            const QVariantMap row = d.toMap();
+            if (row.value("identity").toString() != expectedIdentity || row.value("release").toString() != "eject")
+                continue;
+            if (!expectedVolume.isEmpty()
+                && row.value("volume").toString() != expectedVolume
+                && row.value("filesystem").toString() != expectedVolume)
+                continue;
+            drive = row;
             break;
         }
     }
+    const QString rowPath = drive.value("path").toString();
     const QString release = drive.value("release").toString();
     const QString identity = drive.value("identity").toString();
     if (release.isEmpty() || identity.isEmpty() || identity != expectedIdentity
-        || m_releasingRoots.contains(path) || m_releasingIdentities.contains(identity))
+        || (!rowPath.isEmpty() && m_releasingRoots.contains(rowPath))
+        || m_releasingIdentities.contains(identity))
         return;
     const bool ejecting = release == "eject";
+    if (!ejecting && rowPath.isEmpty())
+        return;
     const QString name = drive.value("name").toString();
     const QString selectedFilesystem = drive.value("filesystem").toString();
     const bool mountingDisk = std::any_of(m_mounting.cbegin(), m_mounting.cend(),
                                           [&](const MountingEntry &e) { return e.identity == identity; });
     if (ejecting ? mountingDisk : m_mounting.contains(selectedFilesystem))
         return;
-    const QStringList roots = drive.value("mounts").toStringList().isEmpty() ? QStringList{path}
-                                                                             : drive.value("mounts").toStringList();
+    QStringList roots = drive.value("mounts").toStringList();
+    if (roots.isEmpty() && !rowPath.isEmpty())
+        roots << rowPath;
     if (ejecting && std::any_of(roots.begin(), roots.end(), [&](const QString &r) { return m_releasingRoots.contains(r); }))
         return;
-    for (const QString &root : roots)
+    QSet<QString> leftRoots;
+    for (const QString &root : roots) {
         leave(root);
+        leftRoots.insert(QDir::cleanPath(root));
+    }
     if (ejecting)
         m_releasingIdentities.insert(identity);
     else
-        m_releasingRoots.insert(path);
+        m_releasingRoots.insert(rowPath);
 
     const auto disks = Disks::instance();
-    auto *watcher = new QFutureWatcher<QString>(this);
     // Keep the app alive until the release finishes, dropped on the UI thread.
     auto running = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, identity, name, ejecting, running] {
+    if (ejecting) {
+        // Read the drive's current mounts off the UI thread first so any mount
+        // added externally before the sidebar refreshed is left on the UI thread
+        // before we try to unmount it.
+        auto *probeWatcher = new QFutureWatcher<std::optional<Disk>>(this);
+        connect(probeWatcher, &QFutureWatcherBase::finished, this,
+                [this, probeWatcher, disks, identity, name, leftRoots, running]() mutable {
+            const std::optional<Disk> probed = probeWatcher->result();
+            probeWatcher->deleteLater();
+            if (!probed) {
+                m_releasingIdentities.remove(identity);
+                refresh();
+                emit failed(tr("Couldn't eject %1: %2").arg(name, tr("The drive was changed or removed.")));
+                return;
+            }
+            QStringList extraRoots;
+            for (const QString &rawRoot : probed->mounts) {
+                const QString clean = QDir::cleanPath(rawRoot);
+                if (clean.isEmpty() || leftRoots.contains(clean))
+                    continue;
+                leftRoots.insert(clean);
+                extraRoots << clean;
+            }
+            if (std::any_of(extraRoots.begin(), extraRoots.end(),
+                            [&](const QString &r) { return m_releasingRoots.contains(r); })) {
+                m_releasingIdentities.remove(identity);
+                refresh();
+                return;
+            }
+            for (const QString &root : extraRoots)
+                leave(root);
+
+            auto *watcher = new QFutureWatcher<QString>(this);
+            connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, identity, name, running] {
+                Q_UNUSED(running);
+                const QString error = watcher->result();
+                watcher->deleteLater();
+                m_releasingIdentities.remove(identity);
+                refresh();
+                if (!error.isEmpty())
+                    emit failed(tr("Couldn't eject %1: %2").arg(name, error));
+            });
+            watcher->setFuture(QtConcurrent::run([disks, identity] {
+                auto currentDisk = [&]() -> std::optional<Disk> {
+                    const std::optional<Disk> fresh = disks->diskWithId(identity);
+                    if (!fresh || Disks::holdsSystem(*fresh))
+                        return std::nullopt;
+                    return fresh;
+                };
+                const std::optional<Disk> disk = currentDisk();
+                if (!disk)
+                    return Places::tr("The drive was changed or removed.");
+                // Unmount nested children before their parent mount points, and
+                // re-verify identity and system-disk status before each step.
+                QStringList filesystems = disk->filesystems;
+                if (!disk->volumes.isEmpty()) {
+                    QHash<QString, qsizetype> depth;
+                    for (const Disk::Volume &v : disk->volumes) {
+                        qsizetype longest = 0;
+                        for (const QString &m : v.mounts)
+                            longest = std::max(longest, QDir::cleanPath(m).size());
+                        depth.insert(v.block, longest);
+                    }
+                    std::stable_sort(filesystems.begin(), filesystems.end(),
+                                     [&](const QString &a, const QString &b) { return depth.value(a) > depth.value(b); });
+                }
+                for (qsizetype i = 0; i < filesystems.size(); ++i) {
+                    const QString &filesystem = filesystems.at(i);
+                    if (i > 0) {
+                        const std::optional<Disk> fresh = currentDisk();
+                        if (!fresh)
+                            return Places::tr("The drive was changed or removed.");
+                        if (!fresh->filesystems.contains(filesystem))
+                            continue;
+                    }
+                    if (const QString error = disks->unmount(filesystem); !error.isEmpty())
+                        return error;
+                }
+                for (const QString &encrypted : disk->unlocked) {
+                    const std::optional<Disk> fresh = currentDisk();
+                    if (!fresh)
+                        return Places::tr("The drive was changed or removed.");
+                    if (!fresh->unlocked.contains(encrypted))
+                        continue;
+                    if (const QString error = disks->lock(encrypted); !error.isEmpty())
+                        return error;
+                }
+                const std::optional<Disk> ready = currentDisk();
+                if (!ready)
+                    return Places::tr("The drive was changed or removed.");
+                return disks->eject(*ready);
+            }));
+        });
+        probeWatcher->setFuture(QtConcurrent::run([disks, identity]() -> std::optional<Disk> {
+            const std::optional<Disk> fresh = disks->diskWithId(identity);
+            if (!fresh || Disks::holdsSystem(*fresh))
+                return std::nullopt;
+            return fresh;
+        }));
+        return;
+    }
+
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, rowPath, name, running] {
         Q_UNUSED(running);
         const QString error = watcher->result();
         watcher->deleteLater();
-        if (ejecting)
-            m_releasingIdentities.remove(identity);
-        else
-            m_releasingRoots.remove(path);
+        m_releasingRoots.remove(rowPath);
         refresh();
         if (!error.isEmpty())
-            emit failed(ejecting ? tr("Couldn't eject %1: %2").arg(name, error)
-                                 : tr("Couldn't unmount %1: %2").arg(name, error));
+            emit failed(tr("Couldn't unmount %1: %2").arg(name, error));
     });
-    watcher->setFuture(QtConcurrent::run([disks, path, identity, selectedFilesystem, ejecting] {
-        auto currentDisk = [&](bool forbidSystem) -> std::optional<Disk> {
-            const std::optional<Disk> fresh = disks->diskWithId(identity);
-            if (!fresh || (forbidSystem && Disks::holdsSystem(*fresh)))
-                return std::nullopt;
-            return fresh;
-        };
-        const std::optional<Disk> disk = currentDisk(ejecting);
+    watcher->setFuture(QtConcurrent::run([disks, rowPath, identity, selectedFilesystem] {
+        const std::optional<Disk> disk = disks->diskWithId(identity);
         if (!disk)
             return Places::tr("The drive was changed or removed.");
-        if (ejecting) {
-            // Unmount nested children before their parent mount points, and
-            // re-verify identity and system-disk status before each step.
-            QStringList filesystems = disk->filesystems;
-            if (!disk->volumes.isEmpty()) {
-                QHash<QString, qsizetype> depth;
-                for (const Disk::Volume &v : disk->volumes) {
-                    qsizetype longest = 0;
-                    for (const QString &m : v.mounts)
-                        longest = std::max(longest, QDir::cleanPath(m).size());
-                    depth.insert(v.block, longest);
-                }
-                std::stable_sort(filesystems.begin(), filesystems.end(),
-                                 [&](const QString &a, const QString &b) { return depth.value(a) > depth.value(b); });
-            }
-            for (qsizetype i = 0; i < filesystems.size(); ++i) {
-                const QString &filesystem = filesystems.at(i);
-                if (i > 0) {
-                    const std::optional<Disk> fresh = currentDisk(true);
-                    if (!fresh)
-                        return Places::tr("The drive was changed or removed.");
-                    if (!fresh->filesystems.contains(filesystem))
-                        continue;
-                }
-                if (const QString error = disks->unmount(filesystem); !error.isEmpty())
-                    return error;
-            }
-            for (const QString &encrypted : disk->unlocked) {
-                const std::optional<Disk> fresh = currentDisk(true);
-                if (!fresh)
-                    return Places::tr("The drive was changed or removed.");
-                if (!fresh->unlocked.contains(encrypted))
-                    continue;
-                if (const QString error = disks->lock(encrypted); !error.isEmpty())
-                    return error;
-            }
-            const std::optional<Disk> ready = currentDisk(true);
-            if (!ready)
-                return Places::tr("The drive was changed or removed.");
-            return disks->eject(*ready);
-        }
         // Unmount only the filesystem selected by this row (never sibling
         // partitions on the same non-ejectable disk, and never a system mount).
-        const QString clean = QDir::cleanPath(path);
+        const QString clean = QDir::cleanPath(rowPath);
         for (const Disk::Volume &volume : disk->volumes) {
             if (!selectedFilesystem.isEmpty() && volume.block != selectedFilesystem)
                 continue;

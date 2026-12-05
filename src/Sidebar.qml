@@ -342,9 +342,12 @@ Rectangle {
                 sidebar.dropHovers--
             }
         }
-        // Optional trailing close button (unpin, or remove a plugin's item), shown
-        // while hovered or on the keyboard's row.
+        // Optional trailing action button (unpin, remove a plugin's item, or
+        // eject an unmounted removable drive), shown while hovered or on the
+        // keyboard's row.
+        property string dismissGlyph: "close"
         property string dismissText
+        readonly property bool dismissHovered: dismiss.hovered
         signal dismissed()
         property string status
         property color statusColor
@@ -432,7 +435,7 @@ Rectangle {
             implicitWidth: Math.round(28 * theme.textScale)
             implicitHeight: Math.round(28 * theme.textScale)
             visible: row.dismissText.length > 0 && (row.hovered || hovered || row.keyed)
-            glyph: "close"
+            glyph: row.dismissGlyph
             text: row.dismissText
             onClicked: row.dismissed()
         }
@@ -648,7 +651,10 @@ Rectangle {
                     text: modelData.name
                     glyph: eject.visible || mounting ? "" : modelData.icon
                     active: !!modelData.path && sidebar.activePath === modelData.path
-                    dimmed: unmounted && !eject.hovered && !mounting
+                    dimmed: unmounted && !eject.hovered && !dismissHovered && !mounting
+                    dismissGlyph: "eject"
+                    dismissText: driveRow.unmounted && !driveRow.mounting && modelData.release === "eject" ? qsTr("Eject") : ""
+                    onDismissed: places.eject(driveRow.modelData.path, driveRow.modelData.identity, driveRow.modelData.volume || "")
                     onClicked: sidebar.openDrive(modelData)
                     detail: {
                         translator.language // Re-read when the language (and so its digits) changes.
@@ -662,7 +668,7 @@ Rectangle {
                         id: eject
                         // Where the drive's own icon is, centered on it.
                         anchors.left: parent.left
-                        anchors.leftMargin: driveRow.leftPadding + Math.round(9 * theme.textScale) - width / 2
+                        anchors.leftMargin: (driveRow.mirrored ? driveRow.rightPadding : driveRow.leftPadding) + Math.round(9 * theme.textScale) - width / 2
                         anchors.verticalCenter: parent.verticalCenter
                         implicitWidth: Math.round(28 * theme.textScale)
                         implicitHeight: Math.round(28 * theme.textScale)

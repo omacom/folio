@@ -65,10 +65,13 @@ public:
     // so (failed).
     Q_INVOKABLE void renamed(const QString &from, const QString &to);
 
-    // Lets go of the drive at `path`: ejects it when it can be (so a stick
-    // or card is safe to pull out), otherwise unmounts it. Off the UI
-    // thread, through UDisks; `failed` says why when it can't.
-    Q_INVOKABLE void eject(const QString &path, const QString &expectedIdentity);
+    // Lets go of the drive at `path` (or, for an unmounted removable drive,
+    // identified by `expectedIdentity` and optional `expectedVolume`): ejects
+    // it when it can be (so a stick or card is safe to pull out), otherwise
+    // unmounts it. Off the UI thread, through UDisks; `failed` says why when
+    // it can't.
+    Q_INVOKABLE void eject(const QString &path, const QString &expectedIdentity,
+                           const QString &expectedVolume = {});
     // Whatever shows a folder on the drive mounted at `root` leaves it,
     // before the drive is let go of or changed.
     Q_INVOKABLE void leave(const QString &root);
@@ -109,7 +112,8 @@ public:
     // removable and extra internal disks, never the system's own partitions.
     // Mounted drives say how they're let go of ("release": "eject", "unmount",
     // or empty when they can't be) and how much is free; unmounted filesystems
-    // follow with an empty path, no release, and their UDisks "volume" to mount.
+    // follow with an empty path, "release": "eject" when removable/power-off-able
+    // (empty otherwise), and their UDisks "volume" to mount.
     static QVariantList physicalDrives(const QList<Mount> &mounts);
 
 signals:
