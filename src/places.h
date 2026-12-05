@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QFutureWatcher>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantList>
 
@@ -26,6 +28,7 @@ class Places : public QObject {
     Q_PROPERTY(QVariantList pinned READ pinned NOTIFY changed)
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    Q_PROPERTY(QVariantMap mounting READ mounting NOTIFY mountingChanged)
 
 public:
     // `home` is overridable for tests; the real home also consults the XDG
@@ -37,6 +40,7 @@ public:
     QVariantList pinned() const { return m_pinned; }
     QVariantList views() const { return m_views; }
     QVariantList devices() const { return m_devices; }
+    QVariantMap mounting() const;
 
     Q_INVOKABLE void refresh();
 
@@ -68,6 +72,12 @@ public:
     // Whatever shows a folder on the drive mounted at `root` leaves it,
     // before the drive is let go of or changed.
     Q_INVOKABLE void leave(const QString &root);
+    // Mounts the drive that's listed but not mounted yet (its row's "volume",
+    // its udisks filesystem object path). Off the UI thread, through UDisks,
+    // which asks polkit for a password when the drive needs one; `mounted`
+    // says where it landed, `failed` why it couldn't.
+    Q_INVOKABLE void mount(const QString &volume, const QString &expectedIdentity = {},
+                           const QString &expectedVolumeKey = {});
 
     struct Mount {
         Mount() = default;
@@ -85,7 +95,9 @@ public:
         bool canUnmount = false;
         qint64 free = -1;
         QString identity;
+        QString disk;
         QString filesystem;
+        QString volumeKey;
         QStringList mounts;
     };
     // Combines UDisks disks with mounted filesystem details (free space, type,
@@ -93,10 +105,11 @@ public:
     // eligible unmatched local block mounts (such as LVM volumes) navigable.
     static QList<Mount> mountsForDisks(const QList<Disk> &disks, const QList<Mount> &mounted,
                                        const QString &systemDevice = {});
-    // The physical drives among the mounts, one entry per mounted partition:
+    // The physical drives among the mounts, one entry per partition:
     // removable and extra internal disks, never the system's own partitions.
-    // Each says how it's let go of ("release": "eject", "unmount", or empty
-    // when it can't be) and how much is free.
+    // Mounted drives say how they're let go of ("release": "eject", "unmount",
+    // or empty when they can't be) and how much is free; unmounted filesystems
+    // follow with an empty path, no release, and their UDisks "volume" to mount.
     static QVariantList physicalDrives(const QList<Mount> &mounts);
 
 signals:
@@ -105,6 +118,11 @@ signals:
     // leaves, so Folio itself doesn't keep it busy.
     void releasing(const QString &root);
     void failed(const QString &message);
+    void mountingChanged();
+    // The drive on `volume` (with `identity` and `volumeKey`) finished mounting:
+    // `root` is where it landed, or empty if mounting didn't complete with a mount point.
+    void mounted(const QString &volume, const QString &root, const QString &identity,
+                 const QString &volumeKey);
 
 private:
     friend class PlacesDisksTests;
@@ -140,4 +158,11 @@ private:
     // Drives with a release in flight, so sibling partition rows of the
     // same disk can't start a second one while the first is pending.
     QSet<QString> m_releasingIdentities;
+    // Unmounted filesystems (block object path -> {disk identity, volume key})
+    // whose mount is currently in flight, so repeat clicks don't stack.
+    struct MountingEntry {
+        QString identity;
+        QString volumeKey;
+    };
+    QHash<QString, MountingEntry> m_mounting;
 };

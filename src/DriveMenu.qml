@@ -6,19 +6,20 @@ import QtQuick
 FolioMenu {
     id: menu
 
-    // The sidebar's row for the drive: {name, path, release, identity}.
+    // The sidebar's row for the drive: {name, path, release, identity, volume}.
     property var drive: ({})
     // What udisks knows of it (fileOps.driveAt), or empty.
     property var disk: ({})
 
-    signal openRequested(string path)
+    // Mounted already, it's opened; not yet, it's mounted, then opened.
+    signal openRequested(var drive)
     signal formatRequested(var disk)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
     // beside the row.
     function show(row, near, at) {
         drive = row
-        disk = fileOps.driveAt(row.path)
+        disk = row.path ? fileOps.driveAt(row.path) : ({})
         openAt(near, at)
         // The first entry is highlighted already, as in the folders' menu.
         currentIndex = 0
@@ -26,7 +27,7 @@ FolioMenu {
 
     FolioMenuItem {
         text: qsTr("Mount")
-        onTriggered: menu.openRequested(menu.drive.path)
+        onTriggered: menu.openRequested(menu.drive)
     }
     FolioMenuItem {
         shown: !!menu.drive.release

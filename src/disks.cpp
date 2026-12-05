@@ -5,10 +5,14 @@
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusUnixFileDescriptor>
+#include <QDBusVariant>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QLocale>
 #include <QMutex>
+#include <QSet>
 #include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
@@ -32,17 +36,38 @@ QVariant plain(const QVariant &value) {
         return fromBytes(value.toByteArray());
     if (value.metaType() == QMetaType::fromType<QDBusArgument>()) {
         const QDBusArgument arg = value.value<QDBusArgument>();
-        if (arg.currentSignature() != "aay")
-            return {};
-        QStringList strings;
-        arg.beginArray();
-        while (!arg.atEnd()) {
-            QByteArray bytes;
-            arg >> bytes;
-            strings << fromBytes(bytes);
+        if (arg.currentSignature() == "aay") {
+            QStringList strings;
+            arg.beginArray();
+            while (!arg.atEnd()) {
+                QByteArray bytes;
+                arg >> bytes;
+                strings << fromBytes(bytes);
+            }
+            arg.endArray();
+            return strings;
         }
-        arg.endArray();
-        return strings;
+        // Block.Configuration: array of (kind, details) entries; keep fstab
+        // target directories so unmounted system mounts stay hidden.
+        if (arg.currentSignature() == "a(sa{sv})") {
+            QStringList dirs;
+            arg.beginArray();
+            while (!arg.atEnd()) {
+                QString kind;
+                QVariantMap details;
+                arg.beginStructure();
+                arg >> kind >> details;
+                arg.endStructure();
+                if (kind == "fstab") {
+                    const QString dir = plain(details.value("dir")).toString();
+                    if (!dir.isEmpty())
+                        dirs << dir;
+                }
+            }
+            arg.endArray();
+            return dirs;
+        }
+        return {};
     }
     return value;
 }
@@ -135,10 +160,20 @@ public:
         return available;
     }
 
-    QString mount(const QString &filesystem) override {
+    QString mount(const QString &filesystem, QString *mountPoint = nullptr) override {
         const QDBusMessage reply = call(filesystem, prefix + "Filesystem", "Mount", {QVariantMap()});
+        if (reply.type() != QDBusMessage::ErrorMessage) {
+            if (mountPoint)
+                *mountPoint = reply.arguments().value(0).toString();
+            return {};
+        }
         // Mounted meanwhile (an automounter got there first) is what was wanted.
-        return reply.errorName() == "org.freedesktop.UDisks2.Error.AlreadyMounted" ? QString() : failure(reply);
+        if (reply.errorName() == "org.freedesktop.UDisks2.Error.AlreadyMounted") {
+            if (mountPoint)
+                *mountPoint = firstMountPoint(filesystem);
+            return {};
+        }
+        return failure(reply);
     }
 
     QString open(const Disk &disk, int *fd) override {
@@ -178,6 +213,19 @@ private:
         return QDBusConnection::systemBus().call(message, QDBus::Block, timeout);
     }
 
+    // Reads a filesystem's shortest current mount point from udisks.
+    static QString firstMountPoint(const QString &filesystem) {
+        const QDBusMessage reply = call(filesystem, "org.freedesktop.DBus.Properties", "Get",
+                                        {prefix + "Filesystem", QStringLiteral("MountPoints")}, 5000);
+        if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty())
+            return {};
+        QStringList mounts = plain(reply.arguments().constFirst().value<QDBusVariant>().variant()).toStringList();
+        if (mounts.isEmpty())
+            return {};
+        std::sort(mounts.begin(), mounts.end(), [](const QString &a, const QString &b) { return a.size() < b.size(); });
+        return mounts.first();
+    }
+
     // A failed call as a sentence a person can act on, udisks' own message
     // for anything else; empty when it didn't fail.
     static QString failure(const QDBusMessage &reply) {
@@ -199,6 +247,60 @@ private:
 QMutex s_lock;
 std::shared_ptr<Disks> s_instance;
 
+QMutex s_activityLock;
+QHash<QString, int> s_mounting;
+QSet<QString> s_writing;
+
+}
+
+Disks::Hold::Hold(Hold &&other) noexcept : m_identity(std::move(other.m_identity)), m_activity(other.m_activity) {
+    other.m_identity.clear();
+}
+
+Disks::Hold &Disks::Hold::operator=(Hold &&other) noexcept {
+    if (this != &other) {
+        if (!m_identity.isEmpty()) {
+            QMutexLocker locker(&s_activityLock);
+            if (m_activity == Activity::Write)
+                s_writing.remove(m_identity);
+            else if (--s_mounting[m_identity] <= 0)
+                s_mounting.remove(m_identity);
+        }
+        m_identity = std::move(other.m_identity);
+        m_activity = other.m_activity;
+        other.m_identity.clear();
+    }
+    return *this;
+}
+
+Disks::Hold::~Hold() {
+    if (m_identity.isEmpty())
+        return;
+    QMutexLocker locker(&s_activityLock);
+    if (m_activity == Activity::Write)
+        s_writing.remove(m_identity);
+    else if (--s_mounting[m_identity] <= 0)
+        s_mounting.remove(m_identity);
+}
+
+QString Disks::activityKey(const Disk &disk) {
+    return !disk.block.isEmpty() ? disk.block : disk.identity;
+}
+
+Disks::Hold Disks::acquire(const QString &key, Activity activity) {
+    if (key.isEmpty())
+        return {};
+    QMutexLocker locker(&s_activityLock);
+    if (activity == Activity::Write) {
+        if (s_writing.contains(key) || s_mounting.value(key) > 0)
+            return {};
+        s_writing.insert(key);
+        return Hold{key, Activity::Write};
+    }
+    if (s_writing.contains(key))
+        return {};
+    ++s_mounting[key];
+    return Hold{key, Activity::Mount};
 }
 
 const QList<Disks::FileSystem> &Disks::fileSystems() {
@@ -321,19 +423,38 @@ QList<Disk> Disks::parse(const Objects &objects) {
             disk->inUse = true;
         if (disk->label.isEmpty() && block.value("IdUsage").toString() == "filesystem")
             disk->label = block.value("IdLabel").toString();
-        const QStringList mounts = it.value().value("Filesystem").value("MountPoints").toStringList();
-        if (!mounts.isEmpty()) {
-            bool ignored = block.value("HintIgnore").toBool();
-            QString ancestor = backing;
-            for (int depth = 0; !ignored && !ancestor.isEmpty() && ancestor != "/" && depth < 8; ++depth) {
-                ignored = property(ancestor, "Block", "HintIgnore").toBool();
-                ancestor = property(ancestor, "Block", "CryptoBackingDevice").toString();
+        if (it.value().contains("Filesystem")) {
+            const QStringList mounts = it.value().value("Filesystem").value("MountPoints").toStringList();
+            const QString usage = block.value("IdUsage").toString();
+            const bool hasSize = !block.contains("Size") || block.value("Size").toLongLong() > 0;
+            const bool mountable = !mounts.isEmpty()
+                                   || (hasSize && !it.value().contains("PartitionTable")
+                                       && (usage.isEmpty() || usage == "filesystem"));
+            if (mountable) {
+                const bool checkFstab = mounts.isEmpty();
+                auto isConfiguredSystem = [](const QVariantMap &b) {
+                    const QStringList dirs = b.value("Configuration").toStringList();
+                    return std::any_of(dirs.begin(), dirs.end(), [](const QString &d) {
+                        return !d.isEmpty() && isSystemMount(QDir::cleanPath(d));
+                    });
+                };
+                bool ignored = block.value("HintIgnore").toBool() || (checkFstab && isConfiguredSystem(block));
+                QString ancestor = backing;
+                for (int depth = 0; !ignored && !ancestor.isEmpty() && ancestor != "/" && depth < 8; ++depth) {
+                    const QVariantMap ancestorBlock = objects.value(ancestor).value("Block");
+                    ignored = ancestorBlock.value("HintIgnore").toBool()
+                              || (checkFstab && isConfiguredSystem(ancestorBlock));
+                    ancestor = ancestorBlock.value("CryptoBackingDevice").toString();
+                }
+                const QString cryptoBacking = (!backing.isEmpty() && backing != "/") ? backing : QString();
+                disk->volumes << Disk::Volume{it.key(), block.value("Device").toString(), block.value("IdType").toString(),
+                                              block.value("IdLabel").toString(), block.value("IdUUID").toString(), mounts,
+                                              ignored, cryptoBacking};
             }
-            disk->volumes << Disk::Volume{it.key(), block.value("Device").toString(), block.value("IdType").toString(),
-                                          block.value("IdLabel").toString(), block.value("IdUUID").toString(), mounts,
-                                          ignored};
-            disk->mounts << mounts;
-            disk->filesystems << it.key();
+            if (!mounts.isEmpty()) {
+                disk->mounts << mounts;
+                disk->filesystems << it.key();
+            }
         }
     }
 
@@ -420,7 +541,20 @@ QString Disks::releaseForWrite(const Disk &disk) {
 Disks::WorkResult Disks::formatDisk(const Disk &disk, const QString &type, const QString &label,
                                     const std::atomic<bool> &cancelled) {
     WorkResult result;
-    if (result.error = releaseForWrite(disk); !result.error.isEmpty())
+    const Hold hold = acquire(activityKey(disk), Activity::Write);
+    if (!hold) {
+        result.error = tr("Something is still using it.");
+        return result;
+    }
+    // Re-read mount state and eligibility under the write hold so any sidebar
+    // mount that finished right before we acquired the hold is also unmounted,
+    // and a disk that gained a system mount is never touched.
+    const std::optional<Disk> fresh = diskWithId(disk.identity);
+    if (!fresh || fit(*fresh, 0) != Fits) {
+        result.error = tr("The drive was changed or removed.");
+        return result;
+    }
+    if (result.error = releaseForWrite(*fresh); !result.error.isEmpty())
         return result;
     // Cancelled while it was let go of, nothing's erased yet. Once
     // udisks is formatting, it can't be stopped.
@@ -428,7 +562,8 @@ Disks::WorkResult Disks::formatDisk(const Disk &disk, const QString &type, const
         return result;
     // Checked again after any wait (a password asked for) and before it's
     // changed: a disk swapped meanwhile takes the same object path.
-    if (!diskWithId(disk.identity)) {
+    const std::optional<Disk> ready = diskWithId(disk.identity);
+    if (!ready || fit(*ready, 0) != Fits) {
         result.error = tr("The drive was changed or removed.");
         return result;
     }
@@ -436,13 +571,13 @@ Disks::WorkResult Disks::formatDisk(const Disk &disk, const QString &type, const
     // the first did, and would come up still looking like its
     // filesystem, for an automounter to mount before udisks could
     // wipe it.
-    for (const QString &old : disk.partitions)
+    for (const QString &old : ready->partitions)
         if (result.error = wipe(old); !result.error.isEmpty())
             return result;
     QString partition;
-    if (result.error = makeTable(disk); !result.error.isEmpty())
+    if (result.error = makeTable(*ready); !result.error.isEmpty())
         return result;
-    if (result.error = addPartition(disk, type, label, &partition); !result.error.isEmpty())
+    if (result.error = addPartition(*ready, type, label, &partition); !result.error.isEmpty())
         return result;
     result.completed = true;
     // Mounted again, it's back in the sidebar, ready to fill.
@@ -482,13 +617,26 @@ QString Disks::writeImage(const QString &image, int fd, const std::atomic<bool> 
 Disks::WorkResult Disks::burnImage(const Disk &disk, const QString &image, const std::atomic<bool> &cancelled,
                                    std::atomic<qint64> &bytes) {
     WorkResult result;
-    if (result.error = releaseForWrite(disk); !result.error.isEmpty())
+    const Hold hold = acquire(activityKey(disk), Activity::Write);
+    if (!hold) {
+        result.error = tr("Something is still using it.");
+        return result;
+    }
+    // Re-read mount state and eligibility under the write hold so any sidebar
+    // mount that finished right before we acquired the hold is also unmounted,
+    // and a disk that gained a system mount or holds the image is never touched.
+    const std::optional<Disk> fresh = diskWithId(disk.identity);
+    if (!fresh || fit(*fresh, 0) != Fits || holds(*fresh, image)) {
+        result.error = tr("The drive was changed or removed.");
+        return result;
+    }
+    if (result.error = releaseForWrite(*fresh); !result.error.isEmpty())
         return result;
     // Cancelled while it was let go of, nothing's erased yet.
     if (cancelled)
         return result;
     int fd = -1;
-    if (result.error = open(disk, &fd); !result.error.isEmpty())
+    if (result.error = open(*fresh, &fd); !result.error.isEmpty())
         return result;
     // Opening it may have waited on a password, long enough to
     // swap one stick for another.
@@ -501,7 +649,7 @@ Disks::WorkResult Disks::burnImage(const Disk &disk, const QString &image, const
     // burned again.
     if (result.error.isEmpty() && !cancelled) {
         result.completed = true;
-        result.afterError = eject(disk);
+        result.afterError = eject(*fresh);
     }
     return result;
 }

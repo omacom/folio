@@ -133,7 +133,14 @@ public:
     // Every filesystem but those named in `missing` can be made.
     QStringList missing;
     bool canFormat(const QString &type) override { return !missing.contains(type); }
-    QString mount(const QString &filesystem) override { return made("mount " + filesystem, "mount"); }
+    // Mount paths returned by mount() for each filesystem object path.
+    QHash<QString, QString> mountPoints;
+    QString mount(const QString &filesystem, QString *mountPoint = nullptr) override {
+        const QString error = made("mount " + filesystem, "mount");
+        if (error.isEmpty() && mountPoint)
+            *mountPoint = mountPoints.value(filesystem);
+        return error;
+    }
     QString open(const Disk &disk, int *descriptor) override {
         if (const QString error = made("open " + disk.block, "open"); !error.isEmpty())
             return error;

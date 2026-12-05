@@ -457,7 +457,7 @@ void Backend::forward() {
 }
 
 QString Backend::driveName(const QString &root) const {
-    if (m_places)
+    if (!root.isEmpty() && m_places)
         for (const QVariant &device : m_places->devices())
             if (const QVariantMap drive = device.toMap(); drive.value("path").toString() == root)
                 return drive.value("name").toString();

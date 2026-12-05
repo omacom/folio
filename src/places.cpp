@@ -85,15 +85,19 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
     return pinned;
 }
 
+// Whether `device` is a real block device (not loop, zram, or a USB bus node).
+bool isBlockDevice(const QString &device) {
+    return device.startsWith("/dev/") && !device.startsWith("/dev/loop")
+           && !device.startsWith("/dev/zram") && !device.startsWith("/dev/bus/");
+}
+
 // Whether a mount could be a physical drive to show in the sidebar: a real
 // block device (not loop or zram), not a pseudo-filesystem, and not mounted
 // where the system lives.
 bool isPhysicalMount(const QString &root, const QString &device, const QString &type) {
     static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
                                     "fuse.gvfsd-fuse", "efivarfs", "autofs"};
-    const bool block = device.startsWith("/dev/") && !device.startsWith("/dev/loop")
-                       && !device.startsWith("/dev/zram");
-    return block && !Disks::isSystemMount(root) && !pseudo.contains(type);
+    return isBlockDevice(device) && !Disks::isSystemMount(root) && !pseudo.contains(type);
 }
 
 // Whether two device paths name the same block device (directly, or through
@@ -106,6 +110,30 @@ bool sameDevice(const QString &a, const QString &b) {
     const QString ca = QFileInfo(a).canonicalFilePath();
     const QString cb = QFileInfo(b).canonicalFilePath();
     return !ca.isEmpty() && !cb.isEmpty() && ca == cb;
+}
+
+// Whether a volume is mounted anywhere the system itself lives (or is the root
+// device itself).
+bool isSystemVolume(const Disk::Volume &volume, const QString &systemDevice) {
+    if (!systemDevice.isEmpty() && sameDevice(volume.device, systemDevice))
+        return true;
+    return std::any_of(volume.mounts.begin(), volume.mounts.end(),
+                       [](const QString &m) { return Disks::isSystemMount(QDir::cleanPath(m)); });
+}
+
+QString shortestMount(QStringList mounts) {
+    if (mounts.isEmpty())
+        return {};
+    std::sort(mounts.begin(), mounts.end(), [](const QString &a, const QString &b) { return a.size() < b.size(); });
+    return QDir::cleanPath(mounts.first());
+}
+
+// Distinguishes two filesystems that may reuse the same dm-N object path on
+// the same disk (e.g. locking one LUKS partition and unlocking another).
+QString volumeKeyFor(const Disk::Volume &volume) {
+    if (volume.cryptoBacking.isEmpty() && volume.uuid.isEmpty())
+        return {};
+    return volume.cryptoBacking + '\n' + volume.uuid;
 }
 
 } // namespace
@@ -527,21 +555,43 @@ bool Places::movePin(const QString &path, const QString &destination) {
 
 QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
     QVariantList drives;
-    QStringList seen;
+    QStringList seenDevices;
+    auto hasDevice = [&](const QString &device) {
+        return std::any_of(seenDevices.begin(), seenDevices.end(),
+                           [&](const QString &d) { return sameDevice(d, device); });
+    };
     for (const Mount &m : mounts) {
+        if (m.root.isEmpty())
+            continue;
         // Keep each mounted partition as a sidebar row. One UDisks drive
         // may have several mounted partitions; repeated mount points for
         // the same partition still collapse to one row.
-        if (!isPhysicalMount(m.root, m.device, m.type) || seen.contains(m.device))
+        if (!isPhysicalMount(m.root, m.device, m.type) || hasDevice(m.device))
             continue;
-        seen << m.device;
+        seenDevices << m.device;
         const QString name = m.label.isEmpty() ? QFileInfo(m.root).fileName() : m.label;
         // UDisks powers down a removable drive when possible, or ejects its
         // media. Otherwise it can still unmount its filesystems.
         const QString release = m.canEject ? "eject" : m.canUnmount ? "unmount" : "";
         drives << QVariantMap{{"name", name.isEmpty() ? m.root : name}, {"path", m.root}, {"icon", "drive"},
                               {"release", release}, {"free", m.free}, {"identity", m.identity},
-                              {"filesystem", m.filesystem}, {"mounts", m.mounts}};
+                              {"disk", m.disk}, {"filesystem", m.filesystem}, {"volumeKey", m.volumeKey},
+                              {"mounts", m.mounts}};
+    }
+    // Unmounted filesystems follow the mounted ones, deduplicated against
+    // already-mounted partitions so a drive never appears twice during
+    // mount/unmount transitions.
+    QSet<QString> seenVolumes;
+    for (const Mount &m : mounts) {
+        if (!m.root.isEmpty() || m.filesystem.isEmpty() || !isBlockDevice(m.device)
+            || hasDevice(m.device) || seenVolumes.contains(m.filesystem))
+            continue;
+        seenDevices << m.device;
+        seenVolumes.insert(m.filesystem);
+        const QString name = m.label.isEmpty() ? QFileInfo(m.device).fileName() : m.label;
+        drives << QVariantMap{{"name", name}, {"path", QString()}, {"icon", "drive"}, {"release", QString()},
+                              {"free", qint64(-1)}, {"identity", m.identity}, {"disk", m.disk},
+                              {"volume", m.filesystem}, {"volumeKey", m.volumeKey}};
     }
     return drives;
 }
@@ -552,6 +602,10 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
     QHash<QString, Mount> byRoot;
     for (const Mount &m : mounted)
         byRoot.insert(QDir::cleanPath(m.root), m);
+    auto isMountedDevice = [&](const QString &device) {
+        return std::any_of(mounted.begin(), mounted.end(),
+                           [&](const Mount &m) { return sameDevice(m.device, device); });
+    };
 
     QList<std::pair<QString, QString>> handled;
     auto markHandled = [&](const QStringList &roots, const QString &device) {
@@ -565,28 +619,58 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
     };
 
     QList<Mount> mounts;
+    QList<Mount> unmounted;
     for (const Disk &disk : disks) {
         // Fall back to whole-disk mount lists when a test constructs a Disk
         // directly without per-volume metadata.
+        const bool hasVolumes = !disk.volumes.isEmpty();
         QList<Disk::Volume> volumes = disk.volumes;
-        if (volumes.isEmpty() && !disk.mounts.isEmpty()) {
+        if (!hasVolumes && !disk.mounts.isEmpty()) {
             Disk::Volume fallback;
             fallback.block = disk.filesystems.value(0);
             fallback.label = disk.label;
             fallback.mounts = disk.mounts;
             volumes << fallback;
         }
-        if (Disks::holdsSystem(disk) || disk.hintIgnore || disk.device.isEmpty()) {
+        const bool diskHoldsSystem = Disks::holdsSystem(disk);
+        if (disk.hintIgnore || disk.device.isEmpty() || (!hasVolumes && diskHoldsSystem)) {
             for (const Disk::Volume &volume : volumes)
                 markHandled(volume.mounts, volume.device);
             markHandled(disk.mounts, {});
             continue;
         }
-        const bool ejectable = disk.canPowerOff || disk.ejectable;
+        // A disk that holds the system (e.g. a dual-boot NVMe) may still list
+        // its non-system partitions, but can never be ejected as a whole.
+        const bool ejectable = !diskHoldsSystem && (disk.canPowerOff || disk.ejectable);
+
+        int unlabeledCount = 0;
+        for (const Disk::Volume &volume : volumes) {
+            if (!volume.hintIgnore && !isSystemVolume(volume, systemDevice) && volume.label.isEmpty())
+                ++unlabeledCount;
+        }
 
         for (const Disk::Volume &volume : volumes) {
-            if (volume.hintIgnore) {
+            if (volume.hintIgnore || isSystemVolume(volume, systemDevice)) {
                 markHandled(volume.mounts, volume.device);
+                continue;
+            }
+            if (volume.mounts.isEmpty()) {
+                if (volume.block.isEmpty() || !isBlockDevice(volume.device) || isMountedDevice(volume.device))
+                    continue;
+                QString label = volume.label;
+                if (label.isEmpty() && unlabeledCount == 1) {
+                    const QString hardware = Disks::name(disk);
+                    if (!disk.model.isEmpty()
+                        || (!disk.vendor.isEmpty() && hardware != QFileInfo(disk.device).fileName()
+                            && hardware != disk.label))
+                        label = hardware;
+                }
+                Mount entry{QString(), volume.device, volume.type, label};
+                entry.identity = disk.identity;
+                entry.disk = Disks::activityKey(disk);
+                entry.filesystem = volume.block;
+                entry.volumeKey = volumeKeyFor(volume);
+                unmounted << entry;
                 continue;
             }
             QStringList candidates = volume.mounts;
@@ -618,9 +702,11 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                     label = Disks::name(disk);
                 mount.label = label;
                 mount.canEject = ejectable;
-                mount.canUnmount = !volume.block.isEmpty() || !disk.filesystems.isEmpty();
+                mount.canUnmount = !volume.block.isEmpty() || (!diskHoldsSystem && !disk.filesystems.isEmpty());
                 mount.identity = disk.identity;
+                mount.disk = Disks::activityKey(disk);
                 mount.filesystem = volume.block;
+                mount.volumeKey = volumeKeyFor(volume);
                 mount.mounts = ejectable ? disk.mounts : volume.mounts;
                 mounts << mount;
                 markHandled(volume.mounts, mount.device);
@@ -647,10 +733,13 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
         mount.canEject = false;
         mount.canUnmount = false;
         mount.identity.clear();
+        mount.disk.clear();
         mount.filesystem.clear();
+        mount.volumeKey.clear();
         mount.mounts.clear();
         mounts << mount;
     }
+    mounts.append(unmounted);
     return mounts;
 }
 
@@ -737,6 +826,10 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
     const bool ejecting = release == "eject";
     const QString name = drive.value("name").toString();
     const QString selectedFilesystem = drive.value("filesystem").toString();
+    const bool mountingDisk = std::any_of(m_mounting.cbegin(), m_mounting.cend(),
+                                          [&](const MountingEntry &e) { return e.identity == identity; });
+    if (ejecting ? mountingDisk : m_mounting.contains(selectedFilesystem))
+        return;
     const QStringList roots = drive.value("mounts").toStringList().isEmpty() ? QStringList{path}
                                                                              : drive.value("mounts").toStringList();
     if (ejecting && std::any_of(roots.begin(), roots.end(), [&](const QString &r) { return m_releasingRoots.contains(r); }))
@@ -766,13 +859,13 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
                                  : tr("Couldn't unmount %1: %2").arg(name, error));
     });
     watcher->setFuture(QtConcurrent::run([disks, path, identity, selectedFilesystem, ejecting] {
-        auto currentDisk = [&]() -> std::optional<Disk> {
+        auto currentDisk = [&](bool forbidSystem) -> std::optional<Disk> {
             const std::optional<Disk> fresh = disks->diskWithId(identity);
-            if (!fresh || Disks::holdsSystem(*fresh))
+            if (!fresh || (forbidSystem && Disks::holdsSystem(*fresh)))
                 return std::nullopt;
             return fresh;
         };
-        const std::optional<Disk> disk = currentDisk();
+        const std::optional<Disk> disk = currentDisk(ejecting);
         if (!disk)
             return Places::tr("The drive was changed or removed.");
         if (ejecting) {
@@ -793,7 +886,7 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
             for (qsizetype i = 0; i < filesystems.size(); ++i) {
                 const QString &filesystem = filesystems.at(i);
                 if (i > 0) {
-                    const std::optional<Disk> fresh = currentDisk();
+                    const std::optional<Disk> fresh = currentDisk(true);
                     if (!fresh)
                         return Places::tr("The drive was changed or removed.");
                     if (!fresh->filesystems.contains(filesystem))
@@ -803,7 +896,7 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
                     return error;
             }
             for (const QString &encrypted : disk->unlocked) {
-                const std::optional<Disk> fresh = currentDisk();
+                const std::optional<Disk> fresh = currentDisk(true);
                 if (!fresh)
                     return Places::tr("The drive was changed or removed.");
                 if (!fresh->unlocked.contains(encrypted))
@@ -811,23 +904,28 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
                 if (const QString error = disks->lock(encrypted); !error.isEmpty())
                     return error;
             }
-            const std::optional<Disk> ready = currentDisk();
+            const std::optional<Disk> ready = currentDisk(true);
             if (!ready)
                 return Places::tr("The drive was changed or removed.");
             return disks->eject(*ready);
         }
         // Unmount only the filesystem selected by this row (never sibling
-        // partitions on the same non-ejectable disk).
+        // partitions on the same non-ejectable disk, and never a system mount).
         const QString clean = QDir::cleanPath(path);
         for (const Disk::Volume &volume : disk->volumes) {
             if (!selectedFilesystem.isEmpty() && volume.block != selectedFilesystem)
                 continue;
             const bool matches = std::any_of(volume.mounts.begin(), volume.mounts.end(),
                                              [&](const QString &m) { return QDir::cleanPath(m) == clean; });
-            if (matches && !volume.block.isEmpty())
+            if (matches && !volume.block.isEmpty()) {
+                if (isSystemVolume(volume, {}))
+                    return Places::tr("The drive was changed or removed.");
                 return disks->unmount(volume.block);
+            }
         }
         if (disk->volumes.isEmpty()) {
+            if (Disks::holdsSystem(*disk))
+                return Places::tr("The drive was changed or removed.");
             if (!selectedFilesystem.isEmpty() && disk->filesystems.contains(selectedFilesystem))
                 return disks->unmount(selectedFilesystem);
             for (qsizetype i = 0; i < disk->mounts.size() && i < disk->filesystems.size(); ++i)
@@ -837,5 +935,153 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
                 return disks->unmount(disk->filesystems.first());
         }
         return QString();
+    }));
+}
+
+QVariantMap Places::mounting() const {
+    QVariantMap map;
+    for (auto it = m_mounting.cbegin(); it != m_mounting.cend(); ++it)
+        map.insert(it.key(), QVariantMap{{"identity", it.value().identity}, {"volumeKey", it.value().volumeKey}});
+    return map;
+}
+
+void Places::mount(const QString &volume, const QString &expectedIdentity, const QString &expectedVolumeKey) {
+    if (volume.isEmpty())
+        return;
+    if (m_mounting.contains(volume)) {
+        // Join an in-flight mount only for the same disk and filesystem; a
+        // stale menu for a replaced disk or reused dm-N resolves empty.
+        const MountingEntry active = m_mounting.value(volume);
+        const bool sameIdentity = expectedIdentity.isEmpty() || active.identity == expectedIdentity;
+        const bool sameVolume = expectedVolumeKey.isEmpty() || active.volumeKey == expectedVolumeKey;
+        if (!sameIdentity || !sameVolume)
+            emit mounted(volume, {}, expectedIdentity, expectedVolumeKey);
+        return;
+    }
+
+    QVariantMap drive;
+    QString alreadyAt;
+    QString alreadyIdentity;
+    QString alreadyVolumeKey;
+    bool replaced = false;
+    for (const QVariant &d : m_devices) {
+        const QVariantMap row = d.toMap();
+        if (row.value("volume").toString() == volume) {
+            drive = row;
+            break;
+        }
+        if (row.value("filesystem").toString() == volume && !row.value("path").toString().isEmpty()) {
+            const QString rowIdentity = row.value("identity").toString();
+            const QString rowVolumeKey = row.value("volumeKey").toString();
+            const bool sameIdentity = expectedIdentity.isEmpty() || rowIdentity == expectedIdentity;
+            const bool sameVolume = expectedVolumeKey.isEmpty() || rowVolumeKey == expectedVolumeKey;
+            if (sameIdentity && sameVolume) {
+                alreadyAt = row.value("path").toString();
+                alreadyIdentity = rowIdentity;
+                alreadyVolumeKey = rowVolumeKey;
+            } else {
+                replaced = true;
+            }
+        }
+    }
+    if (drive.isEmpty()) {
+        if (!alreadyAt.isEmpty()) {
+            emit mounted(volume, alreadyAt, expectedIdentity.isEmpty() ? alreadyIdentity : expectedIdentity,
+                         expectedVolumeKey.isEmpty() ? alreadyVolumeKey : expectedVolumeKey);
+            return;
+        }
+        if (replaced) {
+            emit mounted(volume, {}, expectedIdentity, expectedVolumeKey);
+            return;
+        }
+        emit failed(tr("%1 is no longer there.").arg(QFileInfo(volume).fileName()));
+        emit mounted(volume, {}, expectedIdentity, expectedVolumeKey);
+        refresh();
+        return;
+    }
+
+    const QString identity = drive.value("identity").toString();
+    const QString volumeKey = drive.value("volumeKey").toString();
+    const QString activityKey = drive.value("disk").toString().isEmpty() ? identity : drive.value("disk").toString();
+    const QString name = drive.value("name").toString().isEmpty()
+                             ? QFileInfo(volume).fileName()
+                             : drive.value("name").toString();
+    if (identity.isEmpty()
+        || (!expectedIdentity.isEmpty() && identity != expectedIdentity)
+        || (!expectedVolumeKey.isEmpty() && volumeKey != expectedVolumeKey)
+        || m_releasingIdentities.contains(identity)) {
+        emit mounted(volume, {}, expectedIdentity.isEmpty() ? identity : expectedIdentity,
+                     expectedVolumeKey.isEmpty() ? volumeKey : expectedVolumeKey);
+        return;
+    }
+
+    // Serialize against exclusive disk writes (format / burn) on the same
+    // physical disk using a whole-disk key that survives formatting.
+    auto hold = std::make_shared<Disks::Hold>(Disks::acquire(activityKey, Disks::Activity::Mount));
+    if (!*hold) {
+        emit failed(tr("Couldn't mount %1: %2").arg(name, Disks::tr("Something is still using it.")));
+        emit mounted(volume, {}, identity, volumeKey);
+        return;
+    }
+
+    m_mounting.insert(volume, {identity, volumeKey});
+    emit mountingChanged();
+
+    struct MountResult {
+        QString root;
+        QString error;
+    };
+
+    const auto disks = Disks::instance();
+    auto *watcher = new QFutureWatcher<MountResult>(this);
+    // Keep the app alive until the mount finishes, dropped on the UI thread.
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, volume, identity, volumeKey, name, running, hold] {
+        Q_UNUSED(running);
+        Q_UNUSED(hold);
+        const MountResult result = watcher->result();
+        watcher->deleteLater();
+        m_mounting.remove(volume);
+        emit mountingChanged();
+        refresh();
+        if (!result.error.isEmpty()) {
+            emit failed(tr("Couldn't mount %1: %2").arg(name, result.error));
+            emit mounted(volume, {}, identity, volumeKey);
+        } else {
+            emit mounted(volume, result.root, identity, volumeKey);
+        }
+    });
+
+    watcher->setFuture(QtConcurrent::run([disks, volume, identity, volumeKey]() -> MountResult {
+        auto findVolume = [&](const Disk &disk) -> std::optional<Disk::Volume> {
+            for (const Disk::Volume &v : disk.volumes)
+                if (v.block == volume && (volumeKey.isEmpty() || volumeKeyFor(v) == volumeKey))
+                    return v;
+            return std::nullopt;
+        };
+
+        const std::optional<Disk> disk = disks->diskWithId(identity);
+        if (!disk || disk->hintIgnore)
+            return {{}, Places::tr("The drive was changed or removed.")};
+        const std::optional<Disk::Volume> vol = findVolume(*disk);
+        if (!vol || vol->hintIgnore)
+            return {{}, Places::tr("The drive was changed or removed.")};
+        // Already mounted since the last sidebar refresh: open it directly.
+        if (!vol->mounts.isEmpty())
+            return {shortestMount(vol->mounts), {}};
+
+        QString mountPoint;
+        if (const QString error = disks->mount(volume, &mountPoint); !error.isEmpty())
+            return {{}, error};
+        mountPoint = mountPoint.isEmpty() ? QString() : QDir::cleanPath(mountPoint);
+        // If udisks answered AlreadyMounted without a path (or a fake didn't
+        // populate mountPoint directly), read back where the volume landed.
+        if (mountPoint.isEmpty()) {
+            if (const std::optional<Disk> after = disks->diskWithId(identity)) {
+                if (const std::optional<Disk::Volume> mountedVol = findVolume(*after))
+                    mountPoint = shortestMount(mountedVol->mounts);
+            }
+        }
+        return {mountPoint, {}};
     }));
 }

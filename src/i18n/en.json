@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Couldn't make %1 executable.",
   "Couldn't make %1 not executable.": "Couldn't make %1 not executable.",
   "Couldn't make %1 the default app for %2: %3": "Couldn't make %1 the default app for %2: %3",
+  "Couldn't mount %1: %2": "Couldn't mount %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Couldn't move %1 to the trash to replace it: %2",
   "Couldn't move %1 to the trash: %2": "Couldn't move %1 to the trash: %2",
   "Couldn't move to the trash: %1": "Couldn't move to the trash: %1",

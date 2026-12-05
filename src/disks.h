@@ -42,8 +42,8 @@ struct Disk {
     // array) or is swap in use. Whatever is mounted from those can't be
     // followed back here, so it may hold the system without saying so.
     bool inUse = false;
-    // A mounted filesystem belonging to this disk (a partition, the whole
-    // disk, or an unlocked encrypted volume).
+    // A filesystem belonging to this disk (a partition, the whole disk, or
+    // an unlocked encrypted volume), mounted or not.
     struct Volume {
         QString block;
         QString device;
@@ -52,6 +52,7 @@ struct Disk {
         QString uuid;
         QStringList mounts;
         bool hintIgnore = false;
+        QString cryptoBacking = {};
     };
     QList<Volume> volumes;
     // Where anything on it is mounted, and the filesystems mounted there,
@@ -95,7 +96,7 @@ public:
     // Whether this machine has what it takes to make `type` (mkfs.exfat,
     // mkfs.fat…), as udisks says.
     virtual bool canFormat(const QString &type) = 0;
-    virtual QString mount(const QString &filesystem) = 0;
+    virtual QString mount(const QString &filesystem, QString *mountPoint = nullptr) = 0;
     // A file descriptor writing to the whole disk, which only udisks may
     // hand out. The caller closes it.
     virtual QString open(const Disk &disk, int *fd) = 0;
@@ -111,6 +112,31 @@ public:
         QString afterError;
         bool completed = false;
     };
+
+    // Per-disk serialization between exclusive writes (format/burn) and
+    // sidebar mounts: writes refuse to start while a mount is in flight on
+    // the same disk, and mounts refuse while a write is in flight on it.
+    enum class Activity { Mount, Write };
+    class Hold {
+    public:
+        Hold() = default;
+        Hold(Hold &&other) noexcept;
+        Hold &operator=(Hold &&other) noexcept;
+        Hold(const Hold &) = delete;
+        Hold &operator=(const Hold &) = delete;
+        ~Hold();
+        explicit operator bool() const { return !m_identity.isEmpty(); }
+
+    private:
+        friend class Disks;
+        Hold(QString identity, Activity activity) : m_identity(std::move(identity)), m_activity(activity) {}
+        QString m_identity;
+        Activity m_activity = Activity::Mount;
+    };
+    // Stable whole-disk key for activity holds: survives partition UUID
+    // changes while a disk is being formatted.
+    static QString activityKey(const Disk &disk);
+    static Hold acquire(const QString &key, Activity activity);
 
     // The disk currently listed as `identity`, if it's still there and still
     // the same disk.
