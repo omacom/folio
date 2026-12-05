@@ -12,6 +12,7 @@ FocusScope {
     id: view
 
     property alias currentIndex: here.currentIndex
+    property real zoom: 1
     // Keep both the current folder and the selected folder's contents legible
     // in the narrower file chooser when enlarged text would otherwise push a
     // column out of view (#243), as long as two columns still fit a readable row.
@@ -19,18 +20,23 @@ FocusScope {
         const preferred = Math.round(260 * theme.textScale)
         if (typeof chooser === "undefined" || !chooser || flick.width <= 1)
             return preferred
-        const minReadable = 172 + Math.round(34 * theme.textScale)
+        const minReadable = 172 + Math.round(20 * zoom * theme.textScale) + Math.round(14 * theme.textScale)
         const half = Math.floor((flick.width - 1) / 2)
         if (half >= minReadable)
             return Math.min(preferred, half)
-        return flick.width >= minReadable ? Math.min(preferred, Math.floor(flick.width)) : preferred
+        return Math.min(preferred, Math.max(minReadable, Math.floor(flick.width)))
     }
     readonly property int columnStep: columnWidth + 1
     onColumnStepChanged: Qt.callLater(view.revealEnd, true)
-    property real zoom: 1
     readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
+    function keepCurrentInView() {
+        if (here.currentIndex >= 0) {
+            here.forceLayout()
+            here.positionViewAtIndex(here.currentIndex, ListView.Contain)
+        }
+    }
     // The rows reflow, so bring the cursor's row back into view, as the list does.
-    onRowHeightChanged: Qt.callLater(() => { if (here.currentIndex >= 0) { here.forceLayout(); here.positionViewAtIndex(here.currentIndex, ListView.Contain) } })
+    onRowHeightChanged: Qt.callLater(keepCurrentInView)
     // PreviewPane's minimum readable width, scaled with the font so scaled
     // labels and controls stay legible.
     readonly property int minDetailsWidth: Math.round(300 * theme.textScale)
@@ -353,7 +359,7 @@ FocusScope {
     }
     // Where the first item would be, lined up with the names.
     component ColumnEmpty: FolioText {
-        readonly property int nameInset: 14 + Math.round(20 * theme.textScale) + 12
+        readonly property int nameInset: 14 + Math.round(20 * view.zoom * theme.textScale) + 12
         x: LayoutMirroring.enabled ? view.columnWidth - width - nameInset : nameInset
         y: 8
         width: view.columnWidth - nameInset - 14

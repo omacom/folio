@@ -34,7 +34,7 @@ Item {
     // In the list, a tree: each level indented, and a folder's arrow opens
     // it in place (or closes it).
     property bool tree: false
-    // The list's size step: the row's height and picture grow with it, the
+    // The pane's size step: the row's height and picture grow with it, the
     // name and details don't, as with the grid's tiles.
     property real zoom: 1
     readonly property int picture: Math.round(20 * zoom * theme.textScale)
