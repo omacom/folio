@@ -132,6 +132,7 @@
   "Couldn't make %1 executable.": "%1 を実行可能にできませんでした。",
   "Couldn't make %1 not executable.": "%1 を実行不可にできませんでした。",
   "Couldn't make %1 the default app for %2: %3": "%1 を %2 の既定のアプリに設定できませんでした: %3",
+  "Couldn't mount %1: %2": "%1 をマウントできませんでした: %2",
   "Couldn't move %1 to the trash to replace it: %2": "置き換えるために %1 をゴミ箱に移動できませんでした: %2",
   "Couldn't move %1 to the trash: %2": "%1 をゴミ箱に移動できませんでした: %2",
   "Couldn't move to the trash: %1": "ゴミ箱に移動できませんでした: %1",

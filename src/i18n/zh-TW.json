@@ -132,6 +132,7 @@
   "Couldn't make %1 executable.": "無法將 %1 設為可執行。",
   "Couldn't make %1 not executable.": "無法取消 %1 的可執行狀態。",
   "Couldn't make %1 the default app for %2: %3": "無法將 %1 設為 %2 的預設應用程式：%3",
+  "Couldn't mount %1: %2": "無法掛載 %1：%2",
   "Couldn't move %1 to the trash to replace it: %2": "無法將 %1 移至垃圾桶以取代它：%2",
   "Couldn't move %1 to the trash: %2": "無法將 %1 移至垃圾桶：%2",
   "Couldn't move to the trash: %1": "無法移至垃圾桶：%1",

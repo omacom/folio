@@ -156,6 +156,7 @@
   "Couldn't make %1 executable.": "%1 ni bilo mogoče narediti izvedljivo.",
   "Couldn't make %1 not executable.": "%1 ni bilo mogoče narediti neizvedljivo.",
   "Couldn't make %1 the default app for %2: %3": "%1 ni bilo mogoče nastaviti kot privzeti program za %2: %3",
+  "Couldn't mount %1: %2": "%1 ni bilo mogoče priklopiti: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 ni bilo mogoče premakniti v smeti, da bi ga zamenjali: %2",
   "Couldn't move %1 to the trash: %2": "%1 ni bilo mogoče premakniti v smeti: %2",
   "Couldn't move to the trash: %1": "Ni bilo mogoče premakniti v smeti: %1",

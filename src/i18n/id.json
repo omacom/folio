@@ -132,6 +132,7 @@
   "Couldn't make %1 executable.": "Tidak dapat menjadikan %1 dapat dieksekusi.",
   "Couldn't make %1 not executable.": "Tidak dapat menjadikan %1 tidak dapat dieksekusi.",
   "Couldn't make %1 the default app for %2: %3": "Tidak dapat menetapkan %1 sebagai aplikasi bawaan untuk %2: %3",
+  "Couldn't mount %1: %2": "Tidak dapat mengaitkan %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Tidak dapat memindahkan %1 ke tempat sampah untuk menggantikannya: %2",
   "Couldn't move %1 to the trash: %2": "Tidak dapat memindahkan %1 ke tempat sampah: %2",
   "Couldn't move to the trash: %1": "Tidak dapat memindahkan ke tempat sampah: %1",

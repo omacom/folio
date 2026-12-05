@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Kon %1 niet uitvoerbaar maken.",
   "Couldn't make %1 not executable.": "Kon %1 niet niet-uitvoerbaar maken.",
   "Couldn't make %1 the default app for %2: %3": "%1 kon niet worden ingesteld als standaardtoepassing voor %2: %3",
+  "Couldn't mount %1: %2": "Kon %1 niet koppelen: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 kon niet naar de prullenbak worden verplaatst om het te vervangen: %2",
   "Couldn't move %1 to the trash: %2": "%1 kon niet naar de prullenbak worden verplaatst: %2",
   "Couldn't move to the trash: %1": "Kon niet naar de prullenbak verplaatsen: %1",

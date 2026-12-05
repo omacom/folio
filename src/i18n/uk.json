@@ -156,6 +156,7 @@
   "Couldn't make %1 executable.": "Не вдалося зробити %1 виконуваним.",
   "Couldn't make %1 not executable.": "Не вдалося зробити %1 невиконуваним.",
   "Couldn't make %1 the default app for %2: %3": "Не вдалося зробити %1 типовою програмою для %2: %3",
+  "Couldn't mount %1: %2": "Не вдалося змонтувати %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Не вдалося перемістити %1 до смітника, щоб замінити його: %2",
   "Couldn't move %1 to the trash: %2": "Не вдалося перемістити %1 до смітника: %2",
   "Couldn't move to the trash: %1": "Не вдалося перемістити до смітника: %1",

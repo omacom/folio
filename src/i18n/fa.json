@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "قابل‌اجرا کردن %1 ممکن نشد.",
   "Couldn't make %1 not executable.": "غیرقابل‌اجرا کردن %1 ممکن نشد.",
   "Couldn't make %1 the default app for %2: %3": "تنظیم %1 به‌عنوان برنامهٔ پیش‌فرض برای %2 ممکن نشد: %3",
+  "Couldn't mount %1: %2": "سوار کردن %1 ممکن نشد: %2",
   "Couldn't move %1 to the trash to replace it: %2": "انتقال %1 به زباله‌دان برای جایگزینی ممکن نشد: %2",
   "Couldn't move %1 to the trash: %2": "انتقال %1 به زباله‌دان ممکن نشد: %2",
   "Couldn't move to the trash: %1": "انتقال به زباله‌دان ممکن نشد: %1",

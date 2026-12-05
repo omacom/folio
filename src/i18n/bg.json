@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Не можа да се направи %1 изпълним.",
   "Couldn't make %1 not executable.": "Не можа да се направи %1 неизпълним.",
   "Couldn't make %1 the default app for %2: %3": "%1 не може да се зададе като приложение по подразбиране за %2: %3",
+  "Couldn't mount %1: %2": "Не можа да се монтира %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 не може да се премести в кошчето, за да се замени: %2",
   "Couldn't move %1 to the trash: %2": "%1 не може да се премести в кошчето: %2",
   "Couldn't move to the trash: %1": "Не може да се премести в кошчето: %1",

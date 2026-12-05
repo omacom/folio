@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "Não foi possível tornar %1 executável.",
   "Couldn't make %1 not executable.": "Não foi possível tornar %1 não executável.",
   "Couldn't make %1 the default app for %2: %3": "Não foi possível definir %1 como aplicação predefinida para %2: %3",
+  "Couldn't mount %1: %2": "Não foi possível montar %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Não foi possível mover %1 para o lixo para o substituir: %2",
   "Couldn't move %1 to the trash: %2": "Não foi possível mover %1 para o lixo: %2",
   "Couldn't move to the trash: %1": "Não foi possível mover para o lixo: %1",

@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "Nepavyko padaryti %1 vykdomuoju.",
   "Couldn't make %1 not executable.": "Nepavyko padaryti %1 nevykdomuoju.",
   "Couldn't make %1 the default app for %2: %3": "Nepavyko nustatyti %1 numatytąja programa %2: %3",
+  "Couldn't mount %1: %2": "Nepavyko prijungti %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Nepavyko perkelti %1 į šiukšlinę, kad būtų galima jį pakeisti: %2",
   "Couldn't move %1 to the trash: %2": "Nepavyko perkelti %1 į šiukšlinę: %2",
   "Couldn't move to the trash: %1": "Nepavyko perkelti į šiukšlinę: %1",

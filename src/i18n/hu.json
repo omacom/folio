@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Nem sikerült futtathatóvá tenni: %1.",
   "Couldn't make %1 not executable.": "Nem sikerült visszavonni %1 futtathatóságát.",
   "Couldn't make %1 the default app for %2: %3": "%1 nem állítható be alapértelmezett alkalmazásként ehhez: %2: %3",
+  "Couldn't mount %1: %2": "Nem sikerült csatolni: %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 nem helyezhető a Kukába a cseréjéhez: %2",
   "Couldn't move %1 to the trash: %2": "%1 nem helyezhető a Kukába: %2",
   "Couldn't move to the trash: %1": "Nem sikerült a Kukába helyezni: %1",

@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "Impossibile rendere eseguibile %1.",
   "Couldn't make %1 not executable.": "Impossibile rendere non eseguibile %1.",
   "Couldn't make %1 the default app for %2: %3": "Impossibile impostare %1 come app predefinita per %2: %3",
+  "Couldn't mount %1: %2": "Impossibile montare %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Impossibile spostare %1 nel cestino per sostituirlo: %2",
   "Couldn't move %1 to the trash: %2": "Impossibile spostare %1 nel cestino: %2",
   "Couldn't move to the trash: %1": "Impossibile spostare nel cestino: %1",

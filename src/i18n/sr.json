@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "Није могуће учинити %1 извршним.",
   "Couldn't make %1 not executable.": "Није могуће учинити %1 неизвршним.",
   "Couldn't make %1 the default app for %2: %3": "Није могуће поставити %1 као подразумевану апликацију за %2: %3",
+  "Couldn't mount %1: %2": "Није могуће прикачити %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Није могуће преместити %1 у смеће ради замене: %2",
   "Couldn't move %1 to the trash: %2": "Није могуће преместити %1 у смеће: %2",
   "Couldn't move to the trash: %1": "Није могуће преместити у смеће: %1",

@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Haikuweza kufanya %1 itekelezeke.",
   "Couldn't make %1 not executable.": "Haikuweza kufanya %1 isitekelezeke.",
   "Couldn't make %1 the default app for %2: %3": "Haikuweza kuweka %1 kuwa programu chaguo-msingi ya %2: %3",
+  "Couldn't mount %1: %2": "Haikuweza kupachika %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Haikuweza kuhamisha %1 kwenye takataka ili kuibadilisha: %2",
   "Couldn't move %1 to the trash: %2": "Haikuweza kuhamisha %1 kwenye takataka: %2",
   "Couldn't move to the trash: %1": "Haikuweza kuhamisha kwenye takataka: %1",

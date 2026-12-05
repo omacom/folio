@@ -164,6 +164,7 @@
   "Couldn't make %1 executable.": "Níorbh fhéidir %1 a dhéanamh inrite.",
   "Couldn't make %1 not executable.": "Níorbh fhéidir %1 a dhéanamh neamh-inrite.",
   "Couldn't make %1 the default app for %2: %3": "Níorbh fhéidir %1 a shocrú mar fheidhmchlár réamhshocraithe do %2: %3",
+  "Couldn't mount %1: %2": "Níorbh fhéidir %1 a fheistiú: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Níorbh fhéidir %1 a bhogadh go dtí an Bruscar chun é a athsholáthar: %2",
   "Couldn't move %1 to the trash: %2": "Níorbh fhéidir %1 a bhogadh go dtí an Bruscar: %2",
   "Couldn't move to the trash: %1": "Níorbh fhéidir bogadh go dtí an Bruscar: %1",

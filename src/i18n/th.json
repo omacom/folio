@@ -132,6 +132,7 @@
   "Couldn't make %1 executable.": "ทำให้ %1 เรียกใช้งานได้ไม่สำเร็จ",
   "Couldn't make %1 not executable.": "ทำให้ %1 เรียกใช้งานไม่ได้ไม่สำเร็จ",
   "Couldn't make %1 the default app for %2: %3": "ตั้ง %1 เป็นแอปเริ่มต้นสำหรับ %2 ไม่ได้: %3",
+  "Couldn't mount %1: %2": "เชื่อมต่อ %1 ไม่ได้: %2",
   "Couldn't move %1 to the trash to replace it: %2": "ย้าย %1 ไปถังขยะเพื่อแทนที่ไม่ได้: %2",
   "Couldn't move %1 to the trash: %2": "ย้าย %1 ไปถังขยะไม่ได้: %2",
   "Couldn't move to the trash: %1": "ย้ายไปถังขยะไม่ได้: %1",

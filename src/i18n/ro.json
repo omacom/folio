@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "Nu s-a putut face %1 executabil.",
   "Couldn't make %1 not executable.": "Nu s-a putut face %1 neexecutabil.",
   "Couldn't make %1 the default app for %2: %3": "Nu s-a putut seta %1 ca aplicație implicită pentru %2: %3",
+  "Couldn't mount %1: %2": "Nu s-a putut monta %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 nu a putut fi mutat la coșul de gunoi pentru a fi înlocuit: %2",
   "Couldn't move %1 to the trash: %2": "%1 nu a putut fi mutat la coșul de gunoi: %2",
   "Couldn't move to the trash: %1": "Nu s-a putut muta la coșul de gunoi: %1",

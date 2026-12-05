@@ -132,6 +132,7 @@
   "Couldn't make %1 executable.": "Không thể đặt quyền thực thi cho %1.",
   "Couldn't make %1 not executable.": "Không thể bỏ quyền thực thi của %1.",
   "Couldn't make %1 the default app for %2: %3": "Không thể đặt %1 làm ứng dụng mặc định cho %2: %3",
+  "Couldn't mount %1: %2": "Không thể gắn kết %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Không thể chuyển %1 vào thùng rác để thay thế: %2",
   "Couldn't move %1 to the trash: %2": "Không thể chuyển %1 vào thùng rác: %2",
   "Couldn't move to the trash: %1": "Không thể chuyển vào thùng rác: %1",

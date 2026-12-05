@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Kunde inte göra %1 körbar.",
   "Couldn't make %1 not executable.": "Kunde inte ta bort körbarheten för %1.",
   "Couldn't make %1 the default app for %2: %3": "Kunde inte ställa in %1 som standardprogram för %2: %3",
+  "Couldn't mount %1: %2": "Kunde inte montera %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Kunde inte flytta %1 till papperskorgen för att ersätta den: %2",
   "Couldn't move %1 to the trash: %2": "Kunde inte flytta %1 till papperskorgen: %2",
   "Couldn't move to the trash: %1": "Kunde inte flytta till papperskorgen: %1",

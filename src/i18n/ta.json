@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "%1 ஐ இயக்கக்கூடியதாக்க முடியவில்லை.",
   "Couldn't make %1 not executable.": "%1 ஐ இயக்க முடியாததாக்க முடியவில்லை.",
   "Couldn't make %1 the default app for %2: %3": "%2 க்கு %1 ஐ இயல்புநிலைப் பயன்பாடாக்க முடியவில்லை: %3",
+  "Couldn't mount %1: %2": "%1 ஐ ஏற்ற முடியவில்லை: %2",
   "Couldn't move %1 to the trash to replace it: %2": "அதை மாற்ற %1 ஐக் குப்பைக்கு நகர்த்த முடியவில்லை: %2",
   "Couldn't move %1 to the trash: %2": "%1 ஐக் குப்பைக்கு நகர்த்த முடியவில்லை: %2",
   "Couldn't move to the trash: %1": "குப்பைக்கு நகர்த்த முடியவில்லை: %1",

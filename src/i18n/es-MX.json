@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "No se pudo hacer ejecutable %1.",
   "Couldn't make %1 not executable.": "No se pudo quitar el permiso de ejecución de %1.",
   "Couldn't make %1 the default app for %2: %3": "No se pudo establecer %1 como aplicación predeterminada para %2: %3",
+  "Couldn't mount %1: %2": "No se pudo montar %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "No se pudo mover %1 a la papelera para reemplazarlo: %2",
   "Couldn't move %1 to the trash: %2": "No se pudo mover %1 a la papelera: %2",
   "Couldn't move to the trash: %1": "No se pudo mover a la papelera: %1",

@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "Neizdevās padarīt %1 izpildāmu.",
   "Couldn't make %1 not executable.": "Neizdevās padarīt %1 neizpildāmu.",
   "Couldn't make %1 the default app for %2: %3": "Neizdevās padarīt %1 par noklusējuma lietotni %2: %3",
+  "Couldn't mount %1: %2": "Neizdevās piemontēt %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Neizdevās pārvietot %1 uz atkritni, lai to aizstātu: %2",
   "Couldn't move %1 to the trash: %2": "Neizdevās pārvietot %1 uz atkritni: %2",
   "Couldn't move to the trash: %1": "Neizdevās pārvietot uz atkritni: %1",

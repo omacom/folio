@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "%1 ක්‍රියාත්මක කළ හැකි ලෙස සෑදිය නොහැකි විය.",
   "Couldn't make %1 not executable.": "%1 ක්‍රියාත්මක කළ නොහැකි ලෙස සෑදිය නොහැකි විය.",
   "Couldn't make %1 the default app for %2: %3": "%2 සඳහා %1 පෙරනිමි යෙදුම කළ නොහැකි විය: %3",
+  "Couldn't mount %1: %2": "%1 සවි කළ නොහැකි විය: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 ප්‍රතිස්ථාපනය කිරීමට එය කුණු බඳුනට ගෙන යා නොහැකි විය: %2",
   "Couldn't move %1 to the trash: %2": "%1 කුණු බඳුනට ගෙන යා නොහැකි විය: %2",
   "Couldn't move to the trash: %1": "කුණු බඳුනට ගෙන යා නොහැකි විය: %1",

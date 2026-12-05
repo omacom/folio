@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Ekki tókst að gera %1 keyranlegt.",
   "Couldn't make %1 not executable.": "Ekki tókst að gera %1 ekki keyranlegt.",
   "Couldn't make %1 the default app for %2: %3": "Ekki tókst að gera %1 að sjálfgefnu forriti fyrir %2: %3",
+  "Couldn't mount %1: %2": "Ekki tókst að tengja %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Ekki tókst að flytja %1 í ruslið til að skipta því út: %2",
   "Couldn't move %1 to the trash: %2": "Ekki tókst að flytja %1 í ruslið: %2",
   "Couldn't move to the trash: %1": "Ekki tókst að flytja í ruslið: %1",

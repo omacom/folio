@@ -156,6 +156,7 @@
   "Couldn't make %1 executable.": "Nie udało się uczynić %1 wykonywalnym.",
   "Couldn't make %1 not executable.": "Nie udało się uczynić %1 niewykonywalnym.",
   "Couldn't make %1 the default app for %2: %3": "Nie udało się ustawić %1 jako domyślną aplikację dla %2: %3",
+  "Couldn't mount %1: %2": "Nie udało się podłączyć %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Nie udało się przenieść %1 do kosza, aby go zastąpić: %2",
   "Couldn't move %1 to the trash: %2": "Nie udało się przenieść %1 do kosza: %2",
   "Couldn't move to the trash: %1": "Nie udało się przenieść do kosza: %1",

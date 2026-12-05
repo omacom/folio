@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "%1ni bajariluvchi qilib boʻlmadi.",
   "Couldn't make %1 not executable.": "%1ni bajariluvchi emas qilib boʻlmadi.",
   "Couldn't make %1 the default app for %2: %3": "%1ni %2 uchun standart dastur qilib boʻlmadi: %3",
+  "Couldn't mount %1: %2": "%1ni ulab boʻlmadi: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1ni almashtirish uchun chiqindi qutisiga koʻchirib boʻlmadi: %2",
   "Couldn't move %1 to the trash: %2": "%1ni chiqindi qutisiga koʻchirib boʻlmadi: %2",
   "Couldn't move to the trash: %1": "Chiqindi qutisiga koʻchirib boʻlmadi: %1",

@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Hindi nagawang gawing executable ang %1.",
   "Couldn't make %1 not executable.": "Hindi nagawang gawing hindi executable ang %1.",
   "Couldn't make %1 the default app for %2: %3": "Hindi maitakda ang %1 bilang default na app para sa %2: %3",
+  "Couldn't mount %1: %2": "Hindi ma-mount ang %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Hindi mailipat ang %1 sa Basurahan para palitan ito: %2",
   "Couldn't move %1 to the trash: %2": "Hindi mailipat ang %1 sa Basurahan: %2",
   "Couldn't move to the trash: %1": "Hindi mailipat sa Basurahan: %1",

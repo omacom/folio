@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "Impossible de rendre %1 exécutable.",
   "Couldn't make %1 not executable.": "Impossible de rendre %1 non exécutable.",
   "Couldn't make %1 the default app for %2: %3": "Impossible de définir %1 comme application par défaut pour %2 : %3",
+  "Couldn't mount %1: %2": "Impossible de monter %1 : %2",
   "Couldn't move %1 to the trash to replace it: %2": "Impossible de mettre %1 à la corbeille pour le remplacer : %2",
   "Couldn't move %1 to the trash: %2": "Impossible de mettre %1 à la corbeille : %2",
   "Couldn't move to the trash: %1": "Impossible de mettre à la corbeille : %1",

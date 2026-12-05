@@ -132,6 +132,7 @@
   "Couldn't make %1 executable.": "无法将 %1 设为可执行。",
   "Couldn't make %1 not executable.": "无法将 %1 设为不可执行。",
   "Couldn't make %1 the default app for %2: %3": "无法将 %1 设为 %2 的默认应用：%3",
+  "Couldn't mount %1: %2": "无法挂载 %1：%2",
   "Couldn't move %1 to the trash to replace it: %2": "无法将 %1 移到回收站以替换它：%2",
   "Couldn't move %1 to the trash: %2": "无法将 %1 移到回收站：%2",
   "Couldn't move to the trash: %1": "无法移到回收站：%1",

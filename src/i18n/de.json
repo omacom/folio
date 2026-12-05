@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "%1 konnte nicht ausführbar gemacht werden.",
   "Couldn't make %1 not executable.": "Ausführbarkeit von %1 konnte nicht entfernt werden.",
   "Couldn't make %1 the default app for %2: %3": "%1 konnte nicht als Standardanwendung für %2 festgelegt werden: %3",
+  "Couldn't mount %1: %2": "%1 konnte nicht eingehängt werden: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 konnte nicht zum Ersetzen in den Papierkorb verschoben werden: %2",
   "Couldn't move %1 to the trash: %2": "%1 konnte nicht in den Papierkorb verschoben werden: %2",
   "Couldn't move to the trash: %1": "Konnte nicht in den Papierkorb verschoben werden: %1",

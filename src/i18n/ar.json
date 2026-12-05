@@ -172,6 +172,7 @@
   "Couldn't make %1 executable.": "تعذّر جعل %1 قابلًا للتنفيذ.",
   "Couldn't make %1 not executable.": "تعذّر جعل %1 غير قابل للتنفيذ.",
   "Couldn't make %1 the default app for %2: %3": "تعذّر تعيين %1 كتطبيق افتراضي لـ %2: %3",
+  "Couldn't mount %1: %2": "تعذّر تركيب %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "تعذّر نقل %1 إلى المهملات لاستبداله: %2",
   "Couldn't move %1 to the trash: %2": "تعذّر نقل %1 إلى المهملات: %2",
   "Couldn't move to the trash: %1": "تعذّر النقل إلى المهملات: %1",

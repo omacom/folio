@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "%1 ei õnnestunud käivitatavaks muuta.",
   "Couldn't make %1 not executable.": "%1 ei õnnestunud mittekäivitatavaks muuta.",
   "Couldn't make %1 the default app for %2: %3": "%1 ei õnnestunud seada %2 vaikerakenduseks: %3",
+  "Couldn't mount %1: %2": "%1 ei õnnestunud ühendada: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 ei õnnestunud asendamiseks prügikasti tõsta: %2",
   "Couldn't move %1 to the trash: %2": "%1 ei õnnestunud prügikasti tõsta: %2",
   "Couldn't move to the trash: %1": "Ei õnnestunud prügikasti tõsta: %1",

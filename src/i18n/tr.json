@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "%1 çalıştırılabilir yapılamadı.",
   "Couldn't make %1 not executable.": "%1'in çalıştırılabilirliği kaldırılamadı.",
   "Couldn't make %1 the default app for %2: %3": "%1, %2 için varsayılan uygulama yapılamadı: %3",
+  "Couldn't mount %1: %2": "%1 bağlanamadı: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1, değiştirilmek üzere çöpe taşınamadı: %2",
   "Couldn't move %1 to the trash: %2": "%1 çöpe taşınamadı: %2",
   "Couldn't move to the trash: %1": "Çöpe taşınamadı: %1",

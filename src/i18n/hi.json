@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "%1 को निष्पादन योग्य नहीं बनाया जा सका।",
   "Couldn't make %1 not executable.": "%1 को निष्पादन-अयोग्य नहीं बनाया जा सका।",
   "Couldn't make %1 the default app for %2: %3": "%1 को %2 के लिए डिफ़ॉल्ट ऐप नहीं बनाया जा सका: %3",
+  "Couldn't mount %1: %2": "%1 को माउंट नहीं किया जा सका: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1 को बदलने के लिए उसे रद्दी में नहीं ले जाया जा सका: %2",
   "Couldn't move %1 to the trash: %2": "%1 को रद्दी में नहीं ले जाया जा सका: %2",
   "Couldn't move to the trash: %1": "रद्दी में नहीं ले जाया जा सका: %1",

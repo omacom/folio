@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Kunne ikke gjøre %1 kjørbar.",
   "Couldn't make %1 not executable.": "Kunne ikke gjøre %1 ikke kjørbar.",
   "Couldn't make %1 the default app for %2: %3": "Kunne ikke sette %1 som standardprogram for %2: %3",
+  "Couldn't mount %1: %2": "Kunne ikke montere %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Kunne ikke flytte %1 til papirkurven for å erstatte den: %2",
   "Couldn't move %1 to the trash: %2": "Kunne ikke flytte %1 til papirkurven: %2",
   "Couldn't move to the trash: %1": "Kunne ikke flytte til papirkurven: %1",

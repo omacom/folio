@@ -148,6 +148,7 @@
   "Couldn't make %1 executable.": "%1 se nepodařilo nastavit jako spustitelný.",
   "Couldn't make %1 not executable.": "%1 se nepodařilo nastavit jako nespustitelný.",
   "Couldn't make %1 the default app for %2: %3": "Nepodařilo se nastavit %1 jako výchozí aplikaci pro %2: %3",
+  "Couldn't mount %1: %2": "Nepodařilo se připojit %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Nepodařilo se přesunout %1 do koše, aby byl nahrazen: %2",
   "Couldn't move %1 to the trash: %2": "Nepodařilo se přesunout %1 do koše: %2",
   "Couldn't move to the trash: %1": "Nepodařilo se přesunout do koše: %1",

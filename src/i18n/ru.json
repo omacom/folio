@@ -156,6 +156,7 @@
   "Couldn't make %1 executable.": "Не удалось сделать %1 исполняемым.",
   "Couldn't make %1 not executable.": "Не удалось сделать %1 неисполняемым.",
   "Couldn't make %1 the default app for %2: %3": "Не удалось сделать %1 приложением по умолчанию для %2: %3",
+  "Couldn't mount %1: %2": "Не удалось смонтировать %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "Не удалось переместить %1 в корзину для замены: %2",
   "Couldn't move %1 to the trash: %2": "Не удалось переместить %1 в корзину: %2",
   "Couldn't move to the trash: %1": "Не удалось переместить в корзину: %1",

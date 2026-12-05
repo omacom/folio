@@ -132,6 +132,7 @@
   "Couldn't make %1 executable.": "%1을(를) 실행 가능하게 만들 수 없습니다.",
   "Couldn't make %1 not executable.": "%1을(를) 실행 불가능하게 만들 수 없습니다.",
   "Couldn't make %1 the default app for %2: %3": "%1을(를) %2의 기본 앱으로 설정할 수 없습니다: %3",
+  "Couldn't mount %1: %2": "%1을(를) 마운트할 수 없습니다: %2",
   "Couldn't move %1 to the trash to replace it: %2": "교체하기 위해 %1을(를) 휴지통으로 이동할 수 없습니다: %2",
   "Couldn't move %1 to the trash: %2": "%1을(를) 휴지통으로 이동할 수 없습니다: %2",
   "Couldn't move to the trash: %1": "휴지통으로 이동할 수 없습니다: %1",

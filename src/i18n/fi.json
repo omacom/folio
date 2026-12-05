@@ -140,6 +140,7 @@
   "Couldn't make %1 executable.": "Kohdetta %1 ei voitu tehdä suoritettavaksi.",
   "Couldn't make %1 not executable.": "Kohteen %1 suoritettavuutta ei voitu poistaa.",
   "Couldn't make %1 the default app for %2: %3": "%1:tä ei voitu asettaa oletussovellukseksi kohteelle %2: %3",
+  "Couldn't mount %1: %2": "Ei voitu liittää %1: %2",
   "Couldn't move %1 to the trash to replace it: %2": "%1:tä ei voitu siirtää roskakoriin sen korvaamiseksi: %2",
   "Couldn't move %1 to the trash: %2": "%1:tä ei voitu siirtää roskakoriin: %2",
   "Couldn't move to the trash: %1": "Ei voitu siirtää roskakoriin: %1",
