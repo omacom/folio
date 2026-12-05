@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1에는 출처 기록이 없습니다.",
   "%1 is already under Home.": "%1이(가) 이미 홈 안에 있습니다.",
   "%1 is ejected and safe to remove.": "%1을(를) 꺼냈습니다. 안전하게 제거할 수 있습니다.",
-  "%1 is in use and can't be ejected.": "%1이(가) 사용 중이라 꺼낼 수 없습니다.",
-  "%1 is in use and can't be unmounted.": "%1이(가) 사용 중이라 마운트 해제할 수 없습니다.",
   "%1 is no longer there.": "%1이(가) 더 이상 없습니다.",
   "%1 isn't a folder.": "%1은(는) 폴더가 아닙니다.",
   "%1 keeps at most %2 characters of a drive's name.": "%1에서는 드라이브 이름이 최대 %2자로 제한됩니다.",

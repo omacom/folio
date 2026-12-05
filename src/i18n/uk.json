@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 не має запису про походження.",
   "%1 is already under Home.": "%1 вже в домашній теці.",
   "%1 is ejected and safe to remove.": "%1 витягнуто, його можна безпечно вийняти.",
-  "%1 is in use and can't be ejected.": "%1 використовується, тому вийняти його неможливо.",
-  "%1 is in use and can't be unmounted.": "%1 використовується, тому демонтувати його неможливо.",
   "%1 is no longer there.": "%1 більше немає на місці.",
   "%1 isn't a folder.": "%1 не є текою.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 дозволяє щонайбільше %2 символів у назві диска.",

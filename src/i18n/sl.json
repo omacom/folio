@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 nima zabeleženega izvora.",
   "%1 is already under Home.": "%1 je že v domači mapi.",
   "%1 is ejected and safe to remove.": "%1 je izvržen in ga lahko varno odstranite.",
-  "%1 is in use and can't be ejected.": "%1 je v uporabi in ga ni mogoče izvrči.",
-  "%1 is in use and can't be unmounted.": "%1 je v uporabi in ga ni mogoče odklopiti.",
   "%1 is no longer there.": "%1 ne obstaja več.",
   "%1 isn't a folder.": "%1 ni mapa.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 obdrži največ %2 znakov imena pogona.",

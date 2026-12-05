@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 कहाँ से आया, इसका कोई रिकॉर्ड नहीं है।",
   "%1 is already under Home.": "%1 पहले से ही होम में है।",
   "%1 is ejected and safe to remove.": "%1 बाहर निकाल दिया गया है और सुरक्षित रूप से हटाया जा सकता है।",
-  "%1 is in use and can't be ejected.": "%1 उपयोग में है और उसे बाहर नहीं निकाला जा सकता।",
-  "%1 is in use and can't be unmounted.": "%1 उपयोग में है और उसे अनमाउंट नहीं किया जा सकता।",
   "%1 is no longer there.": "%1 अब वहाँ नहीं है।",
   "%1 isn't a folder.": "%1 फ़ोल्डर नहीं है।",
   "%1 keeps at most %2 characters of a drive's name.": "%1 ड्राइव के नाम के अधिकतम %2 अक्षर रखता है।",

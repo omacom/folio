@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 hefur engar upplýsingar um hvaðan það kom.",
   "%1 is already under Home.": "%1 er þegar undir Heim.",
   "%1 is ejected and safe to remove.": "%1 er losað út og öruggt að fjarlægja.",
-  "%1 is in use and can't be ejected.": "%1 er í notkun og ekki hægt að kasta því út.",
-  "%1 is in use and can't be unmounted.": "%1 er í notkun og ekki hægt að aftengja það.",
   "%1 is no longer there.": "%1 er ekki lengur þar.",
   "%1 isn't a folder.": "%1 er ekki mappa.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 geymir að hámarki %2 stafi af heiti drifs.",

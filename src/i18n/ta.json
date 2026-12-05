@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 எங்கிருந்து வந்தது என்ற பதிவு எதுவும் இல்லை.",
   "%1 is already under Home.": "%1 ஏற்கனவே முகப்பின் கீழ் உள்ளது.",
   "%1 is ejected and safe to remove.": "%1 வெளியேற்றப்பட்டது, பாதுகாப்பாக அகற்றலாம்.",
-  "%1 is in use and can't be ejected.": "%1 பயன்பாட்டில் உள்ளது, வெளியேற்ற முடியாது.",
-  "%1 is in use and can't be unmounted.": "%1 பயன்பாட்டில் உள்ளது, ஏற்றநீக்கம் செய்ய முடியாது.",
   "%1 is no longer there.": "%1 இனி அங்கே இல்லை.",
   "%1 isn't a folder.": "%1 ஒரு கோப்புறை அல்ல.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 ஒரு இயக்ககத்தின் பெயரில் அதிகபட்சம் %2 எழுத்துகளை மட்டுமே வைத்திருக்கும்.",

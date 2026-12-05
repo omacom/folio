@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "Níl taifead ag %1 ar an áit as a dtáinig sé.",
   "%1 is already under Home.": "Tá %1 faoi Bhaile cheana.",
   "%1 is ejected and safe to remove.": "Tá %1 curtha amach agus tá sé sábháilte é a bhaint.",
-  "%1 is in use and can't be ejected.": "Tá %1 in úsáid agus ní féidir é a eisteilgean.",
-  "%1 is in use and can't be unmounted.": "Tá %1 in úsáid agus ní féidir é a dhífheistiú.",
   "%1 is no longer there.": "Níl %1 ann a thuilleadh.",
   "%1 isn't a folder.": "Ní fillteán é %1.",
   "%1 keeps at most %2 characters of a drive's name.": "Coinníonn %1 %2 charachtar ar a mhéad d'ainm tiomántáin.",

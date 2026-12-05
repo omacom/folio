@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 nemá záznam o tom, odkud pochází.",
   "%1 is already under Home.": "%1 už je ve složce Domů.",
   "%1 is ejected and safe to remove.": "%1 je vysunuto a lze bezpečně odebrat.",
-  "%1 is in use and can't be ejected.": "%1 se používá a nelze jej vysunout.",
-  "%1 is in use and can't be unmounted.": "%1 se používá a nelze jej odpojit.",
   "%1 is no longer there.": "%1 už tam není.",
   "%1 isn't a folder.": "%1 není složka.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 povoluje v názvu jednotky nejvýše %2 znaků.",

@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 nu are nicio evidență a provenienței.",
   "%1 is already under Home.": "%1 se află deja în Dosarul personal.",
   "%1 is ejected and safe to remove.": "%1 a fost scos și poate fi îndepărtat în siguranță.",
-  "%1 is in use and can't be ejected.": "%1 este în uz și nu poate fi ejectat.",
-  "%1 is in use and can't be unmounted.": "%1 este în uz și nu poate fi demontat.",
   "%1 is no longer there.": "%1 nu mai este acolo.",
   "%1 isn't a folder.": "%1 nu este un dosar.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 păstrează cel mult %2 caractere din numele unei unități.",

@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 neturi įrašo apie savo kilmę.",
   "%1 is already under Home.": "%1 jau yra namų aplanke.",
   "%1 is ejected and safe to remove.": "%1 išstumta ir saugu pašalinti.",
-  "%1 is in use and can't be ejected.": "%1 naudojamas, todėl jo išstumti negalima.",
-  "%1 is in use and can't be unmounted.": "%1 naudojamas, todėl jo atjungti negalima.",
   "%1 is no longer there.": "%1 ten jau nebėra.",
   "%1 isn't a folder.": "%1 nėra aplankas.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 saugo daugiausia %2 disko pavadinimo ženklus.",

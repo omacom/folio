@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1'in nereden geldiğine dair bir kayıt yok.",
   "%1 is already under Home.": "%1 zaten Ev altında.",
   "%1 is ejected and safe to remove.": "%1 çıkarıldı ve güvenle kaldırılabilir.",
-  "%1 is in use and can't be ejected.": "%1 kullanımda ve çıkarılamaz.",
-  "%1 is in use and can't be unmounted.": "%1 kullanımda ve bağlantısı kesilemez.",
   "%1 is no longer there.": "%1 artık orada değil.",
   "%1 isn't a folder.": "%1 bir klasör değil.",
   "%1 keeps at most %2 characters of a drive's name.": "%1, bir sürücü adında en fazla %2 karakter tutar.",

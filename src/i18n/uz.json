@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1ning qayerdan kelgani haqida maʼlumot yoʻq.",
   "%1 is already under Home.": "%1 allaqachon Bosh papka ichida.",
   "%1 is ejected and safe to remove.": "%1 chiqarildi, endi xavfsiz olib tashlash mumkin.",
-  "%1 is in use and can't be ejected.": "%1 ishlatilmoqda va uni chiqarib boʻlmaydi.",
-  "%1 is in use and can't be unmounted.": "%1 ishlatilmoqda va uni ajratib boʻlmaydi.",
   "%1 is no longer there.": "%1 endi u yerda yoʻq.",
   "%1 isn't a folder.": "%1 papka emas.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 disk nomidan eng koʻpi %2 ta belgi saqlaydi.",

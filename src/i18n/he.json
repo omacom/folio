@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "אין מידע על מקורו של %1.",
   "%1 is already under Home.": "%1 כבר נמצא בתיקיית הבית.",
   "%1 is ejected and safe to remove.": "%1 נפלט וניתן להסירו בבטחה.",
-  "%1 is in use and can't be ejected.": "%1 בשימוש ולא ניתן לשלוף אותו.",
-  "%1 is in use and can't be unmounted.": "%1 בשימוש ולא ניתן לנתק אותו.",
   "%1 is no longer there.": "%1 כבר אינו שם.",
   "%1 isn't a folder.": "%1 אינו תיקייה.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 שומר לכל היותר %2 תווים משם הכונן.",

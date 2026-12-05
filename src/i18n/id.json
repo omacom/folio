@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 tidak memiliki catatan dari mana asalnya.",
   "%1 is already under Home.": "%1 sudah berada di Beranda.",
   "%1 is ejected and safe to remove.": "%1 telah dikeluarkan dan aman untuk dicabut.",
-  "%1 is in use and can't be ejected.": "%1 sedang digunakan dan tidak dapat dikeluarkan.",
-  "%1 is in use and can't be unmounted.": "%1 sedang digunakan dan tidak dapat dilepas.",
   "%1 is no longer there.": "%1 sudah tidak ada lagi.",
   "%1 isn't a folder.": "%1 bukan folder.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 menyimpan paling banyak %2 karakter dari nama drive.",

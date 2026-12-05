@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 heeft geen informatie over de herkomst.",
   "%1 is already under Home.": "%1 staat al in de persoonlijke map.",
   "%1 is ejected and safe to remove.": "%1 is uitgeworpen en kan veilig worden verwijderd.",
-  "%1 is in use and can't be ejected.": "%1 is in gebruik en kan niet worden uitgeworpen.",
-  "%1 is in use and can't be unmounted.": "%1 is in gebruik en kan niet worden ontkoppeld.",
   "%1 is no longer there.": "%1 is er niet meer.",
   "%1 isn't a folder.": "%1 is geen map.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 bewaart hoogstens %2 tekens van een stationsnaam.",

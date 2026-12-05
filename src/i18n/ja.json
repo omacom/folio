@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 には入手元の記録がありません。",
   "%1 is already under Home.": "%1 はすでにホーム配下にあります。",
   "%1 is ejected and safe to remove.": "%1 を取り出しました。安全に取り外せます。",
-  "%1 is in use and can't be ejected.": "%1 は使用中のため取り出せません。",
-  "%1 is in use and can't be unmounted.": "%1 は使用中のためマウント解除できません。",
   "%1 is no longer there.": "%1 はもうありません。",
   "%1 isn't a folder.": "%1 はフォルダーではありません。",
   "%1 keeps at most %2 characters of a drive's name.": "%1 ではドライブ名は最大 %2 文字までです。",

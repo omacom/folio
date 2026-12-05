@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 nav ieraksta par tā izcelsmi.",
   "%1 is already under Home.": "%1 jau ir mapē Mājas.",
   "%1 is ejected and safe to remove.": "%1 ir izstumts un var droši izņemt.",
-  "%1 is in use and can't be ejected.": "%1 tiek lietots, un to nevar izstumt.",
-  "%1 is in use and can't be unmounted.": "%1 tiek lietots, un to nevar atmontēt.",
   "%1 is no longer there.": "%1 vairs tur nav.",
   "%1 isn't a folder.": "%1 nav mape.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 saglabā ne vairāk kā %2 rakstzīmes no diska nosaukuma.",

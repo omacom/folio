@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 нема податак о томе одакле потиче.",
   "%1 is already under Home.": "%1 се већ налази у личној фасцикли.",
   "%1 is ejected and safe to remove.": "%1 је избачен и може безбедно да се уклони.",
-  "%1 is in use and can't be ejected.": "%1 је у употреби и не може да се избаци.",
-  "%1 is in use and can't be unmounted.": "%1 је у употреби и не може да се демонтира.",
   "%1 is no longer there.": "%1 више није тамо.",
   "%1 isn't a folder.": "%1 није фасцикла.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 чува највише %2 знакова назива диска.",

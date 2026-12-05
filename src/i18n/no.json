@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 mangler informasjon om hvor den kom fra.",
   "%1 is already under Home.": "%1 ligger allerede under Hjem.",
   "%1 is ejected and safe to remove.": "%1 er løst ut og kan fjernes trygt.",
-  "%1 is in use and can't be ejected.": "%1 er i bruk og kan ikke løses ut.",
-  "%1 is in use and can't be unmounted.": "%1 er i bruk og kan ikke avmonteres.",
   "%1 is no longer there.": "%1 finnes ikke lenger.",
   "%1 isn't a folder.": "%1 er ikke en mappe.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 beholder maks %2 tegn av et stasjonsnavn.",

@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 puhul puudub teave selle päritolu kohta.",
   "%1 is already under Home.": "%1 asub juba kodukaustas.",
   "%1 is ejected and safe to remove.": "%1 on väljutatud ja selle võib turvaliselt eemaldada.",
-  "%1 is in use and can't be ejected.": "%1 on kasutusel ja seda ei saa väljastada.",
-  "%1 is in use and can't be unmounted.": "%1 on kasutusel ja seda ei saa lahti ühendada.",
   "%1 is no longer there.": "%1 ei ole enam seal.",
   "%1 isn't a folder.": "%1 ei ole kaust.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 säilitab draivi nimest kuni %2 tähemärki.",

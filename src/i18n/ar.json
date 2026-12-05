@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "لا يوجد سجل لمصدر %1.",
   "%1 is already under Home.": "%1 موجود بالفعل داخل المجلد المنزلي.",
   "%1 is ejected and safe to remove.": "تم إخراج %1، ويمكن إزالته الآن بأمان.",
-  "%1 is in use and can't be ejected.": "%1 قيد الاستخدام ولا يمكن إخراجه.",
-  "%1 is in use and can't be unmounted.": "%1 قيد الاستخدام ولا يمكن فكّ تركيبه.",
   "%1 is no longer there.": "%1 لم يعد موجودًا.",
   "%1 isn't a folder.": "%1 ليس مجلدًا.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 يحتفظ بما لا يزيد عن %2 من أحرف اسم محرك الأقراص.",

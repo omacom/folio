@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1:llä ei ole tietoa alkuperästään.",
   "%1 is already under Home.": "%1 on jo kotikansiossa.",
   "%1 is ejected and safe to remove.": "%1 on työnnetty ulos ja sen voi irrottaa turvallisesti.",
-  "%1 is in use and can't be ejected.": "%1 on käytössä, eikä sitä voi poistaa asemasta.",
-  "%1 is in use and can't be unmounted.": "%1 on käytössä, eikä sitä voi irrottaa.",
   "%1 is no longer there.": "%1:tä ei enää ole.",
   "%1 isn't a folder.": "%1 ei ole kansio.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 säilyttää aseman nimestä enintään %2 merkkiä.",

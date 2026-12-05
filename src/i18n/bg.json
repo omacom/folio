@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 няма запис за произхода си.",
   "%1 is already under Home.": "%1 вече е в домашната папка.",
   "%1 is ejected and safe to remove.": "%1 е извадено и е безопасно да се отстрани.",
-  "%1 is in use and can't be ejected.": "%1 се използва и не може да се извади.",
-  "%1 is in use and can't be unmounted.": "%1 се използва и не може да се демонтира.",
   "%1 is no longer there.": "%1 вече не е там.",
   "%1 isn't a folder.": "%1 не е папка.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 запазва най-много %2 знака от името на устройство.",

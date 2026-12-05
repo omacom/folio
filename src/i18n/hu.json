@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 eredete nincs rögzítve.",
   "%1 is already under Home.": "%1 már a Saját mappában van.",
   "%1 is ejected and safe to remove.": "%1 kiadva, biztonságosan eltávolítható.",
-  "%1 is in use and can't be ejected.": "%1 használatban van, és nem adható ki.",
-  "%1 is in use and can't be unmounted.": "%1 használatban van, és nem választható le.",
   "%1 is no longer there.": "%1 már nincs ott.",
   "%1 isn't a folder.": "%1 nem mappa.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 a meghajtó nevéből legfeljebb %2 karaktert őriz meg.",

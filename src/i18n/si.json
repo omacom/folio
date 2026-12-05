@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 පැමිණි තැන පිළිබඳ සටහනක් නැත.",
   "%1 is already under Home.": "%1 දැනටමත් මුල් ෆෝල්ඩරය යටතේ ඇත.",
   "%1 is ejected and safe to remove.": "%1 පිටතට ගෙන ඇති අතර ආරක්ෂිතව ඉවත් කළ හැක.",
-  "%1 is in use and can't be ejected.": "%1 භාවිතයේ පවතින බැවින් ඉවත් කළ නොහැක.",
-  "%1 is in use and can't be unmounted.": "%1 භාවිතයේ පවතින බැවින් ගැලවිය නොහැක.",
   "%1 is no longer there.": "%1 තවදුරටත් එහි නැත.",
   "%1 isn't a folder.": "%1 ෆෝල්ඩරයක් නොවේ.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 ධාවකයක නාමයෙන් උපරිම අක්ෂර %2ක් පමණක් තබා ගනී.",

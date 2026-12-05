@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 no té cap registre del seu origen.",
   "%1 is already under Home.": "%1 ja és dins de la carpeta personal.",
   "%1 is ejected and safe to remove.": "%1 s'ha expulsat i es pot treure de manera segura.",
-  "%1 is in use and can't be ejected.": "%1 està en ús i no es pot expulsar.",
-  "%1 is in use and can't be unmounted.": "%1 està en ús i no es pot desmuntar.",
   "%1 is no longer there.": "%1 ja no hi és.",
   "%1 isn't a folder.": "%1 no és una carpeta.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 conserva un màxim de %2 caràcters del nom d'una unitat.",

@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 nie ma zapisanych informacji o pochodzeniu.",
   "%1 is already under Home.": "%1 znajduje się już w katalogu domowym.",
   "%1 is ejected and safe to remove.": "%1 wysunięto i można bezpiecznie usunąć.",
-  "%1 is in use and can't be ejected.": "%1 jest w użyciu i nie można go wysunąć.",
-  "%1 is in use and can't be unmounted.": "%1 jest w użyciu i nie można go odmontować.",
   "%1 is no longer there.": "%1 już tam nie ma.",
   "%1 isn't a folder.": "%1 nie jest folderem.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 zachowuje co najwyżej %2 znaków nazwy napędu.",

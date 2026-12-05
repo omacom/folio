@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 ไม่มีบันทึกที่มา",
   "%1 is already under Home.": "%1 อยู่ในบ้านแล้ว",
   "%1 is ejected and safe to remove.": "%1 ถูกนำออกแล้ว ถอดออกได้อย่างปลอดภัย",
-  "%1 is in use and can't be ejected.": "%1 กำลังใช้งานอยู่และนำออกไม่ได้",
-  "%1 is in use and can't be unmounted.": "%1 กำลังใช้งานอยู่และเลิกเมาท์ไม่ได้",
   "%1 is no longer there.": "%1 ไม่อยู่แล้ว",
   "%1 isn't a folder.": "%1 ไม่ใช่โฟลเดอร์",
   "%1 keeps at most %2 characters of a drive's name.": "%1 เก็บชื่อไดรฟ์ได้สูงสุด %2 อักขระ",

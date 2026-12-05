@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "Walang nakatalang pinanggalingan ang %1.",
   "%1 is already under Home.": "Nasa Home na ang %1.",
   "%1 is ejected and safe to remove.": "%1 ay na-eject na at ligtas nang alisin.",
-  "%1 is in use and can't be ejected.": "Ginagamit ang %1 at hindi ito mailabas.",
-  "%1 is in use and can't be unmounted.": "Ginagamit ang %1 at hindi ito ma-unmount.",
   "%1 is no longer there.": "Wala na ang %1.",
   "%1 isn't a folder.": "Hindi folder ang %1.",
   "%1 keeps at most %2 characters of a drive's name.": "Pinapanatili lang ng %1 ang hanggang %2 karakter ng pangalan ng drive.",

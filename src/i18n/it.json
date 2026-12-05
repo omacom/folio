@@ -21,8 +21,6 @@
   "%1 has no record of where it came from.": "%1 non ha informazioni sulla provenienza.",
   "%1 is already under Home.": "%1 si trova già in Home.",
   "%1 is ejected and safe to remove.": "%1 è stato espulso e può essere rimosso in sicurezza.",
-  "%1 is in use and can't be ejected.": "Impossibile espellere %1: è in uso.",
-  "%1 is in use and can't be unmounted.": "Impossibile smontare %1: è in uso.",
   "%1 is no longer there.": "%1 non è più presente.",
   "%1 isn't a folder.": "%1 non è una cartella.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 ammette al massimo %2 caratteri per il nome di un'unità.",
