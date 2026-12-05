@@ -68,6 +68,8 @@
   "Cancel": "取消",
   "Check the server": "檢查伺服器",
   "Choose": "選擇",
+  "Clear queue": "清空佇列",
+  "Clear what waits behind it": "清除後面等待的項目",
   "Close": "關閉",
   "Close the right pane": "關閉右側窗格",
   "Close this pane": "關閉此窗格",
@@ -84,6 +86,10 @@
   "Connecting to %1…": "正在連線至 %1…",
   "Copied %1, but couldn't remove the original.": "已複製 %1，但無法移除原始項目。",
   "Copy": "複製",
+  "Copy %1 to %2": "將 %1 複製到 %2",
+  "Copy %Ln items to %1": {
+    "other": "將 %Ln 個項目複製到 %1"
+  },
   "Copy Path": "複製路徑",
   "Copy the path as text": "將路徑複製為文字",
   "Copy to %1": "複製到 %1",
@@ -233,6 +239,10 @@
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "合併會將此資料夾中的內容加入該資料夾。其中同名的項目會被取代，被取代的項目會移至垃圾桶。",
   "Modified": "修改時間",
   "Mount": "掛載",
+  "Move %1 to %2": "將 %1 移動到 %2",
+  "Move %Ln items to %1": {
+    "other": "將 %Ln 個項目移動到 %1"
+  },
   "Move Down": "下移",
   "Move Up": "上移",
   "Move some and copy others to %1": "一部分移動、一部分複製到 %1",
@@ -267,6 +277,7 @@
   "Newest first": "由新到舊",
   "Next (%1)": "下一個 (%1)",
   "Next or previous sort order": "下一個或上一個排序方式",
+  "Next: %1": "下一個：%1",
   "No USB drives or SD cards": "沒有 USB 磁碟機或 SD 卡",
   "No app is set up to open %1.": "未設定開啟 %1 的應用程式。",
   "No applications found.": "找不到應用程式。",
@@ -376,9 +387,11 @@
   "Show as columns": "以欄位顯示",
   "Show as grid": "以格狀顯示",
   "Show as list": "以清單顯示",
+  "Show fewer": "顯示較少",
   "Show hidden files": "顯示隱藏檔案",
   "Show in Home": "在家目錄中顯示",
   "Show only what matches, as you type": "輸入時只顯示相符項目",
+  "Show the whole queue": "顯示整個佇列",
   "Show these shortcuts": "顯示這些快速鍵",
   "Sidebar, panes and details": "側邊欄、窗格與詳細資訊",
   "Sign in": "登入",
@@ -401,6 +414,7 @@
   "Stopped extracting; nothing was extracted.": "已停止解壓縮；未解出任何內容。",
   "Stopped extracting; only part was extracted.": "已停止解壓縮；僅解出一部分。",
   "Stopped partway: part of %1 is restored, to %2.": "中途停止：已將 %1 的一部分還原至 %2。",
+  "Take out of the queue": "從佇列中移除",
   "Target": "目標",
   "That drive is gone.": "那個磁碟機已不存在。",
   "The drive couldn't be opened.": "無法開啟該磁碟機。",
@@ -463,6 +477,9 @@
   "Works with Mac, Windows and Linux, and holds big files.": "可在 Mac、Windows 和 Linux 上使用，也能存放大型檔案。",
   "You don't have permission to open this folder.": "您沒有權限開啟此資料夾。",
   "Zoom in / out": "放大 / 縮小",
+  "and %Ln more": {
+    "other": "還有 %Ln 個"
+  },
   "click": "點擊",
   "data not yet available": "資料尚不可用",
   "drag on empty space": "在空白處拖曳",

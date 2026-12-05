@@ -68,6 +68,8 @@
   "Cancel": "Batal",
   "Check the server": "Periksa server",
   "Choose": "Pilih",
+  "Clear queue": "Bersihkan antrean",
+  "Clear what waits behind it": "Hapus yang menunggu di belakangnya",
   "Close": "Tutup",
   "Close the right pane": "Tutup panel kanan",
   "Close this pane": "Tutup panel ini",
@@ -84,6 +86,10 @@
   "Connecting to %1…": "Menyambungkan ke %1…",
   "Copied %1, but couldn't remove the original.": "%1 disalin, tetapi aslinya tidak dapat dihapus.",
   "Copy": "Salin",
+  "Copy %1 to %2": "Salin %1 ke %2",
+  "Copy %Ln items to %1": {
+    "other": "Salin %Ln item ke %1"
+  },
   "Copy Path": "Salin Jalur",
   "Copy the path as text": "Salin jalur sebagai teks",
   "Copy to %1": "Salin ke %1",
@@ -233,6 +239,10 @@
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "Penggabungan menambahkan isi folder ini ke folder di sana. Item dengan nama yang sama di dalamnya akan diganti, dan item yang diganti akan dipindahkan ke tempat sampah.",
   "Modified": "Dimodifikasi",
   "Mount": "Pasang",
+  "Move %1 to %2": "Pindahkan %1 ke %2",
+  "Move %Ln items to %1": {
+    "other": "Pindahkan %Ln item ke %1"
+  },
   "Move Down": "Pindah ke Bawah",
   "Move Up": "Pindah ke Atas",
   "Move some and copy others to %1": "Pindahkan sebagian dan salin sebagian lainnya ke %1",
@@ -267,6 +277,7 @@
   "Newest first": "Terbaru dulu",
   "Next (%1)": "Berikutnya (%1)",
   "Next or previous sort order": "Urutan pengurutan berikutnya atau sebelumnya",
+  "Next: %1": "Berikutnya: %1",
   "No USB drives or SD cards": "Tidak ada drive USB atau kartu SD",
   "No app is set up to open %1.": "Tidak ada aplikasi yang diatur untuk membuka %1.",
   "No applications found.": "Tidak ada aplikasi yang ditemukan.",
@@ -376,9 +387,11 @@
   "Show as columns": "Tampilkan sebagai kolom",
   "Show as grid": "Tampilkan sebagai kisi",
   "Show as list": "Tampilkan sebagai daftar",
+  "Show fewer": "Tampilkan lebih sedikit",
   "Show hidden files": "Tampilkan berkas tersembunyi",
   "Show in Home": "Tampilkan di Beranda",
   "Show only what matches, as you type": "Tampilkan hanya yang cocok saat mengetik",
+  "Show the whole queue": "Tampilkan seluruh antrean",
   "Show these shortcuts": "Tampilkan pintasan ini",
   "Sidebar, panes and details": "Bilah sisi, panel, dan detail",
   "Sign in": "Masuk",
@@ -401,6 +414,7 @@
   "Stopped extracting; nothing was extracted.": "Berhenti mengekstrak; tidak ada yang diekstrak.",
   "Stopped extracting; only part was extracted.": "Berhenti mengekstrak; hanya sebagian yang diekstrak.",
   "Stopped partway: part of %1 is restored, to %2.": "Berhenti di tengah jalan: sebagian %1 telah dipulihkan ke %2.",
+  "Take out of the queue": "Keluarkan dari antrean",
   "Target": "Target",
   "That drive is gone.": "Drive itu sudah tidak ada.",
   "The drive couldn't be opened.": "Drive tidak dapat dibuka.",
@@ -463,6 +477,9 @@
   "Works with Mac, Windows and Linux, and holds big files.": "Berfungsi di Mac, Windows, dan Linux, serta dapat menampung berkas besar.",
   "You don't have permission to open this folder.": "Anda tidak memiliki izin untuk membuka folder ini.",
   "Zoom in / out": "Perbesar / perkecil",
+  "and %Ln more": {
+    "other": "dan %Ln lagi"
+  },
   "click": "klik",
   "data not yet available": "data belum tersedia",
   "drag on empty space": "seret di ruang kosong",

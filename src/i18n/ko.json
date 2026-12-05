@@ -68,6 +68,8 @@
   "Cancel": "취소",
   "Check the server": "서버 확인",
   "Choose": "선택",
+  "Clear queue": "대기열 비우기",
+  "Clear what waits behind it": "뒤에 대기 중인 항목 지우기",
   "Close": "닫기",
   "Close the right pane": "오른쪽 창 닫기",
   "Close this pane": "이 패널 닫기",
@@ -84,6 +86,10 @@
   "Connecting to %1…": "%1에 연결 중…",
   "Copied %1, but couldn't remove the original.": "%1을(를) 복사했지만 원본을 제거하지 못했습니다.",
   "Copy": "복사",
+  "Copy %1 to %2": "%1을(를) %2(으)로 복사",
+  "Copy %Ln items to %1": {
+    "other": "%Ln개 항목을 %1(으)로 복사"
+  },
   "Copy Path": "경로 복사",
   "Copy the path as text": "경로를 텍스트로 복사",
   "Copy to %1": "%1(으)로 복사",
@@ -233,6 +239,10 @@
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "병합하면 이 폴더의 내용이 저쪽 폴더에 추가됩니다. 이름이 같은 항목은 교체되며, 교체된 항목은 휴지통으로 이동합니다.",
   "Modified": "수정일",
   "Mount": "마운트",
+  "Move %1 to %2": "%1을(를) %2(으)로 이동",
+  "Move %Ln items to %1": {
+    "other": "%Ln개 항목을 %1(으)로 이동"
+  },
   "Move Down": "아래로 이동",
   "Move Up": "위로 이동",
   "Move some and copy others to %1": "일부는 이동하고 일부는 %1(으)로 복사",
@@ -267,6 +277,7 @@
   "Newest first": "최신 순",
   "Next (%1)": "다음 (%1)",
   "Next or previous sort order": "다음 또는 이전 정렬 순서",
+  "Next: %1": "다음: %1",
   "No USB drives or SD cards": "USB 드라이브나 SD 카드 없음",
   "No app is set up to open %1.": "%1을(를) 열 앱이 설정되어 있지 않습니다.",
   "No applications found.": "애플리케이션을 찾을 수 없습니다.",
@@ -376,9 +387,11 @@
   "Show as columns": "열로 보기",
   "Show as grid": "격자로 보기",
   "Show as list": "목록으로 보기",
+  "Show fewer": "적게 보기",
   "Show hidden files": "숨김 파일 표시",
   "Show in Home": "홈에 표시",
   "Show only what matches, as you type": "입력하면 일치하는 항목만 표시",
+  "Show the whole queue": "대기열 전체 보기",
   "Show these shortcuts": "이 단축키 표시",
   "Sidebar, panes and details": "사이드바, 창 및 세부 정보",
   "Sign in": "로그인",
@@ -401,6 +414,7 @@
   "Stopped extracting; nothing was extracted.": "압축 풀기를 중지했습니다. 아무것도 풀리지 않았습니다.",
   "Stopped extracting; only part was extracted.": "압축 풀기를 중지했습니다. 일부만 풀렸습니다.",
   "Stopped partway: part of %1 is restored, to %2.": "중간에 중지했습니다: %1의 일부가 %2(으)로 복원되었습니다.",
+  "Take out of the queue": "대기열에서 제거",
   "Target": "대상",
   "That drive is gone.": "해당 드라이브가 없습니다.",
   "The drive couldn't be opened.": "드라이브를 열 수 없습니다.",
@@ -463,6 +477,9 @@
   "Works with Mac, Windows and Linux, and holds big files.": "Mac, Windows, Linux에서 사용할 수 있고 큰 파일도 저장할 수 있습니다.",
   "You don't have permission to open this folder.": "이 폴더를 열 권한이 없습니다.",
   "Zoom in / out": "확대 / 축소",
+  "and %Ln more": {
+    "other": "외 %Ln개 더"
+  },
   "click": "클릭",
   "data not yet available": "데이터를 아직 사용할 수 없음",
   "drag on empty space": "빈 공간에서 드래그",

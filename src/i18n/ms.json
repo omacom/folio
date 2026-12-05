@@ -68,6 +68,8 @@
   "Cancel": "Batal",
   "Check the server": "Semak pelayan",
   "Choose": "Pilih",
+  "Clear queue": "Kosongkan Giliran",
+  "Clear what waits behind it": "Kosongkan yang menunggu di belakangnya",
   "Close": "Tutup",
   "Close the right pane": "Tutup anak tetingkap kanan",
   "Close this pane": "Tutup anak tetingkap ini",
@@ -84,6 +86,10 @@
   "Connecting to %1…": "Menyambung ke %1…",
   "Copied %1, but couldn't remove the original.": "%1 disalin, tetapi yang asal tidak dapat dibuang.",
   "Copy": "Salin",
+  "Copy %1 to %2": "Salin %1 ke %2",
+  "Copy %Ln items to %1": {
+    "other": "Salin %Ln item ke %1"
+  },
   "Copy Path": "Salin Laluan",
   "Copy the path as text": "Salin laluan sebagai teks",
   "Copy to %1": "Salin ke %1",
@@ -233,6 +239,10 @@
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "Penggabungan menambahkan kandungan folder ini ke folder di sana. Item yang sama nama di dalamnya akan diganti, dan item yang diganti akan dipindahkan ke tong sampah.",
   "Modified": "Diubah suai",
   "Mount": "Lekap",
+  "Move %1 to %2": "Alih %1 ke %2",
+  "Move %Ln items to %1": {
+    "other": "Alih %Ln item ke %1"
+  },
   "Move Down": "Alih ke Bawah",
   "Move Up": "Alih ke Atas",
   "Move some and copy others to %1": "Pindah sebahagian dan salin selebihnya ke %1",
@@ -267,6 +277,7 @@
   "Newest first": "Terbaharu dahulu",
   "Next (%1)": "Seterusnya (%1)",
   "Next or previous sort order": "Tertib isih seterusnya atau sebelumnya",
+  "Next: %1": "Seterusnya: %1",
   "No USB drives or SD cards": "Tiada pemacu USB atau kad SD",
   "No app is set up to open %1.": "Tiada aplikasi ditetapkan untuk membuka %1.",
   "No applications found.": "Tiada aplikasi ditemui.",
@@ -376,9 +387,11 @@
   "Show as columns": "Paparkan sebagai lajur",
   "Show as grid": "Paparkan sebagai grid",
   "Show as list": "Paparkan sebagai senarai",
+  "Show fewer": "Tunjuk kurang",
   "Show hidden files": "Paparkan fail tersembunyi",
   "Show in Home": "Tunjukkan dalam Laman Utama",
   "Show only what matches, as you type": "Tunjuk hanya yang sepadan semasa anda menaip",
+  "Show the whole queue": "Tunjuk keseluruhan giliran",
   "Show these shortcuts": "Paparkan pintasan ini",
   "Sidebar, panes and details": "Bar sisi, anak tetingkap dan butiran",
   "Sign in": "Log masuk",
@@ -401,6 +414,7 @@
   "Stopped extracting; nothing was extracted.": "Berhenti mengekstrak; tiada apa-apa diekstrak.",
   "Stopped extracting; only part was extracted.": "Berhenti mengekstrak; hanya sebahagian diekstrak.",
   "Stopped partway: part of %1 is restored, to %2.": "Berhenti di tengah jalan: sebahagian daripada %1 telah dipulihkan ke %2.",
+  "Take out of the queue": "Keluarkan daripada giliran",
   "Target": "Sasaran",
   "That drive is gone.": "Pemacu tersebut sudah tiada.",
   "The drive couldn't be opened.": "Pemacu itu tidak dapat dibuka.",
@@ -463,6 +477,9 @@
   "Works with Mac, Windows and Linux, and holds big files.": "Berfungsi dengan Mac, Windows dan Linux, serta boleh menyimpan fail besar.",
   "You don't have permission to open this folder.": "Anda tidak mempunyai kebenaran untuk membuka folder ini.",
   "Zoom in / out": "Zum masuk / keluar",
+  "and %Ln more": {
+    "other": "dan %Ln lagi"
+  },
   "click": "klik",
   "data not yet available": "data belum tersedia",
   "drag on empty space": "seret pada ruang kosong",

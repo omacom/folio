@@ -68,6 +68,8 @@
   "Cancel": "キャンセル",
   "Check the server": "サーバーを確認",
   "Choose": "選択",
+  "Clear queue": "キューをクリア",
+  "Clear what waits behind it": "待機中の項目をクリア",
   "Close": "閉じる",
   "Close the right pane": "右ペインを閉じる",
   "Close this pane": "このペインを閉じる",
@@ -84,6 +86,10 @@
   "Connecting to %1…": "%1 に接続中…",
   "Copied %1, but couldn't remove the original.": "%1 をコピーしましたが、元を削除できませんでした。",
   "Copy": "コピー",
+  "Copy %1 to %2": "%1 を %2 にコピー",
+  "Copy %Ln items to %1": {
+    "other": "%Ln 項目を %1 にコピー"
+  },
   "Copy Path": "パスをコピー",
   "Copy the path as text": "パスをテキストとしてコピー",
   "Copy to %1": "%1 へコピー",
@@ -233,6 +239,10 @@
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "統合すると、このフォルダーの内容がもう一方のフォルダーに追加されます。同名の項目は置き換えられ、置き換えられた項目はゴミ箱へ移動します。",
   "Modified": "変更日時",
   "Mount": "マウント",
+  "Move %1 to %2": "%1 を %2 に移動",
+  "Move %Ln items to %1": {
+    "other": "%Ln 項目を %1 に移動"
+  },
   "Move Down": "下へ移動",
   "Move Up": "上へ移動",
   "Move some and copy others to %1": "一部を移動し、他を %1 へコピー",
@@ -267,6 +277,7 @@
   "Newest first": "新しい順",
   "Next (%1)": "次 (%1)",
   "Next or previous sort order": "並び順を次または前に切り替え",
+  "Next: %1": "次: %1",
   "No USB drives or SD cards": "USB ドライブや SD カードがありません",
   "No app is set up to open %1.": "%1 を開くアプリが設定されていません。",
   "No applications found.": "アプリケーションが見つかりません。",
@@ -376,9 +387,11 @@
   "Show as columns": "カラム表示",
   "Show as grid": "グリッド表示",
   "Show as list": "リスト表示",
+  "Show fewer": "少なく表示",
   "Show hidden files": "隠しファイルを表示",
   "Show in Home": "ホームに表示",
   "Show only what matches, as you type": "入力に合わせて一致するものだけを表示",
+  "Show the whole queue": "キュー全体を表示",
   "Show these shortcuts": "これらのショートカットを表示",
   "Sidebar, panes and details": "サイドバー、ペイン、詳細",
   "Sign in": "サインイン",
@@ -401,6 +414,7 @@
   "Stopped extracting; nothing was extracted.": "展開を停止しました。何も展開されていません。",
   "Stopped extracting; only part was extracted.": "展開を停止しました。一部だけが展開されています。",
   "Stopped partway: part of %1 is restored, to %2.": "途中で停止しました: %1 の一部が %2 に戻されています。",
+  "Take out of the queue": "キューから削除",
   "Target": "リンク先",
   "That drive is gone.": "そのドライブはもうありません。",
   "The drive couldn't be opened.": "ドライブを開けませんでした。",
@@ -463,6 +477,9 @@
   "Works with Mac, Windows and Linux, and holds big files.": "Mac、Windows、Linux で使えて、大きなファイルも保存できます。",
   "You don't have permission to open this folder.": "このフォルダーを開く権限がありません。",
   "Zoom in / out": "拡大 / 縮小",
+  "and %Ln more": {
+    "other": "ほか %Ln 項目"
+  },
   "click": "クリック",
   "data not yet available": "データがまだ利用できません",
   "drag on empty space": "空白部分をドラッグ",

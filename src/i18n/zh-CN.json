@@ -68,6 +68,8 @@
   "Cancel": "取消",
   "Check the server": "检查服务器",
   "Choose": "选择",
+  "Clear queue": "清空队列",
+  "Clear what waits behind it": "清空后续等待项",
   "Close": "关闭",
   "Close the right pane": "关闭右侧窗格",
   "Close this pane": "关闭此窗格",
@@ -84,6 +86,10 @@
   "Connecting to %1…": "正在连接到 %1…",
   "Copied %1, but couldn't remove the original.": "已复制 %1，但无法删除原项目。",
   "Copy": "复制",
+  "Copy %1 to %2": "将 %1 复制到 %2",
+  "Copy %Ln items to %1": {
+    "other": "将 %Ln 个项目复制到 %1"
+  },
   "Copy Path": "复制路径",
   "Copy the path as text": "以文本形式复制路径",
   "Copy to %1": "复制到 %1",
@@ -233,6 +239,10 @@
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "合并会把此文件夹中的内容添加到目标文件夹中。内部同名的项目会被替换，被替换的项目会移到回收站。",
   "Modified": "修改时间",
   "Mount": "挂载",
+  "Move %1 to %2": "将 %1 移动到 %2",
+  "Move %Ln items to %1": {
+    "other": "将 %Ln 个项目移动到 %1"
+  },
   "Move Down": "下移",
   "Move Up": "上移",
   "Move some and copy others to %1": "部分移动、部分复制到 %1",
@@ -267,6 +277,7 @@
   "Newest first": "最新优先",
   "Next (%1)": "下一个（%1）",
   "Next or previous sort order": "上一个或下一个排序方式",
+  "Next: %1": "下一个：%1",
   "No USB drives or SD cards": "没有 USB 驱动器或 SD 卡",
   "No app is set up to open %1.": "未设置打开 %1 的应用。",
   "No applications found.": "未找到应用。",
@@ -376,9 +387,11 @@
   "Show as columns": "显示为列",
   "Show as grid": "显示为网格",
   "Show as list": "显示为列表",
+  "Show fewer": "收起",
   "Show hidden files": "显示隐藏文件",
   "Show in Home": "在主文件夹中显示",
   "Show only what matches, as you type": "键入时仅显示匹配项",
+  "Show the whole queue": "显示完整队列",
   "Show these shortcuts": "显示这些快捷键",
   "Sidebar, panes and details": "侧边栏、窗格和详情",
   "Sign in": "登录",
@@ -401,6 +414,7 @@
   "Stopped extracting; nothing was extracted.": "解压已停止；未解压任何内容。",
   "Stopped extracting; only part was extracted.": "解压已停止；仅解压了一部分。",
   "Stopped partway: part of %1 is restored, to %2.": "中途停止：%1 的一部分已还原到 %2。",
+  "Take out of the queue": "从队列中移除",
   "Target": "目标",
   "That drive is gone.": "该驱动器已不存在。",
   "The drive couldn't be opened.": "无法打开该驱动器。",
@@ -463,6 +477,9 @@
   "Works with Mac, Windows and Linux, and holds big files.": "兼容 Mac、Windows 和 Linux，可存放大文件。",
   "You don't have permission to open this folder.": "您没有权限打开此文件夹。",
   "Zoom in / out": "放大 / 缩小",
+  "and %Ln more": {
+    "other": "还有 %Ln 个"
+  },
   "click": "单击",
   "data not yet available": "数据尚不可用",
   "drag on empty space": "在空白处拖动",

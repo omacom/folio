@@ -68,6 +68,8 @@
   "Cancel": "ยกเลิก",
   "Check the server": "ตรวจสอบเซิร์ฟเวอร์",
   "Choose": "เลือก",
+  "Clear queue": "ล้างคิว",
+  "Clear what waits behind it": "ล้างรายการที่รออยู่ต่อจากนี้",
   "Close": "ปิด",
   "Close the right pane": "ปิดบานหน้าต่างด้านขวา",
   "Close this pane": "ปิดบานนี้",
@@ -84,6 +86,10 @@
   "Connecting to %1…": "กำลังเชื่อมต่อไปยัง %1…",
   "Copied %1, but couldn't remove the original.": "คัดลอก %1 แล้ว แต่ลบต้นฉบับไม่ได้",
   "Copy": "คัดลอก",
+  "Copy %1 to %2": "คัดลอก %1 ไปยัง %2",
+  "Copy %Ln items to %1": {
+    "other": "คัดลอก %Ln รายการไปยัง %1"
+  },
   "Copy Path": "คัดลอกพาธ",
   "Copy the path as text": "คัดลอกพาธเป็นข้อความ",
   "Copy to %1": "คัดลอกไปยัง %1",
@@ -233,6 +239,10 @@
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "การรวมจะนำสิ่งในโฟลเดอร์นี้ไปเพิ่มในโฟลเดอร์นั้น รายการที่มีชื่อเดียวกันด้านในจะถูกแทนที่ และรายการที่ถูกแทนที่จะถูกย้ายไปถังขยะ",
   "Modified": "แก้ไขเมื่อ",
   "Mount": "เมานต์",
+  "Move %1 to %2": "ย้าย %1 ไปยัง %2",
+  "Move %Ln items to %1": {
+    "other": "ย้าย %Ln รายการไปยัง %1"
+  },
   "Move Down": "ย้ายลง",
   "Move Up": "ย้ายขึ้น",
   "Move some and copy others to %1": "ย้ายบางรายการและคัดลอกที่เหลือไปยัง %1",
@@ -267,6 +277,7 @@
   "Newest first": "ใหม่สุดก่อน",
   "Next (%1)": "ถัดไป (%1)",
   "Next or previous sort order": "ลำดับการจัดเรียงถัดไปหรือก่อนหน้า",
+  "Next: %1": "ถัดไป: %1",
   "No USB drives or SD cards": "ไม่มีไดรฟ์ USB หรือการ์ด SD",
   "No app is set up to open %1.": "ไม่มีแอปที่ตั้งไว้ให้เปิด %1",
   "No applications found.": "ไม่พบแอปพลิเคชัน",
@@ -376,9 +387,11 @@
   "Show as columns": "แสดงแบบคอลัมน์",
   "Show as grid": "แสดงแบบตาราง",
   "Show as list": "แสดงแบบรายการ",
+  "Show fewer": "แสดงน้อยลง",
   "Show hidden files": "แสดงไฟล์ที่ซ่อนไว้",
   "Show in Home": "แสดงในโฟลเดอร์บ้าน",
   "Show only what matches, as you type": "แสดงเฉพาะสิ่งที่ตรงกันขณะพิมพ์",
+  "Show the whole queue": "แสดงคิวทั้งหมด",
   "Show these shortcuts": "แสดงทางลัดเหล่านี้",
   "Sidebar, panes and details": "แถบด้านข้าง บานหน้าต่าง และรายละเอียด",
   "Sign in": "ลงชื่อเข้าใช้",
@@ -401,6 +414,7 @@
   "Stopped extracting; nothing was extracted.": "หยุดการแตกไฟล์ ไม่ได้แตกไฟล์ออกมาเลย",
   "Stopped extracting; only part was extracted.": "หยุดการแตกไฟล์ แตกออกมาได้เพียงบางส่วน",
   "Stopped partway: part of %1 is restored, to %2.": "หยุดกลางคัน: กู้คืน %1 ได้บางส่วน ไปยัง %2",
+  "Take out of the queue": "นำออกจากคิว",
   "Target": "ปลายทาง",
   "That drive is gone.": "ไดรฟ์นั้นหายไปแล้ว",
   "The drive couldn't be opened.": "เปิดไดรฟ์ไม่ได้",
@@ -463,6 +477,9 @@
   "Works with Mac, Windows and Linux, and holds big files.": "ใช้ได้กับ Mac, Windows และ Linux และเก็บไฟล์ขนาดใหญ่ได้",
   "You don't have permission to open this folder.": "คุณไม่มีสิทธิ์เปิดโฟลเดอร์นี้",
   "Zoom in / out": "ขยาย / ย่อ",
+  "and %Ln more": {
+    "other": "และอีก %Ln รายการ"
+  },
   "click": "คลิก",
   "data not yet available": "ข้อมูลยังไม่พร้อม",
   "drag on empty space": "ลากบนพื้นที่ว่าง",
