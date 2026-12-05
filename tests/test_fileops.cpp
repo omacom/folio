@@ -3079,6 +3079,200 @@ private slots:
         }
     }
 
+    void recentsDropAFileGoneFromItsFolder()
+    {
+        if (!FolderModel::watchable(QDir::tempPath()))
+            QSKIP("The temporary folder's drive isn't watched");
+        // Trashing a recent file leaves the list of recent files as it was,
+        // so Recents have to notice it gone from its folder.
+        QTemporaryDir data, files;
+        const auto home = dataHomeAt(data.path());
+        write(files.filePath("Hello.md"), "x");
+        write(files.filePath("Other.md"), "x");
+        const QByteArray url = QUrl::fromLocalFile(files.path()).toEncoded();
+        write(data.filePath("recently-used.xbel"),
+              "<?xml version=\"1.0\"?>\n<xbel version=\"1.0\">\n"
+              "<bookmark href=\"" + url + "/Hello.md\" modified=\"2026-03-01T10:00:00Z\"/>\n"
+              "<bookmark href=\"" + url + "/Other.md\" modified=\"2026-02-01T10:00:00Z\"/>\n"
+              "</xbel>\n");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 2);
+        QVERIFY(QFile::remove(files.filePath("Hello.md")));
+        QTRY_COMPARE(model.count(), 1);
+        QCOMPARE(model.get(0).value("name").toString(), QString("Other.md"));
+        // And one brought back (an undone trashing) shows again.
+        write(files.filePath("Hello.md"), "x");
+        QTRY_COMPARE(model.count(), 2);
+        // Even when every file shown was trashed and the list is empty.
+        QVERIFY(QFile::remove(files.filePath("Hello.md")));
+        QVERIFY(QFile::remove(files.filePath("Other.md")));
+        QTRY_COMPARE(model.count(), 0);
+        write(files.filePath("Hello.md"), "x");
+        QTRY_COMPARE(model.count(), 1);
+        QCOMPARE(model.get(0).value("name").toString(), QString("Hello.md"));
+        // Anything else changing in that folder leaves Recents alone.
+        loaded.clear();
+        write(files.filePath("download.part"), "x");
+        QTest::qWait(600);
+        QCOMPARE(loaded.count(), 0);
+    }
+
+    void recentsShowAFileThatWasMissingWhenOpened()
+    {
+        if (!FolderModel::watchable(QDir::tempPath()))
+            QSKIP("The temporary folder's drive isn't watched");
+        // Trashed in its folder before Recents were opened, then brought
+        // back (Undo): its folder is watched though it wasn't shown.
+        QTemporaryDir data, files;
+        const auto home = dataHomeAt(data.path());
+        const QByteArray url = QUrl::fromLocalFile(files.path()).toEncoded();
+        write(data.filePath("recently-used.xbel"),
+              "<?xml version=\"1.0\"?>\n<xbel version=\"1.0\">\n"
+              "<bookmark href=\"" + url + "/a.md\" modified=\"2026-03-01T10:00:00Z\"/>\n"
+              "</xbel>\n");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 0);
+        write(files.filePath("a.md"), "x");
+        QTRY_COMPARE(model.count(), 1);
+    }
+
+    void recentsWatchTheLocalFoldersOfEveryListedFile()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("docs");
+        const QByteArray url = QUrl::fromLocalFile(dir.path()).toEncoded();
+        write(dir.filePath("recently-used.xbel"),
+              "<xbel>"
+              "<bookmark href=\"" + url + "/docs/a.md\"/>"
+              "<bookmark href=\"" + url + "/docs/b.md\"/>"
+              "<bookmark href=\"" + url + "/gone/c.md\"/>"
+              "<bookmark href=\"https://example.com/\"/>"
+              "</xbel>");
+        if (!FolderModel::watchable(dir.path()))
+            QSKIP("The temporary folder's drive isn't watched");
+        const auto watch = FolderModel::recentFolders(dir.filePath("recently-used.xbel"), false);
+        // Missing files count; a missing folder is watched for through the
+        // nearest one still there.
+        // The folder a file's folder is in is watched for it too.
+        QCOMPARE(watch.folders.size(), 2);
+        QCOMPARE(watch.folders.value(dir.filePath("docs")),
+                 QStringList({dir.filePath("docs/a.md"), dir.filePath("docs/b.md")}));
+        // A gone folder is watched for by itself too: it may come back empty.
+        QCOMPARE(watch.folders.value(dir.path()),
+                 QStringList({dir.filePath("docs/a.md"), dir.filePath("docs/b.md"), dir.filePath("gone/c.md"),
+                              dir.filePath("gone")}));
+        QCOMPARE(watch.states.size(), 4);
+        QVERIFY(watch.states.value(dir.filePath("docs/a.md")).isEmpty());
+        // Only so many missing files are watched for.
+        QCOMPARE(FolderModel::recentFolders(dir.filePath("recently-used.xbel"), false, {}, 200, 1).states.size(), 1);
+    }
+
+    void recentsShowFilesOfAFolderBroughtBack()
+    {
+        if (!FolderModel::watchable(QDir::tempPath()))
+            QSKIP("The temporary folder's drive isn't watched");
+        // A folder of recent files trashed whole, then brought back.
+        QTemporaryDir data, files;
+        const auto home = dataHomeAt(data.path());
+        QDir(files.path()).mkpath("proj");
+        write(files.filePath("proj/a.md"), "x");
+        const QByteArray url = QUrl::fromLocalFile(files.path()).toEncoded();
+        write(data.filePath("recently-used.xbel"),
+              "<?xml version=\"1.0\"?>\n<xbel version=\"1.0\">\n"
+              "<bookmark href=\"" + url + "/proj/a.md\" modified=\"2026-03-01T10:00:00Z\"/>\n"
+              "</xbel>\n");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 1);
+        QVERIFY(QDir().rename(files.filePath("proj"), data.filePath("proj")));
+        QTRY_COMPARE(model.count(), 0);
+        QVERIFY(QDir().rename(data.filePath("proj"), files.filePath("proj")));
+        QTRY_COMPARE(model.count(), 1);
+    }
+
+    void recentsShowFilesOfAFolderMadeAgain()
+    {
+        // A gone folder made again (a clone, an unpacked archive), and only
+        // then its files written.
+        if (!FolderModel::watchable(QDir::tempPath()))
+            QSKIP("The temporary folder's drive isn't watched");
+        QTemporaryDir data, files;
+        const auto home = dataHomeAt(data.path());
+        const QByteArray url = QUrl::fromLocalFile(files.path()).toEncoded();
+        write(data.filePath("recently-used.xbel"),
+              "<?xml version=\"1.0\"?>\n<xbel version=\"1.0\">\n"
+              "<bookmark href=\"" + url + "/proj/src/a.md\" modified=\"2026-03-01T10:00:00Z\"/>\n"
+              "</xbel>\n");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 0);
+        QVERIFY(QDir(files.path()).mkpath("proj/src"));
+        QTest::qWait(600);
+        write(files.filePath("proj/src/a.md"), "x");
+        QTRY_COMPARE(model.count(), 1);
+    }
+
+    void recentsDropALinkWhoseTargetIsGone()
+    {
+        if (!FolderModel::watchable(QDir::tempPath()))
+            QSKIP("The temporary folder's drive isn't watched");
+        QTemporaryDir data, files, docs;
+        const auto home = dataHomeAt(data.path());
+        write(docs.filePath("notes.md"), "x");
+        QVERIFY(QFile::link(docs.filePath("notes.md"), files.filePath("notes.md")));
+        const QByteArray url = QUrl::fromLocalFile(files.path()).toEncoded();
+        write(data.filePath("recently-used.xbel"),
+              "<?xml version=\"1.0\"?>\n<xbel version=\"1.0\">\n"
+              "<bookmark href=\"" + url + "/notes.md\" modified=\"2026-03-01T10:00:00Z\"/>\n"
+              "</xbel>\n");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 1);
+        QVERIFY(QFile::remove(docs.filePath("notes.md")));
+        QTRY_COMPARE(model.count(), 0);
+    }
+
+    void recentsShowALinkWhoseTargetsFolderIsBroughtBack()
+    {
+        // The folder a link points into is trashed and restored: the link
+        // leaves Recents and comes back, though its own folder never changed.
+        if (!FolderModel::watchable(QDir::tempPath()))
+            QSKIP("The temporary folder's drive isn't watched");
+        QTemporaryDir data, files, docs;
+        const auto home = dataHomeAt(data.path());
+        QVERIFY(QDir(docs.path()).mkpath("proj"));
+        write(docs.filePath("proj/notes.md"), "x");
+        QVERIFY(QFile::link(docs.filePath("proj/notes.md"), files.filePath("notes.md")));
+        const QByteArray url = QUrl::fromLocalFile(files.path()).toEncoded();
+        write(data.filePath("recently-used.xbel"),
+              "<?xml version=\"1.0\"?>\n<xbel version=\"1.0\">\n"
+              "<bookmark href=\"" + url + "/notes.md\" modified=\"2026-03-01T10:00:00Z\"/>\n"
+              "</xbel>\n");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 1);
+        QVERIFY(QDir().rename(docs.filePath("proj"), docs.filePath(".aside")));
+        QTRY_COMPARE(model.count(), 0);
+        // Let the listing that dropped it set up its watches.
+        QTest::qWait(600);
+        QVERIFY(QDir().rename(docs.filePath(".aside"), docs.filePath("proj")));
+        QTRY_COMPARE(model.count(), 1);
+    }
+
     void trashListsEveryDrivesTrash()
     {
         // Another drive's trash is listed and searched with the home one's,
