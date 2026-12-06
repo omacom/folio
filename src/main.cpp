@@ -31,7 +31,7 @@
 #include "windows.h"
 
 static constexpr const char *kPreviewSynopsis =
-    "folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE";
+    "folio preview [--hidden] [--folders-first] [--sort name|namedesc|modified|oldest|size|smallest|kind] [--follow] FILE";
 
 static void printPreviewUsage(FILE *out) {
     fprintf(out, "usage: %s\n", kPreviewSynopsis);
@@ -163,7 +163,7 @@ static void setUp(QGuiApplication &app) {
     qmlRegisterType<HeldDrag>("Folio", 1, 0, "HeldDrag");
 }
 
-// `folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE`:
+// `folio preview [--hidden] [--folders-first] [--sort name|namedesc|modified|oldest|size|smallest|kind] [--follow] FILE`:
 // the large look at one file, stepping through its folder. Its own process,
 // so a file that crashes a decoder only closes this window.
 static int preview(QGuiApplication &app) {
