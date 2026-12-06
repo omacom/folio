@@ -97,7 +97,7 @@ public:
         bool back = false;
     };
     // What undo names: the kind of change, and the item or how many.
-    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Compressing, Extracting, Trashing };
+    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Compressing, Extracting, Trashing, MakingFile };
     struct Change {
         Kind kind;
         QString name;
@@ -179,6 +179,10 @@ public:
     Q_INVOKABLE QString suggestNewFolderName(const QString &folder) const;
     // Makes a folder named `name` in `folder`; empty string on success, or why not.
     Q_INVOKABLE QString createFolder(const QString &folder, const QString &name);
+    // A new empty text file (F7): "Untitled Document.txt", numbered when
+    // taken, and made over nothing, never through a link that leads nowhere.
+    Q_INVOKABLE QString suggestNewFileName(const QString &folder) const;
+    Q_INVOKABLE QString createFile(const QString &folder, const QString &name);
 
     // The apps that can open a file, from the desktop's MIME database:
     // {id, name, isDefault}, the default first. When `knownMime` is given,

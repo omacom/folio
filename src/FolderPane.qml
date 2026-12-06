@@ -103,6 +103,13 @@ FocusScope {
         }
         openDialog("RenameDialog.qml", d => d.openNewFolder(folder))
     }
+    function openNewFile(folder) {
+        if (!folder.startsWith("/")) {
+            backend.showMessage(qsTr("Files can't be made here."))
+            return
+        }
+        openDialog("RenameDialog.qml", d => d.openNewFile(folder))
+    }
     function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
     function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
     // Other Application… in an item's Open With menu.
@@ -259,6 +266,8 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
+    // F7: a new empty text file in the folder shown, named in place.
+    Shortcut { sequence: "F7"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFile(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
@@ -478,6 +487,7 @@ FocusScope {
         target: fileMenuLoader.item
         function onRenameRequested(target) { pane.openRename(target) }
         function onNewFolderRequested(folder) { pane.openNewFolder(folder) }
+        function onNewFileRequested(folder) { pane.openNewFile(folder) }
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }

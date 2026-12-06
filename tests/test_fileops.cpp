@@ -2494,6 +2494,22 @@ private slots:
         QCOMPARE(done.count(), 2);
         QCOMPARE(done.takeFirst().at(1).toString(), QString("Untitled Folder"));
         QCOMPARE(done.takeFirst().at(1).toString(), QString("Untitled Folder 2"));
+
+        // A new text file: numbered past what's there, empty, never over a
+        // file or through a dangling link, and refused with a slash.
+        QCOMPARE(ops.suggestNewFileName(dir.path()), QString("Untitled Document.txt"));
+        QCOMPARE(ops.createFile(dir.path(), ops.suggestNewFileName(dir.path())), QString());
+        QVERIFY(QFileInfo(dir.filePath("Untitled Document.txt")).isFile());
+        QCOMPARE(QFileInfo(dir.filePath("Untitled Document.txt")).size(), 0);
+        QCOMPARE(ops.suggestNewFileName(dir.path()), QString("Untitled Document 2.txt"));
+        QCOMPARE(done.takeFirst().at(1).toString(), QString("Untitled Document.txt"));
+        QCOMPARE(ops.undoName(), QString("Undo New Text File"));
+        QVERIFY(!ops.createFile(dir.path(), "d.txt").isEmpty());
+        QVERIFY(!ops.createFile(dir.path(), "x/y.txt").isEmpty());
+        QCOMPARE(ops.createFile(dir.path(), "   "), QString());
+        QVERIFY(QFile::link(dir.filePath("nowhere"), dir.filePath("dangling.txt")));
+        QVERIFY(!ops.createFile(dir.path(), "dangling.txt").isEmpty());
+        QVERIFY(!QFileInfo::exists(dir.filePath("nowhere")));
     }
 
     void folderSkipsLossyNonUtf8FilenameAliases()
