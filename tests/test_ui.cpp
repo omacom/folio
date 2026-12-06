@@ -6649,6 +6649,222 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
+    void hoveringAFolderOpensIt_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("columns") << QStringLiteral("columns");
+        QTest::newRow("list") << QStringLiteral("list");
+        QTest::newRow("grid") << QStringLiteral("grid");
+    }
+
+    void hoveringAFolderOpensIt()
+    {
+        QFETCH(QString, viewMode);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("alpha/inner"));
+        QVERIFY(QDir(dir.path()).mkpath("beta"));
+        write(dir.filePath("alpha/inside.txt"), "x");
+        write(dir.filePath("beta/b.txt"), "x");
+        write(dir.filePath("note.txt"), "x");
+
+        const QString alpha = dir.filePath("alpha");
+        const QString beta = dir.filePath("beta");
+        const QString note = dir.filePath("note.txt");
+        FolioWindowFixture f(dir.path(), dir.path(), viewMode, QSize(1000, 640), 3);
+        QVERIFY(f.ready);
+        QQuickWindow *window = f.window;
+        // Instant by default; a delay is set here to check passing over too.
+        QCOMPARE(window->property("hoverOpenDelay").toInt(), 0);
+        const int delay = 600;
+        window->setProperty("hoverOpenDelay", delay);
+        FolderModel *folder = f.backend->folder();
+
+        const auto itemFor = [&](const QString &path) {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) {
+                return item->property("path").toString() == path && item->height() > 0;
+            });
+        };
+        // The column showing a folder's contents, in the columns view.
+        const auto listFor = [&](const QString &path) -> QQuickItem * {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) {
+                auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                return model && model->path() == path;
+            });
+        };
+        const auto hover = [&](QQuickItem *item) {
+            QTest::mouseMove(window, item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+        };
+        // A spot on the files' empty space, away from every row.
+        const QPoint away(window->width() - 12, window->height() - 12);
+        // The view's own "let go of the cursor", as a click on empty space does.
+        QQuickItem *view = nullptr;
+        QTRY_VERIFY((view = findVisibleItem(f.pane, [](QQuickItem *item) {
+            return item->metaObject()->indexOfMethod("letGo()") >= 0 && item->property("zoom").isValid();
+        })) != nullptr);
+        const auto letGo = [&] {
+            QVERIFY(QMetaObject::invokeMethod(view, "letGo"));
+            folder->clearSelection();
+            QTRY_VERIFY(folder->selectedPaths().isEmpty());
+        };
+
+        // Arriving selects the first folder; start from nothing selected, so
+        // an open under the pointer can only come from hovering.
+        QTRY_VERIFY(!folder->selectedPaths().isEmpty());
+        letGo();
+        QTRY_VERIFY(!listFor(alpha));
+
+        QQuickItem *folderItem = nullptr;
+        QTRY_VERIFY((folderItem = itemFor(alpha)) != nullptr);
+
+        // Passing over the folder on the way somewhere else doesn't open it:
+        // the pointer has to rest on it for the delay.
+        QTest::mouseMove(window, away);
+        hover(folderItem);
+        QTest::qWait(delay / 2);
+        QTest::mouseMove(window, away);
+        QTest::qWait(delay + 400);
+        QCOMPARE(f.backend->path(), dir.path());
+        QVERIFY(folder->selectedPaths().isEmpty());
+        QVERIFY(!listFor(alpha));
+
+        // Resting on it opens it: the list and the grid go into the folder,
+        // the columns show what is inside it beside it.
+        hover(folderItem);
+        if (viewMode == QStringLiteral("columns")) {
+            QTRY_VERIFY(listFor(alpha) != nullptr);
+            QTRY_VERIFY(folder->selectedPaths().contains(alpha));
+            QCOMPARE(f.backend->path(), dir.path());
+        } else {
+            QTRY_COMPARE(f.backend->path(), alpha);
+            f.backend->navigate(dir.path(), false);
+            QTRY_COMPARE(f.backend->path(), dir.path());
+            QTRY_COMPARE(folder->count(), 3);
+        }
+        QTest::mouseMove(window, away);
+        QTest::qWait(50);
+        letGo();
+        QTRY_VERIFY(!listFor(alpha));
+
+        // Resting on a file does nothing: files are not opened under the pointer.
+        QQuickItem *fileItem = nullptr;
+        QTRY_VERIFY((fileItem = itemFor(note)) != nullptr);
+        hover(fileItem);
+        QTest::qWait(delay + 400);
+        QCOMPARE(f.backend->path(), dir.path());
+        QVERIFY(folder->selectedPaths().isEmpty());
+
+        // The setting turns it off.
+        QTest::mouseMove(window, away);
+        window->setProperty("hoverOpen", false);
+        QQuickItem *otherItem = nullptr;
+        QTRY_VERIFY((otherItem = itemFor(beta)) != nullptr);
+        hover(otherItem);
+        QTest::qWait(delay + 400);
+        QCOMPARE(f.backend->path(), dir.path());
+        QVERIFY(folder->selectedPaths().isEmpty());
+        QVERIFY(!listFor(beta));
+    }
+
+    void hoveringAColumnMakesItsFolderTheWindowsFolder()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("alpha/inner"));
+        write(dir.filePath("alpha/inside.txt"), "x");
+        write(dir.filePath("note.txt"), "x");
+        const QString alpha = dir.filePath("alpha");
+
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1200, 640), 2);
+        QVERIFY(f.ready);
+        QQuickWindow *window = f.window;
+        QCOMPARE(window->property("hoverOpenDelay").toInt(), 0);
+        const auto itemFor = [&](const QString &path) {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) {
+                return item->property("path").toString() == path && item->height() > 0;
+            });
+        };
+        const auto hover = [&](QQuickItem *item, qreal dx = 0) {
+            QTest::mouseMove(window, item->mapToScene(QPointF(item->width() / 2 + dx, item->height() / 2)).toPoint());
+        };
+
+        // Over a folder: selected, and shown in the next column at once.
+        QQuickItem *alphaRow = nullptr;
+        QTRY_VERIFY((alphaRow = itemFor(alpha)) != nullptr);
+        hover(alphaRow);
+        QTRY_VERIFY(f.backend->folder()->selectedPaths().contains(alpha));
+        QCOMPARE(f.backend->path(), dir.path());
+
+        // Into that next column, over a file: the window's folder is alpha,
+        // so F4 opens a terminal there.
+        QQuickItem *insideRow = nullptr;
+        QTRY_VERIFY((insideRow = itemFor(dir.filePath("alpha/inside.txt"))) != nullptr);
+        hover(insideRow);
+        QTRY_COMPARE(f.backend->path(), alpha);
+        QTRY_COMPARE(QDir::currentPath(), alpha);
+
+        // Back left, over a file in the parent's column: up to the parent,
+        // with alpha still selected.
+        QQuickItem *noteRow = nullptr;
+        QTRY_VERIFY((noteRow = itemFor(dir.filePath("note.txt"))) != nullptr);
+        hover(noteRow, -10);
+        hover(noteRow);
+        QTRY_COMPARE(f.backend->path(), dir.path());
+        QTRY_VERIFY(f.backend->folder()->selectedPaths().contains(alpha));
+    }
+
+    void hoveringAPathBarFolderGoesThere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("one/two"));
+        const QString one = dir.filePath("one");
+        const QString two = dir.filePath("one/two");
+
+        FolioWindowFixture f(dir.path(), two, QStringLiteral("columns"), QSize(1000, 640), 0);
+        QVERIFY(f.ready);
+        QQuickWindow *window = f.window;
+        // Instant by default; a delay is set here to check passing over too.
+        QCOMPARE(window->property("hoverOpenDelay").toInt(), 0);
+        const int delay = 600;
+        window->setProperty("hoverOpenDelay", delay);
+
+        QQuickItem *bar = findVisibleItem(f.pane, [](QQuickItem *item) {
+            return item->property("editing").isValid()
+                && item->metaObject()->indexOfMethod("editPath()") >= 0;
+        });
+        QVERIFY(bar);
+        const auto crumbNamed = [&](const QString &name) -> QQuickItem * {
+            return findVisibleItem(bar, [&](QQuickItem *item) {
+                const QVariant data = item->property("modelData");
+                return data.isValid() && data.toMap().value("name").toString() == name;
+            });
+        };
+        // The crumb's mouse area, which rests to open it.
+        const auto hoverCrumb = [&](QQuickItem *crumb) {
+            QQuickItem *mouse = findVisibleItem(crumb, [](QQuickItem *item) {
+                return item->property("containsMouse").isValid();
+            });
+            QVERIFY(mouse);
+            QTest::mouseMove(window, crumb->mapToScene(QPointF(crumb->width() / 2, crumb->height() / 2)).toPoint());
+        };
+
+        // The folder the window is in doesn't open itself again.
+        QQuickItem *hereCrumb = nullptr;
+        QTRY_VERIFY((hereCrumb = crumbNamed("two")) != nullptr);
+        hoverCrumb(hereCrumb);
+        QTest::qWait(delay + 500);
+        QCOMPARE(f.backend->path(), two);
+
+        // A folder up the path goes there, after the pointer rests on it.
+        QQuickItem *oneCrumb = nullptr;
+        QTRY_VERIFY((oneCrumb = crumbNamed("one")) != nullptr);
+        QTest::mouseMove(window, QPoint(5, window->height() - 5));
+        QTest::qWait(50);
+        hoverCrumb(oneCrumb);
+        QTRY_COMPARE(f.backend->path(), one);
+    }
+
     void folderPaneArrowShortcutsWorkAcrossViews_data()
     {
         QTest::addColumn<QString>("mode");

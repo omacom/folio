@@ -181,6 +181,7 @@
     "other": "Do this for the other %Ln clashes"
   },
   "Domain or workgroup": "Domain or workgroup",
+  "Don't Open Folders on Hover": "Don't Open Folders on Hover",
   "Drives can't be changed without udisks2.": "Drives can't be changed without udisks2.",
   "Drop to pin": "Drop to pin",
   "Duplicate": "Duplicate",
@@ -318,6 +319,7 @@
   "Open": "Open",
   "Open (⏎)": "Open (⏎)",
   "Open Folder": "Open Folder",
+  "Open Folders on Hover": "Open Folders on Hover",
   "Open Terminal Here": "Open Terminal Here",
   "Open With": "Open With",
   "Open With %1": "Open With %1",

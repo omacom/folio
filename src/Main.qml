@@ -71,6 +71,30 @@ ApplicationWindow {
     property string viewMode: "columns"
     property real zoom: 1
 
+    // Hovering a folder opens it: in the list and the grid by going into it,
+    // in the columns by showing what is inside beside it, and in the path bar
+    // by going to that folder. The delay is how long the pointer has to rest
+    // first: 0, the default here, opens a folder the moment it's hovered.
+    property bool hoverOpen: true
+    property int hoverOpenDelay: 0
+    // Where the last hover-open happened. Until the pointer moves away from
+    // that spot, another folder under it doesn't open too, so a listing that
+    // changes under a still pointer doesn't walk into folder after folder.
+    property real hoverOpenAtX: -1
+    property real hoverOpenAtY: -1
+    function hoverOpenAllowed() { return hoverOpenAtX < 0 && hoverOpenAtY < 0 }
+    function hoverOpenHappened(x, y) { hoverOpenAtX = x; hoverOpenAtY = y }
+    function hoverOpenMoved(x, y) {
+        if (hoverOpenAtX < 0 && hoverOpenAtY < 0)
+            return
+        const dx = x - hoverOpenAtX
+        const dy = y - hoverOpenAtY
+        if (dx * dx + dy * dy >= 144) {
+            hoverOpenAtX = -1
+            hoverOpenAtY = -1
+        }
+    }
+
     // The pane keys, the sidebar and the details go to.
     property var activePane: leftPane
     // The right pane while the window is split.
@@ -93,6 +117,8 @@ ApplicationWindow {
     Settings {
         property alias viewMode: win.viewMode
         property alias zoom: win.zoom
+        property alias hoverOpen: win.hoverOpen
+        property alias hoverOpenDelay: win.hoverOpenDelay
     }
 
     // Ctrl+Alt+N: a second pane on the right, starting where the active

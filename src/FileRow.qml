@@ -38,6 +38,8 @@ Item {
     // In the list, a tree: each level indented, and a folder's arrow opens
     // it in place (or closes it).
     property bool tree: false
+    // The window, for the hover-open setting and its resting-point guard.
+    readonly property var host: row.Window.window
     // The pane's size step: the row's height and picture grow with it, the
     // name and details don't, as with the grid's tiles.
     property real zoom: 1
@@ -46,6 +48,12 @@ Item {
     signal clicked(int modifiers)
     signal activated()
     signal toggled()
+    // The pointer rested on this folder long enough to open it.
+    signal hoverOpened()
+    // Whether the row opens its folder under the pointer itself. The columns
+    // turn this off: there the column under the pointer decides (see
+    // FolderColumns' hoverColumn).
+    property bool hoverOpens: true
 
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
@@ -217,14 +225,53 @@ Item {
 
     HoverHandler {
         id: hover
-        onHoveredChanged: if (hovered) dragPicture.capture(row)
+        onHoveredChanged: {
+            if (hovered) {
+                dragPicture.capture(row)
+                if (row.isDir && row.host && row.host.hoverOpen && !drag.active)
+                    hoverOpenTimer.restart()
+            } else {
+                hoverOpenTimer.stop()
+            }
+        }
+        // Resting is what opens a folder: every move under the pointer puts
+        // the delay back, so only a still pointer on a folder opens it.
+        onPointChanged: {
+            if (row.host && typeof row.host.hoverOpenMoved === "function")
+                row.host.hoverOpenMoved(point.scenePosition.x, point.scenePosition.y)
+            if (hovered && row.isDir && row.host && row.host.hoverOpen && !drag.active)
+                hoverOpenTimer.restart()
+        }
+    }
+    // Hovering a folder opens it, after the pointer has rested on it (see
+    // hoverOpen and hoverOpenDelay in Main.qml). The row is still a click
+    // away, and a pointer that keeps moving never waits long enough.
+    Timer {
+        id: hoverOpenTimer
+        interval: row.host && row.host.hoverOpenDelay !== undefined ? row.host.hoverOpenDelay : 0
+        onTriggered: {
+            // Not on the tree's arrow, which is there to be clicked, nor while
+            // a button is held.
+            if (!row.hoverOpens || !hover.hovered || !row.isDir || !row.host || !row.host.hoverOpen || drag.active
+                    || (row.tree && arrowHover.hovered) || fileOps.mouseHeld())
+                return
+            if (!row.host.active || typeof row.host.hoverOpenAllowed !== "function" || !row.host.hoverOpenAllowed())
+                return
+            const at = hover.point.scenePosition
+            if (typeof row.host.hoverOpenHappened === "function")
+                row.host.hoverOpenHappened(at.x, at.y)
+            row.hoverOpened()
+        }
     }
     // Given another file by the list, a row still under the pointer stays
     // hovered: its picture is retaken, not kept from the file before.
     ListView.onReused: {
         row.dragImage = ""
-        if (hover.hovered)
+        if (hover.hovered) {
             dragPicture.capture(row)
+            if (row.isDir && row.host && row.host.hoverOpen && !drag.active)
+                hoverOpenTimer.restart()
+        }
     }
     readonly property point tapScenePosition: tap.point.scenePosition
     TapHandler {
@@ -236,14 +283,19 @@ Item {
     // Like the tiles: dragged, a row is a file for the sidebar or another
     // app. The window carries the drag (see FileDrag).
     DragHandler {
+        id: drag
         target: null
         enabled: row.kind !== "item"
         // Dragging a selected item takes the whole selection along. The list
         // is built as the drag starts, not again on every change of selection.
         // The pointer holds the picture by its icon and name, which are at
         // its right end when mirrored.
-        onActiveChanged: if (active && row.Window.window && row.Window.window.drags)
-            row.Window.window.drags.startItem(row.path, row.selected, row.dragImage,
-                Qt.point(LayoutMirroring.enabled ? row.width : 0, 0), backend.folder)
+        onActiveChanged: {
+            if (active)
+                hoverOpenTimer.stop()
+            if (active && row.Window.window && row.Window.window.drags)
+                row.Window.window.drags.startItem(row.path, row.selected, row.dragImage,
+                    Qt.point(LayoutMirroring.enabled ? row.width : 0, 0), backend.folder)
+        }
     }
 }

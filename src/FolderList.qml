@@ -100,5 +100,6 @@ FileListView {
         onToggled: { list.forceActiveFocus(); backend.folder.setExpanded(index, !expanded) }
         onClicked: (modifiers) => { selecting.click(index, modifiers); list.forceActiveFocus() }
         onActivated: backend.open(path)
+        onHoverOpened: backend.open(path)
     }
 }

@@ -33,9 +33,13 @@ Item {
     // Cut and not yet pasted: its picture faded and its name in the colour of
     // a disabled menu entry.
     readonly property bool cut: fileOps.cutCount > 0 && fileOps.isCut(path)
+    // The window, for the hover-open setting and its resting-point guard.
+    readonly property var host: tile.Window.window
 
     signal clicked(int modifiers)
     signal activated()
+    // The pointer rested on this folder long enough to open it.
+    signal hoverOpened()
 
     // Pictures and drawings round their corners with the theme: square on
     // Omarchy's default, softly rounded on themes that round windows.
@@ -153,14 +157,49 @@ Item {
 
     HoverHandler {
         id: hover
-        onHoveredChanged: if (hovered) dragPicture.capture(artBox)
+        onHoveredChanged: {
+            if (hovered) {
+                dragPicture.capture(artBox)
+                if (tile.isDir && tile.host && tile.host.hoverOpen && !drag.active)
+                    hoverOpenTimer.restart()
+            } else {
+                hoverOpenTimer.stop()
+            }
+        }
+        // Resting is what opens a folder: every move under the pointer puts
+        // the delay back, so only a still pointer on a folder opens it.
+        onPointChanged: {
+            if (tile.host && typeof tile.host.hoverOpenMoved === "function")
+                tile.host.hoverOpenMoved(point.scenePosition.x, point.scenePosition.y)
+            if (hovered && tile.isDir && tile.host && tile.host.hoverOpen && !drag.active)
+                hoverOpenTimer.restart()
+        }
+    }
+    // Hovering a folder opens it, after the pointer has rested on it (see
+    // hoverOpen and hoverOpenDelay in Main.qml).
+    Timer {
+        id: hoverOpenTimer
+        interval: tile.host && tile.host.hoverOpenDelay !== undefined ? tile.host.hoverOpenDelay : 0
+        onTriggered: {
+            if (!hover.hovered || !tile.isDir || !tile.host || !tile.host.hoverOpen || drag.active)
+                return
+            if (!tile.host.active || typeof tile.host.hoverOpenAllowed !== "function" || !tile.host.hoverOpenAllowed())
+                return
+            const at = hover.point.scenePosition
+            if (typeof tile.host.hoverOpenHappened === "function")
+                tile.host.hoverOpenHappened(at.x, at.y)
+            tile.hoverOpened()
+        }
     }
     // Given another file by the grid, clear any previous drag picture and
     // retake it if the pointer is still over this tile.
     GridView.onReused: {
         tile.dragImage = ""
-        if (hover.hovered)
+        if (hover.hovered) {
             dragPicture.capture(artBox)
+            if (tile.isDir && tile.host && tile.host.hoverOpen && !drag.active)
+                hoverOpenTimer.restart()
+        }
     }
 
     // Dragging hands the file to whatever it lands on as a URI list: the
@@ -176,13 +215,18 @@ Item {
 
         // A plugin's item isn't a file to hand anywhere.
         DragHandler {
+            id: drag
             target: null
             enabled: tile.kind !== "item"
             // Dragging a selected item takes the whole selection along. The list
             // is built as the drag starts, not again on every change of selection.
-            onActiveChanged: if (active && tile.Window.window && tile.Window.window.drags)
-                tile.Window.window.drags.startItem(tile.path, tile.selected, tile.dragImage,
-                    Qt.point(artBox.width / 2, artBox.height / 2), backend.folder)
+            onActiveChanged: {
+                if (active)
+                    hoverOpenTimer.stop()
+                if (active && tile.Window.window && tile.Window.window.drags)
+                    tile.Window.window.drags.startItem(tile.path, tile.selected, tile.dragImage,
+                        Qt.point(artBox.width / 2, artBox.height / 2), backend.folder)
+            }
         }
 
         TapHandler {

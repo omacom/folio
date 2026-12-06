@@ -354,6 +354,70 @@ FocusScope {
         }
     }
 
+    // Hovering in the columns, with Open Folders on Hover on: the folder
+    // under the pointer is selected and shown beside, and the window's folder
+    // (the path bar, and where F4 opens a terminal) is the column the pointer
+    // is in. Over a file or empty space in a column left of here, the window
+    // goes up to that column's folder, keeping the folder on the way selected;
+    // in the look inside the selected folder, it goes into that folder.
+    // After the window's folder changes, the pointer has to move a little
+    // before the next change, so columns sliding under a still pointer don't
+    // carry it off folder after folder.
+    function hoverColumn(kind, folder, next, items, position, scenePos) {
+        const host = view.Window.window
+        if (!host || !host.hoverOpen || !host.active || backend.navigating || !folder)
+            return
+        host.hoverOpenMoved(scenePos.x, scenePos.y)
+        if (!host.hoverOpenAllowed())
+            return
+        const index = items.indexAt(position.x + items.contentX, position.y + items.contentY)
+        const item = index >= 0 && items.model ? items.model.get(index) : null
+        const moves = folder !== backend.path
+        if (item && item.isDir === true) {
+            if (!moves && view.selected.path === item.path)
+                return
+            backend.showItem(item.path)
+        } else if (kind === "ancestor") {
+            if (!moves)
+                return
+            backend.showItem(folder.endsWith("/") ? folder + next : folder + "/" + next)
+        } else if (kind === "inside") {
+            view.focusFolder(folder)
+        } else {
+            return
+        }
+        if (moves)
+            host.hoverOpenHappened(scenePos.x, scenePos.y)
+    }
+    component ColumnHover: HoverHandler {
+        id: columnHover
+        property var items
+        property string kind
+        property string folder
+        property string next
+        // Waits the window's hover delay (none by default) on a still pointer.
+        property Timer rest: Timer {
+            interval: { const w = view.Window.window; return w && w.hoverOpenDelay !== undefined ? w.hoverOpenDelay : 0 }
+            onTriggered: {
+                const h = columnHover
+                // Not while a button is held: a press there starts a rubber
+                // band or a drag, which the window's folder mustn't move under.
+                if (h.hovered && !fileOps.mouseHeld())
+                    view.hoverColumn(h.kind, h.folder, h.next, h.items, h.point.position, h.point.scenePosition)
+            }
+        }
+        onHoveredChanged: hovered ? rest.restart() : rest.stop()
+        onPointChanged: {
+            const w = view.Window.window
+            if (w && w.hoverOpenMoved)
+                w.hoverOpenMoved(point.scenePosition.x, point.scenePosition.y)
+            if (hovered && !fileOps.mouseHeld())
+                rest.restart()
+            else
+                rest.stop()
+        }
+    }
+
     component Separator: Rectangle { width: 1; height: parent ? parent.height : 0; color: Qt.alpha(theme.foreground, 0.1) }
     // Files dropped in a column land in the folder it shows. It lies over
     // the whole column, under its items, rather than in the list's content,
@@ -522,6 +586,7 @@ FocusScope {
                         onHeightChanged: if (!revealed) revealNext()
                         ColumnDrop { items: column; folder: ancestor.path }
                         ColumnEmptyClick { items: column; folder: ancestor.path }
+                        ColumnHover { items: column; kind: "ancestor"; folder: ancestor.path; next: ancestor.next }
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             onTapped: (point) => {
@@ -540,6 +605,7 @@ FocusScope {
                             trail: name === ancestor.next
                             onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                             onActivated: backend.open(path)
+                            hoverOpens: false
                         }
                     }
                     Separator { }
@@ -569,6 +635,7 @@ FocusScope {
                 }
                 Band { view: here; rowHeight: view.rowHeight }
                 ColumnDrop { items: here; folder: backend.path }
+                ColumnHover { items: here; kind: "here"; folder: backend.path }
 
                 Keys.onPressed: (event) => selecting.handleKey(event)
                 // Into a folder is the way the columns grow: leftward, when
@@ -597,6 +664,7 @@ FocusScope {
                         here.forceActiveFocus()
                     }
                     onActivated: backend.open(path)
+                    hoverOpens: false
                 }
 
                 ColumnEmpty {
@@ -643,6 +711,7 @@ FocusScope {
                     onFinished: (paths) => view.pickItems(insideFolder.path, paths)
                 }
                 ColumnDrop { items: inside; folder: view.selected.path ?? "" }
+                ColumnHover { items: inside; kind: "inside"; folder: insideFolder.path }
                 delegate: FileRow {
                     width: inside.width
                     zoom: view.zoom
@@ -650,6 +719,7 @@ FocusScope {
                     current: selected
                     onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                     onActivated: backend.open(path)
+                    hoverOpens: false
                 }
 
                 ColumnEmpty {
