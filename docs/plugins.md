@@ -34,10 +34,8 @@ place of `/usr/share/folio/plugins` (the user's folder still wins).
 
 ## A complete example
 
-This plugin lists the remote folders in Folio's bookmarks (the
-`sftp://` and `smb://` entries Folio's Pinned section leaves out) in a sidebar
-section called Servers, opens them through GVfs, and adds Share > Upload To
-with one entry per server.
+This plugin lists the remote `sftp://` bookmarks in a Servers sidebar section,
+opens them through Folio mount handling, and adds Share > Upload To using OpenSSH.
 
 ```
 ~/.local/share/folio/plugins/servers/
@@ -54,7 +52,7 @@ with one entry per server.
 ```json
 {
   "folio": 1,
-  "requires": ["jq", "gio"],
+  "requires": ["jq", "scp"],
   "poll": { "command": ["./servers"], "every": 60 },
   "section": { "title": "Servers" },
   "actions": [
@@ -79,14 +77,13 @@ jq -sc '
     {
       items: [
         .[0][]
-        | select((.uri? // "") | test("^(sftp|smb|davs?|ftp)://"))
+        | select((.uri? // "") | test("^sftp://"))
         | (.uri | sub("^[^:]+://"; "") | split("/")[0]) as $host
-        | (.uri | split("://")[0] | ascii_upcase) as $scheme
         | {
             id: .uri,
             name: (if (.label // "") == "" then $host else .label end),
             icon: "server.svg",
-            subtitle: $scheme,
+            subtitle: "SFTP",
             details: [["Address", .uri]],
             open: { mount: .uri }
           }
@@ -103,11 +100,9 @@ chosen server in `FOLIO_TARGET`:
 
 ```sh
 #!/bin/sh
-# Copies the selected files to the top of the chosen server. Mounting first
-# does nothing when it's mounted already; with no terminal to ask in, it only
-# works where keys are set up, and gio's error says so when they aren't.
-gio mount "$FOLIO_TARGET" </dev/null 2>/dev/null
-gio copy -- "$@" "$FOLIO_TARGET" || exit 1
+# Copies selected files to the chosen SFTP bookmark. OpenSSH scp accepts the
+# sftp URI directly, using configured SSH keys, agent, and host-key checks.
+scp -- "$@" "$FOLIO_TARGET" || exit 1
 echo '{"notice": "Uploaded."}'
 ```
 
