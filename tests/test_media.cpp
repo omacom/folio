@@ -1164,7 +1164,7 @@ private slots:
         previewer.next();
         QCOMPARE(previewer.item().value("path").toString(), b);
         int before = listed.count();
-        previewer.relist();
+        previewer.receive("pane-preview-resume");
         QTRY_VERIFY(listed.count() > before);
         QCOMPARE(previewer.item().value("path").toString(), b);
         previewer.next();
@@ -1250,6 +1250,47 @@ private slots:
             QCOMPARE(previewer.item().value("path").toString(), c);
         }
         QCOMPARE(previewer.count(), 2);
+    }
+
+    void previewerResumesDetachedAndRejectsOldListings()
+    {
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a.txt"), b = dir.filePath("b.txt"), c = dir.filePath("c.txt");
+        for (const QString &path : {a, b, c})
+            write(path, "text");
+        Previewer previewer;
+        previewer.setPanePreviewState({{"path", a}, {"showHidden", false},
+                                       {"ignoreHiddenFile", false}, {"searchRoot", ""}});
+        QSignalSpy listed(&previewer, &Previewer::listed);
+        previewer.start(a, false, "name");
+        QTRY_COMPARE(previewer.count(), 3);
+        write(dir.filePath(".hidden"), "b.txt\n");
+        previewer.receive("pane-preview-pending");
+        const int before = listed.count();
+        previewer.receive("pane-preview-resume");
+        QTRY_VERIFY(listed.count() > before);
+        QCOMPARE(previewer.item().value("path").toString(), a);
+        QCOMPARE(previewer.count(), 2);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), c);
+
+        // A completed old worker and unrelated relists cannot unlock pending.
+        previewer.receive("pane-preview-resume");
+        previewer.receive("pane-preview-pending");
+        previewer.relist();
+        previewer.receive("folders-first 1");
+        FolderModel::listingPool().waitForDone();
+        QCoreApplication::processEvents();
+        previewer.previous();
+        QCOMPARE(previewer.item().value("path").toString(), c);
+        QJsonObject state{{"path", a}, {"showHidden", false}, {"ignoreHiddenFile", false},
+                          {"searchRoot", ""}, {"mode", "follow"}};
+        previewer.receive("pane-preview-state " + QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact)));
+        const int following = listed.count();
+        QTRY_VERIFY(listed.count() > following);
+        QCOMPARE(previewer.item().value("path").toString(), a);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), c);
     }
 
     void previewerPendingAndRefreshKeepCurrentItem()

@@ -55,6 +55,17 @@ Backend::Backend(const QString &home, QObject *parent)
         if (!error.isEmpty())
             setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, error));
     });
+    // A plugin view has no file selection to follow. Resume the preview's
+    // previous siblings, even if the folder we left was still loading.
+    connect(&m_folder, &FolderModel::pathChanged, this, [this] {
+        if (!FolderModel::isPluginView(m_folder.path()))
+            return;
+        if (previewing())
+            m_preview.write("pane-preview-resume\n");
+        m_previewState.clear();
+        m_previewPaneFolder.clear();
+        m_previewPaneQuery.clear();
+    });
     // The preview reports each file it steps to, and the grid follows.
     connect(&m_preview, &QProcess::readyReadStandardOutput, this, [this] {
         while (m_preview.canReadLine()) {
@@ -1041,7 +1052,7 @@ QJsonObject Backend::panePreviewState(const QString &path) const {
 }
 
 void Backend::invalidatePreviewSiblings() {
-    if (previewing()) {
+    if (previewing() && !FolderModel::isPluginView(m_folder.path())) {
         m_preview.write("pane-preview-pending\n");
         // Pending invalidates the last follow even if its selection is unchanged.
         m_previewState.clear();
@@ -1049,7 +1060,7 @@ void Backend::invalidatePreviewSiblings() {
 }
 
 void Backend::followSelection(const QString &path, bool refresh) {
-    if (!previewing())
+    if (!previewing() || FolderModel::isPluginView(m_folder.path()))
         return;
     QJsonObject object = panePreviewState(path);
     const QByteArray state = QJsonDocument(object).toJson(QJsonDocument::Compact);

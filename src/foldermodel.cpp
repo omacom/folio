@@ -78,7 +78,6 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
         }
     });
     connect(&m_debounce, &QTimer::timeout, this, [this] {
-        watchHiddenFiles();
         for (Entry &entry : m_entries)
             if (entry.isDir)
                 entry.itemCount = -1;
@@ -449,7 +448,6 @@ void FolderModel::loadPath() {
             m_watcher.addPath(m_path);
         }
     }
-    watchHiddenFiles();
     reload();
 }
 

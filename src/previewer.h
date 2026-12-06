@@ -144,6 +144,8 @@ private:
     QString m_explicitPath;
     bool m_explicitHidden = false;
     bool m_siblingsPending = true;
+    bool m_awaitingPaneState = false;
+    bool m_detachedPane = false;
     QString m_sort = "name";
     bool m_foldersFirst = false;
     quint64 m_generation = 0;

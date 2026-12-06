@@ -275,6 +275,8 @@ void Previewer::show(const QString &path) {
 }
 
 void Previewer::relist() {
+    if (m_awaitingPaneState)
+        return;
     if (m_index < 0 || m_index >= m_entries.size())
         return;
     m_siblingsPending = true;
@@ -295,7 +297,10 @@ void Previewer::relist() {
         if (generation != m_generation || m_index < 0 || m_index >= m_entries.size()
             || QFileInfo(m_entries.at(m_index).path).absolutePath() != folder)
             return;
-        const auto [entries, evidence] = watcher->result();
+        auto [entries, evidence] = watcher->result();
+        // Search results in a hidden branch have no eligible siblings.
+        if (m_detachedPane && evidence.parentHiddenInSearch)
+            entries.clear();
         const QString current = m_entries.at(m_index).path;
         QHash<QString, int> indexByPath;
         indexByPath.reserve(entries.size());
@@ -306,7 +311,7 @@ void Previewer::relist() {
                 found = i;
         }
         const bool hidden = evidence.parentHiddenInSearch || evidence.omittedPaths.contains(current);
-        if (hidden && (m_hasPaneState || current != m_explicitPath)) {
+        if (hidden && !m_detachedPane && (m_hasPaneState || current != m_explicitPath)) {
             // A null pane selection is not itself evidence. Once the listing
             // confirms hiding, however, there is no selected replacement.
             if ((m_hasPaneState && m_panePath.isEmpty()) || evidence.parentHiddenInSearch || entries.isEmpty()) {
@@ -326,7 +331,7 @@ void Previewer::relist() {
             m_explicitHidden = false; // The new list no longer contains the temporary anchor.
             m_siblingsPending = false;
             setIndex(replacement, true);
-        } else if ((hidden && !m_hasPaneState && current == m_explicitPath)
+        } else if ((hidden && (m_detachedPane || (!m_hasPaneState && current == m_explicitPath)))
                    || (!hidden && found < 0)) {
             // Keep an omitted current item as a temporary anchor among the
             // new siblings, without showing a replacement until a user step.
@@ -459,8 +464,13 @@ void Previewer::receive(const QString &line) {
             relist();
         }
     } else if (line == "pane-preview-pending") {
+        m_awaitingPaneState = true;
         m_siblingsPending = true;
         *m_listing = ++m_generation;
+    } else if (line == "pane-preview-resume") {
+        m_awaitingPaneState = false;
+        m_detachedPane = true;
+        relist();
     } else if (line.startsWith("pane-preview-state ")) {
         const auto document = QJsonDocument::fromJson(line.mid(19).toUtf8());
         if (!document.isObject())
@@ -473,6 +483,8 @@ void Previewer::receive(const QString &line) {
         const QString mode = state.value("mode").toString();
         if (!mode.isEmpty() && mode != "follow" && mode != "refresh")
             return;
+        m_awaitingPaneState = false;
+        m_detachedPane = false;
         setPanePreviewState(state.toVariantMap());
         const QString path = state.value("path").toString();
         if (mode != "refresh" && !path.isEmpty())

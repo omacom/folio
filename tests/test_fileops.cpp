@@ -89,6 +89,60 @@ private slots:
         }
     }
 
+    void pluginViewResumesPendingPreview()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto restoreData = dataHomeAt(dir.path());
+        const QString output = dir.filePath("frames");
+        const QString selected = dir.filePath("selected");
+        Backend backend(dir.path());
+        backend.m_folder.setPath(dir.path());
+        backend.m_preview.setStandardOutputFile(output);
+        backend.m_preview.start("/bin/cat");
+        QVERIFY(backend.m_preview.waitForStarted());
+
+        backend.followSelection(selected, false);
+        backend.invalidatePreviewSiblings();
+        // Enter before the pending folder listing has followed its selection.
+        backend.m_folder.setPath("plugin:test");
+        backend.invalidatePreviewSiblings();
+        backend.followSelection("plugin:test/item", false);
+        backend.previewSaid("step 1"); // Still acknowledge preview row steps.
+        backend.m_folder.setPath(dir.path());
+        backend.followSelection(selected, true);
+        // Recents remains a file view, not a plugin view.
+        backend.m_folder.setPath(FolderModel::recentPath());
+        QTRY_VERIFY(!backend.m_folder.loading());
+        backend.invalidatePreviewSiblings();
+        backend.followSelection(selected, false);
+        backend.m_preview.closeWriteChannel();
+        QVERIFY(backend.m_preview.waitForFinished());
+        QCOMPARE(backend.m_preview.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(backend.m_preview.exitCode(), 0);
+
+        QFile framesFile(output);
+        QVERIFY(framesFile.open(QIODevice::ReadOnly));
+        const QByteArray bytes = framesFile.readAll();
+        QVERIFY(bytes.endsWith('\n'));
+        QList<QByteArray> frames = bytes.split('\n');
+        frames.removeLast();
+        QCOMPARE(frames.size(), 7);
+        const QByteArray prefix = "pane-preview-state ";
+        QVERIFY(frames.at(0).startsWith(prefix));
+        QCOMPARE(frames.at(1), QByteArray("pane-preview-pending"));
+        QCOMPARE(frames.at(2), QByteArray("pane-preview-resume"));
+        QCOMPARE(frames.at(3), QByteArray("stepped"));
+        // Returning to the same selection must be a follow, not a refresh.
+        QCOMPARE(frames.at(4), frames.at(0));
+        QCOMPARE(frames.at(5), QByteArray("pane-preview-pending"));
+        QVERIFY(frames.at(6).startsWith(prefix));
+        const QJsonObject recent = QJsonDocument::fromJson(frames.at(6).mid(prefix.size())).object();
+        QCOMPARE(recent.value("mode").toString(), QString("follow"));
+        QCOMPARE(recent.value("path").toString(), selected);
+        QVERIFY(recent.value("ignoreHiddenFile").toBool());
+    }
+
     void foldersRememberTheirOrderAndPassItDown()
     {
         QTemporaryDir home;

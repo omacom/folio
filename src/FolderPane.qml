@@ -16,6 +16,7 @@ FocusScope {
     readonly property var paneBackend: backend
     readonly property var paneFileOps: fileOps
     property bool previewSettling: false
+    property int previewRevision: 0
     property bool closable: false
     signal closeRequested()
     // Each sort order, for the sidebar's button and its menu, and for Ctrl+S
@@ -147,7 +148,7 @@ FocusScope {
     // a file: the preview keeps what it showed last.
     onCurrentChanged: Qt.callLater(follow)
     function follow(force) {
-        if (!backend.previewing || backend.navigating || backend.folder.loading || pane.previewSettling || pane.inView || !view.item)
+        if (!backend.previewing || backend.navigating || backend.folder.loading || pane.previewSettling || backend.folder.path.startsWith("plugin:") || !view.item)
             return
         const selected = backend.folder.get(view.item.currentIndex)
         if (selected.kind !== "item")
@@ -329,7 +330,7 @@ FocusScope {
         }
         // Followed now, not later as a re-read is: the preview waits for the
         // new item before its next arrow.
-        function onStepRequested(direction) { if (view.item && !backend.folder.loading && !pane.previewSettling) { view.item.stepRow(direction); pane.follow() } }
+        function onStepRequested(direction) { if (view.item && !backend.folder.path.startsWith("plugin:") && !backend.folder.loading && !pane.previewSettling) { view.item.stepRow(direction); pane.follow() } }
         function onActivateRequested() { if (pane.host) { pane.host.raise(); pane.host.requestActivate() } }
     }
 
@@ -425,13 +426,15 @@ FocusScope {
         }
         function onLoadingChanged() {
             if (backend.folder.loading) {
+                ++pane.previewRevision
                 pane.previewSettling = true
-                backend.invalidatePreviewSiblings()
+                if (!backend.folder.path.startsWith("plugin:"))
+                    backend.invalidatePreviewSiblings()
             }
         }
-        function onShowHiddenChanged() { backend.invalidatePreviewSiblings() }
-        function onPathChanged() { backend.invalidatePreviewSiblings() }
-        function onQueryChanged() { backend.invalidatePreviewSiblings() }
+        function onShowHiddenChanged() { if (!backend.folder.path.startsWith("plugin:")) backend.invalidatePreviewSiblings() }
+        function onPathChanged() { ++pane.previewRevision; if (!backend.folder.path.startsWith("plugin:")) backend.invalidatePreviewSiblings() }
+        function onQueryChanged() { ++pane.previewRevision; if (!backend.folder.path.startsWith("plugin:")) backend.invalidatePreviewSiblings() }
         // A folder arriving selects where we came from (or the first item);
         // the same folder re-read (a remembered listing refreshed, or files
         // changing on disk) keeps what was selected, and the cursor on its
@@ -481,7 +484,14 @@ FocusScope {
             // before would stay remembered.
             pane.lastPath = backend.folder.get(view.item.currentIndex).path || ""
             // Re-send even when the row is unchanged: a manifest may have changed.
-            Qt.callLater(function() { pane.previewSettling = false; pane.follow(!picked) })
+            const revision = pane.previewRevision
+            Qt.callLater(function() {
+                // A delayed callback can outlive the pane or its backend.
+                if (!pane || !backend || !backend.folder || revision !== pane.previewRevision)
+                    return
+                pane.previewSettling = false
+                pane.follow(!picked)
+            })
         }
     }
 
