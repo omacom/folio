@@ -267,8 +267,8 @@ public:
     // The archive name for compressing these into `folder`: "name.zip" for
     // one item, "Archive.zip" for several; never one that exists.
     static QString archiveName(const QStringList &paths, const QString &folder);
-    // The app a file opens with by default; GIO also looks at the type's
-    // parents, so a Ruby file finds the plain-text app. Empty for none.
+    // The app a file opens with by default; XDG MIME inheritance lets a Ruby
+    // file find the plain-text app. Empty for none.
     static QString defaultAppFor(const QString &path);
     // The name of the app a type opens with by default ("Plain"), for
     // "Open with Plain"; empty when none is set up. By the type the listing
