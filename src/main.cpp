@@ -308,11 +308,13 @@ int main(int argc, char *argv[]) {
     int appArgc = argc;
     char **appArgv = argv;
     if (preQt.chooser) {
-        qputenv("QT_QPA_PLATFORMTHEME", "generic");
         appArgc = int(preQt.chooserArgv.size());
         preQt.chooserArgv.push_back(nullptr);
         appArgv = preQt.chooserArgv.data();
     }
+    // Folio draws its own chrome, so skip the desktop platform theme
+    // everywhere: it can wait on a portal that waits on this process.
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
     QGuiApplication app(appArgc, appArgv);
 
     // Inspect arguments after QGuiApplication has stripped Qt's own flags
