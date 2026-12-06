@@ -80,10 +80,43 @@ Item {
             transformOrigin: Item.TopLeft
 
             Loader {
+                id: artLoader
                 anchors.fill: parent
                 sourceComponent: tile.isDir ? folderArt : tile.kind === "item" ? itemArt : fileArt
             }
 
+        }
+
+        // The frame around a file's picture (hovered, under the keyboard
+        // cursor, or current) is drawn here, outside the zoom's scale: a
+        // 1-unit line scaled by a zoom like 0.93 is thinner than a pixel and
+        // lands between them, so whole sides of it went missing. Here its
+        // sides sit on whole device pixels and are whole pixels wide.
+        Rectangle {
+            id: frame
+            // A folder's card and a plugin's item draw their own cue.
+            readonly property Item drawn: tile.isDir || tile.kind === "item" ? null : artLoader.item
+            objectName: drawn ? "selectionFrame" : ""
+            readonly property real dpr: tile.Window.window ? tile.Window.window.devicePixelRatio : Screen.devicePixelRatio
+            // On a whole number of device pixels from the box's corner, so
+            // a box on the grid's pixels puts the frame on them too. Every
+            // side is at least one device pixel wide either way, so none of
+            // them can fall between pixels.
+            function snap(v) { return Math.round(v * dpr) / dpr }
+            readonly property rect shown: drawn ? drawn.shown : Qt.rect(0, 0, 0, 0)
+            readonly property real frameLeft: snap(shown.x * tile.zoom - 3)
+            readonly property real frameTop: snap(shown.y * tile.zoom - 3)
+            visible: drawn !== null && (tile.current || tile.cursor || hover.hovered)
+            x: frameLeft
+            y: frameTop
+            width: snap((shown.x + shown.width) * tile.zoom + 3) - frameLeft
+            height: snap((shown.y + shown.height) * tile.zoom + 3) - frameTop
+            color: "transparent"
+            antialiasing: true
+            border.width: Math.max(1, Math.round((tile.current ? 2 : 1) * dpr)) / dpr
+            border.color: tile.current || tile.cursor ? theme.accent : Qt.alpha(theme.foreground, 0.2)
+            radius: drawn && drawn.round ? width / 2
+                    : tile.iconRadius > 0 ? tile.iconRadius * tile.zoom + 3 : 0
         }
     }
 
@@ -294,7 +327,8 @@ Item {
                                : pageArt
             }
 
-            // Selection is a border on what's drawn, hugging it: the
+            // Selection is a border on what's drawn, hugging it (the frame
+            // is drawn by the box, unscaled; see `frame`): the
             // thumbnail at its painted size, the disc, the symbol card,
             // the page stand-in, or the box of the others.
             readonly property rect shown: {
@@ -309,20 +343,8 @@ Item {
                     return Qt.rect((w - 84) / 2, 0, 84, h)
                 return Qt.rect((w - 66) / 2, 0, 66, h)
             }
-            Rectangle {
-                objectName: "selectionFrame"
-                visible: tile.current || tile.cursor || hover.hovered
-                x: parent.shown.x - 3
-                y: parent.shown.y - 3
-                width: parent.shown.width + 6
-                height: parent.shown.height + 6
-                color: "transparent"
-                border.width: tile.current ? 2 : 1
-                border.color: tile.current || tile.cursor ? theme.accent : Qt.alpha(theme.foreground, 0.2)
-                radius: thumb.status !== Image.Ready && tile.kind === "disc"
-                        ? width / 2
-                        : tile.iconRadius > 0 ? tile.iconRadius + 3 : 0
-            }
+            // The disc's frame is a ring around it.
+            readonly property bool round: thumb.status !== Image.Ready && tile.kind === "disc"
         }
     }
 
