@@ -1663,13 +1663,25 @@ private slots:
         Theme theme(home.filePath("theme"));
         Backend backend(home.path());
         Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        FileOps fileOps;
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
         engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
         QQmlComponent component(&engine);
-        component.setData("import QtQuick\nFileTile { width: 168; height: 192 }\n",
+        // Off the pixel grid on purpose: the tile at a fractional place and
+        // an odd width, so its box lands between pixels in the window.
+        component.setData("import QtQuick\nItem { width: 400; height: 300\n"
+                          "  property alias tile: tile\n"
+                          "  property string file; property string kind; property string mime; property string ext\n"
+                          "  property real zoom: 1; property bool current; property bool cursor\n"
+                          "  FileTile { id: tile; x: 10.4; y: 7.7; width: 167; height: 192\n"
+                          "    index: 0; name: 'file'; path: parent.file; isDir: false; kind: parent.kind\n"
+                          "    mime: parent.mime; extension: parent.ext; size: 1; modified: new Date(0)\n"
+                          "    itemCount: -1; icon: ''; selected: false\n"
+                          "    zoom: parent.zoom; current: parent.current; cursor: parent.cursor } }\n",
                           QUrl::fromLocalFile(sourceFolder() + "/TileFrameZoomTest.qml"));
         QVERIFY2(component.isReady(), qPrintable(component.errorString()));
         struct Case { QString path; QString kind; QString mime; QString ext; };
@@ -1677,14 +1689,13 @@ private slots:
         for (const Case &c : cases) {
             for (const qreal zoom : {0.85, 0.93, 1.0, 1.13}) {
                 for (const bool current : {false, true}) {
-                    std::unique_ptr<QObject> object(component.createWithInitialProperties({
-                        {"index", 0}, {"name", QFileInfo(c.path).fileName()}, {"path", c.path}, {"isDir", false},
-                        {"kind", c.kind}, {"mime", c.mime}, {"extension", c.ext}, {"size", 1},
-                        {"modified", QFileInfo(c.path).lastModified()}, {"itemCount", -1}, {"icon", QString()},
-                        {"selected", false}, {"zoom", zoom}, {"cursor", !current}, {"current", current},
+                    std::unique_ptr<QObject> holder(component.createWithInitialProperties({
+                        {"file", c.path}, {"kind", c.kind}, {"mime", c.mime}, {"ext", c.ext},
+                        {"zoom", zoom}, {"cursor", !current}, {"current", current},
                     }));
-                    auto *tile = qobject_cast<QQuickItem *>(object.get());
-                    QVERIFY2(tile, qPrintable(component.errorString()));
+                    QVERIFY2(holder, qPrintable(component.errorString()));
+                    auto *tile = holder->property("tile").value<QQuickItem *>();
+                    QVERIFY(tile);
                     auto *frame = tile->findChild<QQuickItem *>("selectionFrame");
                     QVERIFY(frame);
                     QVERIFY(frame->isVisible());
@@ -1695,7 +1706,9 @@ private slots:
                     const qreal border = frame->property("border").value<QObject *>()->property("width").toReal();
                     QVERIFY2(border * dpr >= 1.0 - 1e-9, qPrintable(what));
                     QCOMPARE(border * dpr, qreal(qRound(border * dpr)));
-                    for (const qreal edge : {frame->x(), frame->y(), frame->x() + frame->width(), frame->y() + frame->height()})
+                    // Its sides on the window's device pixels, not only the box's.
+                    const QRectF inWindow = frame->mapRectToScene(QRectF(0, 0, frame->width(), frame->height()));
+                    for (const qreal edge : {inWindow.left(), inWindow.top(), inWindow.right(), inWindow.bottom()})
                         QVERIFY2(qAbs(edge * dpr - qRound(edge * dpr)) < 1e-6, qPrintable(what + ": a side between pixels"));
                     // It still hugs what's drawn, 3 pixels out, at the zoomed size.
                     const QRectF shown = frame->property("shown").toRectF();

@@ -98,19 +98,28 @@ Item {
             readonly property Item drawn: tile.isDir || tile.kind === "item" ? null : artLoader.item
             objectName: drawn ? "selectionFrame" : ""
             readonly property real dpr: tile.Window.window ? tile.Window.window.devicePixelRatio : Screen.devicePixelRatio
-            // On a whole number of device pixels from the box's corner, so
-            // a box on the grid's pixels puts the frame on them too. Every
-            // side is at least one device pixel wide either way, so none of
-            // them can fall between pixels.
-            function snap(v) { return Math.round(v * dpr) / dpr }
+            // Sides on the window's device pixels: the box's place in the
+            // window is read again whenever the tile, the box or the grid
+            // under it moves, and each edge is rounded there. Every side is
+            // also at least one device pixel wide, so none can fall between.
+            readonly property point origin: {
+                const view = tile.GridView.view
+                const window = tile.Window.window
+                // What moves the box in the window without moving it in the tile.
+                tile.x; tile.y; tile.width; artBox.x; artBox.y; artBox.width
+                if (view) { view.contentX; view.contentY; view.x; view.y; view.width; view.height }
+                if (window) { window.width; window.height }
+                return artBox.mapToItem(null, 0, 0)
+            }
+            function snap(v, o) { return Math.round((v + o) * dpr) / dpr - o }
             readonly property rect shown: drawn ? drawn.shown : Qt.rect(0, 0, 0, 0)
-            readonly property real frameLeft: snap(shown.x * tile.zoom - 3)
-            readonly property real frameTop: snap(shown.y * tile.zoom - 3)
+            readonly property real frameLeft: snap(shown.x * tile.zoom - 3, origin.x)
+            readonly property real frameTop: snap(shown.y * tile.zoom - 3, origin.y)
             visible: drawn !== null && (tile.current || tile.cursor || hover.hovered)
             x: frameLeft
             y: frameTop
-            width: snap((shown.x + shown.width) * tile.zoom + 3) - frameLeft
-            height: snap((shown.y + shown.height) * tile.zoom + 3) - frameTop
+            width: snap((shown.x + shown.width) * tile.zoom + 3, origin.x) - frameLeft
+            height: snap((shown.y + shown.height) * tile.zoom + 3, origin.y) - frameTop
             color: "transparent"
             antialiasing: true
             border.width: Math.max(1, Math.round((tile.current ? 2 : 1) * dpr)) / dpr
