@@ -2,6 +2,7 @@
 
 #include <QClipboard>
 #include <QImage>
+#include <QFile>
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1644,6 +1645,78 @@ private slots:
         QVERIFY(qAbs((rw / rh) - 4.0) < 0.02);
         QCOMPARE(rw, rowSize.at(2).toReal());
         QVERIFY(rh < rowSize.at(3).toReal());
+    }
+
+    void fileFrameStaysWholeAtAnyZoom()
+    {
+        // The frame a hovered or cursor file gets was drawn inside the art
+        // the zoom scales, so at a zoom like 0.93 its 1-unit sides were
+        // thinner than a pixel and some went missing. It's drawn unscaled
+        // now, on whole device pixels, at least one device pixel wide.
+        QTemporaryDir home;
+        const QString zip = home.filePath("archive.zip"), m4a = home.filePath("song.m4a");
+        for (const QString &path : {zip, m4a}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("x");
+        }
+        Theme theme(home.filePath("theme"));
+        Backend backend(home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine);
+        // Off the pixel grid on purpose: the tile at a fractional place and
+        // an odd width, so its box lands between pixels in the window.
+        component.setData("import QtQuick\nItem { width: 400; height: 300\n"
+                          "  property alias tile: tile\n"
+                          "  property string file; property string kind; property string mime; property string ext\n"
+                          "  property real zoom: 1; property bool current; property bool cursor\n"
+                          "  FileTile { id: tile; x: 10.4; y: 7.7; width: 167; height: 192\n"
+                          "    index: 0; name: 'file'; path: parent.file; isDir: false; kind: parent.kind\n"
+                          "    mime: parent.mime; extension: parent.ext; size: 1; modified: new Date(0)\n"
+                          "    itemCount: -1; icon: ''; selected: false\n"
+                          "    zoom: parent.zoom; current: parent.current; cursor: parent.cursor } }\n",
+                          QUrl::fromLocalFile(sourceFolder() + "/TileFrameZoomTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        struct Case { QString path; QString kind; QString mime; QString ext; };
+        const QList<Case> cases{{zip, "archive", "application/zip", "ZIP"}, {m4a, "audio", "audio/mp4", "M4A"}};
+        for (const Case &c : cases) {
+            for (const qreal zoom : {0.85, 0.93, 1.0, 1.13}) {
+                for (const bool current : {false, true}) {
+                    std::unique_ptr<QObject> holder(component.createWithInitialProperties({
+                        {"file", c.path}, {"kind", c.kind}, {"mime", c.mime}, {"ext", c.ext},
+                        {"zoom", zoom}, {"cursor", !current}, {"current", current},
+                    }));
+                    QVERIFY2(holder, qPrintable(component.errorString()));
+                    auto *tile = holder->property("tile").value<QQuickItem *>();
+                    QVERIFY(tile);
+                    auto *frame = tile->findChild<QQuickItem *>("selectionFrame");
+                    QVERIFY(frame);
+                    QVERIFY(frame->isVisible());
+                    const QString what = c.kind + " at " + QString::number(zoom);
+                    for (QQuickItem *up = frame; up && up != tile; up = up->parentItem())
+                        QVERIFY2(qFuzzyCompare(up->scale(), 1.0), qPrintable(what + ": the frame is scaled"));
+                    const qreal dpr = frame->property("dpr").toReal();
+                    const qreal border = frame->property("border").value<QObject *>()->property("width").toReal();
+                    QVERIFY2(border * dpr >= 1.0 - 1e-9, qPrintable(what));
+                    QCOMPARE(border * dpr, qreal(qRound(border * dpr)));
+                    // Its sides on the window's device pixels, not only the box's.
+                    const QRectF inWindow = frame->mapRectToScene(QRectF(0, 0, frame->width(), frame->height()));
+                    for (const qreal edge : {inWindow.left(), inWindow.top(), inWindow.right(), inWindow.bottom()})
+                        QVERIFY2(qAbs(edge * dpr - qRound(edge * dpr)) < 1e-6, qPrintable(what + ": a side between pixels"));
+                    // It still hugs what's drawn, 3 pixels out, at the zoomed size.
+                    const QRectF shown = frame->property("shown").toRectF();
+                    QVERIFY2(qAbs(frame->width() - (shown.width() * zoom + 6)) <= 1.0, qPrintable(what));
+                    QVERIFY2(qAbs(frame->height() - (shown.height() * zoom + 6)) <= 1.0, qPrintable(what));
+                }
+            }
+        }
     }
 
     void tileMakesItsPlayMarkOnlyForAVideoWithAFrame()
