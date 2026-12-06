@@ -182,6 +182,10 @@ bool FileOps::isCut(const QString &path) const {
     return false;
 }
 
+bool FileOps::mouseHeld() {
+    return QGuiApplication::mouseButtons() != Qt::NoButton;
+}
+
 bool FileOps::shiftHeld() {
     return QGuiApplication::queryKeyboardModifiers() & Qt::ShiftModifier;
 }

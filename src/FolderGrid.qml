@@ -85,5 +85,6 @@ GridView {
         cursor: GridView.isCurrentItem && !selected
         onClicked: (modifiers) => { selecting.click(index, modifiers); grid.forceActiveFocus() }
         onActivated: backend.open(path)
+        onHoverOpened: backend.open(path)
     }
 }

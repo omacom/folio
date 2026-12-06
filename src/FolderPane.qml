@@ -473,6 +473,7 @@ FocusScope {
         active: false
         visible: false
         source: "FileMenu.qml"
+        onLoaded: item.host = Qt.binding(() => pane.host)
     }
     Connections {
         target: fileMenuLoader.item

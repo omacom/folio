@@ -18,6 +18,8 @@ Rectangle {
     readonly property bool showNav: width >= Math.round((closable ? 180 : 120) * theme.textScale)
     signal closeRequested()
     signal editDone()
+    // The window, for the hover-open setting and its resting-point guard.
+    readonly property var host: bar.Window.window
 
     function editPath() {
         searchDelay.stop()
@@ -317,6 +319,35 @@ Rectangle {
                                 // The folder you're in opens the path for typing, as Ctrl+L does.
                                 cursorShape: crumb.last ? Qt.IBeamCursor : Qt.PointingHandCursor
                                 onClicked: crumb.last ? bar.editPath() : backend.navigate(crumb.modelData.path)
+                                // Resting on a folder up the path goes there too,
+                                // after the delay that keeps a pointer on its way
+                                // past from opening it. The folder shown is left
+                                // alone: it is where the window already is.
+                                onEntered: if (!crumb.last && bar.host && bar.host.hoverOpen) crumbOpenTimer.restart()
+                                onExited: crumbOpenTimer.stop()
+                                onPositionChanged: {
+                                    if (!bar.host)
+                                        return
+                                    const at = mapToItem(null, mouseX, mouseY)
+                                    if (typeof bar.host.hoverOpenMoved === "function")
+                                        bar.host.hoverOpenMoved(at.x, at.y)
+                                    if (containsMouse && !crumb.last && bar.host.hoverOpen)
+                                        crumbOpenTimer.restart()
+                                }
+                                Timer {
+                                    id: crumbOpenTimer
+                                    interval: bar.host && bar.host.hoverOpenDelay !== undefined ? bar.host.hoverOpenDelay : 0
+                                    onTriggered: {
+                                        if (!crumbMouse.containsMouse || crumb.last || !bar.host || !bar.host.hoverOpen)
+                                            return
+                                        if (!bar.host.active || typeof bar.host.hoverOpenAllowed !== "function" || !bar.host.hoverOpenAllowed())
+                                            return
+                                        const at = crumbMouse.mapToItem(null, crumbMouse.mouseX, crumbMouse.mouseY)
+                                        if (typeof bar.host.hoverOpenHappened === "function")
+                                            bar.host.hoverOpenHappened(at.x, at.y)
+                                        backend.navigate(crumb.modelData.path)
+                                    }
+                                }
                             }
                         }
                     }

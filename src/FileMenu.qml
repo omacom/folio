@@ -18,6 +18,8 @@ FolioMenu {
     property var target: null
     // The folder the click happened in.
     property string folder
+    // The window, whose hoverOpen setting the menu turns on and off.
+    property var host: null
 
     signal renameRequested(var target)
     signal newFolderRequested(string folder)
@@ -336,6 +338,11 @@ FolioMenu {
         text: backend.folder.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files")
         keys: "Ctrl+H"
         onTriggered: backend.folder.showHidden = !backend.folder.showHidden
+    }
+    FolioMenuItem {
+        shown: !fileMenu.forItem && !!fileMenu.host && fileMenu.host.hoverOpen !== undefined
+        text: fileMenu.host && fileMenu.host.hoverOpen ? qsTr("Don't Open Folders on Hover") : qsTr("Open Folders on Hover")
+        onTriggered: fileMenu.host.hoverOpen = !fileMenu.host.hoverOpen
     }
     MenuLine { shown: fileMenu.forItem && fileMenu.forFiles }
     // Moving to the trash and deleting for good are two things: Trash

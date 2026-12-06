@@ -110,6 +110,9 @@ public:
     // plain text, so pasting into a terminal or editor gives the path.
     // Whether Shift is held right now, for menus that change with it.
     Q_INVOKABLE static bool shiftHeld();
+    // Whether a mouse button is held in the app right now (a drag or a
+    // rubber band under way), which hovering mustn't act on.
+    Q_INVOKABLE static bool mouseHeld();
     Q_INVOKABLE void copy(const QStringList &paths);
     Q_INVOKABLE void cut(const QStringList &paths);
     Q_INVOKABLE void yank(const QStringList &paths);
