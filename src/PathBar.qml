@@ -297,7 +297,7 @@ Rectangle {
                                 anchors.margins: -4
                                 z: -1
                                 visible: crumbDrop.lit
-                                radius: Math.min(4, theme.radius)
+                                radius: theme.controlRadius
                                 color: Qt.alpha(theme.accent, 0.16)
                                 border.width: 1
                                 border.color: theme.accent

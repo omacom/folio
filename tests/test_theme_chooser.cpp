@@ -451,6 +451,257 @@ private slots:
         QTRY_COMPARE(theme.radius(), 6);
     }
 
+    // Without a `[folio]` section in `shell.toml`, the surface, selected-item
+    // and control-radius properties match Folio's legacy derived values exactly
+    // on fallback, dark and light palettes.
+    void themeFolioStyleDefaultsMatchLegacyLook()
+    {
+        auto checkDefaults = [](const Theme &theme, int expectedControlRadius) {
+            QCOMPARE(theme.sidebarBackground(), theme.background());
+            QCOMPARE(theme.toolbarBackground(), theme.background());
+            QVERIFY(!theme.selectedFilled());
+            QColor expectedSel = theme.accent();
+            expectedSel.setAlphaF(0.18f);
+            QCOMPARE(theme.selectedBackground(), expectedSel);
+            QCOMPARE(theme.selectedForeground(), theme.accent());
+            QCOMPARE(theme.controlRadius(), expectedControlRadius);
+        };
+
+        QTemporaryDir fallbackDir;
+        Theme fallback(fallbackDir.path());
+        checkDefaults(fallback, 0);
+
+        QTemporaryDir darkDir;
+        QDir(darkDir.path()).mkpath("theme");
+        write(darkDir.filePath("theme/colors.toml"),
+              "mode = \"dark\"\naccent = \"#0a84ff\"\nbackground = \"#1e1e1e\"\n"
+              "dark_background = \"#292929\"\nforeground = \"#dddddd\"\n");
+        Theme dark(darkDir.path());
+        checkDefaults(dark, 0);
+
+        QTemporaryDir lightRoot;
+        QVERIFY(QDir(lightRoot.path()).mkpath("theme/theme") && QDir(lightRoot.path()).mkpath("bin"));
+        write(lightRoot.filePath("theme/theme/colors.toml"),
+              "mode = \"light\"\naccent = \"#007aff\"\nbackground = \"#ffffff\"\n"
+              "dark_background = \"#f4f5f5\"\nforeground = \"#272727\"\n");
+        const QString hyprctl = lightRoot.filePath("bin/hyprctl");
+        write(hyprctl, "#!/bin/sh\necho '{\"int\":15}'\n");
+        QVERIFY(QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Theme light(lightRoot.filePath("theme"), nullptr, hyprctl);
+        QTRY_COMPARE(light.radius(), 15);
+        checkDefaults(light, 4);
+    }
+
+    // `[folio]` keys in the theme's `shell.toml` and `~/.config/omarchy/shell.toml`
+    // merge per key (user winning over theme), accept `#rrggbb` (quoted or bare)
+    // or palette names/aliases, ignore empty or invalid values, and clamp alpha.
+    void themeReadsFolioStyleFromShellToml()
+    {
+        QTemporaryDir config;
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", config.path());
+        const QString themeDir = config.filePath("current");
+        QDir(themeDir).mkpath("theme");
+        write(themeDir + "/theme/colors.toml",
+              "mode = \"dark\"\naccent = \"#0a84ff\"\nbackground = \"#1e1e1e\"\n"
+              "dark_background = \"#292929\"\nforeground = \"#dddddd\"\nred = \"#ff4245\"\n");
+        write(themeDir + "/theme/shell.toml",
+              "[bar]\n"
+              "sidebar-background = \"#ff0000\"\n"
+              "[folio] # theme defaults\n"
+              "sidebar-background = #292929 # bare hex with inline comment\n"
+              "toolbar-background = DARK_BACKGROUND\n"
+              "selected-background = \"accent\"\n"
+              "selected-foreground = \"#ffffff\"\n"
+              "control-radius = 6\n");
+
+        Theme fromTheme(themeDir);
+        QCOMPARE(fromTheme.sidebarBackground(), QColor("#292929"));
+        QCOMPARE(fromTheme.toolbarBackground(), QColor("#292929"));
+        QVERIFY(fromTheme.selectedFilled());
+        QCOMPARE(fromTheme.selectedBackground(), QColor("#0a84ff"));
+        QCOMPARE(fromTheme.selectedForeground(), QColor("#ffffff"));
+        QCOMPARE(fromTheme.controlRadius(), 6);
+
+        // User shell.toml overrides individual keys while keeping the rest,
+        // supports alpha compositing over background and shell role aliases,
+        // and ignores empty values instead of clearing the theme's key.
+        QDir(config.path()).mkpath("omarchy");
+        write(config.filePath("omarchy/shell.toml"),
+              "[folio]\n"
+              "sidebar-background = \"text\"\n"
+              "sidebar-background-alpha = 0.06\n"
+              "toolbar-background = \"\"\n"
+              "control-radius = 12\n");
+
+        Theme merged(themeDir);
+        QVERIFY(merged.sidebarBackground() != merged.background());
+        QCOMPARE(merged.sidebarBackground().alpha(), 255);
+        // Empty user value is ignored, so the theme's toolbar-background stands.
+        QCOMPARE(merged.toolbarBackground(), QColor("#292929"));
+        QVERIFY(merged.selectedFilled());
+        QCOMPARE(merged.selectedBackground(), QColor("#0a84ff"));
+        QCOMPARE(merged.selectedForeground(), QColor("#ffffff"));
+        QCOMPARE(merged.controlRadius(), 12);
+
+        // Low-alpha selected-background keeps selectedFilled false so row
+        // icons and metadata keep their regular inks.
+        write(config.filePath("omarchy/shell.toml"),
+              "[folio]\n"
+              "selected-background = \"urgent\"\n"
+              "selected-background-alpha = 0.2\n");
+        Theme tinted(themeDir);
+        QVERIFY(!tinted.selectedFilled());
+        QCOMPARE(tinted.selectedBackground().red(), 0xff);
+        QCOMPARE(tinted.selectedBackground().alpha(), qRound(0.2 * 255));
+
+        // Unknown color names and negative radii fall back cleanly instead of
+        // turning into #888888 or negative values.
+        write(config.filePath("omarchy/shell.toml"),
+              "[folio]\n"
+              "sidebar-background = \"no_such_token\"\n"
+              "toolbar-background = \"not_a_background\"\n"
+              "selected-background = \"#123\"\n"
+              "selected-foreground = \"bogus\"\n"
+              "control-radius = -4\n");
+
+        Theme invalid(themeDir);
+        QCOMPARE(invalid.sidebarBackground(), invalid.background());
+        QCOMPARE(invalid.toolbarBackground(), invalid.background());
+        QVERIFY(!invalid.selectedFilled());
+        QCOMPARE(invalid.selectedForeground(), invalid.accent());
+        QCOMPARE(invalid.controlRadius(), 0);
+    }
+
+    // Surface overrides stay on the background's luminance side with readable
+    // primary (4.5:1) and secondary (3:1) text, and selected-row ink keeps 3:1
+    // while leaving saturated accents with white ink untouched.
+    void themeFloorsFolioStyleOverrides()
+    {
+        QTemporaryDir config;
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", config.path());
+        const QString themeDir = config.filePath("current");
+        QDir(themeDir).mkpath("theme");
+
+        // Light palette: a light #f6f6f6 sidebar and white on #007aff pass untouched;
+        // an inverted dark toolbar is pulled back to the light side.
+        write(themeDir + "/theme/colors.toml",
+              "mode = \"light\"\naccent = \"#007aff\"\nbackground = \"#ffffff\"\n"
+              "dark_background = \"#f4f5f5\"\nforeground = \"#272727\"\n");
+        write(themeDir + "/theme/shell.toml",
+              "[folio]\n"
+              "sidebar-background = \"#f6f6f6\"\n"
+              "toolbar-background = \"#000000\"\n"
+              "selected-background = \"#007aff\"\n"
+              "selected-foreground = \"#ffffff\"\n");
+
+        Theme light(themeDir);
+        QCOMPARE(light.sidebarBackground(), QColor("#f6f6f6"));
+        QVERIFY(contrast(light.toolbarBackground(), light.foreground()) >= 4.5);
+        QVERIFY(contrast(light.toolbarBackground(), light.secondaryForeground()) >= 3.0);
+        QVERIFY(light.toolbarBackground().lightnessF() > 0.5);
+        QCOMPARE(light.selectedForeground(), QColor("#ffffff"));
+
+        // Catppuccin Latte-like light theme where secondaryForeground sits above
+        // midLuminance: a readable override passes untouched, and a slightly too
+        // dark override is pulled gently toward background while staying distinct.
+        write(themeDir + "/theme/colors.toml",
+              "mode = \"light\"\naccent = \"#1e66f5\"\nbackground = \"#eff1f5\"\n"
+              "dark_background = \"#dce0e8\"\nforeground = \"#4c4f69\"\n");
+        write(themeDir + "/theme/shell.toml",
+              "[folio]\n"
+              "sidebar-background = \"#e6e9ef\"\n"
+              "toolbar-background = \"#111111\"\n");
+        Theme latte(themeDir);
+        QCOMPARE(latte.sidebarBackground(), QColor("#e6e9ef"));
+        QVERIFY(latte.toolbarBackground().lightnessF() > 0.5);
+        QVERIFY(contrast(latte.toolbarBackground(), latte.foreground()) >= 4.5);
+        QVERIFY(contrast(latte.toolbarBackground(), latte.secondaryForeground()) >= 3.0);
+
+        write(themeDir + "/theme/shell.toml",
+              "[folio]\n"
+              "sidebar-background = \"dark_background\"\n");
+        Theme latteDarkBg(themeDir);
+        QCOMPARE(latteDarkBg.sidebarBackground(), QColor("#e3e6ed"));
+        QVERIFY(contrast(latteDarkBg.sidebarBackground(), latteDarkBg.background()) >= 1.08);
+        QVERIFY(contrast(latteDarkBg.sidebarBackground(), latteDarkBg.secondaryForeground()) >= 3.0);
+
+        // Dark palette: unreadable light sidebar and accent-on-accent selection ink are lifted.
+        write(themeDir + "/theme/colors.toml",
+              "mode = \"dark\"\naccent = \"#0a84ff\"\nbackground = \"#1e1e1e\"\n"
+              "dark_background = \"#292929\"\nforeground = \"#dddddd\"\n");
+        write(themeDir + "/theme/shell.toml",
+              "[folio]\n"
+              "sidebar-background = \"#ffffff\"\n"
+              "selected-background = \"#0a84ff\"\n"
+              "selected-foreground = \"#0a84ff\"\n");
+
+        Theme dark(themeDir);
+        QVERIFY(contrast(dark.sidebarBackground(), dark.foreground()) >= 4.5);
+        QVERIFY(contrast(dark.sidebarBackground(), dark.secondaryForeground()) >= 3.0);
+        QVERIFY(dark.sidebarBackground().lightnessF() < 0.5);
+        QVERIFY(contrast(dark.selectedForeground(), dark.selectedBackground()) >= 3.0);
+        QVERIFY(dark.selectedForeground() != QColor("#0a84ff"));
+
+        // Selected background without explicit foreground derives black or white.
+        write(themeDir + "/theme/shell.toml",
+              "[folio]\n"
+              "selected-background = \"#102030\"\n");
+        Theme derived(themeDir);
+        QVERIFY(derived.selectedFilled());
+        QCOMPARE(derived.selectedForeground(), QColor("white"));
+    }
+
+    // Editing `~/.config/omarchy/shell.toml` updates `[folio]` properties live
+    // without restarting Folio or invoking `hyprctl`.
+    void themeFollowsUserFolioStyleLive()
+    {
+        // Keep config and the theme's parent in separate temp dirs: Theme
+        // watches the theme directory's parent for theme swaps, so files
+        // created beside it would trigger a full reload.
+        QTemporaryDir root, configDir;
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", configDir.path());
+        QVERIFY(QDir(root.path()).mkpath("theme/theme") && QDir(root.path()).mkpath("bin"));
+        write(root.filePath("theme/theme/colors.toml"),
+              "mode = \"dark\"\naccent = \"#0a84ff\"\nbackground = \"#1e1e1e\"\n"
+              "dark_background = \"#292929\"\nforeground = \"#dddddd\"\n");
+        const QString calls = root.filePath("bin/calls");
+        const QString hyprctl = root.filePath("bin/hyprctl");
+        write(hyprctl, "#!/bin/sh\necho . >> '" + calls.toUtf8() + "'\necho '{\"int\":15}'\n");
+        QVERIFY(QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QLocalServer hyprland;
+        QVERIFY(hyprland.listen(root.filePath("bin/events.sock")));
+
+        Theme theme(root.filePath("theme"), nullptr, hyprctl, hyprland.fullServerName());
+        QTRY_COMPARE(theme.controlRadius(), 4);
+        QCOMPARE(theme.sidebarBackground(), QColor("#1e1e1e"));
+
+        const auto callCount = [&] {
+            QFile f(calls);
+            return f.open(QIODevice::ReadOnly) ? f.readAll().count('\n') : 0;
+        };
+        const qsizetype beforeCalls = callCount();
+
+        QSignalSpy changed(&theme, &Theme::changed);
+        QDir(configDir.path()).mkpath("omarchy");
+        const QString userShell = configDir.filePath("omarchy/shell.toml");
+        const QString tmp = configDir.filePath("shell.tmp");
+        write(tmp,
+              "[folio]\n"
+              "sidebar-background = \"dark_background\"\n"
+              "selected-background = \"accent\"\n"
+              "selected-foreground = \"#ffffff\"\n"
+              "control-radius = 8\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(userShell).constData()), 0);
+
+        QTRY_COMPARE_WITH_TIMEOUT(theme.sidebarBackground(), QColor("#292929"), 2000);
+        QCOMPARE(theme.selectedBackground(), QColor("#0a84ff"));
+        QCOMPARE(theme.selectedForeground(), QColor("#ffffff"));
+        QVERIFY(theme.selectedFilled());
+        QCOMPARE(theme.controlRadius(), 8);
+        QVERIFY(changed.count() >= 1);
+        QCOMPARE(callCount(), beforeCalls);
+    }
+
     void chooserReadsWhatTheAppAsks()
     {
         QTemporaryDir dir;

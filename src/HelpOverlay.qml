@@ -266,7 +266,7 @@ Rectangle {
         Rectangle {
             visible: !key.word
             anchors.fill: parent
-            radius: Math.min(4, theme.radius)
+            radius: theme.controlRadius
             color: Qt.alpha(theme.foreground, 0.06)
             border.width: 1
             border.color: Qt.alpha(theme.foreground, 0.18)

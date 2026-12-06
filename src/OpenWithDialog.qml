@@ -86,8 +86,8 @@ FolioDialog {
             required property int index
             width: list.width
             height: dialog.rowHeight
-            radius: Math.min(4, theme.radius)
-            color: index === dialog.current ? Qt.alpha(theme.accent, 0.18) : "transparent"
+            radius: theme.controlRadius
+            color: index === dialog.current ? theme.selectedBackground : "transparent"
             FolioText {
                 anchors.fill: parent
                 anchors.leftMargin: 12
@@ -95,7 +95,9 @@ FolioDialog {
                 horizontalAlignment: Text.AlignLeft
                 verticalAlignment: Text.AlignVCenter
                 text: modelData.isDefault ? qsTr("%1 (default)").arg(modelData.name) : modelData.name
-                color: index === dialog.current ? theme.brightForeground : theme.foreground
+                color: index === dialog.current
+                     ? (theme.selectedFilled ? theme.selectedForeground : theme.brightForeground)
+                     : theme.foreground
                 elide: Text.ElideRight
             }
             // A click picks without taking the keyboard from the field, so

@@ -37,8 +37,8 @@ MenuItem {
         implicitWidth: 220
         x: 4
         width: parent.width - 8
-        radius: Math.min(4, theme.radius)
-        color: entry.highlighted && entry.enabled ? Qt.alpha(theme.accent, 0.18) : "transparent"
+        radius: theme.controlRadius
+        color: entry.highlighted && entry.enabled ? theme.selectedBackground : "transparent"
     }
 
     contentItem: Item {
@@ -49,7 +49,9 @@ MenuItem {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             text: entry.text
-            color: !entry.enabled ? theme.secondaryForeground : entry.highlighted ? theme.brightForeground : theme.foreground
+            color: !entry.enabled ? theme.secondaryForeground
+                 : entry.highlighted ? (theme.selectedFilled ? theme.selectedForeground : theme.brightForeground)
+                 : theme.foreground
         }
         FolioText {
             id: hint
@@ -57,7 +59,8 @@ MenuItem {
             anchors.verticalCenter: parent.verticalCenter
             visible: !entry.subMenu
             text: Format.keys(entry.keys)
-            color: theme.secondaryForeground
+            color: entry.highlighted && entry.enabled && theme.selectedFilled
+                 ? Qt.alpha(theme.selectedForeground, 0.8) : theme.secondaryForeground
             size: 11
         }
     }
@@ -70,7 +73,8 @@ MenuItem {
         visible: !!entry.subMenu
         name: entry.mirrored ? "back" : "forward"
         size: 12
-        color: entry.enabled ? theme.foreground : theme.secondaryForeground
+        color: !entry.enabled ? theme.secondaryForeground
+             : entry.highlighted && theme.selectedFilled ? theme.selectedForeground : theme.foreground
     }
     indicator: Glyph {
         x: entry.mirrored ? 14 : entry.width - width - 14
@@ -78,6 +82,6 @@ MenuItem {
         visible: entry.checked
         name: "check"
         size: 14
-        color: theme.accent
+        color: entry.highlighted && entry.enabled && theme.selectedFilled ? theme.selectedForeground : theme.accent
     }
 }

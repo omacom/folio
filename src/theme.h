@@ -36,6 +36,15 @@ class Theme : public QObject {
     Q_PROPERTY(QColor tooltipForeground READ tooltipForeground NOTIFY changed)
     // A folder card's fill: the lighter background, lifted off the pane.
     Q_PROPERTY(QColor folderFill READ folderFill NOTIFY changed)
+    // Optional `[folio]` surface, selected-item and control-radius overrides
+    // from Omarchy's `shell.toml` (user overrides winning over the theme's).
+    // Each matches Folio's default look when unset.
+    Q_PROPERTY(QColor sidebarBackground READ sidebarBackground NOTIFY changed)
+    Q_PROPERTY(QColor toolbarBackground READ toolbarBackground NOTIFY changed)
+    Q_PROPERTY(QColor selectedBackground READ selectedBackground NOTIFY changed)
+    Q_PROPERTY(QColor selectedForeground READ selectedForeground NOTIFY changed)
+    Q_PROPERTY(bool selectedFilled READ selectedFilled NOTIFY changed)
+    Q_PROPERTY(int controlRadius READ controlRadius NOTIFY changed)
     // The system's fixed-width font (Omarchy's pick of font), by its real
     // family, and how much bigger or smaller than Omarchy's default size the
     // system's text is: Folio's sizes are drawn for that default, and scale
@@ -71,6 +80,12 @@ public:
     QColor tooltipBackground() const { return m_tooltipBackground; }
     QColor tooltipForeground() const { return m_tooltipForeground; }
     QColor folderFill() const { return m_folderFill; }
+    QColor sidebarBackground() const { return m_sidebarBackground; }
+    QColor toolbarBackground() const { return m_toolbarBackground; }
+    QColor selectedBackground() const { return m_selectedBackground; }
+    QColor selectedForeground() const { return m_selectedForeground; }
+    bool selectedFilled() const { return m_selectedFilled; }
+    int controlRadius() const { return m_controlRadius; }
     QString fontFamily() const { return m_fontFamily; }
     qreal textScale() const { return m_textScale; }
 
@@ -96,16 +111,22 @@ signals:
 
 private:
     QColor color(const QString &key) const;
+    QColor resolveStyleColor(const QString &value) const;
+    QHash<QString, QString> readFolioStyle() const;
     void recomputeColors();
+    void recomputeControlRadius();
     void reload();
+    void reloadShell();
     void refreshRounding();
-    void watchFontConfigs(const QString &rearmPrefix = {});
+    void watchShellConfig();
+    void watchFontConfig();
     qreal effectiveTextScale(qreal fixedPoints) const;
     void readSystemFont(bool reloadConfig = true);
     bool eventFilter(QObject *watched, QEvent *event) override;
 
     QString m_directory;
     QHash<QString, QColor> m_colors;
+    QHash<QString, QString> m_folioStyle;
     bool m_light = false;
     QColor m_lighterBackground;
     QColor m_accentForeground;
@@ -113,8 +134,16 @@ private:
     QColor m_tooltipBackground;
     QColor m_tooltipForeground;
     QColor m_folderFill;
+    QColor m_sidebarBackground;
+    QColor m_toolbarBackground;
+    QColor m_selectedBackground;
+    QColor m_selectedForeground;
+    bool m_selectedFilled = false;
+    int m_controlRadius = 0;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
+    QFileSystemWatcher m_shellWatcher;
+    QTimer m_shellDebounce;
     QString m_hyprctl;
     int m_radius = 0;
     QProcess m_roundingProcess;
@@ -126,7 +155,6 @@ private:
     QString m_requestedFamily, m_resolvedFamily;
     qreal m_textScale = 1;
     bool m_followingFont = false;
-    bool m_reloadFontconfig = false;
     QFileSystemWatcher m_fontWatcher;
     QTimer m_fontDebounce;
 };
