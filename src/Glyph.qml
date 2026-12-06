@@ -13,6 +13,9 @@ Item {
     property color color: theme.foreground
     property real size: 18
     property real stroke: 1.6
+    // Filled in its color as well as drawn: a folder's type, beside where
+    // it is (a drawn folder) in Properties.
+    property bool filled: false
     // UI glyphs follow the desktop text size; icons inside a pre-scaled art
     // box (such as grid tiles) or fixed hero previews opt out to avoid
     // scaling twice.
@@ -99,6 +102,13 @@ Item {
         case "open": return "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"
         case "audio": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
         case "check": return "M5 12l5 5 9-10"
+        // Properties' facts: where a link points, when a file was made and
+        // last looked at, and who may do what with it.
+        case "link": return "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"
+        case "calendar": return box(3, 5, 18, 16, r) + "M3 10h18M8 3v4M16 3v4"
+        case "eye": return "M2 12Q12 2 22 12Q12 22 2 12Z" + circle(12, 12, 3)
+        case "lock": return box(5, 11, 14, 10, r) + "M8 11V8a4 4 0 0 1 8 0v3"
+        case "info": return circle(12, 12, 9) + "M12 11v6M12 7.5v.5"
         case "close": return "M6 6l12 12M18 6L6 18"
         default: return page()
         }
@@ -120,7 +130,7 @@ Item {
 
         ShapePath {
             strokeColor: glyph.color
-            fillColor: "transparent"
+            fillColor: glyph.filled ? glyph.color : "transparent"
             strokeWidth: glyph.stroke
             capStyle: theme.radius > 0 ? ShapePath.RoundCap : ShapePath.SquareCap
             joinStyle: theme.radius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin

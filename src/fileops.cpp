@@ -1578,6 +1578,33 @@ void FileOps::setExecutable(const QStringList &paths, bool on) {
                         .arg(QLocale().createSeparatedList(failures)));
 }
 
+QString FileOps::setMode(const QString &path, int mode) {
+    if (!idle())
+        return tr("Wait for the files being copied to finish.");
+    // Looked at and changed through one handle, as Make Executable does, so
+    // a link put in its place can't send the change elsewhere.
+    const int fd = ::open(QFile::encodeName(path).constData(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || ::fstat(fd, &st) != 0) {
+        const int why = errno;
+        if (fd >= 0)
+            ::close(fd);
+        return QString::fromLocal8Bit(strerror(why));
+    }
+    if ((!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) || st.st_uid != ::geteuid()) {
+        ::close(fd);
+        return tr("Only the owner can change permissions.");
+    }
+    const mode_t next = (st.st_mode & 07000) | (mode_t(mode) & 0777);
+    const bool done = ::chmod(("/proc/self/fd/" + QByteArray::number(fd)).constData(), next) == 0;
+    const int why = errno;
+    ::close(fd);
+    if (!done)
+        return QString::fromLocal8Bit(strerror(why));
+    emit modesChanged({path});
+    return {};
+}
+
 bool FileOps::isExtractableName(const QString &path) {
     // Only multi-file archives: kindForMime != "archive" excludes ISOs (which
     // listsArchive accepts for previewing, but canExtract does not unpack),

@@ -60,6 +60,13 @@ function stamp(date, localeName) {
     return spaced(date.toLocaleString(localeFor(localeName), QtQml.Locale.ShortFormat))
 }
 
+// The same, with the year in full, where there's room for it (Properties).
+function fullStamp(date, localeName) {
+    const locale = localeFor(localeName)
+    const format = locale.dateTimeFormat(QtQml.Locale.ShortFormat).replace(/(^|[^y])yy(?!y)/, "$1yyyy")
+    return spaced(date.toLocaleString(locale, format))
+}
+
 // Dates and times come with no-break spaces ("1:42 PM" with a narrow one)
 // that many monospaced fonts lack: drawn by a fallback font, the space
 // goes missing and the text sits higher than its neighbors. Plain spaces

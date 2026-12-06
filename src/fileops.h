@@ -151,6 +151,11 @@ public:
     // Whether each of them runs as a program already.
     Q_INVOKABLE bool executable(const QStringList &paths) const;
     Q_INVOKABLE void setExecutable(const QStringList &paths, bool on);
+    // Who may read, write and run (or list and go into) a file or folder of
+    // one's own: the low nine bits of `mode` replace its own, the setuid,
+    // setgid and sticky bits stay as they are. Never a link, nor someone
+    // else's. Empty, or why it couldn't.
+    Q_INVOKABLE QString setMode(const QString &path, int mode);
 
     Q_INVOKABLE void trash(const QStringList &paths);
 

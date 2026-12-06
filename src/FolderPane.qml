@@ -107,6 +107,7 @@ FocusScope {
     function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
     // Other Application… in an item's Open With menu.
     function openOpenWith(path, mime) { openDialog("OpenWithDialog.qml", d => d.open(path, mime)) }
+    function openProperties(paths) { if (paths.length > 0) openDialog("PropertiesDialog.qml", d => d.open(paths)) }
     // View and navigation shortcuts work from the path and search bars too,
     // standing aside only while a modal dialog or the shortcuts overlay is up.
     readonly property bool viewKeys: active && !modalOpen
@@ -222,6 +223,16 @@ FocusScope {
     Shortcut { sequence: "Delete"; enabled: pane.fileKeys; onActivated: pane.deleteSelected() }
     // Shift+Delete skips the trash, after asking.
     Shortcut { sequence: "Shift+Del"; enabled: pane.fileKeys; onActivated: pane.confirmDelete(pane.selectedPaths()) }
+    // Nothing selected (an empty folder, or a click on empty space): the
+    // folder shown, as Properties on empty space has it.
+    Shortcut {
+        sequence: "Ctrl+I"
+        enabled: pane.fileKeys && !pane.inTrash
+        onActivated: {
+            const paths = pane.selectedPaths()
+            pane.openProperties(paths.length > 0 ? paths : backend.path.startsWith("/") ? [backend.path] : [])
+        }
+    }
     Shortcut { sequence: "F2"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) pane.openRename(pane.current) }
     Shortcut { sequence: "Ctrl+Z"; enabled: pane.paneKeys; onActivated: fileOps.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: pane.paneKeys; onActivated: fileOps.redo() }
@@ -483,6 +494,7 @@ FocusScope {
         function onPinRequested(path) { pane.togglePin(path) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
+        function onPropertiesRequested(paths) { pane.openProperties(paths) }
     }
 
     ColumnLayout {
