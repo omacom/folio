@@ -5,6 +5,8 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQmlEngine>
 #include <QQmlContext>
@@ -142,7 +144,7 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
             result.helpExit = 0;
             return result;
         }
-        if (isPreview && qstrcmp(pass2[i], "--sort") == 0) {
+        if (isPreview && (qstrcmp(pass2[i], "--sort") == 0 || qstrcmp(pass2[i], "--pane-preview-state") == 0)) {
             if (i + 1 < pass2.size() && qstrcmp(pass2[i + 1], "--") != 0)
                 ++i;
         }
@@ -174,6 +176,7 @@ static int preview(QGuiApplication &app) {
     bool endOfOptions = false;
     QString sort = "name";
     QString path;
+    QVariantMap paneState;
     while (!args.isEmpty()) {
         const QString arg = args.takeFirst();
         if (!endOfOptions) {
@@ -195,6 +198,19 @@ static int preview(QGuiApplication &app) {
             }
             if (arg == "--follow") {
                 follow = true;
+                continue;
+            }
+            if (arg == "--pane-preview-state") {
+                if (args.isEmpty()) {
+                    fprintf(stderr, "folio: option requires an argument: --pane-preview-state\n");
+                    return 1;
+                }
+                const QJsonDocument document = QJsonDocument::fromJson(args.takeFirst().toUtf8());
+                if (!document.isObject()) {
+                    fprintf(stderr, "folio: invalid pane preview state\n");
+                    return 1;
+                }
+                paneState = document.object().toVariantMap();
                 continue;
             }
             if (arg == "--sort") {
@@ -249,6 +265,10 @@ static int preview(QGuiApplication &app) {
     theme.followSystemFont();
     Thumbnails thumbnails;
     Previewer previewer;
+    if (!paneState.isEmpty()) {
+        previewer.setPanePreviewState(paneState);
+        showHidden = paneState.value("showHidden").toBool();
+    }
     previewer.start(path, showHidden, sort, foldersFirst);
     if (follow)
         previewer.connectToFolio();

@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "mounter.h"
 
 #include <QCache>
 #include <QCollator>
@@ -38,6 +39,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static QString desktopRecentFile() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
@@ -61,16 +63,27 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
             if (m_watcher.files().contains(desktop))
                 m_watcher.removePath(desktop);
         }
+        watchHiddenFiles();
         m_debounce.start();
     });
     // Recents' file is replaced atomically on update, so it's watched again
     // after each change.
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &file) {
         m_debounce.start();
-        if (!m_watcher.files().contains(file) && QFileInfo::exists(file))
-            m_watcher.addPath(file);
+        if (m_path == recentPath() && (file == recentFile() || file == desktopRecentFile())) {
+            if (!m_watcher.files().contains(file) && QFileInfo::exists(file))
+                m_watcher.addPath(file);
+        } else {
+            watchHiddenFiles();
+        }
     });
-    connect(&m_debounce, &QTimer::timeout, this, &FolderModel::reload);
+    connect(&m_debounce, &QTimer::timeout, this, [this] {
+        watchHiddenFiles();
+        for (Entry &entry : m_entries)
+            if (entry.isDir)
+                entry.itemCount = -1;
+        reload();
+    });
     m_staleClear.setSingleShot(true);
     m_staleClear.setInterval(150);
     connect(&m_staleClear, &QTimer::timeout, this, &FolderModel::clearEntries);
@@ -370,6 +383,8 @@ void FolderModel::setPath(const QString &path) {
         m_watcher.removePaths(m_watcher.files());
     m_path = clean;
     m_recountAll = false;
+    ++m_hiddenWatchGeneration;
+    m_hiddenWatches.clear();
     m_expanded.clear();
     m_open.clear();
     // Narrowing is of one folder's items; going elsewhere ends it.
@@ -434,6 +449,7 @@ void FolderModel::loadPath() {
             m_watcher.addPath(m_path);
         }
     }
+    watchHiddenFiles();
     reload();
 }
 
@@ -966,9 +982,124 @@ QString FolderModel::typeName(const QString &mime) {
     return comment;
 }
 
+// Only ordinary local folders use the per-directory manifest.
+static bool useHiddenFile(const QString &path, bool showHidden, bool ignore = false) {
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    const QString remote = Mounter::root();
+    return !showHidden && !ignore && absolute != remote && !absolute.startsWith(remote + QLatin1Char('/'))
+        && !FileOps::inTrash(absolute);
+}
+
+// Classify both the logical name and the opened directory, without changing
+// the paths returned to callers. An unresolved descriptor is not local proof.
+static bool useHiddenFile(const QString &path, int dfd, bool showHidden, bool ignore = false) {
+    if (!useHiddenFile(path, showHidden, ignore))
+        return false;
+    const QString effective = QFileInfo(QStringLiteral("/proc/self/fd/%1").arg(dfd)).symLinkTarget();
+    return !effective.isEmpty() && useHiddenFile(effective, false);
+}
+
+void FolderModel::watchHiddenFiles() {
+    const QStringList folders = m_watcher.directories();
+    const quint64 generation = m_generation;
+    const quint64 request = ++m_hiddenWatchGeneration;
+    const bool ignore = isTrash(m_path) || isView(m_path);
+    auto *watcher = new QFutureWatcher<QStringList>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, request] {
+        watcher->deleteLater();
+        if (generation != m_generation || request != m_hiddenWatchGeneration)
+            return;
+        const QStringList candidates = watcher->result();
+        for (const QString &file : m_hiddenWatches) {
+            if (!candidates.contains(file))
+                m_watcher.removePath(file);
+        }
+        m_hiddenWatches.clear();
+        for (const QString &file : candidates) {
+            if (m_watcher.files().contains(file)) {
+                m_hiddenWatches.insert(file);
+                continue;
+            }
+            // The validated file may have become a directory before addPath.
+            // Never remove an already watched navigation directory.
+            const bool wasDirectory = m_watcher.directories().contains(file);
+            if (m_watcher.addPath(file)) {
+                if (m_watcher.files().contains(file))
+                    m_hiddenWatches.insert(file);
+                else if (!wasDirectory && m_watcher.directories().contains(file))
+                    m_watcher.removePath(file);
+            }
+        }
+    });
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folders, ignore] {
+        QStringList candidates;
+        if (ignore)
+            return candidates;
+        for (const QString &folder : folders) {
+            const int dfd = ::open(QFile::encodeName(folder).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (dfd < 0)
+                continue;
+            if (useHiddenFile(folder, dfd, false)) {
+                const int fd = ::openat(dfd, ".hidden", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                if (fd >= 0) {
+                    struct stat st;
+                    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+                        candidates << QDir(folder).filePath(QStringLiteral(".hidden"));
+                    ::close(fd);
+                }
+            }
+            ::close(dfd);
+        }
+        return candidates;
+    }));
+}
+
+// Names in .hidden are literal directory-entry bytes, separated only by LF.
+static QSet<QByteArray> hiddenNames(int dfd, const std::function<bool()> &stop = {},
+                                    bool *cancelled = nullptr, bool *valid = nullptr) {
+    if (cancelled) *cancelled = false;
+    if (valid) *valid = false;
+    QSet<QByteArray> names;
+    constexpr qsizetype maxSize = 256 * 1024;
+    const int fd = ::openat(dfd, ".hidden", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        if (valid && errno == ENOENT) *valid = true;
+        return names;
+    }
+    struct stat st;
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > maxSize) {
+        ::close(fd);
+        return names;
+    }
+    QByteArray contents;
+    char buffer[8192];
+    for (;;) {
+        if (stop && stop()) { if (cancelled) *cancelled = true; ::close(fd); return {}; }
+        const ssize_t n = ::read(fd, buffer, sizeof(buffer));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            return {};
+        }
+        if (!n) break;
+        if (contents.size() + n > maxSize) { ::close(fd); return {}; }
+        contents.append(buffer, n);
+    }
+    ::close(fd);
+    if (stop && stop()) { if (cancelled) *cancelled = true; return {}; }
+    if (valid) *valid = true;
+    for (const QByteArray &name : contents.split('\n'))
+        if (!name.isEmpty())
+            names.insert(name);
+    return names;
+}
+
 QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidden, const QString &sort,
                                               QString *error, const std::function<bool()> &stop,
-                                              const QLocale &locale, bool foldersFirst) {
+                                              const QLocale &locale, bool foldersFirst, bool ignoreHiddenFile,
+                                              HiddenFileEvidence *evidence, const QString &searchRoot) {
+    if (evidence)
+        *evidence = {};
     if (path == recentPath()) {
         // Recents are always most recently used first; that's what they're for.
         return listRecent(recentFile(), showHidden, 200, stop);
@@ -987,11 +1118,80 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
     }
 
     const int dfd = ::dirfd(dir);
+    const bool useManifest = useHiddenFile(absPath, dfd, showHidden, ignoreHiddenFile);
+    bool manifestCancelled = false;
+    const QSet<QByteArray> hidden = useManifest ? hiddenNames(dfd, stop, &manifestCancelled) : QSet<QByteArray>();
+    if (manifestCancelled || (stop && stop())) { ::closedir(dir); return {}; }
+    HiddenFileEvidence collected;
+    // Walk from the search root by descriptors, never through a symlink in
+    // an internal component. Publish evidence only after the entire chain
+    // still names the directory we actually opened for this listing.
+    const QString root = searchRoot.isEmpty() ? QString() : QFileInfo(searchRoot).absoluteFilePath();
+    const QString rootPrefix = root.endsWith('/') ? root : root + '/';
+    if (useManifest && evidence && !root.isEmpty() && absPath.startsWith(rootPrefix)) {
+        const QStringList components = absPath.mid(rootPrefix.size()).split('/', Qt::SkipEmptyParts);
+        std::vector<int> chain;
+        std::vector<QByteArray> names;
+        int rootFd = ::open(QFile::encodeName(root).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        bool valid = rootFd >= 0;
+        bool omitted = false;
+        QString parent = root;
+        if (valid)
+            chain.push_back(rootFd);
+        for (const QString &component : components) {
+            if (!valid) break;
+            if (stop && stop()) { manifestCancelled = true; valid = false; break; }
+            const int parentFd = chain.back();
+            const QByteArray name = QFile::encodeName(component);
+            if (useHiddenFile(parent, parentFd, false, ignoreHiddenFile)) {
+                bool readCancelled = false;
+                bool readValid = false;
+                const auto hiddenAncestor = hiddenNames(parentFd, stop, &readCancelled, &readValid);
+                if (readCancelled) manifestCancelled = true;
+                if (!readValid || readCancelled) { valid = false; break; }
+                if (hiddenAncestor.contains(name)) omitted = true;
+            }
+            if (stop && stop()) { manifestCancelled = true; valid = false; break; }
+            struct stat before, opened;
+            if (::fstatat(parentFd, name.constData(), &before, AT_SYMLINK_NOFOLLOW) != 0
+                || !S_ISDIR(before.st_mode)) { valid = false; break; }
+            const int child = ::openat(parentFd, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (child < 0) { valid = false; break; }
+            if (::fstat(child, &opened) != 0 || before.st_dev != opened.st_dev || before.st_ino != opened.st_ino) {
+                ::close(child); valid = false; break;
+            }
+            names.push_back(name);
+            chain.push_back(child);
+            parent = QDir(parent).filePath(component);
+        }
+        struct stat listed, last;
+        if (valid && (::fstat(dfd, &listed) != 0 || ::fstat(chain.back(), &last) != 0
+                      || listed.st_dev != last.st_dev || listed.st_ino != last.st_ino))
+            valid = false;
+        for (size_t i = 0; valid && i < names.size(); ++i) {
+            struct stat named, opened;
+            if (::fstatat(chain[i], names[i].constData(), &named, AT_SYMLINK_NOFOLLOW) != 0
+                || !S_ISDIR(named.st_mode) || ::fstat(chain[i + 1], &opened) != 0
+                || named.st_dev != opened.st_dev || named.st_ino != opened.st_ino)
+                valid = false;
+        }
+        for (int fd : chain)
+            ::close(fd);
+        if (manifestCancelled || (stop && stop())) { ::closedir(dir); return {}; }
+        collected.parentHiddenInSearch = valid && omitted;
+    }
     const QString prefix = absPath.endsWith(QLatin1Char('/')) ? absPath : absPath + QLatin1Char('/');
     // Extension-only matching: reading every file's header would make large
     // folders and network mounts crawl.
     QMimeDatabase mimes;
-    while (dirent *ent = ::readdir(dir)) {
+    for (;;) {
+        errno = 0;
+        dirent *ent = ::readdir(dir);
+        if (!ent) {
+            const int err = errno;
+            if (err != 0) { ::closedir(dir); return {}; }
+            break;
+        }
         const char *raw = ent->d_name;
         if (skipDotEntry(raw, showHidden))
             continue;
@@ -1002,12 +1202,20 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
         const QString name = exactFilename(raw);
         if (name.isNull())
             continue;
+        if (hidden.contains(QByteArray(raw))) {
+            collected.omittedPaths.insert(prefix + name);
+            continue;
+        }
         struct stat st;
         int linkError = 0;
         const bool ok = statEntry(dfd, raw, &st, &linkError);
         entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError));
     }
     ::closedir(dir);
+    if (stop && stop())
+        return {};
+    if (evidence)
+        *evidence = std::move(collected);
     sortEntries(entries, sort, locale, foldersFirst);
     return entries;
 }
@@ -1028,8 +1236,8 @@ QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs,
             return {};
         if (!query.isEmpty() && entries.size() >= limit)
             break;
-        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst)
-                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
+        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst, true)
+                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst, true);
     }
     sortEntries(entries, sort, locale, foldersFirst);
     return entries;
@@ -1114,7 +1322,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                                                 const QString &sort, const std::function<bool()> &stop,
                                                 int limit, const QLocale &locale, const QStringList &filter,
                                                 const std::function<void(const QVector<Entry> &)> &found,
-                                                bool foldersFirst) {
+                                                bool foldersFirst, bool ignoreHiddenFile) {
     QVector<Entry> entries;
     // What's been found since `found` was last told.
     qsizetype told = 0;
@@ -1148,10 +1356,15 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         if (!dir)
             continue;
         const int dfd = ::dirfd(dir);
+        bool manifestCancelled = false;
+        const QSet<QByteArray> hidden = useHiddenFile(currentDir, dfd, showHidden, ignoreHiddenFile)
+            ? hiddenNames(dfd, stop, &manifestCancelled) : QSet<QByteArray>();
+        if (manifestCancelled || (stop && stop())) { ::closedir(dir); return {}; }
         const QString dirPrefix = currentDir.endsWith(QLatin1Char('/')) ? currentDir : currentDir + QLatin1Char('/');
         while (dirent *ent = ::readdir(dir)) {
+            if (stop && stop()) { ::closedir(dir); return {}; }
             const char *raw = ent->d_name;
-            if (skipDotEntry(raw, showHidden))
+            if (skipDotEntry(raw, showHidden) || hidden.contains(QByteArray(raw)))
                 continue;
             if (stop && stop()) {
                 ::closedir(dir);
@@ -1215,6 +1428,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         }
         ::closedir(dir);
     }
+    if (stop && stop()) return {};
     tell(true);
     sortEntries(entries, sort, locale, foldersFirst);
     return entries;
@@ -1850,13 +2064,17 @@ void FolderModel::clearRecentAsync(QObject *context, const std::function<void(bo
     watcher->setFuture(future);
 }
 
-void FolderModel::summarize(Entry &entry, bool showHidden) {
+void FolderModel::summarize(Entry &entry, bool showHidden, bool ignoreHiddenFile, const std::function<bool()> &stop) {
     entry.itemCount = -1;
     entry.peek.clear();
     DIR *dir = ::opendir(QFile::encodeName(entry.path).constData());
     if (!dir)
         return;
 
+    bool manifestCancelled = false;
+    const QSet<QByteArray> hidden = useHiddenFile(entry.path, ::dirfd(dir), showHidden, ignoreHiddenFile)
+        ? hiddenNames(::dirfd(dir), stop, &manifestCancelled) : QSet<QByteArray>();
+    if (manifestCancelled || (stop && stop())) { ::closedir(dir); return; }
     static const QSet<QString> pictures{QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("png"),
                                         QStringLiteral("webp"), QStringLiteral("gif"), QStringLiteral("heic"),
                                         QStringLiteral("avif"), QStringLiteral("jxl")};
@@ -1875,8 +2093,9 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
                 return;
             break;
         }
+        if (stop && stop()) { ::closedir(dir); return; }
         const char *raw = ent->d_name;
-        if (skipDotEntry(raw, showHidden) || !isExactFilename(raw))
+        if (skipDotEntry(raw, showHidden) || hidden.contains(QByteArray(raw)) || !isExactFilename(raw))
             continue;
         ++count;
         const char *dot = std::strrchr(raw, '.');
@@ -1906,16 +2125,21 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
             }
         }
     }
+    if (stop && stop()) return;
     entry.itemCount = count;
     const QString prefix = entry.path.endsWith(QLatin1Char('/')) ? entry.path : entry.path + QLatin1Char('/');
     for (int i = 0; i < found; ++i)
         entry.peek << prefix + best[i];
 }
 
-static int itemCountBounded(const QString &folder, bool showHidden, const std::function<bool()> &stop, int limit) {
+static int itemCountBounded(const QString &folder, bool showHidden, const std::function<bool()> &stop, int limit, bool ignoreHiddenFile = false) {
     DIR *dir = ::opendir(QFile::encodeName(folder).constData());
     if (!dir)
         return -1;
+    bool manifestCancelled = false;
+    const QSet<QByteArray> hidden = useHiddenFile(folder, ::dirfd(dir), showHidden, ignoreHiddenFile)
+        ? hiddenNames(::dirfd(dir), stop, &manifestCancelled) : QSet<QByteArray>();
+    if (manifestCancelled || (stop && stop())) { ::closedir(dir); return -1; }
     int count = 0;
     int scanned = 0;
     for (;;) {
@@ -1924,15 +2148,12 @@ static int itemCountBounded(const QString &folder, bool showHidden, const std::f
         if (!ent) {
             const int err = errno;
             ::closedir(dir);
-            return err != 0 ? -1 : count;
+            return err != 0 || (stop && stop()) ? -1 : count;
         }
+        if (stop && stop()) { ::closedir(dir); return -1; }
         const char *raw = ent->d_name;
-        if (skipDotEntry(raw, showHidden))
+        if (skipDotEntry(raw, showHidden) || hidden.contains(QByteArray(raw)))
             continue;
-        if (stop && stop()) {
-            ::closedir(dir);
-            return -1;
-        }
         if (limit > 0 && ++scanned > limit) {
             ::closedir(dir);
             return -2;
@@ -1953,6 +2174,7 @@ void FolderModel::reload() {
     *m_latest = generation;
     ++m_countGeneration;
     *m_latestCount = m_countGeneration;
+    watchHiddenFiles();
     setLoading(true);
 
     const QString path = m_path;
@@ -2085,6 +2307,7 @@ void FolderModel::countFolders(quint64 generation, bool again) {
     m_recountAll = full;
     const quint64 countGeneration = ++m_countGeneration;
     *m_latestCount = countGeneration;
+    const bool ignoreHiddenFile = isTrash(m_path) || isView(m_path);
     auto *watcher = new QFutureWatcher<QVector<FolderRef>>(this);
     // Lazily maps path -> m_listed row while narrowed so updating m_listed
     // stays O(1) per folder instead of scanning linearly on every count.
@@ -2132,7 +2355,7 @@ void FolderModel::countFolders(quint64 generation, bool again) {
     });
     const auto latest = m_latest;
     const auto latestCount = m_latestCount;
-    watcher->setFuture(QtConcurrent::run([folders, showHidden, latest, generation, latestCount, countGeneration](QPromise<QVector<FolderRef>> &promise) mutable {
+    watcher->setFuture(QtConcurrent::run([folders, showHidden, ignoreHiddenFile, latest, generation, latestCount, countGeneration](QPromise<QVector<FolderRef>> &promise) mutable {
         // Overtaken (another folder, a re-read, or a newer count), the counts
         // would be thrown away, so it stops instead of listing every subfolder.
         const auto overtaken = [&] { return *latest != generation || *latestCount != countGeneration; };
@@ -2147,7 +2370,7 @@ void FolderModel::countFolders(quint64 generation, bool again) {
         for (auto &folder : folders) {
             if (overtaken())
                 return;
-            const int c = itemCountBounded(folder.path, showHidden, overtaken, fastPassLimit);
+            const int c = itemCountBounded(folder.path, showHidden, overtaken, fastPassLimit, ignoreHiddenFile);
             if (overtaken())
                 return;
             if (c == -1)
@@ -2170,7 +2393,7 @@ void FolderModel::countFolders(quint64 generation, bool again) {
         for (auto &folder : large) {
             if (overtaken())
                 return;
-            const int c = itemCount(folder.path, showHidden, overtaken);
+            const int c = itemCountBounded(folder.path, showHidden, overtaken, 0, ignoreHiddenFile);
             if (overtaken())
                 return;
             if (c < 0)
@@ -2436,6 +2659,7 @@ void FolderModel::setExpanded(int row, bool expanded) {
         const QString inside = folder + '/';
         for (auto it = m_expanded.begin(); it != m_expanded.end();) {
             if (*it == folder || it->startsWith(inside)) {
+                m_watcher.removePath(QDir(*it).filePath(QStringLiteral(".hidden")));
                 m_watcher.removePath(*it);
                 m_open.remove(*it);
                 m_opening.remove(*it);
@@ -2444,6 +2668,7 @@ void FolderModel::setExpanded(int row, bool expanded) {
                 ++it;
             }
         }
+        watchHiddenFiles();
         int end = row + 1;
         while (end < m_entries.size() && m_entries[end].depth > m_entries[row].depth)
             ++end;
@@ -2472,6 +2697,7 @@ void FolderModel::setExpanded(int row, bool expanded) {
 
     m_expanded.insert(folder);
     m_watcher.addPath(folder);
+    watchHiddenFiles();
     emit dataChanged(at, at, {ExpandedRole});
     const quint64 opening = ++m_openings;
     m_opening.insert(folder, opening);
@@ -2546,6 +2772,8 @@ void FolderModel::failExpanded(const QString &folder, const QString &error) {
         m_open.remove(folder);
         m_opening.remove(folder);
         m_watcher.removePath(folder);
+        m_watcher.removePath(QDir(folder).filePath(QStringLiteral(".hidden")));
+        watchHiddenFiles();
     }
     //: %1 is a folder's name, %2 why it couldn't be opened.
     emit expandFailed(tr("%1: %2").arg(QFileInfo(folder).fileName(), error));
@@ -2553,8 +2781,11 @@ void FolderModel::failExpanded(const QString &folder, const QString &error) {
 
 void FolderModel::forgetExpanded() {
     for (const QString &folder : std::as_const(m_expanded))
-        if (folder != m_path)
+        if (folder != m_path) {
             m_watcher.removePath(folder);
+            m_watcher.removePath(QDir(folder).filePath(QStringLiteral(".hidden")));
+        }
+    watchHiddenFiles();
     m_expanded.clear();
     m_open.clear();
     m_opening.clear();

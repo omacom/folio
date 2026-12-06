@@ -1052,6 +1052,311 @@ private slots:
         QVERIFY(changed.count() > 0);
     }
 
+    void previewerNavigationHonoursHiddenManifest()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a.txt"), "a");
+        write(dir.filePath("b.txt"), "b");
+        write(dir.filePath("c.txt"), "c");
+
+        // With no manifest, navigation still includes ordinary siblings.
+        Previewer previewer;
+        previewer.start(dir.filePath("a.txt"), false, "name");
+        QTRY_COMPARE(previewer.count(), 3);
+        previewer.next();
+        QCOMPARE(previewer.item().value("name").toString(), QString("b.txt"));
+        previewer.previous();
+
+        // A relist applies the manifest without replacing the open item.
+        write(dir.filePath(".hidden"), "b.txt\n");
+        QSignalSpy listed(&previewer, &Previewer::listed);
+        previewer.relist();
+        QVERIFY(listed.wait(3000));
+        QCOMPARE(previewer.item().value("name").toString(), QString("a.txt"));
+        QCOMPARE(previewer.count(), 2);
+        previewer.next();
+        QCOMPARE(previewer.item().value("name").toString(), QString("c.txt"));
+        previewer.previous();
+        QCOMPARE(previewer.item().value("name").toString(), QString("a.txt"));
+
+        // Showing hidden entries includes both the listed sibling and manifest.
+        Previewer all;
+        all.start(dir.filePath("a.txt"), true, "name");
+        QTRY_COMPARE(all.count(), 4);
+        all.next();
+        QCOMPARE(all.item().value("name").toString(), QString("b.txt"));
+
+        // An explicitly requested hidden target remains open after listing.
+        Previewer explicitTarget;
+        explicitTarget.start(dir.filePath("b.txt"), false, "name");
+        QTRY_COMPARE(explicitTarget.text(), QString("b"));
+        FolderModel::listingPool().waitForDone();
+        QCoreApplication::processEvents();
+        QCOMPARE(explicitTarget.item().value("name").toString(), QString("b.txt"));
+    }
+
+    void previewerFollowsPaneHiddenChangesButNotMissingFiles()
+    {
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a.txt"), b = dir.filePath("b.txt"), c = dir.filePath("c.txt");
+        for (const QString &path : {a, b, c})
+            write(path, "text");
+
+        const auto state = [](const QVariant &path, bool showHidden = false, bool recents = false) {
+            const QJsonObject object{{"path", QJsonValue::fromVariant(path)}, {"showHidden", showHidden},
+                                     {"ignoreHiddenFile", recents}, {"searchRoot", ""}};
+            return QStringLiteral("pane-preview-state ") + QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+        };
+        Previewer previewer;
+        previewer.connectToFolio(false);
+        previewer.setPanePreviewState({{"path", b}, {"showHidden", false},
+                                       {"ignoreHiddenFile", false}, {"searchRoot", ""}});
+        QSignalSpy reported(&previewer, &Previewer::reported);
+        previewer.start(b, false, "name");
+        QTRY_COMPARE(previewer.count(), 3);
+        QCOMPARE(previewer.item().value("path").toString(), b);
+
+        // Creating a manifest while b is open replaces it with the next old neighbour.
+        write(dir.filePath(".hidden"), "b.txt\n");
+        previewer.receive(state(b));
+        QTRY_COMPARE(previewer.item().value("path").toString(), c);
+        QCOMPARE(previewer.count(), 2);
+        QCOMPARE(reported.count(), 1);
+        QCOMPARE(reported.at(0).at(0).toString(), c);
+
+        // Changing the same manifest hides c too, so the previous neighbour wins.
+        write(dir.filePath(".hidden"), "b.txt\nc.txt\n");
+        previewer.receive(state(c));
+        QTRY_COMPARE(previewer.item().value("path").toString(), a);
+        QCOMPARE(previewer.count(), 1);
+        QCOMPARE(reported.count(), 2);
+        QCOMPARE(reported.at(1).at(0).toString(), a);
+
+        // A missing item without a hiding rule is not evidence that it was hidden.
+        QVERIFY(QFile::remove(dir.filePath(".hidden")));
+        QVERIFY(QFile::rename(a, dir.filePath("renamed.txt")));
+        previewer.receive(state(QVariant()));
+        FolderModel::listingPool().waitForDone();
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.item().value("path").toString(), a);
+        QCOMPARE(reported.count(), 2);
+        QVERIFY(QFile::rename(dir.filePath("renamed.txt"), a));
+        QVERIFY(QFile::remove(a));
+        previewer.receive(state(QVariant()));
+        FolderModel::listingPool().waitForDone();
+        QCoreApplication::processEvents();
+        QCOMPARE(previewer.item().value("path").toString(), a);
+        QCOMPARE(reported.count(), 2);
+    }
+
+    void previewerNavigatesNewSiblingsAfterCurrentDisappears()
+    {
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a.txt"), b = dir.filePath("b.txt"), c = dir.filePath("c.txt");
+        for (const QString &path : {a, b, c})
+            write(path, "text");
+        Previewer previewer;
+        QSignalSpy listed(&previewer, &Previewer::listed);
+        previewer.start(b, false, "name");
+        QTRY_COMPARE(previewer.count(), 3);
+        QVERIFY(QFile::remove(b));
+        previewer.receive("pane-preview-pending");
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), b);
+        int before = listed.count();
+        previewer.relist();
+        QTRY_VERIFY(listed.count() > before);
+        QCOMPARE(previewer.item().value("path").toString(), b);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), c);
+        previewer.previous();
+        QCOMPARE(previewer.item().value("path").toString(), a);
+
+        // Reappearance removes the temporary anchor; an empty listing keeps
+        // only the open item and does not leave the next relist blocked.
+        previewer.show(b);
+        before = listed.count();
+        QTRY_VERIFY(listed.count() > before);
+        write(b, "again");
+        before = listed.count();
+        previewer.relist();
+        QTRY_VERIFY(listed.count() > before);
+        QCOMPARE(previewer.count(), 3);
+        QVERIFY(QFile::remove(a));
+        QVERIFY(QFile::remove(b));
+        QVERIFY(QFile::remove(c));
+        before = listed.count();
+        previewer.relist();
+        QTRY_VERIFY(listed.count() > before);
+        QCOMPARE(previewer.count(), 1);
+        QCOMPARE(previewer.item().value("path").toString(), b);
+        write(c, "new");
+        before = listed.count();
+        previewer.relist();
+        QTRY_VERIFY(listed.count() > before);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), c);
+    }
+
+    void previewerReplacesMissingAnchorWhenItBecomesHidden_data()
+    {
+        QTest::addColumn<bool>("replaceNextNeighbour");
+        QTest::newRow("next neighbour survives") << false;
+        QTest::newRow("next neighbour replaced") << true;
+    }
+
+    void previewerReplacesMissingAnchorWhenItBecomesHidden()
+    {
+        QFETCH(bool, replaceNextNeighbour);
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a.txt"), b = dir.filePath("b.txt");
+        const QString c = dir.filePath("c.txt"), d = dir.filePath("d.txt");
+        for (const QString &path : {a, b, c})
+            write(path, "text");
+
+        Previewer previewer;
+        QSignalSpy listed(&previewer, &Previewer::listed);
+        previewer.start(a, false, "name");
+        QTRY_COMPARE(previewer.count(), 3);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), b);
+
+        QVERIFY(QFile::remove(b));
+        const int before = listed.count();
+        previewer.relist();
+        QTRY_VERIFY(listed.count() > before);
+        QCOMPARE(previewer.item().value("path").toString(), b);
+        QCOMPARE(previewer.count(), 3); // b is retained as a temporary anchor
+
+        write(b, "again");
+        write(dir.filePath(".hidden"), "b.txt\n");
+        if (replaceNextNeighbour) {
+            QVERIFY(QFile::remove(c));
+            write(d, "new");
+        }
+        previewer.relist();
+        const QString replacement = replaceNextNeighbour ? a : c;
+        QTRY_COMPARE(previewer.item().value("path").toString(), replacement);
+        QCOMPARE(previewer.count(), 2);
+        if (replaceNextNeighbour) {
+            previewer.next();
+            QCOMPARE(previewer.item().value("path").toString(), d);
+            previewer.previous();
+            QCOMPARE(previewer.item().value("path").toString(), a);
+        } else {
+            previewer.previous();
+            QCOMPARE(previewer.item().value("path").toString(), a);
+            previewer.next();
+            QCOMPARE(previewer.item().value("path").toString(), c);
+        }
+        QCOMPARE(previewer.count(), 2);
+    }
+
+    void previewerPendingAndRefreshKeepCurrentItem()
+    {
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a.txt"), b = dir.filePath("b.txt");
+        write(a, "a");
+        write(b, "b");
+        Previewer previewer;
+        previewer.start(a, false, "name");
+        QTRY_COMPARE(previewer.count(), 2);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), b);
+        previewer.receive("pane-preview-pending");
+        previewer.previous();
+        QCOMPARE(previewer.item().value("path").toString(), b);
+        QJsonObject state{{"path", a}, {"showHidden", false}, {"ignoreHiddenFile", false},
+                          {"searchRoot", ""}, {"mode", "refresh"}};
+        QSignalSpy listed(&previewer, &Previewer::listed);
+        previewer.receive("pane-preview-state " + QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact)));
+        QTRY_VERIFY(listed.count() > 0);
+        QCOMPARE(previewer.item().value("path").toString(), b);
+        // The same cursor path is followed only when explicitly requested,
+        // not by the preceding passive refresh.
+        state.insert("mode", "follow");
+        previewer.receive("pane-preview-state " + QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact)));
+        QCOMPARE(previewer.item().value("path").toString(), a);
+        state.insert("path", b);
+        previewer.receive("pane-preview-state " + QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact)));
+        QCOMPARE(previewer.item().value("path").toString(), b);
+    }
+
+    void previewerRefreshesSamePanePathWhenVisibilityChanges()
+    {
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a.txt"), b = dir.filePath("b.txt");
+        write(a, "a");
+        write(b, "b");
+        write(dir.filePath(".hidden"), "b.txt\n");
+        const auto state = [&](bool showHidden, bool recents) {
+            const QJsonObject object{{"path", a}, {"showHidden", showHidden},
+                                     {"ignoreHiddenFile", recents}, {"searchRoot", ""}};
+            return QStringLiteral("pane-preview-state ") + QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+        };
+        Previewer previewer;
+        previewer.setPanePreviewState({{"path", a}, {"showHidden", false},
+                                       {"ignoreHiddenFile", false}, {"searchRoot", ""}});
+        QSignalSpy listed(&previewer, &Previewer::listed);
+        previewer.start(a, false, "name");
+        QTRY_VERIFY(listed.count() >= 2);
+        QCOMPARE(previewer.count(), 1);
+        previewer.receive(state(true, false));
+        QTRY_COMPARE(previewer.count(), 3); // includes the dotfile itself
+        QCOMPARE(previewer.item().value("path").toString(), a);
+        previewer.receive(state(false, true));
+        QTRY_COMPARE(previewer.count(), 2); // Recents ignores .hidden, not dot names
+        QCOMPARE(previewer.item().value("path").toString(), a);
+        previewer.receive(state(false, false));
+        QTRY_COMPARE(previewer.count(), 1);
+        QCOMPARE(previewer.item().value("path").toString(), a);
+    }
+
+    void previewerExplicitHiddenTargetIsNotANavigableSibling()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a.txt"), "a");
+        write(dir.filePath("b.txt"), "b");
+        write(dir.filePath("c.txt"), "c");
+        write(dir.filePath(".hidden"), "b.txt\n");
+        Previewer previewer;
+        QSignalSpy listed(&previewer, &Previewer::listed);
+        previewer.start(dir.filePath("b.txt"), false, "name");
+        QTRY_VERIFY(listed.count() >= 2);
+        QCOMPARE(previewer.item().value("path").toString(), dir.filePath("b.txt"));
+        QCOMPARE(previewer.count(), 3);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), dir.filePath("a.txt"));
+        QCOMPARE(previewer.count(), 2);
+        previewer.next();
+        QCOMPARE(previewer.item().value("path").toString(), dir.filePath("c.txt"));
+        previewer.previous();
+        previewer.previous();
+        QCOMPARE(previewer.item().value("path").toString(), dir.filePath("a.txt"));
+    }
+
+    void previewerFolderSummaryHonoursHiddenManifest()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("album"));
+        QVERIFY(QDir(dir.filePath("album")).mkdir("private"));
+        write(dir.filePath("album/a.jpg"), "a");
+        write(dir.filePath("album/b.jpg"), "b");
+        write(dir.filePath("album/.hidden"), "a.jpg\nprivate\n");
+
+        Previewer visible;
+        visible.start(dir.filePath("album"), false, "name");
+        QTRY_COMPARE(visible.item().value("itemCount").toInt(), 1);
+        QCOMPARE(visible.item().value("peek").toStringList(),
+                 QStringList({dir.filePath("album/b.jpg")}));
+
+        Previewer all;
+        all.start(dir.filePath("album"), true, "name");
+        QTRY_COMPARE(all.item().value("itemCount").toInt(), 4);
+        QCOMPARE(all.item().value("peek").toStringList(),
+                 QStringList({dir.filePath("album/a.jpg"), dir.filePath("album/b.jpg")}));
+    }
+
     void previewerReadsOffTheUiThread()
     {
         // A big folder, or any file on a slow mount, would hold up the

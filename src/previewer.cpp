@@ -2,6 +2,7 @@
 
 #include "fileops.h"
 #include <QDeadlineTimer>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,6 +12,8 @@
 #include <QKeySequence>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeDatabase>
 #include <QProcess>
 #include <QTimer>
@@ -239,8 +242,17 @@ QString Previewer::markdownOpening(const QString &text, int cells) {
     return text;
 }
 
+void Previewer::setPanePreviewState(const QVariantMap &state) {
+    m_hasPaneState = true;
+    m_panePath = state.value("path").toString();
+    m_showHidden = state.value("showHidden").toBool();
+    m_ignoreHiddenFile = state.value("ignoreHiddenFile").toBool();
+    m_searchRoot = state.value("searchRoot").toString();
+}
+
 void Previewer::start(const QString &path, bool showHidden, const QString &sort, bool foldersFirst) {
     m_showHidden = showHidden;
+    m_explicitPath = QFileInfo(path).absoluteFilePath();
     m_sort = sort;
     m_foldersFirst = foldersFirst;
     show(path);
@@ -255,6 +267,7 @@ void Previewer::show(const QString &path) {
     }
 
     // A file from another folder: show it alone, then fill in its siblings.
+    m_explicitHidden = false;
     m_entries = {FolderModel::entryFor(QFileInfo(absolute), QMimeDatabase())};
     m_pathIndex = {{absolute, 0}};
     setIndex(0, false);
@@ -264,20 +277,25 @@ void Previewer::show(const QString &path) {
 void Previewer::relist() {
     if (m_index < 0 || m_index >= m_entries.size())
         return;
+    m_siblingsPending = true;
     const quint64 generation = ++m_generation;
     *m_listing = generation;
     const QString folder = QFileInfo(m_entries.at(m_index).path).absolutePath();
     const bool showHidden = m_showHidden;
     const QString sort = m_sort;
     const bool foldersFirst = m_foldersFirst;
+    const bool ignoreHiddenFile = m_ignoreHiddenFile;
+    const QString searchRoot = m_searchRoot;
     const QLocale locale;
     const auto latest = m_listing;
-    auto *watcher = new QFutureWatcher<QVector<FolderModel::Entry>>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
+    using Listing = QPair<QVector<FolderModel::Entry>, FolderModel::HiddenFileEvidence>;
+    auto *watcher = new QFutureWatcher<Listing>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, folder] {
         watcher->deleteLater();
-        if (generation != m_generation)
+        if (generation != m_generation || m_index < 0 || m_index >= m_entries.size()
+            || QFileInfo(m_entries.at(m_index).path).absolutePath() != folder)
             return;
-        const auto entries = watcher->result();
+        const auto [entries, evidence] = watcher->result();
         const QString current = m_entries.at(m_index).path;
         QHash<QString, int> indexByPath;
         indexByPath.reserve(entries.size());
@@ -287,7 +305,45 @@ void Previewer::relist() {
             if (entries[i].path == current)
                 found = i;
         }
-        if (found >= 0) {
+        const bool hidden = evidence.parentHiddenInSearch || evidence.omittedPaths.contains(current);
+        if (hidden && (m_hasPaneState || current != m_explicitPath)) {
+            // A null pane selection is not itself evidence. Once the listing
+            // confirms hiding, however, there is no selected replacement.
+            if ((m_hasPaneState && m_panePath.isEmpty()) || evidence.parentHiddenInSearch || entries.isEmpty()) {
+                QCoreApplication::quit();
+                return;
+            }
+            // Prefer the next surviving old neighbour, then the previous one.
+            int replacement = -1;
+            for (int i = m_index + 1; i < m_entries.size() && replacement < 0; ++i)
+                replacement = indexByPath.value(m_entries[i].path, -1);
+            for (int i = m_index - 1; i >= 0 && replacement < 0; --i)
+                replacement = indexByPath.value(m_entries[i].path, -1);
+            if (replacement < 0)
+                replacement = 0;
+            m_entries = entries;
+            m_pathIndex = std::move(indexByPath);
+            m_explicitHidden = false; // The new list no longer contains the temporary anchor.
+            m_siblingsPending = false;
+            setIndex(replacement, true);
+        } else if ((hidden && !m_hasPaneState && current == m_explicitPath)
+                   || (!hidden && found < 0)) {
+            // Keep an omitted current item as a temporary anchor among the
+            // new siblings, without showing a replacement until a user step.
+            const FolderModel::Entry shown = m_entries.at(m_index);
+            const int position = qMin(m_index, int(entries.size()));
+            m_entries = entries;
+            m_entries.insert(position, shown);
+            m_pathIndex.clear();
+            for (int i = 0; i < m_entries.size(); ++i)
+                m_pathIndex.insert(m_entries[i].path, i);
+            m_index = position;
+            m_explicitHidden = true;
+            m_siblingsPending = false;
+            emit listed();
+        } else if (found >= 0 && !evidence.parentHiddenInSearch) {
+            m_explicitHidden = false;
+            m_siblingsPending = false;
             // Keep the entry already shown: it has the folder summary.
             const FolderModel::Entry shown = m_entries.at(m_index);
             m_entries = entries;
@@ -297,8 +353,10 @@ void Previewer::relist() {
             emit listed();
         }
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, locale, latest, generation] {
-        return FolderModel::list(folder, showHidden, sort, nullptr, [&] { return *latest != generation; }, locale, foldersFirst);
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, locale, latest, generation, ignoreHiddenFile, searchRoot] {
+        FolderModel::HiddenFileEvidence evidence;
+        auto entries = FolderModel::list(folder, showHidden, sort, nullptr, [&] { return *latest != generation; }, locale, foldersFirst, ignoreHiddenFile, &evidence, searchRoot);
+        return qMakePair(entries, evidence);
     }));
 }
 
@@ -359,6 +417,8 @@ void Previewer::move(Move move) {
     // next file.
     if (!m_reporting && (move == Move::Up || move == Move::Down))
         move = move == Move::Up ? Move::Previous : Move::Next;
+    if (m_siblingsPending && (move == Move::Previous || move == Move::Next))
+        return;
     switch (move) {
     case Move::Previous:
         if (m_index > 0)
@@ -398,6 +458,28 @@ void Previewer::receive(const QString &line) {
             m_foldersFirst = foldersFirst;
             relist();
         }
+    } else if (line == "pane-preview-pending") {
+        m_siblingsPending = true;
+        *m_listing = ++m_generation;
+    } else if (line.startsWith("pane-preview-state ")) {
+        const auto document = QJsonDocument::fromJson(line.mid(19).toUtf8());
+        if (!document.isObject())
+            return;
+        const QJsonObject state = document.object();
+        if (!state.value("showHidden").isBool() || !state.value("ignoreHiddenFile").isBool()
+            || !state.value("searchRoot").isString()
+            || !(state.value("path").isString() || state.value("path").isNull()))
+            return;
+        const QString mode = state.value("mode").toString();
+        if (!mode.isEmpty() && mode != "follow" && mode != "refresh")
+            return;
+        setPanePreviewState(state.toVariantMap());
+        const QString path = state.value("path").toString();
+        if (mode != "refresh" && !path.isEmpty())
+            show(path);
+        // Even an unchanged path needs a fresh read after the pane reloads.
+        relist();
+        refreshFolderSummary();
     } else if (!line.isEmpty()) {
         show(line);
     }
@@ -463,6 +545,16 @@ void Previewer::suppressCopyRelease(QObject *window) {
 }
 
 void Previewer::setIndex(int index, bool report) {
+    if (m_explicitHidden && m_index >= 0 && m_index < m_entries.size() && index != m_index) {
+        const int old = m_index;
+        m_entries.removeAt(old);
+        if (index > old)
+            --index;
+        m_pathIndex.clear();
+        for (int i = 0; i < m_entries.size(); ++i)
+            m_pathIndex.insert(m_entries[i].path, i);
+        m_explicitHidden = false;
+    }
     m_index = index;
     const FolderModel::Entry e = m_entries.at(index);
     m_viewer = viewerFor(e.mime, e.isDir, e.extension);
@@ -501,13 +593,14 @@ void Previewer::setIndex(int index, bool report) {
             emit changed();
         });
         const bool showHidden = m_showHidden;
-        watcher->setFuture(QtConcurrent::run([entry = e, showHidden, count,
+        const bool ignoreHiddenFile = m_ignoreHiddenFile;
+        watcher->setFuture(QtConcurrent::run([entry = e, showHidden, ignoreHiddenFile, count,
                                               latest = m_reading, generation]() mutable {
             const auto cancelled = [&] { return *latest != generation; };
             if (cancelled())
                 return qMakePair(entry, QString());
             if (count)
-                FolderModel::summarize(entry, showHidden);
+                FolderModel::summarize(entry, showHidden, ignoreHiddenFile, cancelled);
             if (cancelled())
                 return qMakePair(entry, QString());
             entry.mime = FolderModel::typeByContent(entry.path, entry.mime);
@@ -524,6 +617,28 @@ void Previewer::setIndex(int index, bool report) {
 
     if (report && m_reporting)
         this->report(e.path);
+}
+
+void Previewer::refreshFolderSummary() {
+    if (m_index < 0 || m_index >= m_entries.size() || !m_entries.at(m_index).isDir)
+        return;
+    FolderModel::Entry entry = m_entries.at(m_index);
+    const QString path = entry.path;
+    const quint64 generation = ++*m_reading;
+    const bool showHidden = m_showHidden, ignoreHiddenFile = m_ignoreHiddenFile;
+    auto *watcher = new QFutureWatcher<FolderModel::Entry>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, path] {
+        watcher->deleteLater();
+        if (generation != *m_reading || m_index < 0 || m_index >= m_entries.size()
+            || m_entries.at(m_index).path != path)
+            return;
+        m_entries[m_index] = watcher->result();
+        emit changed();
+    });
+    watcher->setFuture(QtConcurrent::run([entry, showHidden, ignoreHiddenFile, latest = m_reading, generation]() mutable {
+        FolderModel::summarize(entry, showHidden, ignoreHiddenFile, [&] { return *latest != generation; });
+        return entry;
+    }));
 }
 
 void Previewer::connectToFolio(bool overStdio) {

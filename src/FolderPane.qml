@@ -15,6 +15,7 @@ FocusScope {
     readonly property bool active: !!host && host.activePane === pane
     readonly property var paneBackend: backend
     readonly property var paneFileOps: fileOps
+    property bool previewSettling: false
     property bool closable: false
     signal closeRequested()
     // Each sort order, for the sidebar's button and its menu, and for Ctrl+S
@@ -145,7 +146,13 @@ FocusScope {
     // another item on the cursor's row for a moment. A plugin's item isn't
     // a file: the preview keeps what it showed last.
     onCurrentChanged: Qt.callLater(follow)
-    function follow() { if (backend.previewing && current.path && current.kind !== "item") backend.followSelection(current.path) }
+    function follow(force) {
+        if (!backend.previewing || backend.navigating || backend.folder.loading || pane.previewSettling || pane.inView || !view.item)
+            return
+        const selected = backend.folder.get(view.item.currentIndex)
+        if (selected.kind !== "item")
+            backend.followSelection(selected.path || "", force === true)
+    }
 
     // In the trash, Delete means for good (after asking), and there's
     // Restore and Empty Trash. Nothing is renamed or made there: an item
@@ -322,7 +329,7 @@ FocusScope {
         }
         // Followed now, not later as a re-read is: the preview waits for the
         // new item before its next arrow.
-        function onStepRequested(direction) { if (view.item) { view.item.stepRow(direction); pane.follow() } }
+        function onStepRequested(direction) { if (view.item && !backend.folder.loading && !pane.previewSettling) { view.item.stepRow(direction); pane.follow() } }
         function onActivateRequested() { if (pane.host) { pane.host.raise(); pane.host.requestActivate() } }
     }
 
@@ -416,6 +423,15 @@ FocusScope {
             if (path)
                 pane.lastPath = path
         }
+        function onLoadingChanged() {
+            if (backend.folder.loading) {
+                pane.previewSettling = true
+                backend.invalidatePreviewSiblings()
+            }
+        }
+        function onShowHiddenChanged() { backend.invalidatePreviewSiblings() }
+        function onPathChanged() { backend.invalidatePreviewSiblings() }
+        function onQueryChanged() { backend.invalidatePreviewSiblings() }
         // A folder arriving selects where we came from (or the first item);
         // the same folder re-read (a remembered listing refreshed, or files
         // changing on disk) keeps what was selected, and the cursor on its
@@ -436,6 +452,7 @@ FocusScope {
             pane.loadedPath = backend.folder.path
             pane.loadedQuery = backend.folder.query
             const row = backend.folder.indexOfPath(pane.lastPath)
+            const picked = pending && !leftBehind && backend.folder.indexOf(pending) >= 0
             // A file chooser answering with the folder shown (saving, or
             // picking a folder) arrives with no cursor: one on a subfolder,
             // the first or the one just left, would look chosen, its
@@ -463,6 +480,8 @@ FocusScope {
             // cursor doesn't signal a move, and an item from the folder
             // before would stay remembered.
             pane.lastPath = backend.folder.get(view.item.currentIndex).path || ""
+            // Re-send even when the row is unchanged: a manifest may have changed.
+            Qt.callLater(function() { pane.previewSettling = false; pane.follow(!picked) })
         }
     }
 
