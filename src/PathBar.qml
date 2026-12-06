@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Layouts
 
 // The breadcrumb path from the left edge; its folders take dropped
@@ -284,7 +285,7 @@ Rectangle {
                         }
                         FolioText {
                             text: crumb.modelData.name
-                            color: crumb.last || crumbDrop.lit ? theme.brightForeground : crumbMouse.containsMouse ? theme.foreground : theme.secondaryForeground
+                            color: crumb.last || crumbDrop.lit ? theme.brightForeground : crumbMouse.containsMouse && InputMode.pointer ? theme.foreground : theme.secondaryForeground
                             size: 14
                             font.weight: crumb.last ? Font.DemiBold : Font.Normal
                             // Files dropped on a folder up the path land in

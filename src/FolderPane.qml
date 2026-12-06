@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -704,7 +705,7 @@ FocusScope {
             Layout.fillWidth: true
             implicitHeight: Math.max(queueList.rowHeight, Math.ceil(foldRow.implicitHeight) + 8)
             visible: queueList.folds
-            color: foldMouse.containsMouse ? Qt.alpha(theme.accent, 0.10) : Qt.alpha(theme.accent, 0.05)
+            color: foldMouse.containsMouse && InputMode.pointer ? Qt.alpha(theme.accent, 0.10) : Qt.alpha(theme.accent, 0.05)
             Accessible.role: Accessible.Button
             Accessible.name: queueList.open ? qsTr("Show fewer") : qsTr("Show the whole queue")
             Accessible.onPressAction: queueList.open = !queueList.open

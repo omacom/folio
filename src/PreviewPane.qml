@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
@@ -508,7 +509,7 @@ Rectangle {
             onClicked: pane.trashed ? pane.folderPane.paneFileOps.restore([pane.item.path]) : pane.folderPane.paneBackend.open(pane.item.path)
             background: Rectangle {
                 radius: Math.min(4, theme.radius)
-                color: openButton.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
+                color: openButton.hovered && InputMode.pointer ? Qt.lighter(theme.accent, 1.08) : theme.accent
             }
             contentItem: RowLayout {
                 // A long app name ends in … rather than running past the button.

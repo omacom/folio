@@ -8131,6 +8131,125 @@ private slots:
         QTRY_COMPARE(backend->path(), sub);
         QTRY_VERIFY(backend->folder()->selectedPaths().isEmpty());
     }
+
+    // Navigating with the keyboard suppresses mouse hover highlights, and
+    // navigating with the mouse suppresses keyboard-only focus highlights.
+    void keyboardNavigationHidesMouseHoverAndMouseHidesKeyboardHighlights()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("Documents"));
+        QVERIFY(QDir(home.path()).mkpath("Downloads"));
+        QVERIFY(QDir(home.path()).mkpath("Work/alpha"));
+        QVERIFY(QDir(home.path()).mkpath("Work/beta"));
+        QVERIFY(QDir(home.path()).mkpath("Work/gamma"));
+        const QString work = home.filePath("Work");
+
+        FolioWindowFixture f(home.path(), work, QStringLiteral("columns"), QSize(1100, 640), 3);
+        QVERIFY(f.ready);
+
+        auto rowNamed = [&](QQuickItem *root, const QString &name) -> QQuickItem * {
+            return findVisibleItem(root, [&](QQuickItem *it) {
+                return it->property("name").toString() == name
+                       && it->metaObject()->indexOfProperty("pointerHovered") >= 0;
+            });
+        };
+        auto rowHighlight = [](QQuickItem *row) -> QQuickItem * {
+            return row ? row->findChild<QQuickItem *>("rowHighlight") : nullptr;
+        };
+
+        QQuickItem *alpha = nullptr;
+        QQuickItem *beta = nullptr;
+        QQuickItem *gamma = nullptr;
+        QTRY_VERIFY((alpha = rowNamed(f.pane, "alpha")) != nullptr
+                    && (beta = rowNamed(f.pane, "beta")) != nullptr
+                    && (gamma = rowNamed(f.pane, "gamma")) != nullptr);
+
+        // 1. Moving the mouse onto an unselected row shows its hover highlight.
+        const QPoint betaPt = beta->mapToScene(QPointF(beta->width() / 2, beta->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, betaPt);
+        QTRY_VERIFY(beta->property("pointerHovered").toBool());
+        QVERIFY(rowHighlight(beta)->property("color").value<QColor>().alpha() > 0);
+
+        // 2. Bare modifier keys do not leave mouse mode (Ctrl/Shift+click stay pointer-driven).
+        QTest::keyPress(f.window, Qt::Key_Control);
+        QTest::keyRelease(f.window, Qt::Key_Control);
+        QCoreApplication::processEvents();
+        QVERIFY(beta->property("pointerHovered").toBool());
+
+        // 3. Pressing a navigation key clears the mouse hover highlight even while
+        //    the pointer sits still over that row (including a zero-delta move).
+        QTest::keyClick(f.window, Qt::Key_Down); // selects beta
+        QTRY_VERIFY(beta->property("current").toBool());
+        QTest::keyClick(f.window, Qt::Key_Down); // selects gamma; pointer still on beta
+        QTRY_VERIFY(gamma->property("current").toBool());
+        QVERIFY(!beta->property("pointerHovered").toBool());
+        QCOMPARE(rowHighlight(beta)->property("color").value<QColor>().alpha(), 0);
+        QTest::mouseMove(f.window, betaPt); // stationary pointer stays in keyboard mode
+        QCoreApplication::processEvents();
+        QVERIFY(!beta->property("pointerHovered").toBool());
+
+        // 4. Keyboard cursor ring (Ctrl+Up onto unselected beta) shows during
+        //    keyboard navigation, then disappears as soon as the mouse moves.
+        QTest::keyClick(f.window, Qt::Key_Up, Qt::ControlModifier);
+        QTRY_VERIFY(beta->property("cursor").toBool());
+        QVERIFY(beta->property("showCursor").toBool());
+        const QPoint alphaPt = alpha->mapToScene(QPointF(alpha->width() / 2, alpha->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, alphaPt);
+        QTRY_VERIFY(alpha->property("pointerHovered").toBool());
+        QVERIFY(!beta->property("showCursor").toBool());
+
+        // 5. Sidebar: Tab shortcut enters keyboard mode and shows keyed highlight;
+        //    moving the mouse onto another sidebar row clears keyed and shows hover.
+        auto sidebarRowNamed = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text
+                       && it->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        QQuickItem *docsRow = sidebarRowNamed("Documents");
+        QQuickItem *dlRow = sidebarRowNamed("Downloads");
+        QQuickItem *workRow = sidebarRowNamed("Work");
+        QVERIFY(docsRow && dlRow && workRow);
+
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QTRY_VERIFY(workRow->property("keyed").toBool());
+        QVERIFY(!alpha->property("pointerHovered").toBool());
+
+        const QPoint docsPt = docsRow->mapToScene(QPointF(docsRow->width() / 2, docsRow->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, docsPt);
+        QTRY_VERIFY(docsRow->property("pointerHovered").toBool());
+        QVERIFY(!workRow->property("keyed").toBool());
+
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(dlRow->property("keyed").toBool());
+        QVERIFY(!docsRow->property("pointerHovered").toBool());
+
+        // 6. Grid view: FileTile hover hides on keyboard navigation and cursor frame hides on mouse move.
+        f.window->setProperty("viewMode", QStringLiteral("grid"));
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QQuickItem *tileAlpha = nullptr;
+        QQuickItem *tileBeta = nullptr;
+        QTRY_VERIFY((tileAlpha = rowNamed(f.pane, "alpha")) != nullptr
+                    && (tileBeta = rowNamed(f.pane, "beta")) != nullptr);
+        const QPoint tileBetaPt = tileBeta->mapToScene(QPointF(tileBeta->width() / 2, tileBeta->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, tileBetaPt);
+        QTRY_VERIFY(tileBeta->property("pointerHovered").toBool());
+        QTest::keyClick(f.window, Qt::Key_Right, Qt::ControlModifier);
+        QTRY_VERIFY(!tileBeta->property("pointerHovered").toBool());
+
+        // 7. ViewButtons shortcuts (?) tooltip uses the button's InputMode, not the popup's.
+        QQuickItem *helpBtn = findVisibleItem(f.sidebar, [](QQuickItem *it) {
+            return it->property("text").toString() == QStringLiteral("Keyboard shortcuts")
+                   && it->metaObject()->indexOfProperty("pointerHovered") >= 0;
+        });
+        QVERIFY(helpBtn);
+        const QPoint helpPt = helpBtn->mapToScene(QPointF(helpBtn->width() / 2, helpBtn->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, helpPt);
+        QTRY_VERIFY(helpBtn->property("pointerHovered").toBool());
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_VERIFY(!helpBtn->property("pointerHovered").toBool());
+    }
 };
 
 QTEST_MAIN(UiTests)

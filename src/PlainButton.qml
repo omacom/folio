@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 
 // A dialog button: the accent when it's the main choice, red when it
@@ -28,14 +29,15 @@ AbstractButton {
 
     background: Rectangle {
         radius: Math.min(4, theme.radius)
-        color: button.filled ? (button.hovered ? Qt.lighter(button.fill, 1.08) : button.fill)
-             : button.hovered ? Qt.alpha(theme.foreground, 0.10)
+        color: button.filled ? (button.hovered && InputMode.pointer ? Qt.lighter(button.fill, 1.08) : button.fill)
+             : button.hovered && InputMode.pointer ? Qt.alpha(theme.foreground, 0.10)
              : Qt.alpha(theme.foreground, 0.05)
 
         // A ring around the button that has the keyboard, however it got
         // there (Tab, or a dialog opening on it). It sits clear of the
         // button, so it shows on a fill of the accent too.
         Rectangle {
+            objectName: "focusRing"
             visible: button.activeFocus
             anchors.fill: parent
             anchors.margins: -3

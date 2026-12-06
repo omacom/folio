@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 
 // A square toolbar button holding one glyph. `text` is its accessible name
@@ -11,6 +12,7 @@ AbstractButton {
     // Greyed out until hovered or in use.
     property bool quiet: false
     property real glyphSize: 18
+    readonly property bool pointerHovered: button.hovered && InputMode.pointer
 
     implicitWidth: Math.round(36 * theme.textScale)
     implicitHeight: Math.round(36 * theme.textScale)
@@ -20,14 +22,14 @@ AbstractButton {
     Accessible.name: text
     // Its own tooltip, painted in the theme's colors.
     FolioToolTip {
-        visible: button.hovered && button.text.length > 0
+        visible: button.pointerHovered && button.text.length > 0
         text: button.text
     }
 
     background: Rectangle {
         radius: Math.min(4, theme.radius)
         color: button.active ? Qt.alpha(theme.accent, 0.16)
-             : button.hovered && button.enabled ? Qt.alpha(theme.foreground, 0.08)
+             : button.pointerHovered && button.enabled ? Qt.alpha(theme.foreground, 0.08)
              : "transparent"
     }
 
@@ -38,7 +40,7 @@ AbstractButton {
             size: button.glyphSize
             color: !button.enabled ? Qt.alpha(theme.foreground, 0.35)
                  : button.active ? theme.brightForeground
-                 : button.quiet && !button.hovered ? Qt.alpha(theme.secondaryForeground, 0.6)
+                 : button.quiet && !button.pointerHovered ? Qt.alpha(theme.secondaryForeground, 0.6)
                  : theme.foreground
         }
     }
