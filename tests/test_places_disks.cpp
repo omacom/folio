@@ -728,6 +728,239 @@ private slots:
         QCOMPARE(Mounter::folderFor("smb://nas/share"), QString());
     }
 
+    void sidebarOpensTheSystemDriveFromAboveHome()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("Documents"));
+        Places places(home.path());
+        QCOMPARE(places.system().value("path").toString(), QString("/"));
+        // Its free space is read with the drives', off the window's thread,
+        // and stays unsaid on a read-only root.
+        const QStorageInfo root = QStorageInfo::root();
+        if (root.isValid() && root.isReady() && !root.isReadOnly())
+            QTRY_VERIFY(places.system().value("free").toLongLong() >= 0);
+        // Never one of the drives below.
+        for (const QVariant &drive : places.devices())
+            QVERIFY(drive.toMap().value("path").toString() != "/");
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 650; height: 480; visible: true
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: 480 }
+                function rowNamed(name) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === name && item.clicked)
+                            return item
+                        stack.push(...item.children)
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarSystemTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        auto *quickWindow = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(QTest::qWaitForWindowExposed(quickWindow));
+        auto *sidebar = window->findChild<QQuickItem *>("sidebar");
+        auto *system = window->findChild<QQuickItem *>("systemRow");
+        QVERIFY(sidebar && system);
+        auto rowNamed = [&](const QString &name) {
+            QVariant result;
+            QMetaObject::invokeMethod(window.get(), "rowNamed", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
+            return result.value<QQuickItem *>();
+        };
+        QTRY_VERIFY(rowNamed("Documents"));
+
+        // At the top, above Home and its folders, however many those are.
+        QCOMPARE(system->property("text").toString(), QString("System"));
+        QVERIFY(system->mapToScene(QPointF()).y() < rowNamed("Documents")->mapToScene(QPointF()).y());
+        if (places.system().value("free").toLongLong() >= 0)
+            QTRY_VERIFY(system->property("detail").toString().endsWith("free"));
+
+        // A click goes to the root, and the row is lit there.
+        QVERIFY(!system->property("active").toBool());
+        QTest::mouseClick(quickWindow, Qt::LeftButton, Qt::NoModifier,
+                          system->mapToScene(QPointF(50, system->height() / 2)).toPoint());
+        QTRY_COMPARE(backend.path(), QString("/"));
+        QTRY_VERIFY(system->property("active").toBool());
+
+        // The keyboard starts on it at the root; Home's label follows, and
+        // goes home, then Home's folders.
+        auto *homeLabel = window->findChild<QQuickItem *>("homeLabel");
+        QVERIFY(homeLabel);
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), 0);
+        QVERIFY(system->property("keyed").toBool());
+        QTest::keyClick(quickWindow, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeLabelAt").toInt());
+        QVERIFY(homeLabel->property("keyed").toBool());
+        QVERIFY(!system->property("keyed").toBool());
+        QTest::keyClick(quickWindow, Qt::Key_Return);
+        QTRY_COMPARE(backend.path(), home.path());
+
+        // At home, the keyboard starts on Home's label.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeLabelAt").toInt());
+        QTest::keyClick(quickWindow, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeAt").toInt());
+        QTest::keyClick(quickWindow, Qt::Key_Return);
+        QTRY_COMPARE(backend.path(), places.places().first().toMap().value("path").toString());
+    }
+
+    void sidebarFoldsHomeAway()
+    {
+        QTemporaryDir home;
+        for (const char *dir : {"Documents", "Music"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        auto places = std::make_unique<Places>(home.path());
+        QVERIFY(places->homeOpen());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        backend.navigate("/");
+        QTRY_COMPARE(backend.path(), QString("/"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", places.get());
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 650; height: 480; visible: true
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: 480 }
+                function rowNamed(name) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === name && item.clicked)
+                            return item
+                        stack.push(...item.children)
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarFoldTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        auto *quickWindow = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(QTest::qWaitForWindowExposed(quickWindow));
+        auto *sidebar = window->findChild<QQuickItem *>("sidebar");
+        auto *label = window->findChild<QQuickItem *>("homeLabel");
+        auto *chevron = window->findChild<QQuickItem *>("homeFold");
+        QVERIFY(sidebar && label && chevron);
+        auto rowNamed = [&](const QString &name) {
+            QVariant result;
+            QMetaObject::invokeMethod(window.get(), "rowNamed", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
+            return result.value<QQuickItem *>();
+        };
+        const auto click = [&](QQuickItem *item) {
+            QTest::mouseClick(quickWindow, Qt::LeftButton, Qt::NoModifier,
+                              item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+        };
+        QTRY_VERIFY(rowNamed("Documents"));
+        const int rows = sidebar->property("rows").toList().size();
+
+        // The chevron folds Home's folders away, without going home; the
+        // rows below move up, and the keyboard's list loses them too.
+        click(chevron);
+        QTRY_VERIFY(!places->homeOpen());
+        QTRY_VERIFY(!rowNamed("Documents"));
+        QCOMPARE(backend.path(), QString("/"));
+        QCOMPARE(sidebar->property("rows").toList().size(), rows - 2);
+        QCOMPARE(sidebar->property("pinnedAt").toInt(), sidebar->property("homeAt").toInt());
+
+        // Folded it stays, the next time Folio opens.
+        QVERIFY(!Places(home.path()).homeOpen());
+
+        // The word itself still goes home.
+        QTest::mouseClick(quickWindow, Qt::LeftButton, Qt::NoModifier,
+                          label->mapToScene(QPointF(4, label->height() / 2)).toPoint());
+        QTRY_COMPARE(backend.path(), home.path());
+        QVERIFY(!places->homeOpen());
+
+        // By the keyboard, as a tree's branch: Right opens it, Left folds it,
+        // Return goes home.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeLabelAt").toInt());
+        QTest::keyClick(quickWindow, Qt::Key_Right);
+        QTRY_VERIFY(places->homeOpen());
+        QTRY_VERIFY(rowNamed("Documents"));
+        QVERIFY(Places(home.path()).homeOpen());
+        // Folding from one of its folders leaves the keyboard on the label.
+        QTest::keyClick(quickWindow, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeAt").toInt());
+        QTest::keyClick(quickWindow, Qt::Key_Up);
+        QTest::keyClick(quickWindow, Qt::Key_Left);
+        QTRY_VERIFY(!places->homeOpen());
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeLabelAt").toInt());
+        // Left again does nothing more; Right on an open Home goes there.
+        QTest::keyClick(quickWindow, Qt::Key_Left);
+        QVERIFY(!places->homeOpen());
+        QTest::keyClick(quickWindow, Qt::Key_Right);
+        QTRY_VERIFY(places->homeOpen());
+        backend.navigate("/");
+        QTRY_COMPARE(backend.path(), QString("/"));
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", sidebar->property("homeLabelAt").toInt());
+        QTest::keyClick(quickWindow, Qt::Key_Right);
+        QTRY_COMPARE(backend.path(), home.path());
+        QVERIFY(places->homeOpen());
+
+        // On a row below Home, the keyboard stays on that row when the
+        // chevron folds the folders away and brings them back.
+        const auto keyedPath = [&] {
+            return sidebar->property("rows").toList().value(sidebar->property("cursor").toInt()).toMap().value("path").toString();
+        };
+        sidebar->setProperty("cursor", sidebar->property("viewsAt").toInt());
+        const QString recents = keyedPath();
+        QVERIFY(!recents.isEmpty());
+        click(chevron);
+        QTRY_VERIFY(!places->homeOpen());
+        QCOMPARE(keyedPath(), recents);
+        click(chevron);
+        QTRY_VERIFY(places->homeOpen());
+        QCOMPARE(keyedPath(), recents);
+
+        // Unfolding that can't be kept for next time is said, as folding is.
+        QSignalSpy failed(places.get(), &Places::failed);
+        places->setHomeOpen(false);
+        QCOMPARE(failed.count(), 0);
+        const QString settings = home.filePath(".config/folio");
+        QVERIFY(QFile::setPermissions(settings, QFile::ReadOwner | QFile::ExeOwner));
+        places->setHomeOpen(true);
+        QFile::setPermissions(settings, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(failed.first().first().toString().contains("Home is folded"));
+    }
+
     void sidebarReordersPinsWithMouseAndKeyboard()
     {
         QTemporaryDir home;
@@ -821,7 +1054,7 @@ private slots:
 
         // Vertical pin drags still work when the sidebar is scrollable, and
         // drops inside the sidebar's horizontal margin still hit the pin.
-        root->setProperty("sidebarHeight", 220);
+        root->setProperty("sidebarHeight", 260);
         QTRY_VERIFY(flick->property("contentHeight").toReal() > flick->height());
         QTRY_VERIFY(position("First").y() < position("Third").y());
         const QPoint thirdMargin(4, position("Third").y());
@@ -889,6 +1122,7 @@ private slots:
                 property var places: []
                 property var pinned: []
                 property var views: []
+                property var system: ({ path: "/", icon: "drive", free: -1 })
                 property var devices: []
                 signal failed(string message)
                 signal mounted(string volume, string root, string identity, string volumeKey)
@@ -1035,7 +1269,8 @@ private slots:
             // 1. Open PlaceMenu (Home & Pinned) and DriveMenu via keyboard (Alt+Return);
             //    verify neither reparents onto the Repeater delegate and both stay in bounds.
             QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
-            sidebar->setProperty("cursor", 0);
+            // The first of Home's folders, under the system's drive.
+            sidebar->setProperty("cursor", sidebar->property("homeAt").toInt());
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
             QTRY_VERIFY(placeLoader->property("active").toBool());
             QPointer<QObject> placeMenu = placeLoader->property("item").value<QObject *>();
@@ -1081,7 +1316,7 @@ private slots:
             QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
 
             // 3. Re-open both menus on the rebuilt rows via keyboard and right-click.
-            sidebar->setProperty("cursor", 0);
+            sidebar->setProperty("cursor", sidebar->property("homeAt").toInt());
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
             QTRY_VERIFY(placeMenu->property("visible").toBool());
             QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
@@ -2488,6 +2723,7 @@ private slots:
                         property var places: [{ name: "Docs", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: []
+                        property var system: ({ path: "/", icon: "drive", free: -1 })
                         property var devices: []
                         function unpin(p) {}
                         function hideFromHome(p) {}
@@ -2518,7 +2754,7 @@ private slots:
             auto *sidebar = sideWin->findChild<QQuickItem *>("sidebar");
             QVERIFY(sidebar);
             QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
-            sidebar->setProperty("cursor", 0);
+            sidebar->setProperty("cursor", sidebar->property("homeAt").toInt());
 
             // Shift is still physically held when Shift+F10 opens PlaceMenu.
             sideWin->setProperty("shiftDown", true);
@@ -2635,6 +2871,7 @@ private slots:
                         property var places: [{ name: "Documents", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: [{ name: "Trash", path: "trash:", icon: "trash" }]
+                        property var system: ({ path: "/", icon: "drive", free: -1 })
                         property var devices: []
                         function mount(volume, identity, volumeKey) {}
                     }
@@ -2791,6 +3028,7 @@ private slots:
                     { path: "recent:", icon: "recent" },
                     { path: "/tmp/trash", icon: "trash" }
                 ]
+                property var system: ({ path: "/", icon: "drive", free: -1 })
                 property var devices: []
                 signal failed(string message)
                 signal mounted(string volume, string root, string identity, string volumeKey)
@@ -3542,6 +3780,7 @@ private slots:
                     ]
                     property var pinned: []
                     property var views: []
+                    property var system: ({ path: "/", icon: "drive", free: -1 })
                     property var devices: [
                         { name: "USB Drive", path: "/run/media/me/USB", icon: "drive", release: "eject", free: 2 * 1024 * 1024 * 1024, identity: "usb-1" },
                         { name: "Backup", path: "", icon: "drive", release: "", free: -1, identity: "disk-1", volume: "/org/freedesktop/UDisks2/block_devices/sda1" }

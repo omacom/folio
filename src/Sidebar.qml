@@ -82,8 +82,17 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
-    readonly property int pinnedAt: places.places.length
+    // The system's drive first, then Home (its label) and its folders:
+    // however many those are, the way to the root stays at the top.
+    // Home's folders, unless it's folded to its label (open where that
+    // isn't said).
+    readonly property bool homeOpen: places.homeOpen !== false
+    readonly property var homeFolders: homeOpen ? places.places : []
+    readonly property var rows: [].concat([places.system, { path: places.home }], homeFolders, places.pinned,
+                                          places.views, places.devices, pluginRows)
+    readonly property int homeLabelAt: 1
+    readonly property int homeAt: 2
+    readonly property int pinnedAt: homeAt + homeFolders.length
     readonly property int viewsAt: pinnedAt + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
@@ -103,7 +112,7 @@ Rectangle {
     function focusSidebar() {
         // Start on the row for where we are (a plugin's item for anywhere
         // in what it opens), or the top.
-        let at = 0
+        let at = sidebar.target.path === places.home ? homeLabelAt : 0
         for (let i = 0; i < rows.length; ++i)
             if (rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
                 at = i
@@ -129,13 +138,43 @@ Rectangle {
             flick.contentY = column.y + y + item.height - flick.height + fade.height
     }
 
+    // Home's label folds and unfolds as a tree's branch does: toward the
+    // files opens it, back folds it. Anywhere else, toward the files goes
+    // there.
+    // The keyboard stays on the row it was on, wherever the folders coming
+    // or going move it; on one of those folders, it goes to the label.
+    function fold(open) {
+        if (open === homeOpen)
+            return
+        const folders = places.places.length
+        let at = cursor
+        if (open && at >= homeAt)
+            at += folders
+        else if (!open && at >= homeAt + folders)
+            at -= folders
+        else if (!open && at > homeLabelAt)
+            at = homeLabelAt
+        places.homeOpen = open
+        cursor = at
+    }
+    function forward() {
+        if (cursor === homeLabelAt && !homeOpen)
+            fold(true)
+        else
+            activate(cursor)
+    }
+    function back() {
+        if (cursor === homeLabelAt && homeOpen)
+            fold(false)
+    }
+
     Keys.onUpPressed: cursor = Math.max(0, cursor - 1)
     Keys.onDownPressed: cursor = Math.min(rows.length - 1, cursor + 1)
     Keys.onReturnPressed: (event) => { if (!openDriveMenu(event)) activate(cursor) }
     Keys.onEnterPressed: (event) => { if (!openDriveMenu(event)) activate(cursor) }
     // The way to the files: left, when mirrored.
-    Keys.onRightPressed: if (!LayoutMirroring.enabled) activate(cursor)
-    Keys.onLeftPressed: if (LayoutMirroring.enabled) activate(cursor)
+    Keys.onRightPressed: LayoutMirroring.enabled ? back() : forward()
+    Keys.onLeftPressed: LayoutMirroring.enabled ? forward() : back()
     Keys.onEscapePressed: finish()
     // A pinned folder is unpinned, a plugin's item taken off the sidebar.
     Keys.onDeletePressed: {
@@ -153,7 +192,8 @@ Rectangle {
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
-                                    : cursor < pinnedAt ? homeRows.itemAt(cursor)
+                                    : cursor < homeAt ? null
+                                    : cursor < pinnedAt ? homeRows.itemAt(cursor - homeAt)
                                     : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
@@ -488,24 +528,89 @@ Rectangle {
             width: sidebar.width - 24
             spacing: 1
 
-            // The section's label is home itself: click it to go there.
+            // The system's drive, at the root of the filesystem, with what's
+            // free on it, as the drives below say theirs. Above Home, which
+            // lists every folder in home and can run long.
+            PlaceRow {
+                id: systemRow
+                objectName: "systemRow"
+                rowIndex: 0
+                text: qsTr("System")
+                glyph: places.system.icon
+                // Lit at the root itself: everything else is on this drive
+                // too, and lighting it there would say nothing.
+                active: sidebar.target.path === places.system.path
+                onClicked: sidebar.go(places.system.path)
+                detail: {
+                    translator.language // Re-read when the language (and so its digits) changes.
+                    return places.system.free < 0 ? "" : Format.free(places.system.free)
+                }
+            }
+
+            // The section's label is home itself: click it, or pick it with
+            // the keyboard, to go there. The chevron beside it folds the
+            // folders under it away, and back, for a home with many.
             SectionLabel {
-                Layout.topMargin: 0
+                id: homeLabel
+                objectName: "homeLabel"
+                readonly property bool keyed: sidebar.activeFocus && sidebar.cursor === sidebar.homeLabelAt
+                readonly property real foldRoom: Math.round(22 * theme.textScale)
+                onKeyedChanged: if (keyed) sidebar.reveal(this)
                 text: qsTr("Home")
+                // Room for the chevron, after the word.
+                leftPadding: LayoutMirroring.enabled ? foldRoom : 0
+                rightPadding: LayoutMirroring.enabled ? 0 : foldRoom
                 color: sidebar.target.path === places.home ? theme.accent
                      : homeHover.hovered ? theme.foreground : theme.secondaryForeground
                 Accessible.role: Accessible.Button
                 HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: sidebar.go(places.home) }
+                TapHandler {
+                    onTapped: (point) => {
+                        const x = point.position.x
+                        const onFold = homeLabel.LayoutMirroring.enabled ? x < homeLabel.foldRoom : x > homeLabel.width - homeLabel.foldRoom
+                        if (onFold)
+                            sidebar.fold(!sidebar.homeOpen)
+                        else
+                            sidebar.go(places.home)
+                    }
+                }
+                Glyph {
+                    id: homeFold
+                    objectName: "homeFold"
+                    name: "forward"
+                    size: 11
+                    stroke: 1.8
+                    color: homeLabel.color
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: LayoutMirroring.enabled ? Math.round((homeLabel.foldRoom - width) / 2)
+                                               : homeLabel.width - homeLabel.foldRoom + Math.round((homeLabel.foldRoom - width) / 2)
+                    // Pointing down when open; toward the words that follow
+                    // when folded.
+                    rotation: sidebar.homeOpen ? 90 : (LayoutMirroring.enabled ? 180 : 0)
+                    Behavior on rotation { NumberAnimation { duration: 120 } }
+                }
+                // The keyboard's outline, the width of the rows below.
+                Rectangle {
+                    z: -1
+                    x: -homeLabel.Layout.leftMargin
+                    y: -5
+                    width: column.width
+                    height: parent.height + 10
+                    radius: Math.min(4, theme.radius)
+                    color: "transparent"
+                    visible: homeLabel.keyed
+                    border.width: 1
+                    border.color: theme.accent
+                }
             }
             Repeater {
                 id: homeRows
-                model: places.places
+                model: sidebar.homeFolders
                 PlaceRow {
                     id: homeRow
                     required property var modelData
                     required property int index
-                    rowIndex: index
+                    rowIndex: sidebar.homeAt + index
                     dropPath: modelData.path
                     text: modelData.name
                     glyph: modelData.icon
