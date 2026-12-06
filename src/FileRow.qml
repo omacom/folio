@@ -160,7 +160,9 @@ Item {
                 visible: !thumb.visible
                 name: row.glyph
                 size: Math.round(16 * row.zoom)
-                color: row.isDir && !row.cut ? theme.accent : theme.secondaryForeground
+                color: row.isDir && !row.cut ? theme.accent
+                     : row.glyph.startsWith("folio-") ? theme.accent
+                     : theme.secondaryForeground
             }
         }
         // The name and the date are aligned explicitly, so that they're
