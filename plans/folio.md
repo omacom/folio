@@ -26,7 +26,7 @@ Done, tested, and verified offscreen:
 - Folder tiles as plain cards, selection shown as color on the item itself; file tiles with real thumbnails (in-process for common images, installed thumbnailers for video, PDF, HEIC, office files), drawn stand-ins otherwise.
 - Shared thumbnail cache per the spec, with failure markers so broken files aren't retried.
 - Sidebar sections Views (Recents from GTK's recently-used.xbel, Trash with Restore, Delete Permanently and Empty Trash per the freedesktop spec, details showing origin and deletion date); Tab moves the keyboard between sidebar and files.
-- Right-click menus everywhere (Open, Open With, Preview, Rename, Duplicate, Copy, Cut, Paste, Copy Path, Compress, Share via a Dropbox link, LocalSend or Taildrop, Pin, Terminal, Delete to trash); clipboard interoperable with GNOME/KDE apps; pastes never overwrite.
+- Right-click menus everywhere (Open, Open With, Preview, Rename, Duplicate, Copy, Cut, Paste, Paste as Link (Ctrl+M), Copy Path, Compress, Share via a Dropbox link, LocalSend or Taildrop, Pin, Terminal, Delete to trash); clipboard interoperable with GNOME/KDE apps; pastes never overwrite.
 - Sort by name, kind, newest, oldest or size.
 - Split view (Ctrl+Alt+N, Ctrl+W closes): two folder panes side by side, each with its own path, history and selection; sidebar and details follow the active pane. New windows (Ctrl+N) open in the running process.
 - Multi-select: Shift+click/arrows for ranges, Alt+click to add or remove, rubber band on empty space, Ctrl+A; file actions and drags act on the selection.
@@ -62,7 +62,7 @@ Done, tested, and verified offscreen:
 ### 1. File operations (makes it usable as a daily driver)
 
 - An operation queue in C++ on a worker thread: progress in the window, cancel, and a conflict prompt (replace, keep both, skip, apply to all).
-- Undo and redo (Ctrl+Z / Ctrl+Shift+Z) for rename, move, copy, trash and new folder.
+- Undo and redo (Ctrl+Z / Ctrl+Shift+Z) for rename, move, copy, paste as link, trash and new folder.
 
 ### 2. Finding things
 

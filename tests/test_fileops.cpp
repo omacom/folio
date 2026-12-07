@@ -1036,6 +1036,63 @@ private slots:
     // still goes ahead; and the queue is said to be empty only once the
     // last of it has begun, so the banner never has nothing to show
     // between one and the next.
+    void pasteAsLinkLinksWhatWasCopiedNeverOverAnything()
+    {
+        QTemporaryDir data, dir;
+        const auto restore = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+        write(dir.filePath("notes.txt"), "mine");
+        QVERIFY(QDir(dir.path()).mkpath("Photos"));
+        QVERIFY(QDir(dir.path()).mkpath("dest"));
+        const QString dest = dir.filePath("dest");
+        write(dest + "/notes.txt", "already here");
+
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed), done(&ops, &FileOps::done), notice(&ops, &FileOps::notice);
+        // Cut or copied, the items stay where they are: a link only points.
+        ops.cut({dir.filePath("notes.txt"), dir.filePath("Photos")});
+        ops.pasteLinks(dest);
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.last().at(1).toString(), QString("Link to notes.txt"));
+        QVERIFY(QFile::exists(dir.filePath("notes.txt")));
+        QVERIFY(QFileInfo(dir.filePath("Photos")).isDir());
+        QVERIFY(ops.canPaste());
+
+        // A free name is the item's own; a taken one is never written over.
+        QVERIFY(QFileInfo(dest + "/Photos").isSymLink());
+        QCOMPARE(QFileInfo(dest + "/Photos").readSymLink(), dir.filePath("Photos"));
+        QVERIFY(QFileInfo(dest + "/Link to notes.txt").isSymLink());
+        QCOMPARE(QFileInfo(dest + "/Link to notes.txt").readSymLink(), dir.filePath("notes.txt"));
+        QFile kept(dest + "/notes.txt");
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("already here"));
+        QVERIFY(!QFileInfo(dest + "/notes.txt").isSymLink());
+
+        // Again, each takes the next free name.
+        ops.pasteLinks(dest);
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFileInfo(dest + "/Link 2 to notes.txt").isSymLink());
+        QVERIFY(QFileInfo(dest + "/Link to Photos").isSymLink());
+
+        // Undo takes the links away, and only them.
+        QCOMPARE(ops.undoName(), QString("Undo Paste as Link"));
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(notice.last().first().toString(), QString("Undid linking 2 items."));
+        QVERIFY(!QFileInfo(dest + "/Link 2 to notes.txt").isSymLink());
+        QVERIFY(!QFileInfo(dest + "/Link to Photos").isSymLink());
+        QVERIFY(QFileInfo(dest + "/Photos").isSymLink());
+        QVERIFY(QFile::exists(dir.filePath("notes.txt")));
+
+        // Not into the trash, nor anywhere that isn't a folder.
+        failed.clear();
+        ops.pasteLinks(dir.filePath("notes.txt"));
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.last().first().toString(), QString("Files can't be pasted here."));
+    }
+
     void pastesQueueAndCancelStopsOnlyTheWorkUnderWay()
     {
         QTemporaryDir dir;
