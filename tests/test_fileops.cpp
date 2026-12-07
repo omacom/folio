@@ -5078,6 +5078,180 @@ private slots:
         QVERIFY(backend.canForward());
     }
 
+    void pathBarMarksSymlinkCrumbsAndTogglesTheRealPath()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("real/inner"));
+        QVERIFY(QFile::link(home.filePath("real"), home.filePath("workspaces")));
+        QVERIFY(QFile::link(home.filePath("real/inner"), home.filePath("real/inner-link")));
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.navigate(home.filePath("workspaces"));
+
+        // A link in the path is marked, and its crumb names the real folder.
+        auto crumbs = backend.crumbs();
+        QCOMPARE(crumbs.size(), 2);
+        QVERIFY(!crumbs.first().toMap().value("isSymlink").toBool());
+        const auto linkCrumb = crumbs.last().toMap();
+        QCOMPARE(linkCrumb.value("name").toString(), QString("workspaces"));
+        QVERIFY(linkCrumb.value("isSymlink").toBool());
+        QVERIFY(!linkCrumb.value("linkBroken").toBool());
+        QCOMPARE(linkCrumb.value("resolved").toString(), QString("~/real"));
+
+        // The swap is not a history entry: Back still leaves this folder.
+        QVERIFY(backend.canBack());
+        QVERIFY(!backend.canForward());
+        QVERIFY(backend.canToggleResolvedPath());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), QFileInfo(home.filePath("real")).canonicalFilePath());
+        crumbs = backend.crumbs();
+        QCOMPARE(crumbs.last().toMap().value("name").toString(), QString("real"));
+        QVERIFY(!crumbs.last().toMap().value("isSymlink").toBool());
+        QVERIFY(backend.canBack());
+        QVERIFY(!backend.canForward());
+
+        backend.back();
+        QCOMPARE(backend.path(), home.path());
+        backend.forward();
+        QCOMPARE(backend.path(), QFileInfo(home.filePath("real")).canonicalFilePath());
+        // The pairing survived back and forward, so the bar can switch back.
+        QVERIFY(backend.canToggleResolvedPath());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("workspaces"));
+
+        // A link inside a linked folder marks both segments.
+        backend.navigate(home.filePath("workspaces/inner-link"));
+        crumbs = backend.crumbs();
+        QCOMPARE(crumbs.size(), 3);
+        QVERIFY(crumbs.at(1).toMap().value("isSymlink").toBool());
+        QCOMPARE(crumbs.at(1).toMap().value("resolved").toString(), QString("~/real"));
+        QVERIFY(crumbs.last().toMap().value("isSymlink").toBool());
+        QCOMPARE(crumbs.last().toMap().value("resolved").toString(), QString("~/real/inner"));
+        QVERIFY(!crumbs.first().toMap().value("isSymlink").toBool());
+
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), QFileInfo(home.filePath("real/inner")).canonicalFilePath());
+        crumbs = backend.crumbs();
+        QVERIFY(!crumbs.at(1).toMap().value("isSymlink").toBool());
+        QVERIFY(!crumbs.last().toMap().value("isSymlink").toBool());
+        QCOMPARE(crumbs.last().toMap().value("name").toString(), QString("inner"));
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("workspaces/inner-link"));
+    }
+
+    void pathBarSwitchRefusesALinkPointedElsewhere()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("first/inner"));
+        QVERIFY(QDir(home.path()).mkpath("second"));
+        const auto relink = [&](const QString &target) {
+            QFile::remove(home.filePath("link"));
+            QVERIFY(QFile::link(home.filePath(target), home.filePath("link")));
+        };
+        relink("first");
+        const QString first = QFileInfo(home.filePath("first")).canonicalFilePath();
+        const QString second = QFileInfo(home.filePath("second")).canonicalFilePath();
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.navigate(home.filePath("link"));
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        QVERIFY(backend.canBack());
+
+        // The link now leads to another folder: the switch back would open
+        // that one, in this folder's place, so it isn't made. What is shown
+        // and the history stay as they were, and the bar says why.
+        relink("second");
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(backend.message().contains("link"));
+        QVERIFY(!backend.canToggleResolvedPath());
+        QVERIFY(backend.canBack());
+        QVERIFY(!backend.canForward());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        backend.back();
+        QCOMPARE(backend.path(), home.path());
+        backend.forward();
+        QCOMPARE(backend.path(), first);
+
+        // The same from the link's own name: its new target isn't the folder
+        // that was shown, so the first switch only says so, and the next
+        // goes where the link leads now.
+        backend.navigate(home.filePath("link"));
+        QCOMPARE(backend.path(), home.filePath("link"));
+        QVERIFY(backend.canToggleResolvedPath());
+        relink("first");
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("link"));
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(backend.canToggleResolvedPath());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        QVERIFY(backend.message().isEmpty());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("link"));
+        QVERIFY(second != first);
+    }
+
+    void pathBarSwitchKeepsTheSelectionAndOpenFolders()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("real/sub/deeper"));
+        write(home.filePath("real/a.txt"), "a");
+        write(home.filePath("real/b.txt"), "b");
+        write(home.filePath("real/sub/c.txt"), "c");
+        write(home.filePath("real/sub/deeper/d.txt"), "d");
+        QVERIFY(QFile::link(home.filePath("real"), home.filePath("link")));
+        const QString real = QFileInfo(home.filePath("real")).canonicalFilePath();
+        const QString link = home.filePath("link");
+
+        Backend backend(home.path());
+        backend.navigate(link);
+        FolderModel &model = *backend.folder();
+        QTRY_VERIFY(!model.loading() && model.rowCount() == 3);
+
+        // Two levels open, with items selected at the top and inside.
+        model.setExpanded(model.indexOf("sub"), true);
+        QTRY_VERIFY(model.indexOfPath(link + "/sub/deeper") >= 0);
+        model.setExpanded(model.indexOfPath(link + "/sub/deeper"), true);
+        QTRY_VERIFY(model.indexOfPath(link + "/sub/deeper/d.txt") >= 0);
+        model.selectRows({model.indexOfPath(link + "/b.txt"), model.indexOfPath(link + "/sub/c.txt"),
+                          model.indexOfPath(link + "/sub/deeper/d.txt")});
+        QCOMPARE(model.selectedCount(), 3);
+
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), real);
+        // The view is told this was a switch, and where its cursor's item is now.
+        QVERIFY(backend.swapped());
+        QCOMPARE(backend.swapRemap(link + "/sub/c.txt"), real + "/sub/c.txt");
+        QCOMPARE(backend.swapRemap(link), real);
+        QCOMPARE(backend.swapRemap("/elsewhere/x"), QString("/elsewhere/x"));
+        QTRY_VERIFY(!model.loading() && model.indexOfPath(real + "/sub/deeper/d.txt") >= 0);
+
+        QVERIFY(model.isExpanded(model.indexOfPath(real + "/sub")));
+        QVERIFY(model.isExpanded(model.indexOfPath(real + "/sub/deeper")));
+        QCOMPARE(model.selectedPaths(), QStringList({real + "/b.txt", real + "/sub/c.txt", real + "/sub/deeper/d.txt"}));
+        QVERIFY(!model.isSelected(model.indexOfPath(real + "/a.txt")));
+
+        // And back again, to the link's names, the same way.
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), link);
+        QTRY_VERIFY(!model.loading() && model.indexOfPath(link + "/sub/deeper/d.txt") >= 0);
+        QVERIFY(model.isExpanded(model.indexOfPath(link + "/sub/deeper")));
+        QCOMPARE(model.selectedPaths(), QStringList({link + "/b.txt", link + "/sub/c.txt", link + "/sub/deeper/d.txt"}));
+
+        // A switch that is refused, or any other move, carries nothing over.
+        backend.navigate(home.filePath("real/sub"));
+        QTRY_VERIFY(!model.loading());
+        QVERIFY(!backend.swapped());
+        QCOMPARE(model.selectedCount(), 0);
+        QVERIFY(model.expandedPaths().isEmpty());
+    }
+
     void backendStaysPutWhenTheHistoryIsGone()
     {
         QTemporaryDir home;

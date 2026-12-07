@@ -363,6 +363,8 @@ void FolderModel::setFilter(const QStringList &filter) {
 }
 
 void FolderModel::setPath(const QString &path) {
+    const QStringList carriedSelected = std::exchange(m_carrySelected, {});
+    const QStringList carriedExpanded = std::exchange(m_carryExpanded, {});
     const QString clean = path.isEmpty() || isView(path) ? path : QDir::cleanPath(path);
     if (clean == m_path)
         return;
@@ -386,9 +388,25 @@ void FolderModel::setPath(const QString &path) {
         m_query.clear();
         emit queryChanged();
     }
-    setSelected({});
+    // The folders opened are read with the folder, and what's selected
+    // stays so until it's shown (or isn't there).
+    if (expandable())
+        for (const QString &folder : carriedExpanded) {
+            m_expanded.insert(folder);
+            m_watcher.addPath(folder);
+        }
+    setSelected(QSet<QString>(carriedSelected.cbegin(), carriedSelected.cend()));
     if (!m_parsing)
         loadPath();
+}
+
+QStringList FolderModel::expandedPaths() const {
+    return QStringList(m_expanded.cbegin(), m_expanded.cend());
+}
+
+void FolderModel::carryOver(const QStringList &selected, const QStringList &expanded) {
+    m_carrySelected = selected;
+    m_carryExpanded = expanded;
 }
 
 void FolderModel::loadPath() {

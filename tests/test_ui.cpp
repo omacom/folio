@@ -7104,6 +7104,126 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
+    // A linked crumb's real path is shown under it, in a tip that stays inside
+    // the bar: a path longer than the bar wraps, with or without spaces.
+    void pathBarLinkTipWrapsInsideTheBar()
+    {
+        QTemporaryDir home;
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Translator translator(home.filePath("language"), home.path());
+        FileOps fileOps;
+
+        QmlTestHost host;
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("backend", &backend);
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            Window {
+                width: 360; height: 200; visible: true
+                PathBar { objectName: "bar"; width: 360 }
+            }
+        )qml", QUrl("qrc:/FolioUI/PathBarLinkTipTest.qml")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *bar = window->findChild<QQuickItem *>("bar");
+        auto *tip = window->findChild<QQuickItem *>("linkTip");
+        auto *label = window->findChild<QQuickItem *>("linkTipLabel");
+        QVERIFY(bar && tip && label);
+
+        const auto show = [&](const QString &text, double x) {
+            QMetaObject::invokeMethod(bar, "showLinkTip", Q_ARG(QVariant, text), Q_ARG(QVariant, QPointF(x, 30)));
+            QTRY_VERIFY(tip->isVisible());
+        };
+        const auto stays = [&] {
+            QVERIFY(tip->width() <= bar->width() - 16 + 0.5);
+            QVERIFY(tip->x() >= 8 - 0.5);
+            QVERIFY(tip->x() + tip->width() <= bar->width() - 8 + 0.5);
+        };
+
+        // A short path is one line, as wide as it is.
+        show("~/real", 200);
+        stays();
+        const double oneLine = label->property("height").toDouble();
+        QVERIFY(tip->width() < 120);
+        QCOMPARE(label->property("lineCount").toInt(), 1);
+        QMetaObject::invokeMethod(bar, "hideLinkTip");
+        QVERIFY(!tip->isVisible());
+
+        // One with no spaces, much wider than the bar, wraps anywhere.
+        const QString unbroken = "/mnt/storage/projects/" + QString("verylongfoldername").repeated(8) + "/target";
+        show(unbroken, 300);
+        stays();
+        QVERIFY(label->property("lineCount").toInt() > 1);
+        QVERIFY(label->property("height").toDouble() > oneLine);
+        QVERIFY(tip->height() >= label->property("height").toDouble());
+        QMetaObject::invokeMethod(bar, "hideLinkTip");
+
+        // A narrower bar (a split pane) holds it in too.
+        bar->setProperty("width", 220);
+        show(unbroken, 150);
+        stays();
+        QVERIFY(label->property("lineCount").toInt() > 1);
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
+    // Switching a link's path to its real one (and back) shows the same
+    // folder, so the cursor stays on its item and the selection and the
+    // folders opened stay too, instead of starting over on the first item.
+    void pathBarSwitchKeepsTheCursorAndSelection()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("real/sub"));
+        for (const char *name : {"a.txt", "b.txt", "c.txt", "d.txt"})
+            write(dir.filePath(QString("real/") + name), "x");
+        write(dir.filePath("real/sub/inner.txt"), "x");
+        QVERIFY(QFile::link(dir.filePath("real"), dir.filePath("link")));
+        const QString real = QFileInfo(dir.filePath("real")).canonicalFilePath();
+        const QString link = dir.filePath("link");
+
+        FolioWindowFixture f(dir.path(), link, QStringLiteral("list"), QSize(900, 640), 5);
+        QVERIFY(f.ready);
+        Backend *backend = f.backend;
+        QQuickItem *pane = f.pane;
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+        QTRY_COMPARE(backend->path(), link);
+
+        // With sub open, the cursor goes down to c.txt (from the first item).
+        backend->folder()->setExpanded(backend->folder()->indexOf("sub"), true);
+        QTRY_VERIFY(backend->folder()->indexOfPath(link + "/sub/inner.txt") >= 0);
+        const int cursorRow = backend->folder()->indexOfPath(link + "/c.txt");
+        QVERIFY(cursorRow > 0);
+        QTRY_COMPARE(pane->property("currentIndex").toInt(), 0);
+        for (int i = 0; i < cursorRow; ++i)
+            QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(pane->property("currentIndex").toInt(), cursorRow);
+
+        // The cursor is on c.txt; the selection is it and the item inside sub.
+        backend->folder()->selectRows({backend->folder()->indexOfPath(link + "/c.txt"),
+                                       backend->folder()->indexOfPath(link + "/sub/inner.txt")});
+        QCOMPARE(backend->folder()->selectedCount(), 2);
+
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend->path(), real);
+        QTRY_VERIFY(backend->folder()->indexOfPath(real + "/sub/inner.txt") >= 0);
+        QTRY_COMPARE(backend->folder()->selectedCount(), 2);
+        const QStringList kept = backend->folder()->selectedPaths();
+        QCOMPARE(QSet<QString>(kept.cbegin(), kept.cend()), QSet<QString>({real + "/c.txt", real + "/sub/inner.txt"}));
+        QVERIFY(backend->folder()->isExpanded(backend->folder()->indexOfPath(real + "/sub")));
+        QCOMPARE(pane->property("currentIndex").toInt(), backend->folder()->indexOfPath(real + "/c.txt"));
+        QCOMPARE(pane->property("lastPath").toString(), real + "/c.txt");
+
+        // Back to the link's names, the same way.
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend->path(), link);
+        QTRY_VERIFY(backend->folder()->indexOfPath(link + "/sub/inner.txt") >= 0);
+        QCOMPARE(pane->property("currentIndex").toInt(), backend->folder()->indexOfPath(link + "/c.txt"));
+        QCOMPARE(backend->folder()->selectedCount(), 2);
+        QVERIFY(backend->folder()->isExpanded(backend->folder()->indexOfPath(link + "/sub")));
+    }
+
     // The path bar's back and forward buttons go through the history, as
     // Alt+← and Alt+→ do, and are greyed out with nowhere to go.
     void pathBarBackAndForwardButtons()

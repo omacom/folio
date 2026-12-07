@@ -34,6 +34,35 @@ Rectangle {
         editing = false
         editDone()
     }
+    property real linkTipX: 0
+    function showLinkTip(text, pos) {
+        linkTip.text = text
+        linkTipX = pos.x
+        linkTip.y = pos.y
+        tipDelay.restart()
+    }
+    function hideLinkTip() {
+        tipDelay.stop()
+        linkTip.visible = false
+        linkTip.text = ""
+    }
+    function placeLinkTip() {
+        linkTip.x = Math.max(8, Math.min(linkTipX, width - linkTip.width - 8))
+    }
+    Timer {
+        id: tipDelay
+        interval: 400
+        onTriggered: {
+            if (linkTip.text.length === 0)
+                return
+            placeLinkTip()
+            linkTip.visible = true
+        }
+    }
+    Connections {
+        target: backend
+        function onPathChanged() { bar.hideLinkTip() }
+    }
     // /: search this folder and every folder below it, as you type. The
     // results replace the folder until Escape, or until going elsewhere.
     readonly property bool searching: backend.folder.query.length > 0 || backend.folder.narrow.length > 0 || searchFocused
@@ -284,7 +313,16 @@ Rectangle {
                         }
                         FolioText {
                             text: crumb.modelData.name
-                            color: crumb.last || crumbDrop.lit ? theme.brightForeground : crumbMouse.containsMouse ? theme.foreground : theme.secondaryForeground
+                            // A segment that is itself a link is drawn in the
+                            // accent, or in red if the link leads nowhere,
+                            // so the bar shows the same as the link chip.
+                            color: {
+                                if (crumb.modelData.isSymlink)
+                                    return crumb.modelData.linkBroken ? theme.red : theme.accent
+                                if (crumb.last || crumbDrop.lit)
+                                    return theme.brightForeground
+                                return crumbMouse.containsMouse ? theme.foreground : theme.secondaryForeground
+                            }
                             size: 14
                             font.weight: crumb.last ? Font.DemiBold : Font.Normal
                             // Files dropped on a folder up the path land in
@@ -315,8 +353,27 @@ Rectangle {
                                 anchors.margins: -4
                                 hoverEnabled: true
                                 // The folder you're in opens the path for typing, as Ctrl+L does.
+                                // Shift+click switches the bar between the
+                                // navigated path and the real one, staying
+                                // in this folder.
                                 cursorShape: crumb.last ? Qt.IBeamCursor : Qt.PointingHandCursor
-                                onClicked: crumb.last ? bar.editPath() : backend.navigate(crumb.modelData.path)
+                                // The tip is drawn on the bar, outside the
+                                // clipped crumbs, so it isn't cut off.
+                                onContainsMouseChanged: {
+                                    if (containsMouse && crumb.modelData.isSymlink && crumb.modelData.resolved) {
+                                        const p = mapToItem(bar, 0, height + 6)
+                                        bar.showLinkTip(crumb.modelData.resolved, p)
+                                    } else {
+                                        bar.hideLinkTip()
+                                    }
+                                }
+                                onClicked: (mouse) => {
+                                    if (mouse.modifiers & Qt.ShiftModifier) {
+                                        backend.toggleResolvedPath()
+                                        return
+                                    }
+                                    crumb.last ? bar.editPath() : backend.navigate(crumb.modelData.path)
+                                }
                             }
                         }
                     }
@@ -369,4 +426,41 @@ Rectangle {
     }
 
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
+
+    // Hover tip for a linked segment: painted here so the clipped
+    // crumbs don't cut the real path off.
+    Rectangle {
+        id: linkTip
+        objectName: "linkTip"
+        visible: false
+        z: 20
+        property string text: ""
+        color: theme.tooltipBackground
+        border.width: 1
+        border.color: Qt.alpha(theme.foreground, 0.12)
+        radius: Math.min(4, theme.radius)
+        // As wide as the path, but never wider than the bar: a long path
+        // wraps (anywhere, as it has no spaces) instead of running off
+        // either edge, where placing it can't bring it back.
+        readonly property real room: Math.max(0, bar.width - 16)
+        width: Math.min(tipMeasure.implicitWidth + 22, room)
+        height: tipLabel.implicitHeight + 14
+        // The path's width on one line, which a wrapped label can't tell.
+        FolioText {
+            id: tipMeasure
+            visible: false
+            text: linkTip.text
+            size: 13
+        }
+        FolioText {
+            id: tipLabel
+            objectName: "linkTipLabel"
+            anchors.centerIn: parent
+            width: linkTip.width - 22
+            text: linkTip.text
+            size: 13
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            color: theme.tooltipForeground
+        }
+    }
 }

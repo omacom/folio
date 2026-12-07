@@ -142,6 +142,13 @@ public:
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE bool isSelected(int row) const;
     Q_INVOKABLE QStringList selectedPaths() const;
+    // The folders opened in place.
+    QStringList expandedPaths() const;
+    // What the next setPath() keeps instead of dropping: these items stay
+    // selected and these folders open (for the same folder under another
+    // name, whose items are named the same). Taken by that call or, if it
+    // goes nowhere, dropped by carryOver({}, {}).
+    void carryOver(const QStringList &selected, const QStringList &expanded);
 
     // The tree: a folder opened in place lists its items right under it, a
     // level deeper, read in the background; closed, they go, and so does
@@ -288,6 +295,8 @@ private:
     // The folders opened in place, by path, and what each was last read to
     // hold. One just opened is in m_expanded until its listing arrives.
     QSet<QString> m_expanded;
+    QStringList m_carrySelected;
+    QStringList m_carryExpanded;
     QHash<QString, QVector<Entry>> m_open;
     // Each opening's own number, while it's read, so a reading from before
     // the folder was closed and opened again is dropped.

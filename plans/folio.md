@@ -30,7 +30,7 @@ Done, tested, and verified offscreen:
 - Sort by name, kind, newest, oldest or size.
 - Split view (Ctrl+Alt+N, Ctrl+W closes): two folder panes side by side, each with its own path, history and selection; sidebar and details follow the active pane. New windows (Ctrl+N) open in the running process.
 - Multi-select: Shift+click/arrows for ranges, Alt+click to add or remove, rubber band on empty space, Ctrl+A; file actions and drags act on the selection.
-- Path entry (Ctrl+L): ~ and relative paths, a file selects itself in its folder, Tab completes folder names.
+- Path entry (Ctrl+L): ~ and relative paths, a file selects itself in its folder, Tab completes folder names. A linked segment is drawn in the accent; Shift+click or Ctrl+Shift+L switches to the real path without a history step.
 - `/` searches this folder and every folder below it by name as you type: a live breadth-first walk, nearest first, that stays on the folder's drive and doesn't follow symlinked folders.
 - Three views, remembered between launches: Finder-style columns (Ctrl+1, the first launch's), list with name, size and date (Ctrl+2; a tree, folders opening in place; no headings; the date then the size step aside when narrow), and grid (Ctrl+3).
 - Preview pane: large preview, the system's type name, size, modified, dimensions, opening lines of text files, Open.

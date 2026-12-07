@@ -148,13 +148,72 @@ QVariantList Backend::crumbs() const {
     }
 
     QVariantList crumbs{QVariantMap{{"name", label}, {"path", base}}};
+    {
+        QVariantMap first = crumbs.first().toMap();
+        markCrumbLink(first, base, m_home);
+        crumbs[0] = first;
+    }
     const QString rest = p.mid(base.length());
     QString walk = base;
     for (const QString &part : rest.split('/', Qt::SkipEmptyParts)) {
         walk = walk.endsWith('/') ? walk + part : walk + "/" + part;
-        crumbs << QVariantMap{{"name", part}, {"path", walk}};
+        QVariantMap crumb{{"name", part}, {"path", walk}};
+        markCrumbLink(crumb, walk, m_home);
+        crumbs << crumb;
     }
     return crumbs;
+}
+
+QString Backend::tildePath(const QString &path, const QString &home) {
+    if (home.isEmpty() || path.isEmpty())
+        return path;
+    if (path == home)
+        return QStringLiteral("~");
+    if (path.startsWith(home + QLatin1Char('/')))
+        return QLatin1Char('~') + path.mid(home.size());
+    return path;
+}
+
+void Backend::markCrumbLink(QVariantMap &crumb, const QString &path, const QString &home) {
+    const QFileInfo info(path);
+    if (!info.isSymLink())
+        return;
+    crumb.insert(QStringLiteral("isSymlink"), true);
+    const QString canonical = info.canonicalFilePath();
+    if (canonical.isEmpty() || !info.exists())
+        crumb.insert(QStringLiteral("linkBroken"), true);
+    QString resolved = canonical;
+    if (resolved.isEmpty()) {
+        resolved = info.symLinkTarget();
+        if (resolved.isEmpty())
+            resolved = info.readSymLink();
+    }
+    crumb.insert(QStringLiteral("resolved"), tildePath(resolved, home));
+}
+
+QString Backend::pairedPath(const QString &previous, const QString &previousAlt, const QString &clean) const {
+    if (FolderModel::isView(clean) || clean == trashPath())
+        return {};
+    // A path that still goes through a link switches to the fully resolved
+    // folder, not a half-resolved name along the way.
+    const QString real = QFileInfo(clean).canonicalFilePath();
+    if (!real.isEmpty() && real != clean)
+        return real;
+    // Already on the real path: keep the logical name, mapped from the
+    // folder we left, so a swap can take you back.
+    if (!previousAlt.isEmpty() && !previous.isEmpty() && previous != clean) {
+        const auto mapped = [&](const QString &from, const QString &to) -> QString {
+            if (from == QLatin1String("/"))
+                return QDir::cleanPath(to + clean);
+            if (!clean.startsWith(from + QLatin1Char('/')))
+                return {};
+            return QDir::cleanPath(to + clean.mid(from.size()));
+        };
+        if (const QString other = mapped(previous, previousAlt); !other.isEmpty()
+            && other != clean && QFileInfo(other).isDir())
+            return other;
+    }
+    return {};
 }
 
 QString Backend::s_settingsFile;
@@ -351,13 +410,21 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     if (record) {
         if (m_index >= 0 && m_history.value(m_index) == clean)
             return true;
+        const QString previous = this->path();
+        const QString previousAlt = (m_index >= 0 && m_index < m_alts.size()) ? m_alts.at(m_index) : QString();
         m_history = m_history.mid(0, m_index + 1);
+        m_alts = m_alts.mid(0, m_index + 1);
         m_history << clean;
+        m_alts << pairedPath(previous, previousAlt, clean);
         m_index = m_history.size() - 1;
         emit historyChanged();
     }
     m_pendingSelection = selection;
     m_arrival = arrival;
+    if (arrival != Arrival::Swapped) {
+        m_swapFrom.clear();
+        m_swapTo.clear();
+    }
     const bool wasNavigating = m_navigating;
     if (!wasNavigating) {
         m_navigating = true;
@@ -459,6 +526,87 @@ void Backend::forward() {
         --m_index;
     else
         emit historyChanged();
+}
+
+bool Backend::canToggleResolvedPath() const {
+    return m_index >= 0 && m_index < m_alts.size() && !m_alts.at(m_index).isEmpty();
+}
+
+namespace {
+// `path` as it is under `to` when `from` is renamed to it: a folder's items
+// keep their names, so what was inside one name is inside the other.
+QString remapped(const QString &path, const QString &from, const QString &to) {
+    if (path == from)
+        return to;
+    const QString inside = from.endsWith(QLatin1Char('/')) ? from : from + QLatin1Char('/');
+    if (!path.startsWith(inside))
+        return path;
+    return (to.endsWith(QLatin1Char('/')) ? to : to + QLatin1Char('/')) + path.mid(inside.size());
+}
+} // namespace
+
+QString Backend::swapRemap(const QString &path) const {
+    return m_swapFrom.isEmpty() ? path : remapped(path, m_swapFrom, m_swapTo);
+}
+
+void Backend::toggleResolvedPath() {
+    // The swap is not a history entry: this is the same folder under its
+    // other name, so Back still leaves it rather than undoing the switch.
+    if (!canToggleResolvedPath())
+        return;
+    const QString here = path();
+    const QString stored = m_alts.at(m_index);
+    // The pairing was made when the folder was opened, and a link can be
+    // pointed somewhere else since: so the other name is worked out again
+    // now, and only a switch to the folder that was shown is made.
+    const QString real = QFileInfo(here).canonicalFilePath();
+    QString there;
+    bool stale = false;
+    if (real.isEmpty()) {
+        stale = true;
+    } else if (real != here) {
+        // Shown by a link's name: the folder it leads to now.
+        there = real;
+        stale = real != stored;
+    } else {
+        // Shown by its real path: the link name it was reached by must
+        // still lead here.
+        there = stored;
+        stale = QFileInfo(stored).canonicalFilePath() != here || !QFileInfo(stored).isDir();
+    }
+    if (stale) {
+        // Say so, and keep what's true now: a link's new target can be
+        // switched to next time, and a name that leads elsewhere is let go.
+        const QString name = real != here ? here : stored;
+        m_alts[m_index] = real.isEmpty() || real == here ? QString() : real;
+        emit historyChanged();
+        setMessage(tr("%1 leads somewhere else now.").arg(tildePath(name, m_home)));
+        return;
+    }
+    if (there == here)
+        return;
+    // The selection, the open folders and (through the view) the cursor go
+    // across, under the other name.
+    const QStringList selected = m_folder.selectedPaths();
+    const QStringList expanded = m_folder.expandedPaths();
+    QStringList selectedThere, expandedThere;
+    for (const QString &item : selected)
+        selectedThere << remapped(item, here, there);
+    for (const QString &folder : expanded)
+        expandedThere << remapped(folder, here, there);
+    m_folder.carryOver(selectedThere, expandedThere);
+    m_swapFrom = here;
+    m_swapTo = there;
+    const bool went = go(there, false, Arrival::Swapped);
+    m_folder.carryOver({}, {});
+    if (!went) {
+        m_swapFrom.clear();
+        m_swapTo.clear();
+        return;
+    }
+    m_history[m_index] = there;
+    m_alts[m_index] = here;
+    emit historyChanged();
 }
 
 QString Backend::driveName(const QString &root) const {

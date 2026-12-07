@@ -24,6 +24,7 @@
   "%1 is no longer there.": "%1 is no longer there.",
   "%1 isn't a folder.": "%1 isn't a folder.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 keeps at most %2 characters of a drive's name.",
+  "%1 leads somewhere else now.": "%1 leads somewhere else now.",
   "%1 of %2": "%1 of %2",
   "%1 printed too much.": "%1 printed too much.",
   "%1 stopped with code %2.": "%1 stopped with code %2.",
@@ -429,6 +430,7 @@
   "Show hidden files": "Show hidden files",
   "Show in Home": "Show in Home",
   "Show only what matches, as you type": "Show only what matches, as you type",
+  "Show the real or the navigated path": "Show the real or the navigated path",
   "Show the whole queue": "Show the whole queue",
   "Show these shortcuts": "Show these shortcuts",
   "Sidebar, panes and details": "Sidebar, panes and details",
@@ -526,6 +528,7 @@
     "other": "and %Ln more"
   },
   "click": "click",
+  "click the path": "click the path",
   "data not yet available": "data not yet available",
   "drag on empty space": "drag on empty space",
   "file not found": "file not found",
