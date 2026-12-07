@@ -158,7 +158,7 @@ private slots:
                 width: 640; height: 240; visible: true
                 %1 {
                     id: entry; objectName: "entry"; width: 300; y: 20; height: %3
-                    index: 0; name: "notes.txt"; path: "/notes.txt"; isDir: false
+                    index: 0; name: "notes.txt"; path: "/notes.txt"; isDir: false; isSymlink: false
                     kind: "text"; mime: "text/plain"; extension: "TXT"
                     size: 1; modified: new Date(0); itemCount: -1; icon: ""; selected: false
                     %2
@@ -221,7 +221,7 @@ private slots:
                 property int opened: 0
                 %1 {
                     width: 300; y: 20; height: %3
-                    index: 0; name: "folder"; path: folder; isDir: true
+                    index: 0; name: "folder"; path: folder; isDir: true; isSymlink: false
                     kind: "folder"; mime: "inode/directory"; extension: ""
                     size: 0; modified: new Date(0); itemCount: 0; icon: ""; selected: false
                     %2
@@ -3209,7 +3209,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
-        const QVariantMap item{{"index", 0}, {"name", "nightly"}, {"path", folder}, {"isDir", true}, {"kind", "folder"},
+        const QVariantMap item{{"index", 0}, {"name", "nightly"}, {"path", folder}, {"isDir", true}, {"isSymlink", false}, {"kind", "folder"},
                                {"mime", "inode/directory"}, {"extension", QString()}, {"itemCount", 0}, {"icon", QString()},
                                {"size", 0}, {"modified", QDateTime::currentDateTime()}, {"selected", false},
                                {"depth", 0}, {"expanded", false}};
@@ -5374,7 +5374,7 @@ private slots:
                     id: entry; objectName: "entry"
                     x: 20; y: 20; width: 320; height: 300
                     zoom: 1
-                    index: 0; name: "target"; path: targetPath; isDir: true
+                    index: 0; name: "target"; path: targetPath; isDir: true; isSymlink: false
                     kind: "folder"; mime: "inode/directory"; extension: ""
                     size: 0; modified: new Date(0); itemCount: 0; icon: ""; selected: false
                 }
@@ -6960,7 +6960,7 @@ private slots:
                     objectName: "pluginTile"
                     anchors.fill: parent
                     index: 0; name: "peer"; path: "plugin:tailnet/peer"
-                    isDir: false; kind: "item"; mime: ""; extension: "100.64.0.1"
+                    isDir: false; isSymlink: false; kind: "item"; mime: ""; extension: "100.64.0.1"
                     itemCount: 0; icon: "file"; size: 0; modified: new Date(0)
                     selected: false; current: false; cursor: false
                 }

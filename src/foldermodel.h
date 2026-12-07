@@ -62,12 +62,16 @@ public:
         IconRole,
         DepthRole,
         ExpandedRole,
+        IsSymlinkRole,
     };
 
     struct Entry {
         QString name;
         QString path;
         bool isDir = false;
+        // A symbolic link, working or not: isDir and the rest describe
+        // what it points to.
+        bool isSymlink = false;
         qint64 size = 0;
         QDateTime modified;
         QString kind;

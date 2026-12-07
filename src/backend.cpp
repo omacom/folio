@@ -789,6 +789,10 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             haveStat = true;
             if (stx.stx_mask & STATX_MODE)
                 read.insert("permissions", permissionsText(stx.stx_mode));
+            // A working link says where it leads too, not only a broken one.
+            const QString target = QFileInfo(path).readSymLink();
+            if (!target.isEmpty())
+                read.insert("linkTarget", target);
             if (knownInvalidLink) {
                 const FolderModel::Entry fresh = FolderModel::entryFor(QFileInfo(path), QMimeDatabase());
                 resolvedKind = fresh.kind;

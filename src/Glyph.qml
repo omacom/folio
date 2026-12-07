@@ -53,6 +53,42 @@ Item {
         return "M3 8Q3 6 5 6H10L12 8H19Q21 8 21 10V17Q21 19 19 19H5Q3 19 3 17Z"
     }
 
+    // The drawn path's box on the 24-unit grid, so a mark can sit inside
+    // the icon rather than on the item's square.
+    readonly property rect bounds: {
+        if (picture)
+            return Qt.rect(3, 3, 18, 18)
+        switch (name) {
+        case "folder": return Qt.rect(3, 6, 18, 13)
+        case "documents": return Qt.rect(6, 3, 12, 18)
+        case "pictures":
+        case "videos": return Qt.rect(3, 5, 18, 14)
+        case "music": return Qt.rect(4, 3, 16.5, 16.5)
+        case "archive":
+        case "spreadsheet":
+        case "executable": return Qt.rect(3, 4, 18, 16)
+        case "disc":
+        case "recent": return Qt.rect(3, 3, 18, 18)
+        case "code": return Qt.rect(4, 6, 16, 12)
+        case "presentation": return Qt.rect(3, 4, 18, 17)
+        case "font": return Qt.rect(4, 4, 16, 16)
+        case "database": return Qt.rect(4.5, 4, 15, 16)
+        case "package": return Qt.rect(4, 3, 16, 18)
+        case "audio": return Qt.rect(4, 4, 16, 16)
+        default: return Qt.rect(6, 3, 12, 18)
+        }
+    }
+
+    // That box, centred in a cell the way this glyph is when it's
+    // anchors.centerIn its parent.
+    function boxIn(cellWidth, cellHeight) {
+        const gs = effectiveSize
+        const s = gs / 24
+        const ox = (cellWidth - gs) / 2
+        const oy = (cellHeight - gs) / 2
+        return Qt.rect(ox + bounds.x * s, oy + bounds.y * s, bounds.width * s, bounds.height * s)
+    }
+
     // Glyphs come with every row, tile and menu entry, so only the drawing
     // for this name is built. Any other name, "file" among them, is a page.
     readonly property string path: {
@@ -100,6 +136,10 @@ Item {
         case "audio": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
         case "check": return "M5 12l5 5 9-10"
         case "close": return "M6 6l12 12M18 6L6 18"
+        // Two interlocking loops, for a symbolic link's corner mark.
+        case "link-chain": return "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
+        // The same loops, parted, with a slash so a broken link still reads at list size.
+        case "link-chain-broken": return "M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71M8.5 15.5l7-7"
         default: return page()
         }
     }

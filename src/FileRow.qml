@@ -13,6 +13,7 @@ Item {
     required property string name
     required property string path
     required property bool isDir
+    required property bool isSymlink
     required property string kind
     required property string mime
     required property string extension
@@ -156,11 +157,26 @@ Item {
                 layer.enabled: thumb.layer.enabled
             }
             Glyph {
+                id: rowGlyph
                 anchors.centerIn: parent
                 visible: !thumb.visible
                 name: row.glyph
                 size: Math.round(16 * row.zoom)
                 color: row.isDir && !row.cut ? theme.accent : theme.secondaryForeground
+            }
+            // Inside the picture itself — the folder or page glyph, or a
+            // thumbnail — not on the square around it. Shrinks at list size
+            // rather than hanging off the icon.
+            LinkBadge {
+                visible: row.isSymlink
+                kind: row.kind
+                readonly property rect over: thumb.visible
+                    ? Qt.rect(thumb.x, thumb.y, thumb.width, thumb.height)
+                    : rowGlyph.boxIn(parent.width, parent.height)
+                readonly property rect mark: Format.cornerMark(over, Math.max(8, Math.round(row.picture * 0.5)), 1)
+                x: mark.x
+                y: mark.y
+                size: mark.width
             }
         }
         // The name and the date are aligned explicitly, so that they're

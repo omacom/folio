@@ -5659,6 +5659,117 @@ private slots:
         QVERIFY(!pane->property("listed").toBool());
     }
 
+    void symlinksAreMarkedWorkingOrNot()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("real.txt"), "hello");
+        QVERIFY(QDir(dir.path()).mkdir("real-folder"));
+        QVERIFY(QFile::link(dir.filePath("real.txt"), dir.filePath("file-link.txt")));
+        QVERIFY(QFile::link("real-folder", dir.filePath("folder-link")));
+        QVERIFY(QFile::link("/nonexistent/gone", dir.filePath("broken-link")));
+
+        const auto findEntry = [](const QVector<FolderModel::Entry> &entries, const QString &name) {
+            for (const auto &e : entries)
+                if (e.name == name)
+                    return e;
+            return FolderModel::Entry{};
+        };
+
+        // A link is marked as one, working or not, and still lists as what
+        // it leads to: a linked folder is a folder.
+        const auto entries = FolderModel::list(dir.path(), false, "name", nullptr);
+        QVERIFY(!findEntry(entries, "real.txt").isSymlink);
+        QVERIFY(!findEntry(entries, "real-folder").isSymlink);
+        const auto fileLink = findEntry(entries, "file-link.txt");
+        QVERIFY(fileLink.isSymlink);
+        QCOMPARE(fileLink.kind, QString("text"));
+        const auto folderLink = findEntry(entries, "folder-link");
+        QVERIFY(folderLink.isSymlink);
+        QVERIFY(folderLink.isDir);
+        QCOMPARE(folderLink.kind, QString("folder"));
+        const auto broken = findEntry(entries, "broken-link");
+        QVERIFY(broken.isSymlink);
+        QCOMPARE(broken.kind, QString("broken"));
+
+        // entryFor() and search() mark them the same way, and the model and
+        // its maps carry the mark.
+        const QMimeDatabase mimes;
+        QVERIFY(FolderModel::entryFor(QFileInfo(dir.filePath("folder-link")), mimes).isSymlink);
+        QVERIFY(FolderModel::entryFor(QFileInfo(dir.filePath("broken-link")), mimes).isSymlink);
+        QVERIFY(!FolderModel::entryFor(QFileInfo(dir.filePath("real-folder")), mimes).isSymlink);
+        const auto searched = FolderModel::search(dir.path(), "link", false, "name");
+        QCOMPARE(searched.size(), 3);
+        for (const auto &e : searched)
+            QVERIFY2(e.isSymlink, qPrintable(e.name));
+        QCOMPARE(FolderModel::toMap(folderLink).value("isSymlink").toBool(), true);
+        QVERIFY(FolderModel().roleNames().values().contains("isSymlink"));
+
+        // A working link's details say where it leads, as a broken one's do.
+        Backend backend(dir.path());
+        backend.describe(FolderModel::toMap(folderLink));
+        QTRY_COMPARE(backend.details().value("linkTarget").toString(), QString("real-folder"));
+        backend.describe(FolderModel::toMap(fileLink));
+        QTRY_COMPARE(backend.details().value("linkTarget").toString(), dir.filePath("real.txt"));
+        QVERIFY(backend.details().contains("permissions"));
+        backend.describe(FolderModel::toMap(findEntry(entries, "real.txt")));
+        QTRY_COMPARE(backend.details().value("path").toString(), dir.filePath("real.txt"));
+        QTRY_VERIFY(backend.details().contains("permissions"));
+        QVERIFY(!backend.details().contains("linkTarget"));
+
+        // Each view draws the mark on a link's picture, and only there.
+        Theme theme(dir.filePath("theme"));
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
+        for (const QString &view : {QString("FileTile"), QString("FileRow")}) {
+            QQmlComponent component(&engine);
+            component.setData(QString("import QtQuick\n%1 { width: 300; height: 160 }\n").arg(view).toUtf8(),
+                              QUrl::fromLocalFile(sourceFolder() + "/LinkBadgeTest.qml"));
+            for (const auto &e : {fileLink, folderLink, broken, findEntry(entries, "real.txt")}) {
+                QVariantMap props = FolderModel::toMap(e);
+                props.remove("details");
+                props.insert("index", 0);
+                props.insert("selected", false);
+                props.insert("expanded", false);
+                if (view == "FileTile") {
+                    props.remove("depth");
+                    props.remove("expanded");
+                }
+                std::unique_ptr<QObject> item(component.createWithInitialProperties(props));
+                QVERIFY2(item, qPrintable(component.errorString()));
+                auto *badge = item->findChild<QQuickItem *>("linkBadge");
+                QVERIFY2(badge, qPrintable(view + " " + e.name));
+                QCOMPARE(badge->isVisible(), e.isSymlink);
+                // A link that leads nowhere keeps its warning colour.
+                QCOMPARE(badge->property("invalid").toBool(), e.kind == "broken");
+                // The mark sits inside the picture, not hanging off it.
+                if (e.isSymlink) {
+                    auto *box = badge->parentItem();
+                    QVERIFY(box);
+                    QVERIFY2(badge->width() >= 4, qPrintable(view + " " + e.name));
+                    QVERIFY2(badge->x() >= -0.05, qPrintable(view + " " + e.name
+                        + QString(" x=%1").arg(badge->x())));
+                    QVERIFY2(badge->y() >= -0.05, qPrintable(view + " " + e.name
+                        + QString(" y=%1").arg(badge->y())));
+                    QVERIFY2(badge->x() + badge->width() <= box->width() + 0.05,
+                             qPrintable(view + " " + e.name
+                                 + QString(" right=%1 box=%2")
+                                       .arg(badge->x() + badge->width())
+                                       .arg(box->width())));
+                    QVERIFY2(badge->y() + badge->height() <= box->height() + 0.05,
+                             qPrintable(view + " " + e.name
+                                 + QString(" bottom=%1 box=%2")
+                                       .arg(badge->y() + badge->height())
+                                       .arg(box->height())));
+                }
+            }
+        }
+    }
+
+
     void danglingSymlinksHandledInFileOpsAndNavigation()
     {
         QTemporaryDir dir;
