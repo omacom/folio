@@ -271,6 +271,12 @@ FocusScope {
     Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.viewKeys; onActivated: pane.zoomBy(-1) }
     Shortcut { sequence: "Ctrl+0"; enabled: pane.viewKeys; onActivated: pane.zoom = 1 }
     Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path) }
+    Shortcut {
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        autoRepeat: false
+        enabled: pane.keys && !backend.choosing
+        onActivated: if (pane.current.isDir && pane.current.path) backend.newWindow(pane.current.path)
+    }
     Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: pane.keys; onActivated: backend.goUp() }
     Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }

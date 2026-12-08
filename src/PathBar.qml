@@ -135,6 +135,16 @@ Rectangle {
                 if (backend.goTyped(text))
                     bar.stopEditing()
             }
+            Keys.onPressed: (event) => {
+                if (!backend.choosing
+                        && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                        && (event.modifiers & Qt.ControlModifier)
+                        && !(event.modifiers & (Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier))) {
+                    event.accepted = true
+                    if (!event.isAutoRepeat && backend.goTyped(text, true))
+                        bar.stopEditing()
+                }
+            }
             Keys.onEscapePressed: bar.stopEditing()
             Keys.onTabPressed: {
                 text = backend.completePath(text)
@@ -197,11 +207,27 @@ Rectangle {
             onActiveFocusChanged: if (!activeFocus && backend.folder.narrow === "") bar.narrowing = false
             // No name holds a /, so typing one while narrowing searches
             // every folder below for what's typed, as / does over the folder.
+            // Ctrl+Enter while narrowing opens the first match if it's a
+            // folder, in a new window, and never opens a file in this pane.
             Keys.onPressed: (event) => {
                 if (bar.narrowing && event.text === "/") {
                     if (backend.path !== "recent:")
                         bar.search()
                     event.accepted = true
+                    return
+                }
+                if (bar.narrowing && !backend.choosing
+                        && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                        && (event.modifiers & Qt.ControlModifier)
+                        && !(event.modifiers & (Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier))) {
+                    event.accepted = true
+                    if (!event.isAutoRepeat && backend.folder.narrow.trim().length > 0 && backend.folder.count > 0) {
+                        const first = backend.folder.get(0)
+                        if (first.isDir && first.path) {
+                            bar.editDone()
+                            backend.newWindow(first.path)
+                        }
+                    }
                 }
             }
             // Narrowing, Enter opens the first match, as it would from the
@@ -284,7 +310,7 @@ Rectangle {
                         }
                         FolioText {
                             text: crumb.modelData.name
-                            color: crumb.last || crumbDrop.lit ? theme.brightForeground : crumbMouse.containsMouse ? theme.foreground : theme.secondaryForeground
+                            color: crumb.last || crumbDrop.lit ? theme.brightForeground : crumbHover.hovered ? theme.foreground : theme.secondaryForeground
                             size: 14
                             font.weight: crumb.last ? Font.DemiBold : Font.Normal
                             // Files dropped on a folder up the path land in
@@ -309,14 +335,27 @@ Rectangle {
                                 folder: crumb.last ? "" : crumb.modelData.path
                                 springs: false
                             }
-                            MouseArea {
-                                id: crumbMouse
-                                anchors.fill: parent
-                                anchors.margins: -4
-                                hoverEnabled: true
+                            HoverHandler {
+                                id: crumbHover
+                                margin: 4
                                 // The folder you're in opens the path for typing, as Ctrl+L does.
                                 cursorShape: crumb.last ? Qt.IBeamCursor : Qt.PointingHandCursor
-                                onClicked: crumb.last ? bar.editPath() : backend.navigate(crumb.modelData.path)
+                            }
+                            TapHandler {
+                                id: crumbTap
+                                margin: 4
+                                acceptedButtons: !backend.choosing ? (Qt.LeftButton | Qt.MiddleButton) : Qt.LeftButton
+                                onTapped: (eventPoint, button) => {
+                                    if (!backend.choosing && (button === Qt.MiddleButton || (crumbTap.point.modifiers & Qt.ControlModifier))) {
+                                        if (crumbTap.tapCount === 1)
+                                            backend.newWindow(crumb.modelData.path)
+                                    } else if (button === Qt.LeftButton) {
+                                        if (crumb.last)
+                                            bar.editPath()
+                                        else
+                                            backend.navigate(crumb.modelData.path)
+                                    }
+                                }
                             }
                         }
                     }

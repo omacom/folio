@@ -1,8 +1,8 @@
 import QtQuick
 
-// The menu of a drive in the sidebar: Mount, Eject (or Unmount, as its
-// button does), and Format… for a stick, card or other drive plugged in
-// that udisks knows, as long as it doesn't hold the system.
+// The menu of a drive in the sidebar: Mount, Open in New Window, Eject (or
+// Unmount, as its button does), and Format… for a stick, card or other drive
+// plugged in that udisks knows, as long as it doesn't hold the system.
 FolioMenu {
     id: menu
 
@@ -13,6 +13,7 @@ FolioMenu {
 
     // Mounted already, it's opened; not yet, it's mounted, then opened.
     signal openRequested(var drive)
+    signal newWindowRequested(var drive)
     signal formatRequested(var disk)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
@@ -22,12 +23,18 @@ FolioMenu {
         disk = row.path ? fileOps.driveAt(row.path) : ({})
         openAt(near, at)
         // The first entry is highlighted already, as in the folders' menu.
-        currentIndex = 0
+        highlightFirst()
     }
 
     FolioMenuItem {
         text: qsTr("Mount")
         onTriggered: menu.openRequested(menu.drive)
+    }
+    FolioMenuItem {
+        shown: !backend.choosing
+        text: qsTr("Open in New Window")
+        keys: "Ctrl+⏎"
+        onTriggered: menu.newWindowRequested(menu.drive)
     }
     FolioMenuItem {
         shown: !!menu.drive.release

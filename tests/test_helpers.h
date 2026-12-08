@@ -310,6 +310,23 @@ inline void closeAndFlush(QQuickWindow *window)
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+inline QList<QWindow *> folioWindows()
+{
+    QList<QWindow *> out;
+    for (QWindow *w : QGuiApplication::topLevelWindows())
+        if (w->isVisible() && w->property("activePane").isValid())
+            out << w;
+    return out;
+}
+
+inline QQuickWindow *findNewFolioWindow(const QList<QWindow *> &before)
+{
+    for (QWindow *w : folioWindows())
+        if (!before.contains(w))
+            return qobject_cast<QQuickWindow *>(w);
+    return nullptr;
+}
+
 inline QQuickItem *findVisibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &match)
 {
     if (!root || !root->isVisible())

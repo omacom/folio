@@ -134,6 +134,12 @@ FolioMenu {
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
     }
+    FolioMenuItem {
+        shown: fileMenu.forFolder && !backend.choosing
+        text: qsTr("Open in New Window")
+        keys: "Ctrl+⏎"
+        onTriggered: backend.newWindow(fileMenu.target.path)
+    }
     // Every app that says it can open this type, the default first.
     FolioMenu {
         id: openWithMenu
