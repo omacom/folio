@@ -117,7 +117,7 @@ ApplicationWindow {
                         FolioText {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignLeft
-                            text: win.item.name || ""
+                            text: Format.oneLine(win.item.name || "")
                             color: theme.brightForeground
                             size: 15
                             font.weight: Font.DemiBold

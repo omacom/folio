@@ -68,6 +68,14 @@ function spaced(text) {
     return text.replace(/[\u00a0\u202f]/g, " ")
 }
 
+// A name or path as a one-line label shows it: a file name can carry line
+// breaks and other control characters (legal on Linux, and what a copied
+// title comes with), which a label would draw as breaks, spilling out of
+// its row. As spaces, the label elides like any other long name.
+function oneLine(text) {
+    return (text || "").replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, " ")
+}
+
 // A folder's contents; nothing until they've been counted.
 function count(n) {
     return n === 0 ? qsTr("Empty") : n > 0 ? qsTr("%Ln items", "", n) : ""
@@ -160,7 +168,8 @@ function keys(text) {
     return text.replace(/(\S)\+(?=\S)/g, "$1 + ")
 }
 
-// Replaces a leading home folder with "~", matching PreviewPane.
+// Replaces a leading home folder with "~", matching PreviewPane, on one
+// line like the labels that show it.
 function homeless(path, home) {
-    return home && path && path.startsWith(home + "/") ? "~" + path.slice(home.length) : (path || "")
+    return oneLine(home && path && path.startsWith(home + "/") ? "~" + path.slice(home.length) : (path || ""))
 }

@@ -290,7 +290,7 @@ Rectangle {
             FolioText {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
-                text: pane.item.name || ""
+                text: Format.oneLine(pane.item.name || "")
                 color: theme.brightForeground
                 size: 15
                 font.weight: Font.DemiBold

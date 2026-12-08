@@ -93,7 +93,7 @@ Item {
         anchors.topMargin: 12
         anchors.horizontalCenter: parent.horizontalCenter
         width: parent.width - 28
-        text: tile.name
+        text: Format.oneLine(tile.name)
         color: tile.cut ? theme.secondaryForeground : tile.current ? theme.accent : theme.foreground
         size: 12
         horizontalAlignment: Text.AlignHCenter

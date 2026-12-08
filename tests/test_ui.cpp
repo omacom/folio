@@ -901,6 +901,60 @@ private slots:
         }
     }
 
+    // A name carrying line breaks (legal on Linux, and what a copied title
+    // comes with): the breaks are drawn as spaces, so a row's label stays
+    // on its one line and elides like any long name, instead of spilling
+    // over the row below it.
+    void namesWithLineBreaksStayOnOneLine()
+    {
+        QTemporaryDir home;
+        const QString name = "first line\nsecond line.txt";
+        const QString shown = "first line second line.txt";
+        write(home.filePath(name), "x");
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QTRY_COMPARE(backend.folder()->rowCount(), 1);
+        for (const QString &view : QStringList{"FolderList", "FolderGrid"}) {
+            QQmlComponent component(&engine);
+            component.setData(QString(R"(
+                import QtQuick
+                Window {
+                    width: 900; height: 480; visible: true
+                    %1 { anchors.fill: parent }
+                }
+            )").arg(view).toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/LineBreakNamesTest.qml"));
+            std::unique_ptr<QObject> root(component.create());
+            QVERIFY2(root, qPrintable(component.errorString()));
+            QList<QQuickItem *> labels;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (item->property("text").toString() == shown && item->property("lineCount").isValid())
+                    labels << item;
+                for (auto *child : item->childItems())
+                    walk(child);
+            };
+            QTRY_VERIFY2((labels.clear(), walk(qobject_cast<QQuickWindow *>(root.get())->contentItem()), !labels.isEmpty()),
+                         qPrintable(view));
+            for (QQuickItem *label : labels) {
+                QVERIFY2(!label->property("text").toString().contains('\n'), qPrintable(view));
+                // A row is one line high: breaks drawn as spaces keep its
+                // label there. (The grid's tile may wrap by width instead.)
+                if (view == "FolderList")
+                    QCOMPARE(label->property("lineCount").toInt(), 1);
+            }
+        }
+    }
+
     // A place picked in the sidebar is the first column shown, with the
     // folders above it scrolled out of sight to the left; going up shows
     // them again.
