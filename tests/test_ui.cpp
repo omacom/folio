@@ -1584,6 +1584,13 @@ private slots:
         QCOMPARE(around("notes.txt", "text/plain"), QStringList({"Make Executable", "Copy Git Link", "Copy To"}));
     }
 
+    void fileMenuPutsRenameCopyCutAndCopyPathInARowOnTop_data()
+    {
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("left to right") << false;
+        QTest::newRow("mirrored") << true;
+    }
+
     void fileMenuPutsRenameCopyCutAndCopyPathInARowOnTop()
     {
         // On an item, Rename, Copy, Cut and Copy Path are glyphs in one row
@@ -1592,11 +1599,18 @@ private slots:
         // keeps Copy Path as an entry. A click on a glyph, or Return on the
         // one lit, does what its entry did and closes the menu; the arrow
         // keys come to the row as to an entry, and Left and Right go along it.
+        // Mirrored, the row runs right to left, and so do Left and Right.
+        QFETCH(bool, mirrored);
         QTemporaryDir home;
         const QString file = home.filePath("notes.txt");
         write(file, "x");
         Theme theme(home.filePath("theme"));
         Translator translator(home.filePath("language"), home.path());
+        // As the translator does for a right-to-left language (after this
+        // one has set English's), before the menu's made, as in the app.
+        const Qt::LayoutDirection savedDir = QGuiApplication::layoutDirection();
+        const auto restoreDir = qScopeGuard([savedDir] { QGuiApplication::setLayoutDirection(savedDir); });
+        QGuiApplication::setLayoutDirection(mirrored ? Qt::RightToLeft : Qt::LeftToRight);
         QmlTestHost host(nullptr, false);
         host.setContextProperty("theme", &theme);
         host.setContextProperty("translator", &translator);
@@ -1606,6 +1620,9 @@ private slots:
             Window {
                 id: win
                 width: 480; height: 480; visible: true
+                // As Main.qml mirrors the window for a right-to-left language.
+                LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+                LayoutMirroring.childrenInherit: true
                 // What the menu did, as [what, paths].
                 property var done: []
                 function did(what, paths) { done = done.concat([[what, paths]]) }
@@ -1704,6 +1721,13 @@ private slots:
         QVERIFY2(shown.contains("Duplicate"), qPrintable(shown.join(" | ")));
         QCOMPARE(button(0)->property("text").toString(), QString("Rename… (F2)"));
         QCOMPARE(button(3)->property("text").toString(), QString("Copy Path (Ctrl + Shift + C)"));
+        // Rename first in the reading direction: leftmost, or mirrored, rightmost.
+        QCOMPARE(row->property("mirrored").toBool(), mirrored);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY2((center(button(i)).x() < center(button(i + 1)).x()) != mirrored, qPrintable(QString::number(i)));
+        // Along the row, and back: Right and Left, or mirrored, Left and Right.
+        const Qt::Key along = mirrored ? Qt::Key_Left : Qt::Key_Right;
+        const Qt::Key back = mirrored ? Qt::Key_Right : Qt::Key_Left;
 
         // Down from the top comes to the row, its first button lit; Left
         // and Right go along it, stopping at the ends; Down and Up leave and
@@ -1713,12 +1737,12 @@ private slots:
         QVERIFY(row->property("highlighted").toBool());
         QCOMPARE(row->property("current").toInt(), 0);
         QVERIFY(button(0)->property("lit").toBool());
-        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, back);
         QCOMPARE(row->property("current").toInt(), 0);
         for (int i = 0; i < 4; ++i)
-            QTest::keyClick(window, Qt::Key_Right);
+            QTest::keyClick(window, along);
         QCOMPARE(row->property("current").toInt(), 3);
-        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, back);
         QCOMPARE(row->property("current").toInt(), 2);
         QVERIFY(button(2)->property("lit").toBool() && !button(3)->property("lit").toBool());
         QTest::keyClick(window, Qt::Key_Down);
