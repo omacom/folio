@@ -43,6 +43,7 @@ class Theme : public QObject {
     Q_PROPERTY(QColor toolbarBackground READ toolbarBackground NOTIFY changed)
     Q_PROPERTY(QColor selectedBackground READ selectedBackground NOTIFY changed)
     Q_PROPERTY(QColor selectedForeground READ selectedForeground NOTIFY changed)
+    Q_PROPERTY(bool hasSelectedForeground READ hasSelectedForeground NOTIFY changed)
     Q_PROPERTY(bool selectedFilled READ selectedFilled NOTIFY changed)
     Q_PROPERTY(int controlRadius READ controlRadius NOTIFY changed)
     // The system's fixed-width font (Omarchy's pick of font), by its real
@@ -84,6 +85,7 @@ public:
     QColor toolbarBackground() const { return m_toolbarBackground; }
     QColor selectedBackground() const { return m_selectedBackground; }
     QColor selectedForeground() const { return m_selectedForeground; }
+    bool hasSelectedForeground() const { return m_hasSelectedForeground; }
     bool selectedFilled() const { return m_selectedFilled; }
     int controlRadius() const { return m_controlRadius; }
     QString fontFamily() const { return m_fontFamily; }
@@ -138,6 +140,7 @@ private:
     QColor m_toolbarBackground;
     QColor m_selectedBackground;
     QColor m_selectedForeground;
+    bool m_hasSelectedForeground = false;
     bool m_selectedFilled = false;
     int m_controlRadius = 0;
     QFileSystemWatcher m_watcher;

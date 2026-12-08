@@ -434,6 +434,7 @@ void Theme::recomputeColors() {
     if (selBgRaw.isValid()) {
         const double selAlpha = parseAlpha(m_folioStyle.value(QStringLiteral("selected-background-alpha")));
         m_selectedFilled = selAlpha >= 0.5;
+        m_hasSelectedForeground = true;
         m_selectedBackground = QColor(selBgRaw.red(), selBgRaw.green(), selBgRaw.blue());
         m_selectedBackground.setAlphaF(float(selAlpha));
         const QColor effectiveBg = compositeOver(selBgRaw, selAlpha, bg);
@@ -442,6 +443,7 @@ void Theme::recomputeColors() {
                                    : (luminance(effectiveBg) > midLuminance ? QColor("black") : QColor("white"));
     } else {
         m_selectedFilled = false;
+        m_hasSelectedForeground = selFgRaw.isValid();
         m_selectedBackground = accent();
         m_selectedBackground.setAlphaF(0.18f);
         const QColor effectiveBg = compositeOver(m_selectedBackground, 0.18, bg);

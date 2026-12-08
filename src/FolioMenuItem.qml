@@ -50,7 +50,7 @@ MenuItem {
             anchors.verticalCenter: parent.verticalCenter
             text: entry.text
             color: !entry.enabled ? theme.secondaryForeground
-                 : entry.highlighted ? (theme.selectedFilled ? theme.selectedForeground : theme.brightForeground)
+                 : entry.highlighted ? (theme.hasSelectedForeground ? theme.selectedForeground : theme.brightForeground)
                  : theme.foreground
         }
         FolioText {

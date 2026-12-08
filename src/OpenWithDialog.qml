@@ -96,7 +96,7 @@ FolioDialog {
                 verticalAlignment: Text.AlignVCenter
                 text: modelData.isDefault ? qsTr("%1 (default)").arg(modelData.name) : modelData.name
                 color: index === dialog.current
-                     ? (theme.selectedFilled ? theme.selectedForeground : theme.brightForeground)
+                     ? (theme.hasSelectedForeground ? theme.selectedForeground : theme.brightForeground)
                      : theme.foreground
                 elide: Text.ElideRight
             }

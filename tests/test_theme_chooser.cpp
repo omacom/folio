@@ -460,6 +460,7 @@ private slots:
             QCOMPARE(theme.sidebarBackground(), theme.background());
             QCOMPARE(theme.toolbarBackground(), theme.background());
             QVERIFY(!theme.selectedFilled());
+            QVERIFY(!theme.hasSelectedForeground());
             QColor expectedSel = theme.accent();
             expectedSel.setAlphaF(0.18f);
             QCOMPARE(theme.selectedBackground(), expectedSel);
@@ -544,15 +545,28 @@ private slots:
         QCOMPARE(merged.controlRadius(), 12);
 
         // Low-alpha selected-background keeps selectedFilled false so row
-        // icons and metadata keep their regular inks.
+        // icons and metadata keep their regular inks, while still exposing
+        // selectedForeground for highlighted labels in menus and lists.
         write(config.filePath("omarchy/shell.toml"),
               "[folio]\n"
               "selected-background = \"urgent\"\n"
               "selected-background-alpha = 0.2\n");
         Theme tinted(themeDir);
         QVERIFY(!tinted.selectedFilled());
+        QVERIFY(tinted.hasSelectedForeground());
         QCOMPARE(tinted.selectedBackground().red(), 0xff);
         QCOMPARE(tinted.selectedBackground().alpha(), qRound(0.2 * 255));
+
+        // Explicit selected-foreground alone also sets hasSelectedForeground
+        // without marking the selection as filled.
+        write(themeDir + "/theme/shell.toml", "[folio]\n");
+        write(config.filePath("omarchy/shell.toml"),
+              "[folio]\n"
+              "selected-foreground = \"#ffd600\"\n");
+        Theme fgOnly(themeDir);
+        QVERIFY(!fgOnly.selectedFilled());
+        QVERIFY(fgOnly.hasSelectedForeground());
+        QCOMPARE(fgOnly.selectedForeground(), QColor("#ffd600"));
 
         // Unknown color names and negative radii fall back cleanly instead of
         // turning into #888888 or negative values.
@@ -568,6 +582,7 @@ private slots:
         QCOMPARE(invalid.sidebarBackground(), invalid.background());
         QCOMPARE(invalid.toolbarBackground(), invalid.background());
         QVERIFY(!invalid.selectedFilled());
+        QVERIFY(!invalid.hasSelectedForeground());
         QCOMPARE(invalid.selectedForeground(), invalid.accent());
         QCOMPARE(invalid.controlRadius(), 0);
     }
