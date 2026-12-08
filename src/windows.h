@@ -11,12 +11,11 @@ class Places;
 class Plugins;
 class QQmlContext;
 class QQmlEngine;
+class QQuickWindow;
 
-// Folio's windows, all in one process. Each has its own folder, history,
-// preview and file work (a Backend and a FileOps); they share the theme,
-// the sidebar, the thumbnail cache and the compiled interface, so Ctrl+N
-// opens a window in the time it takes to draw one rather than to start an
-// app.
+// Folio's windows, all in one process. Each folder pane has its own history,
+// preview and file work. The windows share the theme, places, thumbnail
+// cache and compiled interface.
 class Windows : public QObject {
     Q_OBJECT
 
@@ -36,14 +35,13 @@ public:
     Backend *open(const QString &folder, const QString &select = {}, QObject *chooser = nullptr,
                   const QString &parentWindow = {});
 
-    // The most recently opened window.
+    // The active pane of the most recently opened window.
     Backend *latest() const;
 
-    // Splits a window: a second folder pane, with its own folder, history
-    // and selection, starting at `folder`. Returns the pane, for Main.qml to
-    // put on the right.
-    Q_INVOKABLE QObject *openSplit(QObject *window, const QString &folder);
-    Q_INVOKABLE void closeSplit(QObject *window);
+    // Main.qml arranges the panes into tabs and splits. A pane's context
+    // lasts as long as its view, and its file work can finish after it closes.
+    Q_INVOKABLE QObject *openPane(QObject *window);
+    Q_INVOKABLE void closePane(QObject *window, QObject *item);
 
 private:
     struct Pane {
@@ -52,14 +50,15 @@ private:
         FileOps *fileOps = nullptr;
         QQmlContext *context = nullptr;
     };
-    // The window's own pane is the window itself (its item is the
-    // QQuickWindow); the split is empty until Ctrl+Alt+N.
     struct Window {
-        Pane main;
-        Pane split;
+        QPointer<QQuickWindow> item;
+        QQmlContext *context;
+        bool choosing;
+        QList<Pane> panes;
     };
-    Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr);
+    Pane makePane(QQmlContext *parent, bool choosing);
     Window *find(QObject *window);
+    void releaseItem(QObject *item);
     void release(Pane &pane);
     void close(QObject *window);
 

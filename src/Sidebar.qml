@@ -21,8 +21,20 @@ Rectangle {
     property var pane
     property var target: pane ? pane.paneBackend : backend
     readonly property var targetFileOps: pane && pane.paneFileOps ? pane.paneFileOps : fileOps
+    readonly property bool tabsAvailable: !!pane && !!pane.tabsAvailable
+    readonly property string targetPath: target?.path ?? ""
     // Stand aside while the pane it acts on has a modal dialog open.
-    enabled: !(pane && pane.asking)
+    enabled: !!target && !(pane && pane.asking)
+    onPaneChanged: {
+        placeMenuLoader?.item?.close()
+        driveMenuLoader?.item?.close()
+        recentMenuLoader?.item?.close()
+    }
+
+    function openInNewTab(path) {
+        if (tabsAvailable)
+            pane.openInNewTab(path)
+    }
     // A place picked here starts the columns at it, rather than at the folders above it.
     function go(path) {
         cancelPending(target)
@@ -96,7 +108,7 @@ Rectangle {
     }
     // A plugin's row is lit anywhere inside what it opens.
     function inside(root) {
-        const here = sidebar.target.path
+        const here = sidebar.targetPath
         return root.length > 0 && (here === root || here.startsWith(root + "/"))
     }
 
@@ -164,7 +176,7 @@ Rectangle {
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
         (keyedDrive !== null || keyedPlace !== null ||
-         (keyedView !== null && keyedView.modelData.icon === "recent"))
+         (keyedView !== null && (tabsAvailable || keyedView.modelData.icon === "recent")))
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
@@ -183,15 +195,15 @@ Rectangle {
         else if (keyedPlace)
             showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
-        else if (keyedView && keyedView.modelData.icon === "recent")
-            showRecentMenu(keyedView)
+        else if (keyedView && (tabsAvailable || keyedView.modelData.icon === "recent"))
+            showLocationMenu(keyedView.modelData, keyedView)
         else
             return false
         return true
     }
-    function showRecentMenu(near, at) {
+    function showLocationMenu(row, near, at) {
         recentMenuLoader.active = true
-        recentMenuLoader.item.show(near, at)
+        recentMenuLoader.item.show(row, near, at)
     }
 
     Loader {
@@ -202,11 +214,14 @@ Rectangle {
     }
     Connections {
         target: placeMenuLoader.item
+        function onFolderTabRequested(path) { sidebar.openInNewTab(path) }
         function onRenameRequested(path) { if (sidebar.pane) sidebar.pane.renameFolder(path) }
         function onDeleteRequested(path) { if (sidebar.pane) sidebar.pane.confirmDelete([path]) }
         function onTrashRequested(path) { sidebar.targetFileOps.trash([path]) }
         function onMovePinRequested(path, destination) { sidebar.movePin(path, destination) }
     }
+    Binding { target: placeMenuLoader.item; property: "tabsAvailable"; value: sidebar.tabsAvailable }
+    Binding { target: placeMenuLoader.item; property: "ops"; value: sidebar.targetFileOps }
 
     property Item draggedPin: null
     function pinAt(scenePosition) {
@@ -240,8 +255,10 @@ Rectangle {
     }
     Connections {
         target: recentMenuLoader.item
+        function onFolderTabRequested(path) { sidebar.openInNewTab(path) }
         function onClearRequested() { sidebar.target.clearRecents() }
     }
+    Binding { target: recentMenuLoader.item; property: "tabsAvailable"; value: sidebar.tabsAvailable }
 
     Loader {
         id: driveMenuLoader
@@ -251,14 +268,17 @@ Rectangle {
     }
     Connections {
         target: driveMenuLoader.item
+        function onFolderTabRequested(path) { sidebar.openInNewTab(path) }
         function onOpenRequested(drive) { sidebar.openDrive(drive); sidebar.finish() }
         function onFormatRequested(disk) { if (sidebar.pane) sidebar.pane.openFormat(disk) }
     }
+    Binding { target: driveMenuLoader.item; property: "tabsAvailable"; value: sidebar.tabsAvailable }
+    Binding { target: driveMenuLoader.item; property: "ops"; value: sidebar.targetFileOps }
 
     // The deepest place the current folder sits under.
     readonly property string activePath: {
         let best = ""
-        const here = sidebar.target.path
+        const here = sidebar.targetPath
         for (const list of [places.places, places.pinned, places.views, places.devices,
                             plugins.sections.filter(section => section.view).map(section => section.view)]) {
             for (const p of list) {
@@ -273,7 +293,7 @@ Rectangle {
     // unmounted drive picked here opens in the pane that asked for it.
     Connections {
         target: places
-        function onFailed(message) { sidebar.target.showMessage(message) }
+        function onFailed(message) { if (sidebar.target) sidebar.target.showMessage(message) }
         function onMounted(volume, root, identity, volumeKey) {
             const kept = []
             const matched = []
@@ -325,6 +345,7 @@ Rectangle {
         onKeyedChanged: if (keyed) sidebar.reveal(this)
         // Files dropped here go into this folder, or into the trash.
         property string dropPath
+        property string tabPath
         property bool dropTrashes: false
         readonly property bool dropHover: rowDrop.containsDrag
         // Its highlight for the drag, which blinks before the row springs open.
@@ -367,6 +388,12 @@ Rectangle {
         hoverEnabled: true
         focusPolicy: Qt.NoFocus
         Accessible.name: text
+
+        TapHandler {
+            acceptedButtons: Qt.MiddleButton
+            enabled: sidebar.tabsAvailable && row.tabPath.length > 0
+            onTapped: sidebar.openInNewTab(row.tabPath)
+        }
 
         background: Rectangle {
             radius: Math.min(4, theme.radius)
@@ -492,11 +519,21 @@ Rectangle {
             SectionLabel {
                 Layout.topMargin: 0
                 text: qsTr("Home")
-                color: sidebar.target.path === places.home ? theme.accent
+                color: sidebar.targetPath === places.home ? theme.accent
                      : homeHover.hovered ? theme.foreground : theme.secondaryForeground
                 Accessible.role: Accessible.Button
                 HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: sidebar.go(places.home) }
+                TapHandler {
+                    acceptedButtons: Qt.MiddleButton | Qt.RightButton
+                    enabled: sidebar.tabsAvailable
+                    onTapped: (point, button) => {
+                        if (button === Qt.MiddleButton)
+                            sidebar.openInNewTab(places.home)
+                        else
+                            sidebar.showLocationMenu({ path: places.home }, null, point.scenePosition)
+                    }
+                }
             }
             Repeater {
                 id: homeRows
@@ -507,6 +544,7 @@ Rectangle {
                     required property int index
                     rowIndex: index
                     dropPath: modelData.path
+                    tabPath: dropPath
                     text: modelData.name
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
@@ -531,6 +569,7 @@ Rectangle {
                     required property int index
                     rowIndex: sidebar.pinnedAt + index
                     dropPath: modelData.path
+                    tabPath: dropPath
                     text: modelData.name
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
@@ -590,7 +629,7 @@ Rectangle {
                     anchors.fill: parent
                     keys: ["text/uri-list"]
                     onDropped: (drop) => {
-                        for (const path of fileOps.localPaths(drop.urls)) {
+                        for (const path of sidebar.targetFileOps.localPaths(drop.urls)) {
                             const problem = places.pin(path)
                             if (problem.length > 0)
                                 sidebar.target.showMessage(problem)
@@ -611,14 +650,15 @@ Rectangle {
                     required property int index
                     rowIndex: sidebar.viewsAt + index
                     dropTrashes: modelData.icon === "trash"
+                    tabPath: modelData.path
                     text: modelData.icon === "trash" ? qsTr("Trash") : qsTr("Recents")
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        enabled: viewRow.modelData.icon === "recent"
-                        onTapped: (point) => sidebar.showRecentMenu(null, point.scenePosition)
+                        enabled: sidebar.tabsAvailable || viewRow.modelData.icon === "recent"
+                        onTapped: (point) => sidebar.showLocationMenu(viewRow.modelData, null, point.scenePosition)
                     }
                 }
             }
@@ -645,6 +685,7 @@ Rectangle {
                                                                && (!m.volumeKey || !modelData.volumeKey || m.volumeKey === modelData.volumeKey)))
                     rowIndex: sidebar.devicesAt + index
                     dropPath: modelData.path
+                    tabPath: unmounted ? "" : dropPath
                     text: modelData.name
                     glyph: eject.visible || mounting ? "" : modelData.icon
                     active: !!modelData.path && sidebar.activePath === modelData.path
@@ -705,16 +746,24 @@ Rectangle {
                             required property int index
                             rowIndex: section.at + index
                             dropPath: modelData.folder
+                            tabPath: dropPath ? modelData.path : ""
                             text: modelData.name
                             glyph: modelData.icon
                             active: sidebar.inside(modelData.root)
                             onClicked: sidebar.target.open(modelData.path)
                             dismissText: modelData.forgettable ? qsTr("Remove from the sidebar") : ""
                             onDismissed: plugins.forget(itemRow.modelData.plugin, itemRow.modelData.id)
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                enabled: sidebar.tabsAvailable && itemRow.tabPath.length > 0
+                                onTapped: (point) => sidebar.showLocationMenu({ path: itemRow.tabPath }, null, point.scenePosition)
+                            }
                         }
                     }
                     PlaceRow {
+                        id: pluginViewRow
                         visible: !!section.modelData.view
+                        tabPath: section.modelData.view ? section.modelData.view.path : ""
                         rowIndex: section.at + section.modelData.rows.length
                         text: section.modelData.view ? section.modelData.view.name : ""
                         glyph: section.modelData.view ? section.modelData.view.icon : ""
@@ -726,6 +775,11 @@ Rectangle {
                         }
                         statusColor: theme.secondaryForeground
                         onClicked: sidebar.go(section.modelData.view.path)
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            enabled: sidebar.tabsAvailable && pluginViewRow.tabPath.length > 0
+                            onTapped: (point) => sidebar.showLocationMenu({ path: pluginViewRow.tabPath }, null, point.scenePosition)
+                        }
                     }
                 }
             }

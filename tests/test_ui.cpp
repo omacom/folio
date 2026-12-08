@@ -5047,7 +5047,8 @@ private slots:
                 if (!beforeFirst.contains(w))
                     closedWindow = qobject_cast<QQuickWindow *>(w);
             QVERIFY(closedWindow);
-            closedSplit = windows.openSplit(closedWindow, dir.path());
+            QVERIFY(QMetaObject::invokeMethod(closedWindow, "openSplit"));
+            closedSplit = closedWindow->property("rightPane").value<QQuickItem *>();
             QVERIFY(closedSplit);
 
             const QWindowList beforeSecond = QGuiApplication::topLevelWindows();
@@ -5056,7 +5057,8 @@ private slots:
                 if (!beforeSecond.contains(w))
                     openWindow = qobject_cast<QQuickWindow *>(w);
             QVERIFY(openWindow);
-            openSplit = windows.openSplit(openWindow, dir.path());
+            QVERIFY(QMetaObject::invokeMethod(openWindow, "openSplit"));
+            openSplit = openWindow->property("rightPane").value<QQuickItem *>();
             QVERIFY(openSplit);
 
             // Close the first window without flushing DeferredDelete, and leave
@@ -6159,6 +6161,451 @@ private slots:
                                 .arg(menuTopLeft.x()).arg(menuRight).arg(f.window->width())));
         QTest::keyClick(f.window, Qt::Key_Escape);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
+    }
+
+    void tabsRetainSplitHistorySelectionAndView()
+    {
+        QTemporaryDir home;
+        const QString sub = home.filePath("sub");
+        QVERIFY(QDir().mkpath(sub));
+        write(sub + "/note.txt", "note");
+        write(sub + "/other.txt", "other");
+
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1200, 680), 1, 350);
+        QVERIFY(f.ready);
+        const auto visibleTabStrip = [&] {
+            return findVisibleItem(f.window->contentItem(), [](QQuickItem *item) { return item->objectName() == "folderTabs"; });
+        };
+        QVERIFY(!visibleTabStrip());
+        f.rightBackend->navigate(sub);
+        f.rightBackend->folder()->setQuery("note");
+        QTRY_COMPARE(f.rightBackend->folder()->selectedPaths(), QStringList{sub + "/note.txt"});
+        QVERIFY(f.rightBackend->canBack());
+
+        const auto activePane = [&] { return f.window->property("activePane").value<QQuickItem *>(); };
+        QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(activePane() && activePane() != f.rightPane);
+        QTRY_VERIFY(visibleTabStrip());
+        QQuickItem *second = activePane();
+        QVERIFY(!f.window->property("split").toBool());
+        Backend *secondBackend = f.windows->latest();
+        QVERIFY(secondBackend);
+        QCOMPARE(secondBackend->path(), sub);
+        QVERIFY(!secondBackend->canBack());
+        QVERIFY(secondBackend->folder()->query().isEmpty());
+
+        QTest::keyClick(f.window, Qt::Key_3, Qt::ControlModifier);
+        QTRY_COMPARE(second->property("viewMode").toString(), QStringLiteral("grid"));
+
+        // Cycling wraps and the split keeps its focused pane and history.
+        QTest::keyClick(f.window, Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_COMPARE(activePane(), f.rightPane);
+        QCOMPARE(f.sidebar->property("target").value<Backend *>(), f.rightBackend);
+        QCOMPARE(f.rightPane->property("viewMode").toString(), QStringLiteral("list"));
+        QCOMPARE(f.rightBackend->folder()->query(), QStringLiteral("note"));
+        QCOMPARE(f.rightBackend->folder()->selectedPaths(), QStringList{sub + "/note.txt"});
+        QVERIFY(f.rightBackend->canBack());
+
+        QTest::keyClick(f.window, Qt::Key_Tab, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(activePane(), second);
+
+        QTest::keyClick(f.window, Qt::Key_1, Qt::AltModifier);
+        QTRY_COMPARE(activePane(), f.rightPane);
+        QTest::keyClick(f.window, Qt::Key_9, Qt::AltModifier);
+        QCOMPARE(activePane(), f.rightPane);
+        QTest::keyClick(f.window, Qt::Key_2, Qt::AltModifier);
+        QTRY_COMPARE(activePane(), second);
+
+        // A file-work notification returns to its pane even if the other
+        // pane in that tab was used last.
+        auto *leftFileOps = f.leftPane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(leftFileOps);
+        QVERIFY(QMetaObject::invokeMethod(leftFileOps, "activateRequested"));
+        QTRY_COMPARE(activePane(), f.leftPane);
+        QCOMPARE(f.sidebar->property("target").value<Backend *>(), f.leftBackend);
+        QMetaObject::invokeMethod(f.rightPane, "focusView");
+        QTRY_COMPARE(activePane(), f.rightPane);
+        QTest::keyClick(f.window, Qt::Key_2, Qt::AltModifier);
+        QTRY_COMPARE(activePane(), second);
+
+        QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
+        QTRY_COMPARE(activePane(), f.rightPane);
+        QTRY_VERIFY(!visibleTabStrip());
+        QVERIFY(f.window->property("split").toBool());
+        QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
+        QTRY_VERIFY(!f.window->property("split").toBool());
+        QCOMPARE(activePane(), f.leftPane);
+    }
+
+    void reopeningClosedTabsRestoresPositionAndSplitHistory()
+    {
+        QTemporaryDir home;
+        const QString secondPath = home.filePath("second");
+        const QString rightPath = home.filePath("right");
+        const QString thirdPath = home.filePath("third");
+        QVERIFY(QDir().mkpath(secondPath));
+        QVERIFY(QDir().mkpath(rightPath));
+        QVERIFY(QDir().mkpath(thirdPath));
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1200, 680), 3);
+        QVERIFY(f.ready);
+
+        const auto activePath = [&] {
+            const Backend *backend = f.windows->latest();
+            return backend ? backend->path() : QString();
+        };
+        const auto reopen = [&] {
+            QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+        };
+        const auto closeTab = [&] { QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier); };
+
+        QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(f.windows->latest() && f.windows->latest() != f.leftBackend);
+        f.windows->latest()->navigate(secondPath);
+        QTest::keyClick(f.window, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(f.window->property("split").toBool());
+        auto *right = f.window->property("rightPane").value<QQuickItem *>();
+        QVERIFY(right);
+        auto *rightBackend = right->property("paneBackend").value<Backend *>();
+        QVERIFY(rightBackend);
+        QTRY_COMPARE(f.windows->latest(), rightBackend);
+        rightBackend->navigate(rightPath);
+        rightBackend->navigate(home.path());
+        rightBackend->back();
+        QTest::keyClick(f.window, Qt::Key_3, Qt::ControlModifier);
+        QTRY_COMPARE(right->property("viewMode").toString(), QStringLiteral("grid"));
+
+        QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(f.windows->latest() && f.windows->latest() != rightBackend);
+        f.windows->latest()->navigate(thirdPath);
+        closeTab();
+        QTRY_COMPARE(activePath(), rightPath);
+        closeTab();
+        QTRY_COMPARE(activePath(), home.path());
+
+        reopen();
+        QTRY_COMPARE(activePath(), rightPath);
+        QVERIFY(f.window->property("split").toBool());
+        auto *restoredRight = f.window->property("rightPane").value<QQuickItem *>();
+        auto *restoredLeft = f.window->property("leftPane").value<QQuickItem *>();
+        QVERIFY(restoredRight && restoredLeft);
+        QCOMPARE(restoredRight->property("viewMode").toString(), QStringLiteral("grid"));
+        const auto *restoredLeftBackend = restoredLeft->property("paneBackend").value<Backend *>();
+        QVERIFY(restoredLeftBackend);
+        QCOMPARE(restoredLeftBackend->path(), secondPath);
+        QVERIFY(f.windows->latest()->canBack());
+        QVERIFY(f.windows->latest()->canForward());
+        f.windows->latest()->forward();
+        QCOMPARE(activePath(), home.path());
+        f.windows->latest()->back();
+        QCOMPARE(activePath(), rightPath);
+
+        QTest::keyClick(f.window, Qt::Key_1, Qt::AltModifier);
+        QTRY_COMPARE(activePath(), home.path());
+        reopen();
+        QTRY_COMPARE(activePath(), thirdPath);
+        QTest::keyClick(f.window, Qt::Key_2, Qt::AltModifier);
+        QTRY_COMPARE(activePath(), rightPath);
+        QTest::keyClick(f.window, Qt::Key_3, Qt::AltModifier);
+        QTRY_COMPARE(activePath(), thirdPath);
+
+        closeTab();
+        QTRY_COMPARE(activePath(), rightPath);
+        closeTab();
+        QTRY_COMPARE(f.windows->latest(), f.leftBackend);
+        QVERIFY(QDir().rmdir(rightPath));
+
+        // The left folder can be restored, but the missing right folder
+        // should leave no half-open tab or block the next reopen.
+        reopen();
+        QTRY_VERIFY(f.leftBackend->message().contains(rightPath));
+        QCOMPARE(f.windows->latest(), f.leftBackend);
+        QVERIFY(!f.window->property("split").toBool());
+        QVERIFY(!findVisibleItem(f.window->contentItem(), [](QQuickItem *item) {
+            return item->objectName() == "folderTabs";
+        }));
+        reopen();
+        QTRY_COMPARE(activePath(), thirdPath);
+        QVERIFY(!f.window->property("split").toBool());
+    }
+
+    void backgroundTabClashWaitsForAnAnswer()
+    {
+        QTemporaryDir home, from;
+        const auto clearHistory = qScopeGuard([] { FileOps::forgetHistory(); });
+        const QString otherPath = home.filePath("other");
+        QVERIFY(QDir().mkpath(otherPath));
+        const QString source = from.filePath("a.txt");
+        const QString original = home.filePath("a.txt");
+        write(source, "new");
+        write(original, "old");
+
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1200, 680), 2);
+        QVERIFY(f.ready);
+        auto *ops = f.leftPane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(ops);
+        const auto clearClipboard = qScopeGuard([] { QGuiApplication::clipboard()->clear(); });
+
+        QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(f.windows->latest() && f.windows->latest() != f.leftBackend);
+        Backend *foreground = f.windows->latest();
+        foreground->navigate(otherPath);
+        QQuickItem *focus = f.window->activeFocusItem();
+        QVERIFY(focus);
+
+        // The same conflict signal can arrive when queued work starts
+        // after the user has already switched tabs.
+        ops->copy({source});
+        ops->paste(home.path());
+        QTRY_COMPARE(ops->clash().value("name").toString(), QStringLiteral("a.txt"));
+        QCOMPARE(f.windows->latest(), foreground);
+        QCOMPARE(f.window->activeFocusItem(), focus);
+        QVERIFY(!f.window->property("modalOpen").toBool());
+
+        QQuickItem *tab = nullptr;
+        QTRY_VERIFY((tab = findVisibleItem(f.window->contentItem(), [&](QQuickItem *item) {
+            return item->property("location").toString() == otherPath;
+        })));
+        const QPoint center = tab->mapToScene(QPointF(tab->width() / 2, tab->height() / 2)).toPoint();
+        QTest::mouseClick(f.window, Qt::RightButton, Qt::NoModifier, center);
+        const auto closeOthers = [&] {
+            return findVisibleItem(f.window->contentItem(), [](QQuickItem *item) {
+                return item->property("text").toString() == QLatin1String("Close Other Tabs");
+            });
+        };
+        QTRY_VERIFY(closeOthers());
+        QVERIFY(!closeOthers()->isEnabled());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!closeOthers());
+
+        QTest::keyClick(f.window, Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_COMPARE(f.windows->latest(), f.leftBackend);
+        QTRY_VERIFY(f.window->activeFocusItem()
+                    && f.window->activeFocusItem()->property("text").toString() == QLatin1String("Keep Both"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(ops->clash().isEmpty() && ops->busy().isEmpty());
+        QCOMPARE(contents(original), QByteArray("old"));
+        QCOMPARE(contents(home.filePath("a (copy).txt")), QByteArray("new"));
+    }
+
+    void copyFinishesAndCanBeUndoneAfterClosingItsTab()
+    {
+        QTemporaryDir home, from, data;
+        QVERIFY(data.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+        const auto clearHistory = qScopeGuard([] { FileOps::forgetHistory(); });
+        const QString source = from.filePath("held");
+        const QByteArray pipe = QFile::encodeName(source);
+        const QString destination = home.filePath("held");
+        QVERIFY(::mkfifo(pipe.constData(), 0600) == 0);
+
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1200, 680), 0);
+        QVERIFY(f.ready);
+        QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(f.windows->latest() && f.windows->latest() != f.leftBackend);
+        QPointer<QQuickItem> copyPane = f.window->property("activePane").value<QQuickItem *>();
+        QVERIFY(copyPane);
+        QPointer<FileOps> ops = copyPane->property("paneFileOps").value<FileOps *>();
+        auto *survivingOps = f.leftPane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(ops && survivingOps);
+        const auto clearClipboard = qScopeGuard([] { QGuiApplication::clipboard()->clear(); });
+
+        // Keep the FIFO open so the copy can read its bytes but can't
+        // reach EOF until after its pane has been destroyed.
+        int writer = ::open(pipe.constData(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        QVERIFY(writer >= 0);
+        const auto release = qScopeGuard([&] {
+            if (writer >= 0)
+                ::close(writer);
+            if (ops && !ops->busy().isEmpty()) {
+                ops->cancel();
+                QTRY_VERIFY(!ops || ops->busy().isEmpty());
+            }
+        });
+        QCOMPARE(::write(writer, "new", 3), ssize_t(3));
+        ops->copy({source});
+        ops->paste(home.path());
+        QTRY_COMPARE(contents(destination), QByteArray("new"));
+        QVERIFY(!ops->busy().isEmpty());
+
+        QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
+        QTRY_COMPARE(f.windows->latest(), f.leftBackend);
+        QTRY_VERIFY(!copyPane);
+        QVERIFY(ops && !ops->busy().isEmpty());
+        ::close(writer);
+        writer = -1;
+
+        QTRY_VERIFY(!ops);
+        QCOMPARE(contents(destination), QByteArray("new"));
+        QCOMPARE(survivingOps->undoName(), QStringLiteral("Undo Copy"));
+        QTest::keyClick(f.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(!QFile::exists(destination) && survivingOps->busy().isEmpty());
+        QVERIFY(QFile::exists(source));
+    }
+
+    void draggingTabsChangesTheirNumberWithoutSwitchingPanes()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkdir("second"));
+        QVERIFY(QDir(home.path()).mkdir("third"));
+        const QString secondPath = home.filePath("second");
+        const QString thirdPath = home.filePath("third");
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1000, 620), 2);
+        QVERIFY(f.ready);
+
+        QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(f.windows->latest() && f.windows->latest() != f.leftBackend);
+        Backend *second = f.windows->latest();
+        second->navigate(secondPath);
+        QTest::keyClick(f.window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(f.windows->latest() && f.windows->latest() != second);
+        Backend *third = f.windows->latest();
+        third->navigate(thirdPath);
+
+        const auto position = [&](const QString &path) {
+            QQuickItem *strip = findVisibleItem(f.window->contentItem(), [](QQuickItem *item) {
+                return item->objectName() == "folderTabs";
+            });
+            QQuickItem *tab = findVisibleItem(strip, [&](QQuickItem *item) {
+                return item->property("location").toString() == path;
+            });
+            return tab ? tab->mapToScene(QPointF(tab->width() / 2, tab->height() / 2)).toPoint() : QPoint();
+        };
+        const auto liftedTab = [&] {
+            return findVisibleItem(f.window->contentItem(), [](QQuickItem *item) {
+                return item->objectName() == "draggedFolderTab";
+            });
+        };
+        const auto drag = [&](const QPoint &center, const QPoint &over, const QPoint &release) {
+            const QPoint grabOffset(-12, 0);
+            const QPoint from = center + grabOffset;
+            QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(f.window, (from + over) / 2);
+            QTest::mouseMove(f.window, over);
+            QTest::mouseMove(f.window, release);
+            QQuickItem *lifted = liftedTab();
+            const QPoint liftedCenter = lifted
+                ? lifted->mapToScene(QPointF(lifted->width() / 2, lifted->height() / 2)).toPoint() : QPoint();
+            QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, release);
+            // Keep the off-center grab point under the pointer, even when
+            // it moves below the strip. The tab's y position stays put.
+            QCOMPARE(liftedCenter, QPoint(release.x() - grabOffset.x(), center.y()));
+            QVERIFY(!liftedTab());
+        };
+
+        QTRY_VERIFY(!position(home.path()).isNull() && !position(thirdPath).isNull());
+        drag(position(home.path()), position(thirdPath), position(thirdPath));
+        QTRY_VERIFY(position(thirdPath).x() < position(home.path()).x());
+        QCOMPARE(f.windows->latest(), third);
+        QTest::keyClick(f.window, Qt::Key_3, Qt::AltModifier);
+        QTRY_COMPARE(f.windows->latest(), f.leftBackend);
+
+        QTRY_VERIFY(!position(secondPath).isNull());
+        const QPoint over = position(secondPath);
+        drag(position(home.path()), over, over + QPoint(0, 80));
+        QCoreApplication::processEvents();
+        QVERIFY(position(thirdPath).x() < position(home.path()).x());
+        QCOMPARE(f.windows->latest(), f.leftBackend);
+    }
+
+    void folderTabActionsOpenTheClickedFolderInTheBackground()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkdir("alpha"));
+        QVERIFY(QDir(home.path()).mkdir("beta"));
+        const QString beta = home.filePath("beta");
+
+        for (const QString &mode : {QStringLiteral("columns"), QStringLiteral("list"), QStringLiteral("grid")}) {
+            FolioWindowFixture f(home.path(), home.path(), mode, QSize(1200, 680), 2);
+            QVERIFY(f.ready);
+            QQuickItem *row = nullptr;
+            QTRY_VERIFY((row = findVisibleItem(f.leftPane, [&](QQuickItem *item) {
+                return item->property("path").toString() == beta && item->property("isDir").toBool();
+            })));
+            f.clickInPane(f.leftPane, row, Qt::RightButton);
+            const auto fileMenu = [&]() -> QObject * {
+                for (QQuickItem *item : f.leftPane->findChildren<QQuickItem *>())
+                    if (item->property("source").toUrl().fileName() == QLatin1String("FileMenu.qml"))
+                        return item->property("item").value<QObject *>();
+                return nullptr;
+            };
+            QObject *menu = nullptr;
+            QTRY_VERIFY((menu = fileMenu()) && menu->property("opened").toBool());
+            int openInTab = -1;
+            for (int i = 0; i < menu->property("count").toInt(); ++i) {
+                if (auto *entry = menuItemAt(menu, i); entry && entry->property("text").toString() == QLatin1String("Open in New Tab"))
+                    openInTab = i;
+            }
+            QVERIFY(openInTab >= 0);
+            clickMenuItem(f.window, menu, openInTab);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QCOMPARE(f.windows->latest(), f.leftBackend);
+            QTest::keyClick(f.window, Qt::Key_Tab, Qt::ControlModifier);
+            QTRY_COMPARE(f.windows->latest()->path(), beta);
+            QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
+            QTRY_COMPARE(f.windows->latest(), f.leftBackend);
+
+            // Middle-click does not select the target in the original pane.
+            f.leftBackend->folder()->selectOnly(f.leftBackend->folder()->indexOf("alpha"));
+            QTRY_VERIFY((row = findVisibleItem(f.leftPane, [&](QQuickItem *item) {
+                return item->property("path").toString() == beta && item->property("isDir").toBool();
+            })));
+            f.clickInPane(f.leftPane, row, Qt::MiddleButton);
+            QCOMPARE(f.windows->latest(), f.leftBackend);
+            QCOMPARE(f.leftBackend->folder()->selectedPaths(), QStringList{home.filePath("alpha")});
+            QTest::keyClick(f.window, Qt::Key_Tab, Qt::ControlModifier);
+            QTRY_COMPARE(f.windows->latest()->path(), beta);
+        }
+    }
+
+    void openingPluginRowsInTabsRemembersThem()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        QVERIFY(QDir(home.path()).mkdir("alpha"));
+        QVERIFY(QDir(home.path()).mkdir("beta"));
+        const QString alpha = home.filePath("alpha");
+        writePlugin(pluginDir.path(), "locations", R"({
+            "folio": 1, "poll": {"command": ["./poll"]},
+            "section": {"title": "Locations", "rows": "opened"},
+            "view": {"title": "Locations", "label": "All locations"}
+        })", {{"poll", "#!/bin/sh\ncat ./items.json\n"},
+              {"items.json", "{\"items\":[{\"id\":\"alpha\",\"name\":\"Plugin Alpha\",\"open\":{\"path\":\"" + alpha.toUtf8()
+                             + "\"}},{\"id\":\"beta\",\"name\":\"Plugin Beta\",\"open\":{\"path\":\""
+                             + home.filePath("beta").toUtf8() + "\"}}]}"}});
+        const auto pluginPath = envGuard("FOLIO_PLUGINS_PATH", pluginDir.path());
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1200, 680), 2);
+        QVERIFY(f.ready);
+        QTRY_VERIFY(f.plugins.item("plugin:locations/alpha").has_value());
+        f.plugins.remember("plugin:locations/alpha");
+
+        for (Qt::MouseButton button : {Qt::RightButton, Qt::MiddleButton}) {
+            f.plugins.remember("plugin:locations/beta");
+            QCOMPARE(f.plugins.opened("locations"), (QStringList{"beta", "alpha"}));
+            QQuickItem *row = nullptr;
+            QTRY_VERIFY((row = findVisibleItem(f.sidebar, [](QQuickItem *item) {
+                return item->property("text").toString() == QLatin1String("Plugin Alpha")
+                    && item->property("tabPath").isValid();
+            })));
+            QTest::mouseClick(f.window, button, Qt::NoModifier,
+                              row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint());
+            if (button == Qt::RightButton) {
+                QObject *menu = nullptr;
+                for (QQuickItem *child : f.sidebar->findChildren<QQuickItem *>()) {
+                    if (child->property("source").toUrl().fileName() == QLatin1String("RecentMenu.qml"))
+                        menu = child->property("item").value<QObject *>();
+                }
+                QVERIFY(menu);
+                QTRY_VERIFY(menu->property("opened").toBool());
+                QTest::keyClick(f.window, Qt::Key_Return);
+            }
+            QTRY_COMPARE(f.plugins.opened("locations"), (QStringList{"alpha", "beta"}));
+            QCOMPARE(f.windows->latest(), f.leftBackend);
+            QTest::keyClick(f.window, Qt::Key_Tab, Qt::ControlModifier);
+            QTRY_COMPARE(f.windows->latest()->path(), alpha);
+            QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
+            QTRY_COMPARE(f.windows->latest(), f.leftBackend);
+        }
     }
 
     void viewButtonsSplitPaneAndSearchInteraction()
@@ -8050,7 +8497,9 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
         QVERIFY(window);
         const auto close = qScopeGuard([&] { closeAndFlush(window); });
-        window->setProperty("viewMode", "columns");
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        pane->setProperty("viewMode", "columns");
         window->resize(900, 500);
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowFocused(window));
@@ -8062,8 +8511,6 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({sub}));
 
-        auto *pane = window->property("activePane").value<QQuickItem *>();
-        QVERIFY(pane);
         const auto findList = [&](const QString &path) -> QQuickItem * {
             for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
                 if (!item->inherits("QQuickListView") || !item->isVisible())

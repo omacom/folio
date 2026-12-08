@@ -36,6 +36,7 @@ Rectangle {
     // names (Shift, Alt, Ctrl) stay as they are in every language.
     // The preview window gives its own, in the same form.
     readonly property bool mirrored: LayoutMirroring.enabled
+    property bool tabsAvailable: true
     property var groups: [
         { title: qsTr("Moving around"), shortcuts: [
             [qsTr("Move the selection"), [["←", "↑", "→", "↓"]]],
@@ -85,7 +86,15 @@ Rectangle {
         { title: qsTr("Window"), shortcuts: [
             [qsTr("New window"), [["Ctrl", "N"]]],
             [qsTr("Split into two panes"), [["Ctrl", "Alt", "N"]]],
-            [qsTr("Close the right pane"), [["Ctrl", "W"]]],
+            ...(tabsAvailable ? [
+                [qsTr("New Tab"), [["Ctrl", "T"]]],
+                [qsTr("Open in New Tab"), [["Ctrl", "⏎"]]],
+                [qsTr("Next or previous tab"), [["Ctrl", "Tab"], ["Ctrl", "Shift", "Tab"]]],
+                [qsTr("Go to tab by number"), [["Alt", "1-9"]]],
+                [qsTr("Close the current tab"), [["Ctrl", "W"]]],
+                [qsTr("Reopen the last closed tab"), [["Ctrl", "Shift", "T"]]],
+                [qsTr("Close the right pane"), [["Ctrl", "Alt", "W"]]]
+            ] : [[qsTr("Close the right pane"), [["Ctrl", "W"]]]]),
             [qsTr("Unpin from the sidebar"), [["Delete"]]],
             [qsTr("Show these shortcuts"), [["?"]]]
         ]}
