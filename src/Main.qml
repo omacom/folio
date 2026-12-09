@@ -95,6 +95,13 @@ ApplicationWindow {
         property alias zoom: win.zoom
     }
 
+    readonly property string reloadShortcut: shortcuts.reload.trim()
+    Settings {
+        id: shortcuts
+        category: "shortcuts"
+        property string reload: ""
+    }
+
     // Ctrl+Alt+N: a second pane on the right, starting where the active
     // one is. Pressed again, it moves the keyboard there.
     function openSplit() {
@@ -222,7 +229,9 @@ ApplicationWindow {
             anchors.fill: parent
             active: win.helpVisible
             visible: active
-            source: "HelpOverlay.qml"
+            sourceComponent: HelpOverlay {
+                reloadShortcut: win.reloadShortcut || "F5"
+            }
             onLoaded: item.forceActiveFocus()
         }
         Connections {

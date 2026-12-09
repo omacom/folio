@@ -33,6 +33,17 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Tab, Shift+Tab | Sidebar, panes and details |
 | ? | Every other shortcut |
 
+To change the reload shortcut, add this to `~/.config/folio/folio.conf`
+and reopen Files:
+
+```ini
+[shortcuts]
+reload=R
+```
+
+Leave `reload` empty for the default, F5. A custom key works outside text fields.
+A single-letter shortcut takes precedence over filtering by that letter.
+
 ## Open and save dialogs
 
 Files can also be the Open and Save dialog in other apps. `folio chooser` is a file chooser for xdg-desktop-portal, which apps like Firefox, Chromium and every Flatpak ask for their dialogs. To use it, put this in `~/.config/xdg-desktop-portal/hyprland-portals.conf`:

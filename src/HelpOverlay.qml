@@ -9,6 +9,7 @@ import QtQuick.Controls
 Rectangle {
     id: overlay
 
+    property string reloadShortcut: "F5"
     signal dismissed()
 
     color: Qt.rgba(0, 0, 0, 0.55)
@@ -80,7 +81,7 @@ Rectangle {
             [qsTr("Next or previous sort order"), [["Ctrl", "S"], ["Ctrl", "Shift", "S"]]],
             [qsTr("Folders first"), [["Ctrl", "Alt", "S"]]],
             [qsTr("Show hidden files"), [["Ctrl", "H"]]],
-            [qsTr("Reload"), [["F5"]]]
+            [qsTr("Reload"), [[overlay.reloadShortcut]]]
         ]},
         { title: qsTr("Window"), shortcuts: [
             [qsTr("New window"), [["Ctrl", "N"]]],

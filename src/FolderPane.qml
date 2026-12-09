@@ -282,7 +282,12 @@ FocusScope {
     Shortcut { sequence: "Ctrl+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(1) }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(-1) }
     Shortcut { sequence: "Ctrl+Alt+S"; enabled: pane.viewKeys; onActivated: pane.toggleFoldersFirst() }
-    Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.viewKeys; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
+    readonly property string reloadShortcut: host && host.reloadShortcut ? host.reloadShortcut : ""
+    Shortcut {
+        sequences: pane.reloadShortcut ? [pane.reloadShortcut] : ["F5", "Refresh"]
+        enabled: pane.viewKeys && (!pane.reloadShortcut || !pane.typing)
+        onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() }
+    }
     // A letter or a digit typed over the files narrows the folder to the
     // items whose names have what's typed (see PathBar.narrowBy). Whatever
     // the view leaves (it takes the arrows and paging) comes up to here.
