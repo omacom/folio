@@ -277,7 +277,7 @@ Item {
                 active: thumb.status === Image.Ready && tile.kind === "video"
                 sourceComponent: Rectangle {
                     width: 30; height: 30
-                    radius: Math.min(4, theme.radius)
+                    radius: theme.controlRadius
                     color: Qt.alpha(theme.darkBackground, 0.75)
                     Glyph { anchors.centerIn: parent; name: "play"; size: 16; scaled: false; color: theme.brightForeground }
                 }

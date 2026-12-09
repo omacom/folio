@@ -8,7 +8,7 @@ import "Format.js" as Format
 Rectangle {
     id: sidebar
 
-    color: theme.background
+    color: theme.sidebarBackground
     // A long sidebar scrolls inside itself instead of spilling over the
     // status bar below it.
     clip: true
@@ -369,7 +369,7 @@ Rectangle {
         Accessible.name: text
 
         background: Rectangle {
-            radius: Math.min(4, theme.radius)
+            radius: theme.controlRadius
             color: row.active || row.dropLit ? Qt.alpha(theme.accent, 0.16)
                  : row.hovered && row.enabled ? Qt.alpha(theme.foreground, 0.06) : "transparent"
             border.width: row.dropLit ? 2 : row.keyed ? 1 : 0
@@ -577,7 +577,7 @@ Rectangle {
                 color: Qt.alpha(theme.accent, pinDrop.containsDrag ? 0.22 : 0.08)
                 border.width: pinDrop.containsDrag ? 2 : 1
                 border.color: theme.accent
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 FolioText {
                     id: dropPinLabel
                     anchors.centerIn: parent

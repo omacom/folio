@@ -22,7 +22,7 @@ TextField {
         color: theme.darkBackground
         border.width: 1
         border.color: field.activeFocus ? theme.accent : Qt.alpha(theme.foreground, 0.18)
-        radius: Math.min(4, theme.radius)
+        radius: theme.controlRadius
     }
 
     FolioText {

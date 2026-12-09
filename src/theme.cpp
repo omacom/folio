@@ -55,15 +55,132 @@ double ratio(const QColor &a, const QColor &b) {
     return (std::max(x, y) + .05) / (std::min(x, y) + .05);
 }
 
-// WCAG's minimum contrast for text. A surface needs much less.
+// WCAG's minimum contrast for primary text, secondary metadata on themed
+// surfaces, selected-row text (3:1 so saturated accents with white ink stay
+// true to the theme while still blocking unreadable pairs), and surfaces.
 constexpr double textFloor = 4.5;
+constexpr double secondaryTextFloor = 3.0;
+constexpr double selectedTextFloor = 3.0;
 constexpr double surfaceFloor = 1.4;
+// Default cap for small controls when Hyprland rounds windows and `[folio]`
+// does not set `control-radius`.
+constexpr int defaultControlRadiusCap = 4;
 // The ground luminance where black and white read equally.
 constexpr double midLuminance = .179;
 // Bisection steps in ensureRatio, finer than one eight-bit level.
 constexpr int bisectionSteps = 18;
 // One eight-bit channel's range, so the rounding repair can never step further.
 constexpr int channelRange = 255;
+
+QColor compositeOver(const QColor &fg, double alpha, const QColor &bg) {
+    if (alpha >= 1.0)
+        return QColor(fg.red(), fg.green(), fg.blue());
+    return mix(bg, fg, alpha);
+}
+
+// Pulls `surface` the least amount toward `bg` so both `fg` (at `fgNeed`) and
+// `secondary` (at `secNeed`) remain readable on the same luminance side as
+// `bg`, keeping the predicate monotonic and preserving the theme's polarity.
+QColor ensureSurfaceReadable(const QColor &surface, const QColor &bg, const QColor &fg, const QColor &secondary) {
+    const double fgLum = luminance(fg);
+    const bool bgDarkerThanFg = luminance(bg) < fgLum;
+    const double fgNeed = std::min(textFloor, ratio(fg, bg));
+    const double secNeed = std::min(secondaryTextFloor, ratio(secondary, bg));
+    const auto readable = [&](const QColor &c) {
+        return ((luminance(c) < fgLum) == bgDarkerThanFg)
+               && ratio(c, fg) >= fgNeed && ratio(c, secondary) >= secNeed;
+    };
+    if (readable(surface))
+        return surface;
+    double low = 0, high = 1;
+    QColor best = bg;
+    for (int i = 0; i < bisectionSteps; ++i) {
+        const double middle = (low + high) / 2;
+        const QColor candidate = mix(surface, bg, middle);
+        if (readable(candidate)) {
+            best = candidate;
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    best = QColor(best.red(), best.green(), best.blue());
+    for (int i = 0; i < channelRange && !readable(best); ++i) {
+        const auto stepToward = [](int from, int to) { return from < to ? from + 1 : from > to ? from - 1 : from; };
+        const QColor next(stepToward(best.red(), bg.red()), stepToward(best.green(), bg.green()),
+                          stepToward(best.blue(), bg.blue()));
+        if (next == best)
+            break;
+        best = next;
+    }
+    return best;
+}
+
+double parseAlpha(const QString &value) {
+    if (value.isEmpty())
+        return 1.0;
+    bool ok = false;
+    const double parsed = value.toDouble(&ok);
+    return ok && std::isfinite(parsed) ? std::clamp(parsed, 0.0, 1.0) : 1.0;
+}
+
+// Reads one `[section]` of an Omarchy `shell.toml` as key -> value. Quoted
+// values and bare `#rrggbb` colors preserve `#` while stripping trailing `#`
+// comments; empty values are ignored so they never clear a theme default.
+QHash<QString, QString> readShellSection(const QString &path, QLatin1StringView section) {
+    QHash<QString, QString> entries;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return entries;
+    static const QRegularExpression bareHex(R"re(^(#[0-9a-fA-F]{6})(?:\s*(?:#.*)?)?$)re");
+    bool inSection = false;
+    while (!file.atEnd()) {
+        const QString line = QString::fromUtf8(file.readLine()).trimmed();
+        if (line.isEmpty() || line.startsWith('#'))
+            continue;
+        if (line.startsWith('[')) {
+            const qsizetype close = line.indexOf(']');
+            const QString tail = close > 1 ? line.mid(close + 1).trimmed() : QString();
+            inSection = close > 1 && (tail.isEmpty() || tail.startsWith('#'))
+                        && line.mid(1, close - 1).trimmed() == section;
+            continue;
+        }
+        if (!inSection)
+            continue;
+        const qsizetype eq = line.indexOf('=');
+        if (eq <= 0)
+            continue;
+        const QString key = line.left(eq).trimmed();
+        if (key.isEmpty() || key.startsWith('#'))
+            continue;
+        QString raw = line.mid(eq + 1).trimmed();
+        QString value;
+        if (raw.startsWith('"') || raw.startsWith('\'')) {
+            const QChar quote = raw.at(0);
+            const qsizetype close = raw.indexOf(quote, 1);
+            if (close < 0)
+                continue;
+            const QString tail = raw.mid(close + 1).trimmed();
+            if (!tail.isEmpty() && !tail.startsWith('#'))
+                continue;
+            value = raw.mid(1, close - 1).trimmed();
+        } else if (const auto hex = bareHex.match(raw); hex.hasMatch()) {
+            value = hex.captured(1);
+        } else {
+            if (const qsizetype comment = raw.indexOf('#'); comment >= 0)
+                raw.truncate(comment);
+            value = raw.trimmed();
+        }
+        if (!value.isEmpty())
+            entries.insert(key, value);
+    }
+    return entries;
+}
+
+QString userShellConfigPath() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+           + QStringLiteral("/omarchy/shell.toml");
+}
 
 // The ink when it already reads at need, else the least mix toward black or
 // white that still does once rounded to eight-bit channels.
@@ -130,6 +247,20 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
 
+    // User-level `~/.config/omarchy/shell.toml` overrides live apart from the
+    // theme directory, so edits there update `[folio]` tokens and `[font]`
+    // size without spawning `hyprctl` or reloading fontconfig.
+    m_shellDebounce.setSingleShot(true);
+    m_shellDebounce.setInterval(80);
+    const auto onShellWatchChanged = [this] {
+        watchShellConfig();
+        m_shellDebounce.start();
+    };
+    connect(&m_shellWatcher, &QFileSystemWatcher::directoryChanged, this, onShellWatchChanged);
+    connect(&m_shellWatcher, &QFileSystemWatcher::fileChanged, this, onShellWatchChanged);
+    connect(&m_shellDebounce, &QTimer::timeout, this, &Theme::reloadShell);
+    watchShellConfig();
+
     // Corners follow Hyprland's effective rounding, which themes and personal
     // overrides can both set, so ask hyprctl rather than reading its config.
     // Without Hyprland the corners stay sharp, like Omarchy's default.
@@ -158,6 +289,7 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
             return;
         if (value.toInt() != m_radius) {
             m_radius = value.toInt();
+            recomputeControlRadius();
             emit changed();
         }
     });
@@ -219,6 +351,47 @@ QColor Theme::color(const QString &key) const {
     return fallbackColors().value(key, QColor("#888888"));
 }
 
+QColor Theme::resolveStyleColor(const QString &value) const {
+    if (value.isEmpty())
+        return {};
+    static const QRegularExpression hexRe(R"re(^#[0-9a-fA-F]{6}$)re");
+    if (hexRe.match(value).hasMatch())
+        return QColor(value);
+    QString key = value.toLower();
+    // Accept the shell's common role aliases alongside colors.toml keys.
+    if (key == QLatin1String("text"))
+        key = QStringLiteral("foreground");
+    else if (key == QLatin1String("urgent"))
+        key = QStringLiteral("red");
+    if (key == QLatin1String("accent_foreground"))
+        return m_accentForeground;
+    if (key == QLatin1String("secondary_foreground"))
+        return m_secondaryForeground;
+    if (key == QLatin1String("lighter_background"))
+        return m_lighterBackground;
+    if (m_colors.contains(key) || fallbackColors().contains(key)
+        || key == QLatin1String("darker_background") || key == QLatin1String("dark_foreground")
+        || key == QLatin1String("light_foreground"))
+        return color(key);
+    return {};
+}
+
+QHash<QString, QString> Theme::readFolioStyle() const {
+    QHash<QString, QString> merged = readShellSection(m_directory + QStringLiteral("/theme/shell.toml"),
+                                                      QLatin1StringView("folio"));
+    const QHash<QString, QString> user = readShellSection(userShellConfigPath(), QLatin1StringView("folio"));
+    for (auto it = user.constBegin(); it != user.constEnd(); ++it)
+        merged.insert(it.key(), it.value());
+    return merged;
+}
+
+void Theme::recomputeControlRadius() {
+    const QString raw = m_folioStyle.value(QStringLiteral("control-radius"));
+    bool ok = false;
+    const int parsed = raw.toInt(&ok);
+    m_controlRadius = !raw.isEmpty() && ok && parsed >= 0 ? parsed : qMin(defaultControlRadiusCap, m_radius);
+}
+
 // Derived colors are computed once per palette load so QML bindings don't
 // rerun luminance and WCAG contrast bisection on every tile or tooltip read.
 void Theme::recomputeColors() {
@@ -241,6 +414,44 @@ void Theme::recomputeColors() {
     // A folder card's fill: the lighter background, raised to surfaceFloor so the
     // card stands off the pane on themes where the two nearly match (#24).
     m_folderFill = ensureRatio(m_lighterBackground, bg, surfaceFloor);
+
+    // Optional `[folio]` overrides from `shell.toml`. Unset values resolve to
+    // Folio's exact defaults without passing through a floor.
+    const auto resolveSurface = [&](const QString &key, const QString &alphaKey) {
+        const QColor raw = resolveStyleColor(m_folioStyle.value(key));
+        if (!raw.isValid())
+            return bg;
+        const QColor composited = compositeOver(raw, parseAlpha(m_folioStyle.value(alphaKey)), bg);
+        return ensureSurfaceReadable(composited, bg, fg, m_secondaryForeground);
+    };
+    m_sidebarBackground = resolveSurface(QStringLiteral("sidebar-background"),
+                                         QStringLiteral("sidebar-background-alpha"));
+    m_toolbarBackground = resolveSurface(QStringLiteral("toolbar-background"),
+                                         QStringLiteral("toolbar-background-alpha"));
+
+    const QColor selBgRaw = resolveStyleColor(m_folioStyle.value(QStringLiteral("selected-background")));
+    const QColor selFgRaw = resolveStyleColor(m_folioStyle.value(QStringLiteral("selected-foreground")));
+    if (selBgRaw.isValid()) {
+        const double selAlpha = parseAlpha(m_folioStyle.value(QStringLiteral("selected-background-alpha")));
+        m_selectedFilled = selAlpha >= 0.5;
+        m_hasSelectedForeground = true;
+        m_selectedBackground = QColor(selBgRaw.red(), selBgRaw.green(), selBgRaw.blue());
+        m_selectedBackground.setAlphaF(float(selAlpha));
+        const QColor effectiveBg = compositeOver(selBgRaw, selAlpha, bg);
+        m_selectedForeground = selFgRaw.isValid()
+                                   ? ensureRatio(selFgRaw, effectiveBg, selectedTextFloor)
+                                   : (luminance(effectiveBg) > midLuminance ? QColor("black") : QColor("white"));
+    } else {
+        m_selectedFilled = false;
+        m_hasSelectedForeground = selFgRaw.isValid();
+        m_selectedBackground = accent();
+        m_selectedBackground.setAlphaF(0.18f);
+        const QColor effectiveBg = compositeOver(m_selectedBackground, 0.18, bg);
+        m_selectedForeground = selFgRaw.isValid()
+                                   ? ensureRatio(selFgRaw, effectiveBg, selectedTextFloor)
+                                   : accent();
+    }
+    recomputeControlRadius();
 }
 
 void Theme::reload() {
@@ -252,9 +463,22 @@ void Theme::reload() {
                              m_directory + "/theme/shell.toml"}, true);
 
     const Palette palette = readPalette(m_directory + "/theme/colors.toml");
-    if (palette.colors != m_colors || palette.light != m_light) {
+    const QHash<QString, QString> style = readFolioStyle();
+    if (palette.colors != m_colors || palette.light != m_light || style != m_folioStyle) {
         m_colors = palette.colors;
         m_light = palette.light;
+        m_folioStyle = style;
+        recomputeColors();
+        emit changed();
+    }
+    if (m_followingFont)
+        readSystemFont(false);
+}
+
+void Theme::reloadShell() {
+    const QHash<QString, QString> style = readFolioStyle();
+    if (style != m_folioStyle) {
+        m_folioStyle = style;
         recomputeColors();
         emit changed();
     }
@@ -278,31 +502,12 @@ qreal Theme::textScaleFor(qreal points) {
 }
 
 qreal Theme::shellTextScale(const QString &shellConfig) {
-    QFile file(shellConfig);
-    if (!file.open(QIODevice::ReadOnly))
-        return 0;
-    bool inFont = false;
-    while (!file.atEnd()) {
-        QString line = QString::fromUtf8(file.readLine());
-        if (const qsizetype comment = line.indexOf('#'); comment >= 0)
-            line.truncate(comment);
-        line = line.trimmed();
-        if (line.isEmpty())
-            continue;
-        if (line.startsWith('[')) {
-            inFont = (line == QLatin1String("[font]"));
-            continue;
-        }
-        if (!inFont)
-            continue;
-        const qsizetype eq = line.indexOf('=');
-        if (eq < 0 || line.left(eq).trimmed() != QLatin1String("base-size"))
-            continue;
-        bool ok = false;
-        const qreal pixels = line.mid(eq + 1).trimmed().toDouble(&ok);
-        return ok && pixels > 0 ? std::clamp(pixels / shellDefaultPixels, minTextScale, maxTextScale) : 0;
-    }
-    return 0;
+    const QHash<QString, QString> font = readShellSection(shellConfig, QLatin1StringView("font"));
+    bool ok = false;
+    const qreal pixels = font.value(QStringLiteral("base-size")).toDouble(&ok);
+    return ok && std::isfinite(pixels) && pixels > 0
+               ? std::clamp(pixels / shellDefaultPixels, minTextScale, maxTextScale)
+               : 0;
 }
 
 static QString matchFamily(FcConfig *config, const QString &family) {
@@ -334,47 +539,30 @@ QString Theme::resolveFamily(const QString &family) {
     return resolved;
 }
 
-void Theme::watchFontConfigs(const QString &rearmPrefix) {
-    // omarchy-font-set rewrites ~/.config/fontconfig/fonts.conf and
-    // omarchy-display-text-size replaces ~/.config/omarchy/shell.toml via
-    // atomic rename (mktemp + mv), so watch each directory (or nearest
-    // existing ancestor when Omarchy's config dir isn't made yet) and re-arm
-    // the changed tree without dropping the other tree's watch.
+void Theme::watchShellConfig() {
+    // omarchy-display-text-size replaces `~/.config/omarchy/shell.toml` via
+    // atomic rename (mktemp + mv), so watch its directory (or nearest existing
+    // ancestor when Omarchy's config dir isn't made yet) and re-arm on change.
     const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
-    armPathWatch(m_fontWatcher, {config + "/fontconfig", config + "/fontconfig/fonts.conf",
-                                 config + "/omarchy", config + "/omarchy/shell.toml"},
-                 false, rearmPrefix);
+    armPathWatch(m_shellWatcher, {config + "/omarchy", config + "/omarchy/shell.toml"}, false);
+}
+
+void Theme::watchFontConfig() {
+    // omarchy-font-set rewrites `~/.config/fontconfig/fonts.conf`.
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    armPathWatch(m_fontWatcher, {config + "/fontconfig", config + "/fontconfig/fonts.conf"}, false);
 }
 
 void Theme::followSystemFont() {
     m_followingFont = true;
     m_fontDebounce.setSingleShot(true);
     m_fontDebounce.setInterval(80);
-    connect(&m_fontDebounce, &QTimer::timeout, this, [this] {
-        readSystemFont(std::exchange(m_reloadFontconfig, false));
-    });
-    // Watch both fontconfig (omarchy-font-set) and ~/.config/omarchy/shell.toml
-    // (omarchy-display-text-size) on one watcher; only fontconfig changes need
-    // a full fontconfig reload, while shell.toml changes only re-read the scale.
+    connect(&m_fontDebounce, &QTimer::timeout, this, [this] { readSystemFont(true); });
     const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
-    const QString fontconfig = config + "/fontconfig";
-    const QString omarchy = config + "/omarchy";
-    QDir().mkpath(fontconfig);
-    watchFontConfigs();
-    const auto onFontWatchChanged = [this, fontconfig, omarchy](const QString &changed) {
-        const auto fontconfigWatches = [&] {
-            QStringList paths;
-            for (const QString &p : m_fontWatcher.files() + m_fontWatcher.directories())
-                if (p == fontconfig || p.startsWith(fontconfig + '/'))
-                    paths << p;
-            paths.sort();
-            return paths;
-        };
-        const bool isFontconfig = changed == fontconfig || changed.startsWith(fontconfig + '/');
-        const QStringList before = isFontconfig ? QStringList() : fontconfigWatches();
-        watchFontConfigs(isFontconfig ? fontconfig : omarchy);
-        if (isFontconfig || fontconfigWatches() != before)
-            m_reloadFontconfig = true;
+    QDir().mkpath(config + "/fontconfig");
+    watchFontConfig();
+    const auto onFontWatchChanged = [this] {
+        watchFontConfig();
         m_fontDebounce.start();
     };
     connect(&m_fontWatcher, &QFileSystemWatcher::directoryChanged, this, onFontWatchChanged);
@@ -388,16 +576,13 @@ void Theme::followSystemFont() {
 }
 
 bool Theme::eventFilter(QObject *watched, QEvent *event) {
-    if (event->type() == QEvent::ThemeChange) {
-        m_reloadFontconfig = true;
+    if (event->type() == QEvent::ThemeChange)
         m_fontDebounce.start();
-    }
     return QObject::eventFilter(watched, event);
 }
 
 qreal Theme::effectiveTextScale(qreal fixedPoints) const {
-    const QString userShell = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/omarchy/shell.toml";
-    if (const qreal scale = shellTextScale(userShell); scale > 0)
+    if (const qreal scale = shellTextScale(userShellConfigPath()); scale > 0)
         return scale;
     if (const qreal scale = shellTextScale(m_directory + "/theme/shell.toml"); scale > 0)
         return scale;
