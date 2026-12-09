@@ -2423,6 +2423,7 @@ private slots:
             }
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));

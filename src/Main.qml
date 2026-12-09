@@ -120,10 +120,16 @@ ApplicationWindow {
         leftPane.focusView()
     }
 
-    Shortcut { sequence: "?"; enabled: !win.typing || win.helpVisible; onActivated: win.helpVisible = !win.helpVisible }
+    Shortcut { sequences: shortcuts.sequences("help"); enabled: !win.typing || win.helpVisible; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut { sequence: "Escape"; enabled: win.helpVisible; onActivated: win.helpVisible = false }
-    Shortcut { sequence: "Ctrl+Alt+N"; enabled: !win.typing; onActivated: win.openSplit() }
-    Shortcut { sequence: "Ctrl+W"; enabled: win.split && !win.rightPane.modalOpen && !(win.activePane && win.activePane.modalOpen); onActivated: win.closeSplit() }
+    Shortcut { sequences: shortcuts.sequences("split"); enabled: !win.typing; onActivated: win.openSplit() }
+    // A key of the user's own (W, say) stands aside while typing.
+    Shortcut {
+        sequences: shortcuts.sequences("closeSplit")
+        enabled: win.split && !win.rightPane.modalOpen && !(win.activePane && win.activePane.modalOpen)
+                 && !(shortcuts.isCustom("closeSplit") && win.typing)
+        onActivated: win.closeSplit()
+    }
     // Tab moves the keyboard: sidebar, left pane and its details column
     // (while there's an app to pick there), right pane and its details, and
     // around. Shift+Tab goes back.
@@ -222,7 +228,7 @@ ApplicationWindow {
             anchors.fill: parent
             active: win.helpVisible
             visible: active
-            source: "HelpOverlay.qml"
+            sourceComponent: HelpOverlay { bindings: shortcuts }
             onLoaded: item.forceActiveFocus()
         }
         Connections {

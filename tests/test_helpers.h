@@ -38,6 +38,7 @@
 #include "notifications.h"
 #include "places.h"
 #include "plugins.h"
+#include "shortcuts.h"
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"
@@ -671,6 +672,9 @@ class FolioTestBase : public QObject {
 protected:
     // Where the tests' folders keep their orders and baseline config, away from the real ones.
     QTemporaryDir settings;
+    // The built-in keys, as Windows gives its windows, for panes and
+    // sidebars loaded on their own.
+    Shortcuts builtInShortcuts{settings.filePath("none")};
     // Per-slot XDG_CONFIG_HOME / QSettings directory so slots never read real
     // ~/.config/omarchy or leak QSettings between slots.
     std::unique_ptr<QTemporaryDir> slotConfig;

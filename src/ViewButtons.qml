@@ -130,9 +130,11 @@ Row {
     }
     // Ctrl+F opens the filters from the keyboard, the name field
     // included: the funnel, like the buttons beside it, takes no Tab.
+    // A key of the user's own stands aside while typing.
     Shortcut {
-        sequence: "Ctrl+F"
-        enabled: filterButton.visible && !filterMenu.visible && !(buttons.pane && buttons.pane.modalOpen)
+        sequences: shortcuts.sequences("filter")
+        enabled: filterButton.visible && !filterMenu.visible
+                 && !(buttons.pane && (shortcuts.isCustom("filter") ? buttons.pane.typing : buttons.pane.modalOpen))
         onActivated: buttons.openMenu(filterMenu, filterButton)
     }
 
