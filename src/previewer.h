@@ -31,6 +31,9 @@ class Previewer : public QObject {
     Q_PROPERTY(QVariantMap item READ item NOTIFY changed)
     Q_PROPERTY(QString viewer READ viewer NOTIFY changed)
     Q_PROPERTY(QString url READ url NOTIFY changed)
+    // What the PDF view reads: the file itself, or for an office document
+    // the PDF LibreOffice made of it.
+    Q_PROPERTY(QString pdfUrl READ pdfUrl NOTIFY changed)
     Q_PROPERTY(QString text READ text NOTIFY changed)
     // A text's opening part, or the type of a file its name gave none, is
     // still being read: until it's in, whether it's a long text (whether ↑
@@ -66,6 +69,7 @@ public:
     QVariantMap item() const;
     QString viewer() const { return m_viewer; }
     QString url() const;
+    QString pdfUrl() const;
     QString text() const { return m_text; }
     bool readingText() const { return m_readingText; }
     QString type() const;
@@ -86,8 +90,26 @@ public:
     Q_INVOKABLE void suppressCopyRelease(QObject *window);
 
     // Which view shows a type: image, animated, thumbnail, video, audio,
-    // pdf, markdown, text, archive, folder or other.
+    // pdf, office, markdown, text, archive, folder or other. "office" is a
+    // document LibreOffice turns into a PDF; it's "other" when LibreOffice
+    // isn't installed.
     static QString viewerFor(const QString &mime, bool isDir, const QString &extension = {});
+    // Whether LibreOffice can turn a file of this type into a PDF: text
+    // documents, spreadsheets, presentations and drawings.
+    static bool convertsToPdf(const QString &mime);
+    // Where the PDF made of an office document is kept, under
+    // ~/.cache/folio/previews, named by the file's path and when it changed,
+    // so a file saved since is converted again.
+    static QString convertedPdfPath(const QString &path, const QDateTime &modified);
+    // Turns an office document into a PDF at `target` with LibreOffice,
+    // headless, in a profile of its own (so an open LibreOffice window is
+    // neither used nor disturbed), within `timeout` ms. Stops early when
+    // `stop` returns true. Waits on LibreOffice, so it's called off the UI
+    // thread; returns whether the PDF was made.
+    static bool convertToPdf(const QString &path, const QString &target, int timeout = 60000,
+                             const std::function<bool()> &stop = {});
+    // Removes the PDFs in `folder` no preview has shown for `days` days.
+    static void pruneConvertedPdfs(const QString &folder, int days = 30);
     // Whether `bsdtar -tf` lists an archive of this type; a lone .gz, .xz or .zst isn't one.
     static bool listsArchive(const QString &mime);
     // Whether previews show the file's opening text lines (plain text, code, CSV/TSV).
@@ -121,6 +143,8 @@ private:
     void stepped();
     void setIndex(int index, bool report);
     void report(const QString &line);
+    // Shows the office document's PDF, from the cache or once LibreOffice has made it.
+    void convertOffice(const FolderModel::Entry &e, quint64 generation);
 
     Opener m_opener;
     QVector<FolderModel::Entry> m_entries;
@@ -128,6 +152,8 @@ private:
     int m_index = -1;
     QString m_viewer;
     QString m_text;
+    // The PDF made of the office document shown, once it's in.
+    QString m_pdfPath;
     // The type read from what the shown file holds when its name gave none, for this showing only: a file written since is read again.
     QString m_readType;
     // Where an invalid symlink points, shown in the preview window.

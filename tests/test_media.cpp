@@ -673,6 +673,53 @@ private slots:
         QCOMPARE(Previewer::viewerFor("inode/directory", true), QString("folder"));
     }
 
+    void previewerConvertsOfficeDocumentsToPdf()
+    {
+        QVERIFY(Previewer::convertsToPdf("application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+        QVERIFY(Previewer::convertsToPdf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+        QVERIFY(Previewer::convertsToPdf("application/vnd.openxmlformats-officedocument.presentationml.presentation"));
+        QVERIFY(Previewer::convertsToPdf("application/vnd.oasis.opendocument.text"));
+        QVERIFY(Previewer::convertsToPdf("application/vnd.oasis.opendocument.graphics"));
+        QVERIFY(Previewer::convertsToPdf("application/msword"));
+        QVERIFY(Previewer::convertsToPdf("application/vnd.ms-excel"));
+        QVERIFY(Previewer::convertsToPdf("application/vnd.ms-powerpoint"));
+        // Read as they are, or not pages at all.
+        QVERIFY(!Previewer::convertsToPdf("text/csv"));
+        QVERIFY(!Previewer::convertsToPdf("application/rtf"));
+        QVERIFY(!Previewer::convertsToPdf("application/vnd.oasis.opendocument.formula"));
+        QVERIFY(!Previewer::convertsToPdf("application/vnd.oasis.opendocument.database"));
+        QVERIFY(!Previewer::convertsToPdf("application/pdf"));
+
+        const QString viewer = Previewer::viewerFor("application/vnd.oasis.opendocument.text", false);
+        QCOMPARE(viewer, QStandardPaths::findExecutable("soffice").isEmpty() ? QString("other") : QString("office"));
+
+        // A file saved since gets a PDF of its own.
+        const QDateTime then = QDateTime::fromMSecsSinceEpoch(1000), now = QDateTime::fromMSecsSinceEpoch(2000);
+        QCOMPARE(Previewer::convertedPdfPath("/tmp/a.docx", then), Previewer::convertedPdfPath("/tmp/a.docx", then));
+        QVERIFY(Previewer::convertedPdfPath("/tmp/a.docx", then) != Previewer::convertedPdfPath("/tmp/a.docx", now));
+        QVERIFY(Previewer::convertedPdfPath("/tmp/a.docx", then) != Previewer::convertedPdfPath("/tmp/b.docx", then));
+        QVERIFY(Previewer::convertedPdfPath("/tmp/a.docx", then).endsWith(".pdf"));
+
+        // Stopped before it starts, nothing is made.
+        QTemporaryDir dir;
+        QVERIFY(!Previewer::convertToPdf(dir.filePath("none.odt"), dir.filePath("out/none.pdf"), 1000, [] { return true; }));
+        QVERIFY(!QFile::exists(dir.filePath("out/none.pdf")));
+
+        // A month unseen, a PDF goes; a fresh one and anything else stay.
+        write(dir.filePath("old.pdf"), "%PDF");
+        write(dir.filePath("new.pdf"), "%PDF");
+        write(dir.filePath("other.txt"), "x");
+        for (const QString name : {"old.pdf", "other.txt"}) {
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addDays(-40), QFileDevice::FileModificationTime));
+        }
+        Previewer::pruneConvertedPdfs(dir.path());
+        QVERIFY(!QFile::exists(dir.filePath("old.pdf")));
+        QVERIFY(QFile::exists(dir.filePath("new.pdf")));
+        QVERIFY(QFile::exists(dir.filePath("other.txt")));
+    }
+
     void previewerReadsTextButNotBinaries()
     {
         QTemporaryDir dir;

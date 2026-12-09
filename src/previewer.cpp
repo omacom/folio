@@ -1,7 +1,11 @@
 #include "previewer.h"
 
 #include "fileops.h"
+#include <QCryptographicHash>
 #include <QDeadlineTimer>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QThreadPool>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -56,6 +60,10 @@ QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &ext
             return "image";
         return "thumbnail";
     }
+    if (convertsToPdf(mime)) {
+        static const bool libreOffice = !QStandardPaths::findExecutable("soffice").isEmpty();
+        return libreOffice ? "office" : "other";
+    }
     if (listsArchive(mime))
         return "archive";
     if (mime == "text/markdown")
@@ -67,6 +75,109 @@ QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &ext
 
 bool Previewer::readsAsText(const QString &kind, const QString &mime) {
     return kind == "text" || kind == "code" || mime == "text/csv" || mime == "text/tab-separated-values";
+}
+
+bool Previewer::convertsToPdf(const QString &mime) {
+    // OpenDocument and Office Open XML by their families, the older binary
+    // formats and what LibreOffice imports from Apple, AbiWord and Gnumeric
+    // by name. CSV and TSV stay text, and RTF too: they read fine as they are.
+    static const QSet<QString> named{
+        "application/msword", "application/vnd.ms-word", "application/vnd.ms-excel",
+        "application/vnd.ms-powerpoint", "application/vnd.ms-excel.sheet.macroEnabled.12",
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        "application/vnd.ms-word.document.macroEnabled.12", "application/vnd.visio",
+        "application/vnd.apple.pages", "application/vnd.apple.numbers", "application/vnd.apple.keynote",
+        "application/x-iwork-pages-sffpages", "application/x-iwork-numbers-sffnumbers",
+        "application/x-iwork-keynote-sffkey", "application/x-abiword", "application/x-gnumeric",
+        "application/vnd.wordperfect", "application/x-mswrite"};
+    if (named.contains(mime))
+        return true;
+    // ODF formulas and databases, and the bare ODF chart, don't print as pages.
+    if (mime.startsWith("application/vnd.oasis.opendocument."))
+        return !mime.contains("formula") && !mime.contains("database") && !mime.endsWith(".chart");
+    return mime.startsWith("application/vnd.openxmlformats-officedocument.");
+}
+
+QString Previewer::convertedPdfPath(const QString &path, const QDateTime &modified) {
+    const QByteArray key = QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toEncoded()
+                         + '\n' + QByteArray::number(modified.toMSecsSinceEpoch());
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/folio/previews/"
+         + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Md5).toHex()) + ".pdf";
+}
+
+bool Previewer::convertToPdf(const QString &path, const QString &target, int timeout,
+                             const std::function<bool()> &stop) {
+    if (stop && stop())
+        return false;
+    // Every conversion runs in a folder of its own: LibreOffice names its
+    // output after the input, and two files called report.docx must not meet.
+    const QString cache = QFileInfo(target).absolutePath();
+    if (!QDir().mkpath(cache))
+        return false;
+    QTemporaryDir out(cache + "/.converting-XXXXXX");
+    if (!out.isValid())
+        return false;
+    QProcess soffice;
+    soffice.setStandardInputFile(QProcess::nullDevice());
+    soffice.setStandardOutputFile(QProcess::nullDevice());
+    soffice.setStandardErrorFile(QProcess::nullDevice());
+    soffice.setChildProcessModifier([] { ::setpgid(0, 0); });
+    // A profile of its own: with the user's, a running LibreOffice would
+    // take the job and print nothing, or a converting one lock out the user.
+    const QString profile = QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+                                                + "/folio/libreoffice").toString();
+    // An absolute path is never read as an option.
+    soffice.start("soffice", {"-env:UserInstallation=" + profile, "--headless", "--norestore", "--nologo",
+                              "--nodefault", "--nolockcheck", "--convert-to", "pdf", "--outdir", out.path(),
+                              QFileInfo(path).absoluteFilePath()});
+    const QDeadlineTimer deadline(timeout);
+    bool cancelled = false;
+    while (!soffice.waitForFinished(100)) {
+        if (soffice.state() == QProcess::NotRunning)
+            break;
+        if ((stop && stop()) || deadline.hasExpired()) {
+            cancelled = true;
+            break;
+        }
+    }
+    if (soffice.state() != QProcess::NotRunning) {
+        if (const qint64 pid = soffice.processId(); pid > 0)
+            ::kill(-pid_t(pid), SIGKILL);
+        soffice.kill();
+        soffice.waitForFinished(1000);
+    }
+    if (cancelled || soffice.exitStatus() != QProcess::NormalExit)
+        return false;
+    const QString made = out.path() + '/' + QFileInfo(path).completeBaseName() + ".pdf";
+    if (QFileInfo(made).size() <= 0)
+        return false;
+    QFile::remove(target);
+    return QFile::rename(made, target);
+}
+
+void Previewer::pruneConvertedPdfs(const QString &folder, int days) {
+    // A PDF not looked at for `days` goes, and so does what a conversion
+    // that never finished (Folio killed mid-way) left behind.
+    const QDateTime before = QDateTime::currentDateTime().addDays(-days);
+    const QFileInfoList entries = QDir(folder).entryInfoList(QDir::Files | QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+    for (const QFileInfo &entry : entries) {
+        if (entry.lastModified() >= before)
+            continue;
+        if (entry.isDir() && entry.fileName().startsWith(".converting-"))
+            QDir(entry.absoluteFilePath()).removeRecursively();
+        else if (entry.isFile() && entry.suffix() == "pdf")
+            QFile::remove(entry.absoluteFilePath());
+    }
+}
+
+// One LibreOffice at a time: they share a profile, and each is a heavy start.
+static QThreadPool &conversionPool() {
+    static QThreadPool *pool = [] {
+        auto *p = new QThreadPool;
+        p->setMaxThreadCount(1);
+        return p;
+    }();
+    return *pool;
 }
 
 bool Previewer::listsArchive(const QString &mime) {
@@ -341,6 +452,10 @@ QString Previewer::url() const {
     return QUrl::fromLocalFile(m_entries.at(m_index).path).toString();
 }
 
+QString Previewer::pdfUrl() const {
+    return m_pdfPath.isEmpty() ? url() : QUrl::fromLocalFile(m_pdfPath).toString();
+}
+
 QString Previewer::type() const {
     if (m_index < 0 || m_index >= m_entries.size())
         return {};
@@ -467,6 +582,7 @@ void Previewer::setIndex(int index, bool report) {
     const FolderModel::Entry e = m_entries.at(index);
     m_viewer = viewerFor(e.mime, e.isDir, e.extension);
     m_text.clear();
+    m_pdfPath.clear();
     m_readType.clear();
     m_linkTarget = isInvalidLink(e) ? QFileInfo(e.path).readSymLink() : QString();
     m_readingText = false;
@@ -498,6 +614,9 @@ void Previewer::setIndex(int index, bool report) {
             // A ".txt" that turns out to be binary is shown as a plain file.
             if ((m_viewer == "text" || m_viewer == "markdown") && m_text.isEmpty() && entry.size > 0)
                 m_viewer = "other";
+            // A nameless file that turns out to be an office document.
+            if (m_viewer == "office")
+                convertOffice(entry, generation);
             emit changed();
         });
         const bool showHidden = m_showHidden;
@@ -519,11 +638,48 @@ void Previewer::setIndex(int index, bool report) {
             return qMakePair(entry, viewer == "markdown" ? markdownOpening(read) : read);
         }));
     }
+    if (m_viewer == "office")
+        convertOffice(e, generation);
     emit changed();
     emit listed();
 
     if (report && m_reporting)
         this->report(e.path);
+}
+
+void Previewer::convertOffice(const FolderModel::Entry &e, quint64 generation) {
+    // Made before: shown at once as the PDF it became.
+    const QString target = convertedPdfPath(e.path, e.modified);
+    if (QFileInfo(target).size() > 0) {
+        // Looked at again: kept for another month.
+        QFile cached(target);
+        if (cached.open(QIODevice::ReadWrite))
+            cached.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+        m_pdfPath = target;
+        m_viewer = "pdf";
+        return;
+    }
+    // Meanwhile the window shows the file's thumbnail and says a preview is
+    // being made. Stepping on leaves this one behind: a conversion not yet
+    // started is skipped, one running is stopped.
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, target] {
+        watcher->deleteLater();
+        if (generation != *m_reading)
+            return;
+        if (watcher->result()) {
+            m_pdfPath = target;
+            m_viewer = "pdf";
+        } else {
+            m_viewer = "other";
+        }
+        emit changed();
+    });
+    watcher->setFuture(QtConcurrent::run(&conversionPool(), [path = e.path, target, latest = m_reading, generation] {
+        const bool made = convertToPdf(path, target, 60000, [&] { return *latest != generation; });
+        pruneConvertedPdfs(QFileInfo(target).absolutePath());
+        return made;
+    }));
 }
 
 void Previewer::connectToFolio(bool overStdio) {
