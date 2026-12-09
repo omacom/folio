@@ -10,6 +10,16 @@ Rectangle {
     id: overlay
 
     property string reloadShortcut: "F5"
+    // A chord's keys, one keycap each: "Ctrl+R" is Ctrl and R, and a
+    // trailing + is the key itself ("+", "Ctrl++").
+    function keysOf(chord) {
+        const text = chord.trim()
+        if (!text)
+            return ["F5"]
+        const plus = text.endsWith("+")
+        const keys = (plus ? text.slice(0, -1) : text).split("+").map(k => k.trim()).filter(k => k.length > 0)
+        return plus ? keys.concat("+") : keys
+    }
     signal dismissed()
 
     color: Qt.rgba(0, 0, 0, 0.55)
@@ -81,7 +91,7 @@ Rectangle {
             [qsTr("Next or previous sort order"), [["Ctrl", "S"], ["Ctrl", "Shift", "S"]]],
             [qsTr("Folders first"), [["Ctrl", "Alt", "S"]]],
             [qsTr("Show hidden files"), [["Ctrl", "H"]]],
-            [qsTr("Reload"), [[overlay.reloadShortcut]]]
+            [qsTr("Reload"), [overlay.keysOf(overlay.reloadShortcut)]]
         ]},
         { title: qsTr("Window"), shortcuts: [
             [qsTr("New window"), [["Ctrl", "N"]]],

@@ -271,6 +271,13 @@ QString Backend::sortFor(const QString &path) {
     return sorts.contains(path) ? sorts.value(path) : inherited(sorts, path);
 }
 
+QString Backend::reloadShortcut() {
+    QSettings settings = sortSettings(s_settingsFile);
+    if (!QFileInfo::exists(settings.fileName()))
+        return {};
+    return settings.value("shortcuts/reload").toString().trimmed();
+}
+
 bool Backend::foldersFirstDefault() {
     return cachedSettings(s_settingsFile).foldersFirst;
 }

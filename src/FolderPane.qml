@@ -282,10 +282,12 @@ FocusScope {
     Shortcut { sequence: "Ctrl+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(1) }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(-1) }
     Shortcut { sequence: "Ctrl+Alt+S"; enabled: pane.viewKeys; onActivated: pane.toggleFoldersFirst() }
-    readonly property string reloadShortcut: host && host.reloadShortcut ? host.reloadShortcut : ""
+    // F5 works from the path and search bars too; a custom key, maybe a
+    // letter, stands aside while typing.
+    readonly property string reloadShortcut: backend.reloadShortcut
     Shortcut {
         sequences: pane.reloadShortcut ? [pane.reloadShortcut] : ["F5", "Refresh"]
-        enabled: pane.viewKeys && (!pane.reloadShortcut || !pane.typing)
+        enabled: pane.reloadShortcut ? pane.paneKeys : pane.viewKeys
         onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() }
     }
     // A letter or a digit typed over the files narrows the folder to the

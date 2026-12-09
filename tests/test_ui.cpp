@@ -4587,6 +4587,208 @@ private slots:
         QVERIFY(foundFoldersFirst);
     }
 
+    // The keys a shortcut's row in the overlay shows, as keycaps, in order.
+    // Repeaters' delegates are in the visual tree, not QObject's.
+    static QStringList keycapsOf(QQuickItem *overlay, const QString &description)
+    {
+        std::function<QQuickItem *(QQuickItem *)> row = [&](QQuickItem *item) -> QQuickItem * {
+            if (item->objectName() == "shortcutDescription" && item->property("text").toString() == description)
+                return item->parentItem();
+            for (QQuickItem *child : item->childItems())
+                if (QQuickItem *found = row(child))
+                    return found;
+            return nullptr;
+        };
+        QStringList keys;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (item->metaObject()->indexOfProperty("word") >= 0)
+                keys << item->property("modelData").toString();
+            for (QQuickItem *child : item->childItems())
+                walk(child);
+        };
+        if (QQuickItem *found = row(overlay))
+            walk(found);
+        return keys;
+    }
+
+    void helpOverlayShowsTheReloadShortcutKeyByKey_data()
+    {
+        QTest::addColumn<QString>("shortcut");
+        QTest::addColumn<QStringList>("keys");
+        QTest::newRow("unset") << QString() << QStringList{"F5"};
+        QTest::newRow("F5") << QStringLiteral("F5") << QStringList{"F5"};
+        QTest::newRow("R") << QStringLiteral("R") << QStringList{"R"};
+        QTest::newRow("Ctrl+R") << QStringLiteral("Ctrl+R") << QStringList{"Ctrl", "R"};
+        QTest::newRow("Ctrl+Shift+R") << QStringLiteral("Ctrl+Shift+R") << QStringList{"Ctrl", "Shift", "R"};
+        QTest::newRow("spaced") << QStringLiteral("Ctrl + R") << QStringList{"Ctrl", "R"};
+        QTest::newRow("+") << QStringLiteral("+") << QStringList{"+"};
+        QTest::newRow("Ctrl++") << QStringLiteral("Ctrl++") << QStringList{"Ctrl", "+"};
+    }
+
+    void helpOverlayShowsTheReloadShortcutKeyByKey()
+    {
+        QFETCH(QString, shortcut);
+        QFETCH(QStringList, keys);
+        QTemporaryDir dir;
+        Theme theme(dir.filePath("theme"));
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 1280
+                height: 800
+                visible: true
+                HelpOverlay { objectName: "overlay"; anchors.fill: parent }
+            }
+        )qml", QUrl("qrc:/FolioUI/")), qPrintable(host.lastError));
+        auto *overlay = host.window->findChild<QQuickItem *>("overlay");
+        QVERIFY(overlay);
+        overlay->setProperty("reloadShortcut", shortcut);
+        QCoreApplication::processEvents();
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join('\n')));
+
+        QVariantList reload;
+        for (const QVariant &group : overlay->property("groups").toList())
+            for (const QVariant &row : group.toMap().value("shortcuts").toList())
+                if (row.toList().value(0).toString() == QStringLiteral("Reload"))
+                    reload = row.toList().value(1).toList();
+        QCOMPARE(reload.size(), 1);
+        QCOMPARE(reload.first().toStringList(), keys);
+
+        QTRY_COMPARE(keycapsOf(overlay, QStringLiteral("Reload")), keys);
+        // The other chords show as they always have, a keycap a key.
+        QCOMPARE(keycapsOf(overlay, QStringLiteral("Folders first")), (QStringList{"Ctrl", "Alt", "S"}));
+    }
+
+    // Points Folio's settings at the file Main.qml's Settings keep, as in
+    // the app, and writes `text` there.
+    static QString sharedSettings(const QByteArray &text = {})
+    {
+        const QString file = QSettings().fileName();
+        Backend::setSettingsFile(file);
+        QDir().mkpath(QFileInfo(file).absolutePath());
+        if (!text.isNull())
+            write(file, text);
+        return file;
+    }
+
+    void reloadShortcutFromSettingsReloadsTheFolder()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("plan.txt"), "x");
+
+        // Unset, F5 reloads.
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1000, 640), 1);
+            QVERIFY(f.ready);
+            QCOMPARE(f.window->property("reloadShortcut").toString(), QString());
+            QMetaObject::invokeMethod(f.pane, "focusView");
+            QTRY_VERIFY(f.pane->property("keys").toBool());
+            QSignalSpy reloaded(f.backend->folder(), &FolderModel::loaded);
+            QTest::keyClick(f.window, Qt::Key_F5);
+            QTRY_VERIFY(!reloaded.isEmpty());
+        }
+
+        // Set to R (spaces trimmed), R reloads instead of narrowing, and F5 is free.
+        sharedSettings("[shortcuts]\nreload= R \n");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1000, 640), 1);
+        QVERIFY(f.ready);
+        QCOMPARE(f.window->property("reloadShortcut").toString(), QStringLiteral("R"));
+        QCOMPARE(f.pane->property("reloadShortcut").toString(), QStringLiteral("R"));
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        FolderModel *m = f.backend->folder();
+        QSignalSpy reloaded(m, &FolderModel::loaded);
+        typeText(f.window, QStringLiteral("r"));
+        QTRY_VERIFY(!reloaded.isEmpty());
+        QCOMPARE(m->narrow(), QString());
+        QTRY_VERIFY(!m->loading());
+        reloaded.clear();
+        QTest::keyClick(f.window, Qt::Key_F5);
+        QTest::qWait(100);
+        QVERIFY(reloaded.isEmpty());
+    }
+
+    void reloadShortcutStandsAsideWhileTyping()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("plan.txt"), "x");
+        write(dir.filePath("art.txt"), "x");
+        sharedSettings("[shortcuts]\nreload=R\n");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1000, 640), 2);
+        QVERIFY(f.ready);
+        FolderModel *m = f.backend->folder();
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        QSignalSpy reloaded(m, &FolderModel::loaded);
+
+        // Narrowing: after the first letter, r is typed like any other.
+        typeText(f.window, QStringLiteral("ar"));
+        QTRY_COMPARE(m->narrow(), QStringLiteral("ar"));
+        QCOMPARE(m->count(), 1);
+        QTest::qWait(100);
+        QVERIFY(reloaded.isEmpty());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_COMPARE(m->narrow(), QString());
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+
+        // Renaming (F2): r goes into the name.
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QQuickItem *renameField = f.window->activeFocusItem();
+        QVERIFY(renameField);
+        const QString before = renameField->property("text").toString();
+        typeText(f.window, QStringLiteral("r"));
+        QTRY_COMPARE(renameField->property("text").toString(), QStringLiteral("r.txt"));
+        QVERIFY(before != QStringLiteral("r.txt"));
+        QTest::qWait(100);
+        QVERIFY(reloaded.isEmpty());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+
+        // Searching (/): r goes into the search.
+        QTest::keyClick(f.window, Qt::Key_Slash);
+        QTRY_VERIFY(f.pane->property("typing").toBool());
+        QQuickItem *searchField = f.window->activeFocusItem();
+        QVERIFY(searchField);
+        typeText(f.window, QStringLiteral("r"));
+        QCOMPARE(searchField->property("text").toString(), QStringLiteral("r"));
+        QTRY_COMPARE(m->query(), QStringLiteral("r"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_COMPARE(m->query(), QString());
+    }
+
+    void closingTheWindowLeavesShortcutsAlone()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("plan.txt"), "x");
+
+        // Unset: closing writes the view, and no [shortcuts] of its own.
+        const QString file = sharedSettings();
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1000, 640), 1);
+            QVERIFY(f.ready);
+            f.window->setProperty("zoom", 1.25);
+        }
+        QCOMPARE(QSettings(file, QSettings::IniFormat).value("zoom").toDouble(), 1.25);
+        QVERIFY2(!contents(file).contains("shortcuts"), contents(file).constData());
+
+        // Set by hand while the window is open: closing keeps it.
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1000, 640), 1);
+            QVERIFY(f.ready);
+            QCOMPARE(f.window->property("reloadShortcut").toString(), QString());
+            write(file, contents(file) + "\n[shortcuts]\nreload=R\n");
+            f.window->setProperty("zoom", 1.5);
+        }
+        QSettings after(file, QSettings::IniFormat);
+        QCOMPARE(after.value("zoom").toDouble(), 1.5);
+        QCOMPARE(after.value("shortcuts/reload").toString(), QStringLiteral("R"));
+    }
+
     void folioCheckBoxAndCheckedMenuItemsWorkConsistently()
     {
         QTemporaryDir home;

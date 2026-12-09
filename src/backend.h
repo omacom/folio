@@ -49,6 +49,8 @@ class Backend : public QObject {
     // bar's buttons.
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
+    // The reload key set in folio.conf's [shortcuts], or empty for F5.
+    Q_PROPERTY(QString reloadShortcut READ reloadShortcut CONSTANT)
 
 public:
     explicit Backend(const QString &home = {}, QObject *parent = nullptr);
@@ -70,6 +72,8 @@ public:
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
+    // Only read: Folio never writes [shortcuts], so the user's edit stays.
+    static QString reloadShortcut();
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
     // the folder to follow its parent again.

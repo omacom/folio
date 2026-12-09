@@ -95,12 +95,8 @@ ApplicationWindow {
         property alias zoom: win.zoom
     }
 
-    readonly property string reloadShortcut: shortcuts.reload.trim()
-    Settings {
-        id: shortcuts
-        category: "shortcuts"
-        property string reload: ""
-    }
+    // [shortcuts] reload= in folio.conf, read once and never written back.
+    readonly property string reloadShortcut: backend.reloadShortcut
 
     // Ctrl+Alt+N: a second pane on the right, starting where the active
     // one is. Pressed again, it moves the keyboard there.

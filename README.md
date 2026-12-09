@@ -41,8 +41,9 @@ and reopen Files:
 reload=R
 ```
 
-Leave `reload` empty for the default, F5. A custom key works outside text fields.
-A single-letter shortcut takes precedence over filtering by that letter.
+Use a key or a chord, like `R` or `Ctrl+R`. It replaces F5, the default
+when `reload` is empty. It works outside text fields, so a letter like R
+reloads instead of starting a filter.
 
 ## Open and save dialogs
 
