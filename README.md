@@ -33,6 +33,60 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Tab, Shift+Tab | Sidebar, panes and details |
 | ? | Every other shortcut |
 
+### Your own keys
+
+To change a shortcut, add a `[shortcuts]` section to `~/.config/folio/folio.conf` and restart Files:
+
+```ini
+[shortcuts]
+reload=R
+showHidden=H
+editPath=Ctrl+K
+viewGrid=Ctrl+Shift+G
+undo=Ctrl+Z, Ctrl+U
+```
+
+- Join the keys of a combination with `+`, as in `Ctrl+Shift+G`. A last `+` is the plus key, as in `Ctrl++`.
+- Separate two or more ways to do the same thing with commas, as in `reload=R, F5`. Quote a key that is itself a comma: `filter="Ctrl+,"`.
+- An empty value (`reload=`) brings back the built-in key. Files ignores a name it doesn't know.
+- Give each key to one action only. Two actions on one key both stop working.
+- Files reads this section and never writes it, so your edits stay as you made them.
+- Your keys stand aside while you type in the search, path or rename fields. Over the files, a single letter acts as its shortcut and doesn't start a filter.
+- `?` and the right-click menu show the keys you set.
+
+| Name | Built-in key |
+| --- | --- |
+| `open` | ⏎ |
+| `goUp` | Backspace, Alt+↑ |
+| `back`, `forward` | Alt+←, Alt+→ |
+| `home` | Alt+Home |
+| `editPath` | Ctrl+L, Alt+D |
+| `search` | / |
+| `selectAll` | Ctrl+A |
+| `copy`, `cut`, `paste` | Ctrl+C, Ctrl+X, Ctrl+V |
+| `copyPath` | Ctrl+Shift+C |
+| `rename` | F2 |
+| `duplicate` | Ctrl+Shift+D |
+| `newFolder` | Ctrl+Shift+N |
+| `preview` | Space |
+| `trash` | Delete |
+| `deletePermanently` | Shift+Delete |
+| `undo`, `redo` | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
+| `pin` | Ctrl+P |
+| `contextMenu` | Alt+⏎, Menu |
+| `viewColumns`, `viewList`, `viewGrid` | Ctrl+1, Ctrl+2, Ctrl+3 |
+| `zoomIn`, `zoomOut`, `zoomReset` | Ctrl+=, Ctrl+-, Ctrl+0 |
+| `sortNext`, `sortPrevious` | Ctrl+S, Ctrl+Shift+S |
+| `foldersFirst` | Ctrl+Alt+S |
+| `showHidden` | Ctrl+H |
+| `reload` | F5 |
+| `filter` | Ctrl+F, in an Open or Save dialog |
+| `newWindow` | Ctrl+N |
+| `split`, `closeSplit` | Ctrl+Alt+N, Ctrl+W |
+| `help` | ? |
+
+The arrows, Page Up and Down, Home and End, Tab, Escape and Shift+F10 keep their keys.
+
 ## Open and save dialogs
 
 Files can also be the Open and Save dialog in other apps. `folio chooser` is a file chooser for xdg-desktop-portal, which apps like Firefox, Chromium and every Flatpak ask for their dialogs. To use it, put this in `~/.config/xdg-desktop-portal/hyprland-portals.conf`:

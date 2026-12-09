@@ -34,10 +34,12 @@ QString Windows::startPath(const QString &arg, QString *select) {
 
 Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *parent)
     : QObject(parent), m_engine(engine), m_plugins(plugins), m_places(places),
+      m_shortcuts(Backend::settingsFile()),
       m_component((initQmlCache(), engine), QUrl("qrc:/FolioUI/Main.qml")),
       m_pane(engine, QUrl("qrc:/FolioUI/FolderPane.qml")) {
     // Main.qml calls windows.openSplit() and windows.closeSplit().
     engine->rootContext()->setContextProperty("windows", this);
+    engine->rootContext()->setContextProperty("shortcuts", &m_shortcuts);
     // Only a file chooser's windows have one.
     engine->rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
 }

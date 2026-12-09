@@ -36,20 +36,24 @@ Rectangle {
     // names (Shift, Alt, Ctrl) stay as they are in every language.
     // The preview window gives its own, in the same form.
     readonly property bool mirrored: LayoutMirroring.enabled
+    // The window's Shortcuts, for keys set in folio.conf; alone (and in the
+    // preview window), the built-in ones.
+    property var bindings: null
+    function keys(action, fallback) { return bindings ? bindings.keycaps(action) : fallback }
     property var groups: [
         { title: qsTr("Moving around"), shortcuts: [
             [qsTr("Move the selection"), [["←", "↑", "→", "↓"]]],
             [qsTr("Into a folder / back out"), mirrored ? [["←"], ["→"]] : [["→"], ["←"]]],
             [qsTr("A screenful up or down"), [["Page Up"], ["Page Down"]]],
             [qsTr("First or last item"), [["Home"], ["End"]]],
-            [qsTr("Open"), [["⏎"]]],
-            [qsTr("Go to the parent folder"), [["Backspace"]]],
-            [qsTr("Back / forward"), [["Alt", "←"], ["Alt", "→"]]],
-            [qsTr("Go home"), [["Alt", "Home"]]],
-            [qsTr("Type a path or a server's address"), [["Ctrl", "L"], ["Alt", "D"]]],
+            [qsTr("Open"), keys("open", [["⏎"]])],
+            [qsTr("Go to the parent folder"), keys("goUp", [["Backspace"]])],
+            [qsTr("Back / forward"), keys("back", [["Alt", "←"]]).concat(keys("forward", [["Alt", "→"]]))],
+            [qsTr("Go home"), keys("home", [["Alt", "Home"]])],
+            [qsTr("Type a path or a server's address"), keys("editPath", [["Ctrl", "L"], ["Alt", "D"]])],
             [qsTr("Show only what matches, as you type"), [["~" + qsTr("type a name")]]],
-            [qsTr("Search this folder and below"), [["/"]]],
-            [qsTr("Search by extension, alone or after a name"), [["/", "~ext:jpg,png"]]],
+            [qsTr("Search this folder and below"), keys("search", [["/"]])],
+            [qsTr("Search by extension, alone or after a name"), [keys("search", [["/"]])[0].concat(["~ext:jpg,png"])]],
             [qsTr("Sidebar, panes and details"), [["Tab"], ["Shift", "Tab"]]]
         ]},
         { title: qsTr("Selecting"), shortcuts: [
@@ -57,37 +61,37 @@ Rectangle {
             [qsTr("Add or remove one"), [["Ctrl", "~" + qsTr("click")], ["Ctrl", "Space"]]],
             [qsTr("Move without changing the selection"), [["Ctrl", "↑↓"]]],
             [qsTr("Select with a rectangle"), [["~" + qsTr("drag on empty space")]]],
-            [qsTr("Select everything"), [["Ctrl", "A"]]]
+            [qsTr("Select everything"), keys("selectAll", [["Ctrl", "A"]])]
         ]},
         { title: qsTr("Files"), shortcuts: [
-            [qsTr("Copy, cut, paste"), [["Ctrl", "C"], ["Ctrl", "X"], ["Ctrl", "V"]]],
-            [qsTr("Copy the path as text"), [["Ctrl", "Shift", "C"]]],
-            [qsTr("Rename"), [["F2"]]],
-            [qsTr("Duplicate"), [["Ctrl", "Shift", "D"]]],
-            [qsTr("New folder"), [["Ctrl", "Shift", "N"]]],
-            [qsTr("Preview the selected file"), [["Space"]]],
-            [qsTr("Move to the trash"), [["Delete"]]],
-            [qsTr("Delete permanently (asks first)"), [["Shift", "Delete"]]],
-            [qsTr("Undo / redo"), [["Ctrl", "Z"], ["Ctrl", "Shift", "Z"]]],
-            [qsTr("Pin or unpin the folder"), [["Ctrl", "P"]]],
-            [qsTr("Everything else"), [["~" + qsTr("right-click")], ["Alt", "⏎"]]],
+            [qsTr("Copy, cut, paste"), keys("copy", [["Ctrl", "C"]]).concat(keys("cut", [["Ctrl", "X"]]), keys("paste", [["Ctrl", "V"]]))],
+            [qsTr("Copy the path as text"), keys("copyPath", [["Ctrl", "Shift", "C"]])],
+            [qsTr("Rename"), keys("rename", [["F2"]])],
+            [qsTr("Duplicate"), keys("duplicate", [["Ctrl", "Shift", "D"]])],
+            [qsTr("New folder"), keys("newFolder", [["Ctrl", "Shift", "N"]])],
+            [qsTr("Preview the selected file"), keys("preview", [["Space"]])],
+            [qsTr("Move to the trash"), keys("trash", [["Delete"]])],
+            [qsTr("Delete permanently (asks first)"), keys("deletePermanently", [["Shift", "Delete"]])],
+            [qsTr("Undo / redo"), keys("undo", [["Ctrl", "Z"]]).concat(keys("redo", [["Ctrl", "Shift", "Z"]]))],
+            [qsTr("Pin or unpin the folder"), keys("pin", [["Ctrl", "P"]])],
+            [qsTr("Everything else"), [["~" + qsTr("right-click")]].concat(keys("contextMenu", [["Alt", "⏎"]]))],
             [qsTr("Stop the work under way"), [["Escape"]]],
             [qsTr("Clear what waits behind it"), [["Shift", "Escape"]]]
         ]},
         { title: qsTr("View"), shortcuts: [
-            [qsTr("Columns, list or grid"), [["Ctrl", "1"], ["Ctrl", "2"], ["Ctrl", "3"]]],
-            [qsTr("Bigger, smaller or normal tiles and rows"), [["Ctrl", "="], ["Ctrl", "-"], ["Ctrl", "0"]]],
-            [qsTr("Next or previous sort order"), [["Ctrl", "S"], ["Ctrl", "Shift", "S"]]],
-            [qsTr("Folders first"), [["Ctrl", "Alt", "S"]]],
-            [qsTr("Show hidden files"), [["Ctrl", "H"]]],
-            [qsTr("Reload"), [["F5"]]]
+            [qsTr("Columns, list or grid"), keys("viewColumns", [["Ctrl", "1"]]).concat(keys("viewList", [["Ctrl", "2"]]), keys("viewGrid", [["Ctrl", "3"]]))],
+            [qsTr("Bigger, smaller or normal tiles and rows"), keys("zoomIn", [["Ctrl", "="]]).concat(keys("zoomOut", [["Ctrl", "-"]]), keys("zoomReset", [["Ctrl", "0"]]))],
+            [qsTr("Next or previous sort order"), keys("sortNext", [["Ctrl", "S"]]).concat(keys("sortPrevious", [["Ctrl", "Shift", "S"]]))],
+            [qsTr("Folders first"), keys("foldersFirst", [["Ctrl", "Alt", "S"]])],
+            [qsTr("Show hidden files"), keys("showHidden", [["Ctrl", "H"]])],
+            [qsTr("Reload"), keys("reload", [["F5"]])]
         ]},
         { title: qsTr("Window"), shortcuts: [
-            [qsTr("New window"), [["Ctrl", "N"]]],
-            [qsTr("Split into two panes"), [["Ctrl", "Alt", "N"]]],
-            [qsTr("Close the right pane"), [["Ctrl", "W"]]],
+            [qsTr("New window"), keys("newWindow", [["Ctrl", "N"]])],
+            [qsTr("Split into two panes"), keys("split", [["Ctrl", "Alt", "N"]])],
+            [qsTr("Close the right pane"), keys("closeSplit", [["Ctrl", "W"]])],
             [qsTr("Unpin from the sidebar"), [["Delete"]]],
-            [qsTr("Show these shortcuts"), [["?"]]]
+            [qsTr("Show these shortcuts"), keys("help", [["?"]])]
         ]}
     ]
 
