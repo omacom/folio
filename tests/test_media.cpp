@@ -13,6 +13,8 @@
 #include <QPdfWriter>
 #include <QSignalSpy>
 #include <QThread>
+#include <QtConcurrent>
+#include <atomic>
 
 #include <sys/stat.h>
 
@@ -704,6 +706,78 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(!Previewer::convertToPdf(dir.filePath("none.odt"), dir.filePath("out/none.pdf"), 1000, [] { return true; }));
         QVERIFY(!QFile::exists(dir.filePath("out/none.pdf")));
+
+        // A fake LibreOffice: it is asked for a PDF of the file in a folder of
+        // its own, and what it makes there is moved to the target.
+        const QString bin = dir.filePath("bin"), argsFile = dir.filePath("args");
+        QVERIFY(QDir().mkpath(bin));
+        const QString soffice = bin + "/soffice";
+        write(soffice,
+              "#!/bin/sh\n"
+              "printf '%s\\n' \"$@\" > \"" + argsFile.toUtf8() + "\"\n"
+              "for last; do :; done\n"
+              "while [ $# -gt 0 ]; do [ \"$1\" = --outdir ] && out=$2; shift; done\n"
+              "name=${last##*/}\n"
+              "case $name in\n"
+              "  hang*) sleep 30 & echo $! > \"$out/../../sleeper\"; wait ;;\n"
+              "  fail*) exit 1 ;;\n"
+              "  *) printf '%%PDF-1.4\\n' > \"$out/${name%.*}.pdf\" ;;\n"
+              "esac\n");
+        QVERIFY(QFile::setPermissions(soffice, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto restorePath = pathAt(bin + ":" + QString::fromLocal8Bit(qgetenv("PATH")));
+
+        const QString doc = dir.filePath("report.odt");
+        write(doc, "odt");
+        QVERIFY(Previewer::convertToPdf(doc, dir.filePath("out/report.pdf"), 5000));
+        QCOMPARE(contents(dir.filePath("out/report.pdf")), QByteArray("%PDF-1.4\n"));
+        const QStringList args = QString::fromUtf8(contents(argsFile)).split('\n', Qt::SkipEmptyParts);
+        QVERIFY(args.contains("--headless"));
+        QCOMPARE(args.at(args.indexOf("--convert-to") + 1), QString("pdf"));
+        QVERIFY(args.first().startsWith("-env:UserInstallation=file://"));
+        QCOMPARE(args.last(), QFileInfo(doc).absoluteFilePath());
+        // The folder it converted in is gone.
+        QCOMPARE(QDir(dir.filePath("out")).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+                 QStringList({"report.pdf"}));
+
+        // A converter that fails or makes nothing leaves no PDF.
+        write(dir.filePath("fail.odt"), "odt");
+        QVERIFY(!Previewer::convertToPdf(dir.filePath("fail.odt"), dir.filePath("out/fail.pdf"), 5000));
+        QVERIFY(!QFile::exists(dir.filePath("out/fail.pdf")));
+
+        // Whether a conversion is stopped, runs out of time or is killed as the
+        // previewer ends, LibreOffice goes with all it started.
+        const auto gone = [](pid_t pid) {
+            // Gone, or a zombie its new parent has yet to reap.
+            QFile stat(QString("/proc/%1/stat").arg(pid));
+            if (!stat.open(QIODevice::ReadOnly))
+                return true;
+            const QByteArray line = stat.readAll();
+            return line.mid(line.lastIndexOf(')') + 2, 1) == "Z";
+        };
+        write(dir.filePath("hang.odt"), "odt");
+        const QString sleeper = dir.filePath("sleeper");
+        for (const QString how : {"stop", "timeout", "kill"}) {
+            QFile::remove(sleeper);
+            std::atomic<bool> stop{false};
+            QElapsedTimer timer;
+            timer.start();
+            auto made = QtConcurrent::run([&] {
+                return Previewer::convertToPdf(dir.filePath("hang.odt"), dir.filePath("out/hang.pdf"),
+                                               how == "timeout" ? 500 : 20000, [&] { return stop.load(); });
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(sleeper).size() > 0, 5000);
+            const pid_t pid = contents(sleeper).trimmed().toInt();
+            QVERIFY(pid > 0);
+            if (how == "stop")
+                stop = true;
+            else if (how == "kill")
+                Previewer::killConversion();
+            made.waitForFinished();
+            QVERIFY(!made.result());
+            QVERIFY2(timer.elapsed() < 5000, qPrintable(how));
+            QTRY_VERIFY2_WITH_TIMEOUT(gone(pid), qPrintable(how), 2000);
+            QVERIFY(!QFile::exists(dir.filePath("out/hang.pdf")));
+        }
 
         // A month unseen, a PDF goes; a fresh one and anything else stay.
         write(dir.filePath("old.pdf"), "%PDF");

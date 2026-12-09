@@ -249,6 +249,8 @@ static int preview(QGuiApplication &app) {
     theme.followSystemFont();
     Thumbnails thumbnails;
     Previewer previewer;
+    // Folio closes a preview with SIGTERM; a conversion goes with it.
+    Previewer::endConversionWithProcess();
     previewer.start(path, showHidden, sort, foldersFirst);
     if (follow)
         previewer.connectToFolio();

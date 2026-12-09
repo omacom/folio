@@ -20,6 +20,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtConcurrent>
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <unistd.h>
@@ -105,6 +106,26 @@ QString Previewer::convertedPdfPath(const QString &path, const QDateTime &modifi
          + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Md5).toHex()) + ".pdf";
 }
 
+// The process group of the LibreOffice converting now; one at a time.
+static std::atomic<pid_t> s_converting{0};
+
+void Previewer::killConversion() {
+    if (const pid_t group = s_converting.load(); group > 0)
+        ::kill(-group, SIGKILL);
+}
+
+void Previewer::endConversionWithProcess() {
+    struct sigaction action = {};
+    action.sa_handler = [](int signal) {
+        killConversion();
+        ::signal(signal, SIG_DFL);
+        ::raise(signal);
+    };
+    sigemptyset(&action.sa_mask);
+    for (const int signal : {SIGTERM, SIGINT, SIGHUP})
+        ::sigaction(signal, &action, nullptr);
+}
+
 bool Previewer::convertToPdf(const QString &path, const QString &target, int timeout,
                              const std::function<bool()> &stop) {
     if (stop && stop())
@@ -130,6 +151,8 @@ bool Previewer::convertToPdf(const QString &path, const QString &target, int tim
     soffice.start("soffice", {"-env:UserInstallation=" + profile, "--headless", "--norestore", "--nologo",
                               "--nodefault", "--nolockcheck", "--convert-to", "pdf", "--outdir", out.path(),
                               QFileInfo(path).absoluteFilePath()});
+    if (const qint64 pid = soffice.processId(); pid > 0)
+        s_converting.store(pid_t(pid));
     const QDeadlineTimer deadline(timeout);
     bool cancelled = false;
     while (!soffice.waitForFinished(100)) {
@@ -146,6 +169,7 @@ bool Previewer::convertToPdf(const QString &path, const QString &target, int tim
         soffice.kill();
         soffice.waitForFinished(1000);
     }
+    s_converting.store(0);
     if (cancelled || soffice.exitStatus() != QProcess::NormalExit)
         return false;
     const QString made = out.path() + '/' + QFileInfo(path).completeBaseName() + ".pdf";
@@ -648,8 +672,9 @@ void Previewer::setIndex(int index, bool report) {
 }
 
 void Previewer::convertOffice(const FolderModel::Entry &e, quint64 generation) {
-    // Made before: shown at once as the PDF it became.
-    const QString target = convertedPdfPath(e.path, e.modified);
+    // Made before: shown at once as the PDF it became. When the file changed
+    // is read again: the listing's may be older than a save since.
+    const QString target = convertedPdfPath(e.path, QFileInfo(e.path).lastModified());
     if (QFileInfo(target).size() > 0) {
         // Looked at again: kept for another month.
         QFile cached(target);

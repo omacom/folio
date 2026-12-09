@@ -108,6 +108,13 @@ public:
     // thread; returns whether the PDF was made.
     static bool convertToPdf(const QString &path, const QString &target, int timeout = 60000,
                              const std::function<bool()> &stop = {});
+    // Kills the LibreOffice a conversion is running, with all it started.
+    // Safe in a signal handler.
+    static void killConversion();
+    // Makes SIGTERM, SIGINT and SIGHUP kill a running conversion before the
+    // previewer ends: LibreOffice runs in a process group of its own, so it
+    // would otherwise outlive a preview Folio closed.
+    static void endConversionWithProcess();
     // Removes the PDFs in `folder` no preview has shown for `days` days.
     static void pruneConvertedPdfs(const QString &folder, int days = 30);
     // Whether `bsdtar -tf` lists an archive of this type; a lone .gz, .xz or .zst isn't one.
