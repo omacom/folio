@@ -1802,10 +1802,25 @@ void FileOps::extract(const QStringList &archives) {
 void FileOps::trash(const QStringList &paths) {
     if (paths.isEmpty())
         return;
-    const int count = paths.size();
-    auto work = [paths](Job &job) {
+    // The spec keeps some mounts out of the trash: what sits on one whose top
+    // directory isn't the file system's — a btrfs subvolume's folder, say —
+    // has nowhere to go. Those are offered a delete for good instead, and
+    // the rest goes to the trash as before.
+    QStringList going, refused;
+    for (const QString &path : paths) {
+        if (inTrash(path) || canTrash(path))
+            going << path;
+        else
+            refused << path;
+    }
+    if (!refused.isEmpty())
+        emit askDeleteForever(refused);
+    if (going.isEmpty())
+        return;
+    const int count = going.size();
+    auto work = [going](Job &job) {
         Outcome result;
-        eachOutermost(paths, job, [&](const QString &path) {
+        eachOutermost(going, job, [&](const QString &path) {
             QString why;
             // In the trash, but not found there, it can't be undone.
             if (const QString trashed = trashOne(path, &why); !trashed.isEmpty())
@@ -1815,7 +1830,7 @@ void FileOps::trash(const QStringList &paths) {
         });
         return result;
     };
-    auto done = [this, name = QFileInfo(paths.first()).fileName()](const Outcome &result, const Job &job) {
+    auto done = [this, name = QFileInfo(going.first()).fileName()](const Outcome &result, const Job &job) {
         if (!result.steps.isEmpty())
             remember({Trashing, name, int(result.steps.size()), result.steps});
         if (!result.failures.isEmpty())
@@ -1824,12 +1839,12 @@ void FileOps::trash(const QStringList &paths) {
             sayStopped(job);
     };
     if (!m_busy.isEmpty()) {
-        runBeside(paths, std::move(work), std::move(done));
+        runBeside(going, std::move(work), std::move(done));
         return;
     }
     if (!idle())
         return;
-    if (overlapsActiveWork(paths)) {
+    if (overlapsActiveWork(going)) {
         emit failed(tr("Try again once the work under way is done."));
         return;
     }
@@ -1838,7 +1853,7 @@ void FileOps::trash(const QStringList &paths) {
             return counting(job, tr("Moving %L1 of %Ln items to the trash…", "", job.total),
                             tr("Moving %Ln items to the trash…", "", count));
         },
-        std::move(work), std::move(done), Lane::Files, paths);
+        std::move(work), std::move(done), Lane::Files, going);
 }
 
 QStringList FileOps::trashedFrom(const QString &original) {
@@ -1921,6 +1936,20 @@ QString FileOps::trashOne(const QString &path, QString *error) {
         return {};
     }
     return trashedSince(item.absoluteFilePath(), before);
+}
+
+bool FileOps::canTrash(const QString &path) {
+    GFile *file = g_file_new_for_path(QFile::encodeName(path).constData());
+    GError *problem = nullptr;
+    GFileInfo *info = g_file_query_info(file, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH,
+                                        G_FILE_QUERY_INFO_NONE, nullptr, &problem);
+    g_clear_error(&problem);
+    const bool yes = info ? g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)
+                          : true;
+    if (info)
+        g_object_unref(info);
+    g_object_unref(file);
+    return yes;
 }
 
 QString FileOps::homeTrash() {
