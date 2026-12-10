@@ -1251,9 +1251,10 @@ private slots:
                 QCOMPARE(here->width(), 260.0);
             }
         } else {
-            QCOMPARE(here->width(), 390.0);
-            QCOMPARE(inside->width(), here->width());
-            QTRY_VERIFY(inside->mapToItem(viewport, QPointF(inside->width(), 0)).x() > viewport->width());
+            // A window of Files' own this narrow fits the current folder to
+            // its names, and the look inside gets the rest.
+            QVERIFY(here->width() < 390.0);
+            QTRY_COMPARE(inside->mapToItem(viewport, QPointF(inside->width(), 0)).x(), viewport->width());
         }
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_COMPARE(backend->path(), selectedPath);

@@ -27,6 +27,42 @@ FocusScope {
         return Math.min(preferred, Math.max(minReadable, Math.floor(flick.width)))
     }
     readonly property int columnStep: columnWidth + 1
+    // A window of Files' own too narrow for two columns that wide shows the
+    // current folder, as wide as its names need, and gives the look inside
+    // the selected folder the rest: that's where the names being looked for
+    // are. Not while searching, whose results are the names being looked for.
+    readonly property int narrowest: Math.round(140 * theme.textScale)
+    readonly property bool tight: (typeof chooser === "undefined" || !chooser) && !backend.folder.query
+        && flick.width > 2 * narrowest && flick.width < 2 * columnWidth + 1
+    // What the current folder's names needed when it was come to: not
+    // measured again until the next one, so the column never moves under
+    // the hand. A listing remembered from an earlier visit is measured at
+    // once, and what's read in its place once more, for what changed since.
+    property int hereNeed: 0
+    property var fittedPath: null
+    property bool fittedFresh: false
+    function fitHere() {
+        const folder = backend.folder
+        if (folder.query || (folder.path === fittedPath && fittedFresh))
+            return
+        fittedPath = folder.path
+        // What's remembered is listed while going there; what's read in
+        // its place comes after.
+        fittedFresh = !folder.loading && !backend.navigating
+        const widest = Math.ceil(folder.widestName(theme.fontFamily, Math.round(13 * theme.textScale)))
+        // An empty folder keeps the usual width, for what's put in it.
+        hereNeed = widest === 0 ? columnWidth
+            : 14 + Math.round(20 * zoom * theme.textScale) + 12 + widest + 12 + Math.round(12 * theme.textScale) + 14
+    }
+    Connections {
+        target: theme
+        function onFontChanged() {
+            view.fittedPath = null
+            view.fitHere()
+        }
+    }
+    readonly property int hereWidth: tight ? Math.max(narrowest, Math.min(hereNeed, flick.width - 1 - narrowest)) : columnWidth
+    readonly property int insideWidth: tight ? flick.width - 1 - hereWidth : columnWidth
     onColumnStepChanged: Qt.callLater(view.revealEnd, true)
     readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
     function keepCurrentInView() {
@@ -169,7 +205,11 @@ FocusScope {
         }
     }
     onCrumbsChanged: syncTrail()
-    Component.onCompleted: syncTrail()
+    Component.onCompleted: {
+        syncTrail()
+        // Once the pane has said how large the pictures are.
+        Qt.callLater(fitHere)
+    }
     // Held steady while Backend::go() updates folder and breadcrumbs so
     // insideFolder and PreviewPane never flash on a transient row 0.
     property var selected: ({})
@@ -186,6 +226,10 @@ FocusScope {
             backend.folder.count
             return here.currentIndex >= 0 ? backend.folder.get(here.currentIndex) : ({})
         }
+    }
+    Connections {
+        target: backend.folder
+        function onLoaded() { view.fitHere() }
     }
     Connections {
         target: backend
@@ -231,7 +275,9 @@ FocusScope {
         revealing = false
     }
     function rightSlot() {
-        return view.selected.isDir === true ? columnWidth
+        // In a narrow window the room beside the current folder is the look
+        // inside's whatever is selected, so the folder doesn't slide.
+        return view.tight || view.selected.isDir === true ? insideWidth
              : (view.hasDetails && view.selected.path !== undefined) ? view.detailsWidth : 0
     }
     // Logical offset from the leading edge that shows `here` and its
@@ -241,7 +287,7 @@ FocusScope {
     function targetFrom() {
         if (view.hasDetails)
             return Math.max(view.hiddenWidth, (trail.count + 1 - fitCols) * columnStep)
-        return Math.min(view.hereStart, Math.max(view.hiddenWidth, view.hereStart + columnStep + rightSlot() - flick.width))
+        return Math.min(view.hereStart, Math.max(view.hiddenWidth, view.hereStart + hereWidth + 1 + rightSlot() - flick.width))
     }
     function setFrom(from) {
         revealing = true
@@ -267,7 +313,7 @@ FocusScope {
             return
         }
         const cur = logicalFrom()
-        if (view.hereStart < cur - 1 || view.hereStart + columnStep + rightSlot() > cur + flick.width + 1) {
+        if (view.hereStart < cur - 1 || view.hereStart + hereWidth + 1 + rightSlot() > cur + flick.width + 1) {
             setFrom(targetFrom())
             return
         }
@@ -391,9 +437,9 @@ FocusScope {
     // Where the first item would be, lined up with the names.
     component ColumnEmpty: FolioText {
         readonly property int nameInset: 14 + Math.round(20 * view.zoom * theme.textScale) + 12
-        x: LayoutMirroring.enabled ? view.columnWidth - width - nameInset : nameInset
+        x: LayoutMirroring.enabled ? parent.width - width - nameInset : nameInset
         y: 8
-        width: view.columnWidth - nameInset - 14
+        width: parent.width - nameInset - 14
         horizontalAlignment: Text.AlignLeft
         wrapMode: Text.Wrap
         color: theme.secondaryForeground
@@ -550,7 +596,7 @@ FocusScope {
             FileListView {
                 id: here
                 function letGo() { view.letGo() }
-                width: view.columnWidth
+                width: view.hereWidth
                 height: row.height
                 focus: true
                 // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by ListView.
@@ -612,7 +658,7 @@ FocusScope {
             // A look inside the selected folder; clicking in it goes there.
             FileListView {
                 id: inside
-                width: view.columnWidth
+                width: view.insideWidth
                 height: row.height
                 visible: view.selected.isDir === true
                 onVisibleChanged: Qt.callLater(row.forceLayout)

@@ -16,6 +16,7 @@
 #include <QStandardPaths>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QFutureWatcher>
 #include <QMimeDatabase>
 #include <QLockFile>
@@ -2575,6 +2576,31 @@ void FolderModel::collapseAll() {
 int FolderModel::indexOfPath(const QString &path) const {
     ensurePathIndex();
     return m_pathIndex.value(path, -1);
+}
+
+qreal FolderModel::widestName(const QString &family, int pixelSize) const {
+    // Measuring every name of a big folder takes too long, so only the few
+    // that could be the widest are: the longest, counting twice what may be
+    // as wide as two letters (kana, hanzi, hangul, emoji and other symbols).
+    std::vector<std::pair<int, const QString *>> longest;
+    for (const Entry &e : m_narrow.isEmpty() ? m_entries : m_listed) {
+        int length = e.name.size();
+        for (const QChar c : e.name)
+            length += c.unicode() >= 0x1100;
+        if (longest.size() == 8 && length <= longest.back().first)
+            continue;
+        const auto at = std::find_if(longest.begin(), longest.end(), [&](const auto &l) { return l.first < length; });
+        longest.insert(at, {length, &e.name});
+        if (longest.size() > 8)
+            longest.pop_back();
+    }
+    QFont font(family);
+    font.setPixelSize(pixelSize);
+    const QFontMetricsF metrics(font);
+    qreal widest = 0;
+    for (const auto &l : longest)
+        widest = qMax(widest, metrics.horizontalAdvance(*l.second));
+    return widest;
 }
 
 void FolderModel::setLoading(bool loading) {
