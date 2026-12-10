@@ -807,7 +807,19 @@ private slots:
                 ::pause();
         }
         QVERIFY(child > 0);
+        // However this ends, neither the stand-in preview nor what it started is left running.
+        auto end = qScopeGuard([&] {
+            ::kill(child, SIGKILL);
+            ::waitpid(child, nullptr, 0);
+        });
+        const auto sweep = qScopeGuard([&] {
+            QFile f(orphan + ".pid");
+            const pid_t left = f.open(QIODevice::ReadOnly) ? f.readAll().trimmed().toInt() : 0;
+            if (left > 0 && alive(orphan + ".pid"))
+                ::kill(left, SIGKILL);
+        });
         QTRY_VERIFY(alive(orphan + ".pid"));
+        end.dismiss();
         ::kill(child, SIGKILL);
         ::waitpid(child, nullptr, 0);
         QTRY_VERIFY(!alive(orphan + ".pid"));
