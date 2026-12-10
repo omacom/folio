@@ -38,6 +38,10 @@ static void printPreviewUsage(FILE *out) {
     fprintf(out, "usage: %s\n", kPreviewSynopsis);
 }
 
+static void printVersion(FILE *out) {
+    fprintf(out, "folio %s\n", FOLIO_VERSION);
+}
+
 static void printUsage(FILE *out) {
     fprintf(out,
             "usage: folio [PATH|URI]\n"
@@ -45,7 +49,8 @@ static void printUsage(FILE *out) {
             "       folio chooser\n"
             "\n"
             "Options:\n"
-            "  -h, --help    Show this help and exit\n",
+            "  -h, --help       Show this help and exit\n"
+            "  -v, --version    Show the version and exit\n",
             kPreviewSynopsis);
 }
 
@@ -55,6 +60,10 @@ static bool isOption(const QString &arg) {
 
 static bool isHelp(const QString &arg) {
     return arg == "-h" || arg == "--help";
+}
+
+static bool isVersion(const QString &arg) {
+    return arg == "-v" || arg == "--version";
 }
 
 // Strips a leading `-` or `--` from a flag (`QGuiApplication` accepts both),
@@ -76,15 +85,16 @@ static bool isQtPass2Valued(const char *name) {
 }
 
 struct PreQtArgs {
-    int helpExit = -1;
+    int infoExit = -1;
     bool chooser = false;
     std::vector<char *> chooserArgv;
 };
 
 // Single pre-Qt scan mirroring Qt's Pass 1 (`createPlatformIntegration`) and
-// Pass 2 (`processCommandLine`): handles `-h`/`--help` before constructing
-// QGuiApplication (so help works without a display server) and detects
-// `folio chooser` while stripping explicit `-platformtheme` flags for it.
+// Pass 2 (`processCommandLine`): handles `-h`/`--help` and `-v`/`--version`
+// before constructing QGuiApplication (so they work without a display server)
+// and detects `folio chooser` while stripping explicit `-platformtheme` flags
+// for it.
 static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
     PreQtArgs result;
     std::vector<char *> pass2;
@@ -140,7 +150,12 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
         if (qstrcmp(pass2[i], "-h") == 0 || qstrcmp(pass2[i], "--help") == 0) {
             isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
-            result.helpExit = 0;
+            result.infoExit = 0;
+            return result;
+        }
+        if (qstrcmp(pass2[i], "-v") == 0 || qstrcmp(pass2[i], "--version") == 0) {
+            printVersion(stdout);
+            result.infoExit = 0;
             return result;
         }
         if (isPreview && qstrcmp(pass2[i], "--sort") == 0) {
@@ -153,6 +168,7 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
 
 static void setUp(QGuiApplication &app) {
     app.setApplicationName("folio");
+    app.setApplicationVersion(FOLIO_VERSION);
     // Settings (the chosen view) go to ~/.config/folio/folio.conf.
     app.setOrganizationName("folio");
     app.setWindowIcon(QIcon::fromTheme("folio"));
@@ -185,6 +201,10 @@ static int preview(QGuiApplication &app) {
             }
             if (isHelp(arg)) {
                 printPreviewUsage(stdout);
+                return 0;
+            }
+            if (isVersion(arg)) {
+                printVersion(stdout);
                 return 0;
             }
             if (arg == "--hidden") {
@@ -304,8 +324,8 @@ int main(int argc, char *argv[]) {
     // explicit `-platformtheme` flags too, since CLI flags override
     // `QT_QPA_PLATFORMTHEME`.
     PreQtArgs preQt = parsePreQtArgs(argc, argv);
-    if (preQt.helpExit >= 0)
-        return preQt.helpExit;
+    if (preQt.infoExit >= 0)
+        return preQt.infoExit;
 
     int appArgc = argc;
     char **appArgv = argv;
@@ -336,6 +356,10 @@ int main(int argc, char *argv[]) {
             }
             if (isHelp(arg)) {
                 printUsage(stdout);
+                return 0;
+            }
+            if (isVersion(arg)) {
+                printVersion(stdout);
                 return 0;
             }
             if (!chooser && arg == "--file-manager-service") {
