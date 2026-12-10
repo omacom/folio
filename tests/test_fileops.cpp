@@ -3103,6 +3103,339 @@ private slots:
         QVERIFY(FolderModel::listTrash(dirs, {}, false, "name", [&] { return ++checks > 2; }).isEmpty());
     }
 
+    void trashMountsFromMountInfoFiltersAndUnescapes()
+    {
+        const QByteArray mountInfo =
+            // Self-parented root + normal root and fstab ext4/ntfs/btrfs/vfat mounts.
+            "54 54 0:41 /@ / rw,noatime shared:1 - btrfs /dev/dm-0 rw\n"
+            "40 54 0:41 /@home /home rw,noatime shared:2 - btrfs /dev/dm-0 rw\n"
+            "41 54 0:41 /@data /mnt/data rw,noatime shared:3 - btrfs /dev/dm-0 rw\n"
+            "80 54 259:6 / /mnt/work rw,noatime shared:4 - ext4 /dev/nvme0n1p6 rw\n"
+            // Duplicate bind mount of /mnt/work (same dev + fsRoot) must collapse.
+            "81 54 259:6 / /mnt/work-bind rw,noatime shared:4 - ext4 /dev/nvme0n1p6 rw\n"
+            // NTFS via ntfs-3g (fuseblk) and kernel ntfs3.
+            "82 54 259:7 / /mnt/datos rw - fuseblk /dev/nvme0n1p7 rw\n"
+            "83 54 259:8 / /mnt/win rw,noatime - ntfs3 /dev/nvme0n1p8 rw\n"
+            // Octal space escape, single-pass literal \040 (\134040), and UTF-8.
+            "84 54 8:17 / /run/media/user/My\\040USB rw shared:5 master:1 - vfat /dev/sdb1 rw\n"
+            "85 54 8:33 / /mnt/lit\\134040dir rw - ext4 /dev/sdc1 rw\n"
+            "86 54 8:49 / /mnt/Datos\\040P\xc3\xba" "blicos rw - ext4 /dev/sdd1 rw\n"
+            // Active ext4 mounted on top of autofs: must be included.
+            "90 54 0:50 / /mnt/auto-mounted rw - autofs systemd-1 rw\n"
+            "91 90 8:65 / /mnt/auto-mounted rw - ext4 /dev/sde1 rw\n"
+            // Unmounted autofs: must be skipped without probing.
+            "92 54 0:51 / /mnt/auto-idle rw - autofs systemd-1 rw\n"
+            // Covered mount in reversed line order (mount --move): tmpfs covers ext4.
+            "94 93 0:52 / /mnt/covered rw - tmpfs tmpfs rw\n"
+            "93 54 8:81 / /mnt/covered rw - ext4 /dev/sdf1 rw\n"
+            // Ancestor-covered mount: /mnt/hidden (tmpfs) hides /mnt/hidden/sub (ext4).
+            "95 54 8:97 / /mnt/hidden/sub rw - ext4 /dev/sdg1 rw\n"
+            "96 54 0:53 / /mnt/hidden rw - tmpfs tmpfs rw\n"
+            // Pseudo, virtual, and network filesystems must all be skipped.
+            "100 54 0:27 / /proc rw - proc proc rw\n"
+            "101 54 0:28 / /sys rw - sysfs sysfs rw\n"
+            "102 54 0:9 / /dev rw - devtmpfs devtmpfs rw\n"
+            "103 54 0:61 / /tmp rw - tmpfs tmpfs rw\n"
+            "104 54 0:70 / /mnt/nfs rw - nfs4 nas:/export rw\n"
+            "105 54 0:71 / /mnt/smb rw - cifs //nas/share rw\n"
+            "106 54 0:72 / /mnt/smb3 rw - smb3 //nas/share3 rw\n"
+            "107 54 0:73 / /mnt/ssh rw - fuse.sshfs user@host:/ rw\n"
+            "108 54 0:74 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+            "109 54 0:75 / /run/user/1000/doc rw - fuse.portal portal rw\n"
+            "110 54 0:76 / /mnt/cloud rw - fuse.rclone remote: rw\n"
+            "111 54 0:77 / /mnt/over rw - overlay overlay rw\n"
+            "112 54 0:78 / /mnt/sq ro - squashfs /dev/loop0 ro\n"
+            // Malformed lines are ignored cleanly.
+            "not-an-int 54 8:1 / /mnt/bad rw - ext4 /dev/sdz1 rw\n"
+            "120 54 8:1 / /mnt/no-sep rw ext4 /dev/sdz1 rw\n"
+            "121 54 8:1 / relative/path rw - ext4 /dev/sdz1 rw\n";
+
+        const QStringList mounts = FileOps::trashMountsFromMountInfo(mountInfo);
+        const QStringList expected{
+            QStringLiteral("/home"),
+            QStringLiteral("/mnt/data"),
+            QStringLiteral("/mnt/work"),
+            QStringLiteral("/mnt/datos"),
+            QStringLiteral("/mnt/win"),
+            QStringLiteral("/run/media/user/My USB"),
+            QStringLiteral("/mnt/lit\\040dir"),
+            QStringLiteral("/mnt/Datos Públicos"),
+            QStringLiteral("/mnt/auto-mounted"),
+        };
+        QCOMPARE(mounts, expected);
+    }
+
+    void trashDirsEnforcesSpecAndDeduplicates()
+    {
+        QTemporaryDir root;
+        const QString homeMount = root.filePath("home-vol");
+        const QString homeTrash = homeMount + "/user/.local/share/Trash";
+        const QString workMount = root.filePath("mnt/work");
+        const QString stickyMount = root.filePath("mnt/sticky");
+        const QString nonStickyMount = root.filePath("mnt/nonsticky");
+        const QString symlinkMount = root.filePath("mnt/symlink");
+        const QString symlinkAlias = root.filePath("mnt/work-alias");
+        const QString decoy = root.filePath("decoy");
+        const uint uid = uint(geteuid());
+        const QString uidStr = QString::number(uid);
+
+        QVERIFY(QDir().mkpath(homeTrash + "/files"));
+        // Home mount also has a .Trash-<uid> that must be ignored because homeTrash lives on it.
+        QVERIFY(QDir().mkpath(homeMount + "/.Trash-" + uidStr + "/files"));
+
+        // Valid Method 2: <topdir>/.Trash-<uid>
+        const QString workTrash = workMount + "/.Trash-" + uidStr;
+        QVERIFY(QDir().mkpath(workTrash + "/files"));
+        // Symlink alias to workMount points to the exact same .Trash-<uid> inode.
+        QVERIFY(QFile::link(workMount, symlinkAlias));
+
+        // Valid Method 1: sticky <topdir>/.Trash/<uid>
+        const QString stickyShared = stickyMount + "/.Trash";
+        const QString stickyTrash = stickyShared + "/" + uidStr;
+        QVERIFY(QDir().mkpath(stickyTrash + "/files"));
+        QCOMPARE(::chmod(QFile::encodeName(stickyShared).constData(), 01777), 0);
+
+        // Invalid Method 1: non-sticky <topdir>/.Trash/<uid>
+        const QString nonStickyShared = nonStickyMount + "/.Trash";
+        QVERIFY(QDir().mkpath(nonStickyShared + "/" + uidStr + "/files"));
+        QCOMPARE(::chmod(QFile::encodeName(nonStickyShared).constData(), 0755), 0);
+
+        // Invalid: symlinked .Trash-<uid> and symlinked .Trash
+        QVERIFY(QDir().mkpath(decoy + "/files"));
+        QVERIFY(QDir().mkpath(symlinkMount));
+        QVERIFY(QFile::link(decoy, symlinkMount + "/.Trash-" + uidStr));
+        QVERIFY(QFile::link(stickyShared, symlinkMount + "/.Trash"));
+
+        const QStringList mounts{
+            QStringLiteral("/"),
+            homeMount,
+            workMount,
+            workMount,
+            symlinkAlias,
+            stickyMount,
+            nonStickyMount,
+            symlinkMount,
+        };
+        const QStringList dirs = FileOps::trashDirsForMounts(homeTrash, mounts, uid);
+        QCOMPARE(dirs, (QStringList{homeTrash, workTrash, stickyTrash}));
+
+        // Different owner uid must be rejected.
+        QCOMPARE(FileOps::trashDirsForMounts(homeTrash, {workMount, stickyMount}, uid + 1), QStringList{homeTrash});
+    }
+
+    void trashViewHandlesExternalMountLifecycle()
+    {
+        QTemporaryDir data, work, datos;
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::setTrashMountsForTesting(QStringList{work.path(), datos.path()});
+        const auto restoreMounts = qScopeGuard([] { FileOps::setTrashMountsForTesting(std::nullopt); });
+
+        const QString uid = QString::number(geteuid());
+        const QString homeTrash = data.filePath("Trash");
+        const QString workTrash = work.filePath(".Trash-" + uid);
+        const QString datosShared = datos.filePath(".Trash");
+        const QString datosTrash = datosShared + "/" + uid;
+
+        QVERIFY(QDir().mkpath(homeTrash + "/files"));
+        QVERIFY(QDir().mkpath(homeTrash + "/info"));
+        QVERIFY(QDir().mkpath(workTrash + "/files"));
+        QVERIFY(QDir().mkpath(workTrash + "/info"));
+        QVERIFY(QDir().mkpath(datosTrash + "/files"));
+        QVERIFY(QDir().mkpath(datosTrash + "/info"));
+        QCOMPARE(::chmod(QFile::encodeName(datosShared).constData(), 01777), 0);
+
+        // Same filename "report.txt" in both home trash and external mount trash.
+        const QString homeReport = homeTrash + "/files/report.txt";
+        write(homeReport, "home-copy");
+        write(homeTrash + "/info/report.txt.trashinfo",
+              "[Trash Info]\nPath=" + data.filePath("Docs/report.txt").toUtf8()
+                  + "\nDeletionDate=2026-12-07T10:00:00\n");
+
+        const QString workReport = workTrash + "/files/report.txt";
+        write(workReport, "work-copy");
+        write(workTrash + "/info/report.txt.trashinfo",
+              "[Trash Info]\nPath=Downloads/report.txt\nDeletionDate=2026-12-08T08:00:00\n");
+
+        // Relative Path= with URL-encoded spaces and GIO's ".2" duplicate naming before extension.
+        const QString workCambios = workTrash + "/files/CAMBIOS-v2.2.md";
+        write(workCambios, "v2");
+        write(workTrash + "/info/CAMBIOS-v2.2.md.trashinfo",
+              "[Trash Info]\nPath=Downloads/My%20Docs/CAMBIOS-v2.md\nDeletionDate=2026-12-08T08:26:42\n");
+
+        // Absolute Path= in an external mount's trash.
+        const QString workAbs = workTrash + "/files/abs.txt";
+        write(workAbs, "abs");
+        write(workTrash + "/info/abs.txt.trashinfo",
+              "[Trash Info]\nPath=" + work.filePath("Abs/abs.txt").toUtf8()
+                  + "\nDeletionDate=2026-12-08T09:00:00\n");
+
+        // Sticky .Trash/<uid> entry with relative Path= and spaces.
+        const QString datosPhoto = datosTrash + "/files/photo.jpg";
+        write(datosPhoto, "jpg");
+        write(datosTrash + "/info/photo.jpg.trashinfo",
+              "[Trash Info]\nPath=Trips/2026%20Summer/photo.jpg\nDeletionDate=2026-12-08T09:15:00\n");
+        write(workTrash + "/directorysizes", "dummy\n");
+
+        FileOps ops;
+        QCOMPARE(FileOps::trashDirs(), (QStringList{homeTrash, workTrash, datosTrash}));
+        QCOMPARE(ops.trashCount(), 5);
+        QVERIFY(FileOps::inTrash(workReport));
+        QVERIFY(FileOps::inTrash(datosPhoto));
+        QCOMPARE(FileOps::originalPath(workReport), work.filePath("Downloads/report.txt"));
+        QCOMPARE(FileOps::originalPath(workCambios), work.filePath("Downloads/My Docs/CAMBIOS-v2.md"));
+        QCOMPARE(FileOps::originalPath(workAbs), work.filePath("Abs/abs.txt"));
+        QCOMPARE(FileOps::originalPath(datosPhoto), datos.filePath("Trips/2026 Summer/photo.jpg"));
+        QCOMPARE(FileOps::deletedAt(workCambios), QDateTime::fromString("2026-12-08T08:26:42", Qt::ISODate));
+        QCOMPARE(FileOps::trashedFrom(work.filePath("Downloads/My Docs/CAMBIOS-v2.md")), QStringList{workCambios});
+
+        // FolderModel opened at Trash lists items from home, .Trash-<uid>, and .Trash/<uid> together.
+        FolderModel model;
+        model.setPath(homeTrash + "/files");
+        QTRY_VERIFY(!model.loading());
+        QCOMPARE(model.rowCount(), 5);
+        QSet<QString> listedPaths;
+        for (int i = 0; i < model.rowCount(); ++i)
+            listedPaths.insert(model.get(i).value("path").toString());
+        QCOMPARE(listedPaths, (QSet<QString>{homeReport, workReport, workCambios, workAbs, datosPhoto}));
+
+        // Restore items from both .Trash-<uid> and sticky .Trash/<uid> to their relative origins.
+        QString error;
+        QCOMPARE(FileOps::restoreOne(workCambios, &error), work.filePath("Downloads/My Docs/CAMBIOS-v2.md"));
+        QVERIFY(error.isEmpty());
+        QVERIFY(QFileInfo::exists(work.filePath("Downloads/My Docs/CAMBIOS-v2.md")));
+        QVERIFY(!QFileInfo::exists(workCambios));
+        QVERIFY(!QFileInfo::exists(workTrash + "/info/CAMBIOS-v2.2.md.trashinfo"));
+
+        QCOMPARE(FileOps::restoreOne(datosPhoto, &error), datos.filePath("Trips/2026 Summer/photo.jpg"));
+        QVERIFY(error.isEmpty());
+        QVERIFY(QFileInfo::exists(datos.filePath("Trips/2026 Summer/photo.jpg")));
+        QVERIFY(!QFileInfo::exists(datosPhoto));
+        QVERIFY(!QFileInfo::exists(datosTrash + "/info/photo.jpg.trashinfo"));
+
+        // Permanent delete of external mount's report.txt leaves home trash's report.txt untouched.
+        QVERIFY(FileOps::deleteTrashed(workReport));
+        QVERIFY(!QFileInfo::exists(workReport));
+        QVERIFY(!QFileInfo::exists(workTrash + "/info/report.txt.trashinfo"));
+        QVERIFY(QFileInfo::exists(homeReport));
+        QCOMPARE(ops.trashCount(), 2);
+
+        // Empty Trash clears remaining items across both home and external mount trash directories.
+        QSignalSpy emptied(&ops, &FileOps::notice);
+        ops.emptyTrash();
+        QTRY_COMPARE(emptied.count(), 1);
+        QCOMPARE(ops.trashCount(), 0);
+        QVERIFY(!QFileInfo::exists(homeReport));
+        QVERIFY(!QFileInfo::exists(homeTrash + "/info/report.txt.trashinfo"));
+        QVERIFY(!QFileInfo::exists(workAbs));
+        QVERIFY(!QFileInfo::exists(workTrash + "/info/abs.txt.trashinfo"));
+        QVERIFY(!QFileInfo::exists(workTrash + "/directorysizes"));
+    }
+
+    void trashDirsKeepsAncestorMountWhenHomeLivesUnderNestedMount()
+    {
+        QTemporaryDir root;
+        const QString dataMount = root.filePath("mnt/data");
+        const QString nestedHomeMount = dataMount + "/home";
+        const QString xdgDataHome = nestedHomeMount + "/user/.local/share";
+        const QString homeTrash = xdgDataHome + "/Trash";
+        const uint uid = uint(geteuid());
+        const QString uidStr = QString::number(uid);
+        const QString dataTrash = dataMount + "/.Trash-" + uidStr;
+        const QString nestedHomeTrash = nestedHomeMount + "/.Trash-" + uidStr;
+
+        QVERIFY(QDir().mkpath(homeTrash + "/files"));
+        QVERIFY(QDir().mkpath(homeTrash + "/info"));
+        QVERIFY(QDir().mkpath(dataTrash + "/files"));
+        QVERIFY(QDir().mkpath(dataTrash + "/info"));
+        QVERIFY(QDir().mkpath(nestedHomeTrash + "/files"));
+
+        // Only the deepest mount holding homeTrash (/mnt/data/home) is skipped;
+        // the ancestor mount (/mnt/data) keeps its own .Trash-<uid>.
+        const QStringList dirs = FileOps::trashDirsForMounts(homeTrash, {dataMount, nestedHomeMount}, uid);
+        QCOMPARE(dirs, (QStringList{homeTrash, dataTrash}));
+
+        const auto restoreData = dataHomeAt(xdgDataHome);
+        FileOps::setTrashMountsForTesting(QStringList{dataMount, nestedHomeMount});
+        const auto restoreMounts = qScopeGuard([] { FileOps::setTrashMountsForTesting(std::nullopt); });
+
+        const QString trashedA = dataTrash + "/files/a.txt";
+        const QString trashedB = dataTrash + "/files/b.txt";
+        write(trashedA, "alpha");
+        write(dataTrash + "/info/a.txt.trashinfo",
+              "[Trash Info]\nPath=work/a.txt\nDeletionDate=2026-12-08T10:00:00\n");
+        write(trashedB, "beta");
+        write(dataTrash + "/info/b.txt.trashinfo",
+              "[Trash Info]\nPath=work/b.txt\nDeletionDate=2026-12-08T10:01:00\n");
+
+        FileOps ops;
+        QCOMPARE(FileOps::trashDirs(), (QStringList{homeTrash, dataTrash}));
+        QCOMPARE(ops.trashCount(), 2);
+        QCOMPARE(FileOps::originalPath(trashedA), dataMount + "/work/a.txt");
+        QCOMPARE(FileOps::trashedFrom(dataMount + "/work/a.txt"), QStringList{trashedA});
+
+        FolderModel model;
+        model.setPath(homeTrash + "/files");
+        QTRY_VERIFY(!model.loading());
+        QCOMPARE(model.rowCount(), 2);
+
+        QString error;
+        QCOMPARE(FileOps::restoreOne(trashedA, &error), dataMount + "/work/a.txt");
+        QVERIFY(error.isEmpty());
+        QVERIFY(QFileInfo::exists(dataMount + "/work/a.txt"));
+
+        QSignalSpy emptied(&ops, &FileOps::notice);
+        ops.emptyTrash();
+        QTRY_COMPARE(emptied.count(), 1);
+        QCOMPARE(ops.trashCount(), 0);
+        QVERIFY(!QFileInfo::exists(trashedB));
+    }
+
+    void trashedFromMatchesGioNumberedNamesAndSkipsUnrelated()
+    {
+        QVERIFY(FileOps::matchesTrashedBaseName("CAMBIOS-v2.md", "CAMBIOS-v2.md"));
+        QVERIFY(FileOps::matchesTrashedBaseName("CAMBIOS-v2.2.md", "CAMBIOS-v2.md"));
+        QVERIFY(FileOps::matchesTrashedBaseName("CAMBIOS-v2.md.2", "CAMBIOS-v2.md"));
+        QVERIFY(FileOps::matchesTrashedBaseName("ia-cortex.2", "ia-cortex"));
+        QVERIFY(FileOps::matchesTrashedBaseName("ia-cortex-v2.2.0.0.zip", "ia-cortex-v2.0.0.zip"));
+        QVERIFY(FileOps::matchesTrashedBaseName("archive.2.tar.gz", "archive.tar.gz"));
+        QVERIFY(FileOps::matchesTrashedBaseName("archive.tar.2.gz", "archive.tar.gz"));
+        QVERIFY(FileOps::matchesTrashedBaseName("archive.tar.gz.12", "archive.tar.gz"));
+        QVERIFY(FileOps::matchesTrashedBaseName(".hidden.2", ".hidden"));
+        QVERIFY(FileOps::matchesTrashedBaseName(".hidden.2.txt", ".hidden.txt"));
+
+        QVERIFY(!FileOps::matchesTrashedBaseName("other.txt", "CAMBIOS-v2.md"));
+        QVERIFY(!FileOps::matchesTrashedBaseName("CAMBIOS-v3.md", "CAMBIOS-v2.md"));
+        QVERIFY(!FileOps::matchesTrashedBaseName("CAMBIOS-v2.bak.md", "CAMBIOS-v2.md"));
+        QVERIFY(!FileOps::matchesTrashedBaseName("CAMBIOS-v2..md", "CAMBIOS-v2.md"));
+        QVERIFY(!FileOps::matchesTrashedBaseName("my-CAMBIOS-v2.md", "CAMBIOS-v2.md"));
+
+        QTemporaryDir data, work;
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::setTrashMountsForTesting(QStringList{work.path()});
+        const auto restoreMounts = qScopeGuard([] { FileOps::setTrashMountsForTesting(std::nullopt); });
+
+        const QString uid = QString::number(geteuid());
+        const QString workTrash = work.filePath(".Trash-" + uid);
+        QVERIFY(QDir().mkpath(workTrash + "/files"));
+        QVERIFY(QDir().mkpath(workTrash + "/info"));
+
+        const QString origRel = "Downloads/archive.tar.gz";
+        const QString origAbs = work.filePath(origRel);
+        const QByteArray note = "[Trash Info]\nPath=" + origRel.toUtf8() + "\nDeletionDate=2026-12-08T10:00:00\n";
+        for (const char *base : {"archive.tar.gz", "archive.2.tar.gz", "archive.tar.gz.3", "unrelated.txt"}) {
+            write(workTrash + "/files/" + QLatin1String(base), "x");
+            write(workTrash + "/info/" + QLatin1String(base) + ".trashinfo", note);
+        }
+
+        const QStringList found = FileOps::trashedFrom(origAbs);
+        QCOMPARE(QSet<QString>(found.begin(), found.end()),
+                 (QSet<QString>{
+                     workTrash + "/files/archive.tar.gz",
+                     workTrash + "/files/archive.2.tar.gz",
+                     workTrash + "/files/archive.tar.gz.3",
+                 }));
+    }
+
     void folderSortsFiveWays()
     {
         QVector<FolderModel::Entry> e(5);
