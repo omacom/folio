@@ -24,9 +24,13 @@ Rectangle {
         const page = flick.height - 40
         const by = { [Qt.Key_Up]: -40, [Qt.Key_Down]: 40, [Qt.Key_PageUp]: -page, [Qt.Key_PageDown]: page,
                      [Qt.Key_Home]: -flick.contentHeight, [Qt.Key_End]: flick.contentHeight }[event.key]
-        if (by === undefined)
+        // With the Vim motions on, hjkl move through the list the arrows do.
+        const scrollBy = vimMotions && (event.key === Qt.Key_J || event.key === Qt.Key_K)
+            ? (event.key === Qt.Key_J ? 40 : -40)
+            : by
+        if (scrollBy === undefined)
             return
-        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY + by))
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY + scrollBy))
         event.accepted = true
     }
 
@@ -35,41 +39,55 @@ Rectangle {
     // done with the mouse ("click"), said rather than drawn as a key. Key
     // names (Shift, Alt, Ctrl) stay as they are in every language.
     // The preview window gives its own, in the same form.
+    // With the Vim motions on, the groups below keep their built-in keys and
+    // gain the Vim ones beside them, each where the motions already are, as
+    // the fork does it -- no group of their own, so the help says both ways.
+    property bool vimMotions: false
+    // A chooser follows the saved setting, but cannot change it itself.
+    property bool canToggleVimMotions: true
     readonly property bool mirrored: LayoutMirroring.enabled
+    // The window's shortcut groups. With the Vim motions on, each keeps its
+    // built-in keys and gains the Vim ones beside them, so the help says both
+    // ways to do the same thing.
     property var groups: [
         { title: qsTr("Moving around"), shortcuts: [
-            [qsTr("Move the selection"), [["←", "↑", "→", "↓"]]],
-            [qsTr("Into a folder / back out"), mirrored ? [["←"], ["→"]] : [["→"], ["←"]]],
+            [qsTr("Move the selection"), vimMotions ? [["←", "↑", "→", "↓"], ["h"], ["j"], ["k"], ["l"]] : [["←", "↑", "→", "↓"]]],
+            [qsTr("Into a folder / back out"), vimMotions
+                ? (mirrored ? [["←"], ["→"], ["h"], ["l"]] : [["→"], ["←"], ["l"], ["h"]])
+                : (mirrored ? [["←"], ["→"]] : [["→"], ["←"]])],
             [qsTr("A screenful up or down"), [["Page Up"], ["Page Down"]]],
-            [qsTr("First or last item"), [["Home"], ["End"]]],
-            [qsTr("Open"), [["⏎"]]],
-            [qsTr("Go to the parent folder"), [["Backspace"]]],
-            [qsTr("Back / forward"), [["Alt", "←"], ["Alt", "→"]]],
-            [qsTr("Go home"), [["Alt", "Home"]]],
-            [qsTr("Type a path or a server's address"), [["Ctrl", "L"], ["Alt", "D"]]],
-            [qsTr("Show only what matches, as you type"), [["~" + qsTr("type a name")]]],
+            ...(vimMotions ? [[qsTr("Half a page up or down"), [["Ctrl", "U"], ["Ctrl", "D"]]]] : []),
+            [qsTr("First or last item"), vimMotions ? [["Home"], ["End"], ["g", "g"], ["Shift", "G"]] : [["Home"], ["End"]]],
+            [qsTr("Open"), vimMotions ? [["⏎"], ["o"]] : [["⏎"]]],
+            [qsTr("Go to the parent folder"), vimMotions ? [["Backspace"], ["-"]] : [["Backspace"]]],
+            [qsTr("Back / forward"), vimMotions ? [["Alt", "←"], ["Alt", "→"], ["Shift", "H"], ["Shift", "L"]] : [["Alt", "←"], ["Alt", "→"]]],
+            [qsTr("Go home"), vimMotions ? [["Alt", "Home"], ["g", "h"]] : [["Alt", "Home"]]],
+            [qsTr("Type a path or a server's address"), vimMotions ? [["Ctrl", "L"], ["Alt", "D"], [":"]] : [["Ctrl", "L"], ["Alt", "D"]]],
+            [qsTr("Show only what matches, as you type"), vimMotions ? [["i"]] : [["~" + qsTr("type a name")]]],
             [qsTr("Search this folder and below"), [["/"]]],
             [qsTr("Search by extension, alone or after a name"), [["/", "~ext:jpg,png"]]],
             [qsTr("Sidebar, panes and details"), [["Tab"], ["Shift", "Tab"]]]
         ]},
         { title: qsTr("Selecting"), shortcuts: [
-            [qsTr("Select a range"), [["Shift", "~" + qsTr("click")], ["Shift", "↑↓"]]],
-            [qsTr("Add or remove one"), [["Ctrl", "~" + qsTr("click")], ["Ctrl", "Space"]]],
+            ...(vimMotions ? [[qsTr("Visual select"), [["v"]]]] : []),
+            [qsTr("Select a range"), vimMotions ? [["Shift", "~" + qsTr("click")], ["Shift", "↑↓"], ["Shift", "J"], ["Shift", "K"]] : [["Shift", "~" + qsTr("click")], ["Shift", "↑↓"]]],
+            [qsTr("Add or remove one"), vimMotions ? [["Ctrl", "~" + qsTr("click")], ["Ctrl", "Space"], ["Alt", "~" + qsTr("click")]] : [["Ctrl", "~" + qsTr("click")], ["Ctrl", "Space"]]],
             [qsTr("Move without changing the selection"), [["Ctrl", "↑↓"]]],
             [qsTr("Select with a rectangle"), [["~" + qsTr("drag on empty space")]]],
             [qsTr("Select everything"), [["Ctrl", "A"]]]
         ]},
         { title: qsTr("Files"), shortcuts: [
-            [qsTr("Copy, cut, paste"), [["Ctrl", "C"], ["Ctrl", "X"], ["Ctrl", "V"]]],
-            [qsTr("Copy the path as text"), [["Ctrl", "Shift", "C"]]],
-            [qsTr("Rename"), [["F2"]]],
+            [qsTr("Copy, cut, paste"), vimMotions ? [["Ctrl", "C"], ["Ctrl", "X"], ["Ctrl", "V"], ["y", "y"], ["x"], ["p"]] : [["Ctrl", "C"], ["Ctrl", "X"], ["Ctrl", "V"]]],
+            [qsTr("Copy the path as text"), vimMotions ? [["Ctrl", "Shift", "C"], ["Shift", "Y"]] : [["Ctrl", "Shift", "C"]]],
+            [qsTr("Rename"), vimMotions ? [["F2"], ["r"]] : [["F2"]]],
             [qsTr("Duplicate"), [["Ctrl", "Shift", "D"]]],
-            [qsTr("New folder"), [["Ctrl", "Shift", "N"]]],
+            [qsTr("New folder"), vimMotions ? [["Ctrl", "Shift", "N"], ["a"]] : [["Ctrl", "Shift", "N"]]],
             [qsTr("Preview the selected file"), [["Space"]]],
-            [qsTr("Move to the trash"), [["Delete"]]],
-            [qsTr("Delete permanently (asks first)"), [["Shift", "Delete"]]],
-            [qsTr("Undo / redo"), [["Ctrl", "Z"], ["Ctrl", "Shift", "Z"]]],
-            [qsTr("Pin or unpin the folder"), [["Ctrl", "P"]]],
+            [qsTr("Move to the trash"), vimMotions ? [["Delete"], ["d", "d"]] : [["Delete"]]],
+            [qsTr("Delete permanently (asks first)"), vimMotions ? [["Shift", "Delete"], ["Shift", "D"]] : [["Shift", "Delete"]]],
+            [qsTr("Undo / redo"), vimMotions ? [["Ctrl", "Z"], ["Ctrl", "Shift", "Z"], ["u"], ["Ctrl", "R"]] : [["Ctrl", "Z"], ["Ctrl", "Shift", "Z"]]],
+            [qsTr("Pin or unpin the folder"), vimMotions ? [["Ctrl", "P"], ["Shift", "P"]] : [["Ctrl", "P"]]],
+            ...(vimMotions ? [[qsTr("Open the file menu"), [["m"]]]] : []),
             [qsTr("Everything else"), [["~" + qsTr("right-click")], ["Alt", "⏎"]]],
             [qsTr("Stop the work under way"), [["Escape"]]],
             [qsTr("Clear what waits behind it"), [["Shift", "Escape"]]]
@@ -79,14 +97,15 @@ Rectangle {
             [qsTr("Bigger, smaller or normal tiles and rows"), [["Ctrl", "="], ["Ctrl", "-"], ["Ctrl", "0"]]],
             [qsTr("Next or previous sort order"), [["Ctrl", "S"], ["Ctrl", "Shift", "S"]]],
             [qsTr("Folders first"), [["Ctrl", "Alt", "S"]]],
-            [qsTr("Show hidden files"), [["Ctrl", "H"]]],
-            [qsTr("Reload"), [["F5"]]]
+            [qsTr("Show hidden files"), vimMotions ? [["Ctrl", "H"], ["."]] : [["Ctrl", "H"]]],
+            [qsTr("Reload"), vimMotions ? [["F5"], ["Shift", "R"]] : [["F5"]]]
         ]},
         { title: qsTr("Window"), shortcuts: [
             [qsTr("New window"), [["Ctrl", "N"]]],
             [qsTr("Split into two panes"), [["Ctrl", "Alt", "N"]]],
             [qsTr("Close the right pane"), [["Ctrl", "W"]]],
             [qsTr("Unpin from the sidebar"), [["Delete"]]],
+            ...(canToggleVimMotions ? [[qsTr("Toggle Vim motions"), [["Shift", "V"]]]] : []),
             [qsTr("Show these shortcuts"), [["?"]]]
         ]}
     ]
@@ -94,9 +113,9 @@ Rectangle {
     // As many columns as fit cleanly at the current text scale, capped at the
     // number of groups, and balanced so the tallest column is about as short as
     // it can be. Each column takes its natural width when there is room, and
-    // narrows to fit a small window (the preview's can be 480 wide), eliding
-    // descriptions first; anything taller than the card scrolls with a visible
-    // scroll bar.
+    // narrows to fit a small window (the preview's can be 480 wide). In a
+    // narrow column descriptions sit above the keys, and alternatives wrap;
+    // anything taller than the card scrolls with a visible scroll bar.
     readonly property int cardMargin: 24
     readonly property int cardPadding: 24
     readonly property int columnGap: Math.round(40 * theme.textScale)
@@ -131,7 +150,9 @@ Rectangle {
     Rectangle {
         id: card
         anchors.centerIn: parent
-        width: Math.min(parent.width - overlay.cardMargin * 2, Math.ceil(content.implicitWidth) + overlay.cardPadding * 2)
+        width: Math.min(parent.width - overlay.cardMargin * 2,
+                        Math.max(Math.ceil(content.implicitWidth), overlay.columnCount * overlay.minColumnWidth
+                                 + (overlay.columnCount - 1) * overlay.columnGap) + overlay.cardPadding * 2)
         height: Math.min(parent.height - overlay.cardMargin * 2, Math.ceil(content.implicitHeight) + overlay.cardPadding * 2)
         color: theme.background
         border.width: 1
@@ -214,27 +235,36 @@ Rectangle {
         }
         Repeater {
             model: group.modelData.shortcuts
-            RowLayout {
+            GridLayout {
                 id: shortcut
                 required property var modelData
+                // Leave a whole column for the keys when there isn't room for
+                // both them and the description. Each alternative stays whole.
+                readonly property bool compact: width < Math.round(500 * theme.textScale)
+                columns: compact ? 1 : 2
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.round(25 * theme.textScale)
-                spacing: 16
+                columnSpacing: 16
+                rowSpacing: 2
                 // Aligned explicitly, so that it's mirrored with the rest.
                 FolioText {
                     objectName: "shortcutDescription"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     horizontalAlignment: Text.AlignLeft
                     text: shortcut.modelData[0]
                     color: theme.foreground
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
-                Row {
+                Flow {
+                    objectName: "shortcutWays"
+                    Layout.fillWidth: shortcut.compact
+                    Layout.minimumWidth: 0
                     spacing: 6
                     Repeater {
                         model: shortcut.modelData[1]
                         Row {
                             id: way
+                            objectName: "shortcutWay"
                             required property var modelData
                             required property int index
                             spacing: 4
@@ -259,6 +289,7 @@ Rectangle {
     // A key as a keycap, or something done with the mouse as a word.
     component Key: Item {
         id: key
+        objectName: "shortcutKey"
         required property string modelData
         readonly property bool word: modelData.startsWith("~")
         implicitWidth: word ? said.implicitWidth : Math.max(Math.round(24 * theme.textScale), cap.implicitWidth + Math.round(14 * theme.textScale))

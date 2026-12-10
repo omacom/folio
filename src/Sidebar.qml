@@ -19,6 +19,8 @@ Rectangle {
     property int cursor: 0
     // The pane the sidebar acts on, the one used last, its backend and its file work.
     property var pane
+    // Vim motions, when the window has them on.
+    property bool vimMotions: false
     property var target: pane ? pane.paneBackend : backend
     readonly property var targetFileOps: pane && pane.paneFileOps ? pane.paneFileOps : fileOps
     // Stand aside while the pane it acts on has a modal dialog open.
@@ -166,7 +168,48 @@ Rectangle {
         (keyedDrive !== null || keyedPlace !== null ||
          (keyedView !== null && keyedView.modelData.icon === "recent"))
     // Return has its own handler, which Keys calls before this one.
-    Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
+    Keys.onPressed: (event) => {
+        if (openDriveMenu(event)) {
+            event.accepted = true
+            return
+        }
+        if (sidebar.vimMotions && event.key === Qt.Key_D && (event.modifiers & Qt.ControlModifier)) {
+            // Half a screen down from the sidebar when motions are on.
+            const half = Math.max(1, Math.floor(flick.height / 40 / 2))
+            cursor = Math.min(rows.length - 1, cursor + half)
+            event.accepted = true
+            return
+        }
+        if (sidebar.vimMotions && event.key === Qt.Key_U && (event.modifiers & Qt.ControlModifier)) {
+            // Half a screen up from the sidebar when motions are on.
+            const half = Math.max(1, Math.floor(flick.height / 40 / 2))
+            cursor = Math.max(0, cursor - half)
+            event.accepted = true
+            return
+        }
+        if (!sidebar.vimMotions || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
+            return
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+        if (event.key === Qt.Key_J)
+            cursor = Math.min(rows.length - 1, cursor + 1)
+        else if (event.key === Qt.Key_K)
+            cursor = Math.max(0, cursor - 1)
+        else if (!shift && event.key === Qt.Key_L) {
+            if (!LayoutMirroring.enabled)
+                activate(cursor)
+            else
+                return
+        } else if (!shift && event.key === Qt.Key_H) {
+            if (LayoutMirroring.enabled)
+                activate(cursor)
+            else
+                finish()
+        } else if (event.key === Qt.Key_G)
+            cursor = shift ? Math.max(0, rows.length - 1) : 0
+        else
+            return
+        event.accepted = true
+    }
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
         placeMenuLoader.active = true
         placeMenuLoader.item.show(row, isPinned, near, at, openedWithShift === true)

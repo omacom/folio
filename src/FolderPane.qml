@@ -13,6 +13,9 @@ FocusScope {
     // The window this pane is in, for the state the panes share.
     readonly property var host: ApplicationWindow.window
     readonly property bool active: !!host && host.activePane === pane
+    // Vim motions and file keys, shared by the window's panes and remembered
+    // between launches (Shift+V turns them on and off).
+    readonly property bool vimMotions: !!host && !!host.vimMotions
     readonly property var paneBackend: backend
     readonly property var paneFileOps: fileOps
     property bool closable: false
@@ -62,6 +65,37 @@ FocusScope {
     function cycleView() {
         viewMode = viewMode === "columns" ? "list" : viewMode === "list" ? "grid" : "columns"
     }
+
+    // The first key of a two-key Vim chord (dd, yy, gg, gh), cleared after a
+    // short pause, a cursor move, or a file action.
+    property string pendingKey: ""
+    readonly property bool visualMode: !!(view.item && view.item.visualMode)
+    Timer {
+        id: chordTimer
+        interval: 1000
+        onTriggered: pane.pendingKey = ""
+    }
+    function startChord(key) {
+        pendingKey = key
+        chordTimer.restart()
+    }
+    function clearChord() {
+        chordTimer.stop()
+        pendingKey = ""
+    }
+    function exitVisual(narrow) {
+        if (view.item && view.item.exitVisual)
+            view.item.exitVisual(narrow)
+    }
+    // A built-in file key ends a waiting Vim chord and visual mode, as the
+    // Vim keys do, so d, Ctrl+C, d can't carry the first d on to a delete.
+    function finishFileAction() {
+        clearChord()
+        exitVisual(false)
+    }
+    onTypingChanged: if (typing) clearChord()
+    onActiveChanged: if (!active) clearChord()
+    onVimMotionsChanged: if (!vimMotions) { clearChord(); exitVisual(false) }
 
     // The cursor's item, carried across a switch of view and a re-read of
     // the folder. By path: Recents can list two files of the same name.
@@ -211,36 +245,41 @@ FocusScope {
             backend.showMessage(problem)
     }
 
-    Shortcut { sequence: "Space"; enabled: pane.fileKeys; onActivated: backend.togglePreview(pane.current.path || "") }
-    Shortcut { sequences: [StandardKey.Copy]; enabled: pane.fileKeys; onActivated: fileOps.copy(pane.selectedPaths()) }
+    Shortcut { sequence: "Space"; enabled: pane.fileKeys; onActivated: { pane.finishFileAction(); backend.togglePreview(pane.current.path || "") } }
+    Shortcut { sequences: [StandardKey.Copy]; enabled: pane.fileKeys; onActivated: { pane.finishFileAction(); fileOps.copy(pane.selectedPaths()) } }
     // Ctrl+X alone: StandardKey.Cut is Shift+Delete too on Linux, which
     // deletes for good here.
-    Shortcut { sequence: "Ctrl+X"; enabled: pane.fileKeys; onActivated: fileOps.cut(pane.selectedPaths()) }
-    Shortcut { sequences: [StandardKey.Paste]; enabled: pane.fileKeys; onActivated: fileOps.paste(backend.path) }
+    Shortcut { sequence: "Ctrl+X"; enabled: pane.fileKeys; onActivated: { pane.finishFileAction(); fileOps.cut(pane.selectedPaths()) } }
+    Shortcut { sequences: [StandardKey.Paste]; enabled: pane.fileKeys; onActivated: { pane.finishFileAction(); fileOps.paste(backend.path) } }
     // "Yank": the selected path (or the folder's) as text, for a terminal.
-    Shortcut { sequence: "Ctrl+Shift+C"; enabled: pane.fileKeys; onActivated: { const paths = pane.selectedPaths(); fileOps.yank(paths.length > 0 ? paths : [backend.path]) } }
-    Shortcut { sequence: "Delete"; enabled: pane.fileKeys; onActivated: pane.deleteSelected() }
+    Shortcut { sequence: "Ctrl+Shift+C"; enabled: pane.fileKeys; onActivated: { pane.finishFileAction(); const paths = pane.selectedPaths(); fileOps.yank(paths.length > 0 ? paths : [backend.path]) } }
+    Shortcut { sequence: "Delete"; enabled: pane.fileKeys; onActivated: { pane.finishFileAction(); pane.deleteSelected() } }
     // Shift+Delete skips the trash, after asking.
-    Shortcut { sequence: "Shift+Del"; enabled: pane.fileKeys; onActivated: pane.confirmDelete(pane.selectedPaths()) }
-    Shortcut { sequence: "F2"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) pane.openRename(pane.current) }
-    Shortcut { sequence: "Ctrl+Z"; enabled: pane.paneKeys; onActivated: fileOps.undo() }
-    Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: pane.paneKeys; onActivated: fileOps.redo() }
-    Shortcut { sequences: [StandardKey.SelectAll]; enabled: pane.keys; onActivated: backend.folder.selectAll() }
+    Shortcut { sequence: "Shift+Del"; enabled: pane.fileKeys; onActivated: { pane.finishFileAction(); pane.confirmDelete(pane.selectedPaths()) } }
+    Shortcut { sequence: "F2"; enabled: pane.fileKeys && !pane.inTrash; onActivated: { pane.finishFileAction(); if (pane.current.path) pane.openRename(pane.current) } }
+    Shortcut { sequence: "Ctrl+Z"; enabled: pane.paneKeys; onActivated: { pane.finishFileAction(); fileOps.undo() } }
+    Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: pane.paneKeys; onActivated: { pane.finishFileAction(); fileOps.redo() } }
+    Shortcut { sequences: [StandardKey.SelectAll]; enabled: pane.keys; onActivated: { pane.finishFileAction(); backend.folder.selectAll() } }
     // Escape stops file work under way; otherwise it dismisses a problem
     // the banner says, narrows a selection of several back to the cursor,
     // then ends a search.
-    Shortcut { sequence: "Escape"; enabled: pane.keys && fileOps.busy.length > 0; onActivated: fileOps.cancel() }
+    Shortcut { sequence: "Escape"; enabled: pane.keys && fileOps.busy.length > 0; onActivated: { pane.finishFileAction(); fileOps.cancel() } }
     // The banner's buttons stay out of the keyboard's way, as Cancel does:
     // Escape stops the work under way, and with Shift, lets go of all that
     // waits behind it.
-    Shortcut { sequence: "Shift+Escape"; enabled: pane.keys && (fileOps.queued || 0) > 0; onActivated: fileOps.clearQueue() }
+    Shortcut { sequence: "Shift+Escape"; enabled: pane.keys && (fileOps.queued || 0) > 0; onActivated: { pane.finishFileAction(); fileOps.clearQueue() } }
     Shortcut {
         sequence: "Escape"
         enabled: pane.keys && fileOps.busy.length === 0
                  && (backend.message.length > 0 || backend.folder.selectedCount > 1
-                     || backend.folder.query.length > 0 || backend.folder.narrow.length > 0)
+                     || backend.folder.query.length > 0 || backend.folder.narrow.length > 0
+                     || pane.pendingKey.length > 0 || pane.visualMode)
         onActivated: {
-            if (backend.message.length > 0)
+            if (pane.pendingKey.length > 0)
+                pane.clearChord()
+            else if (pane.visualMode)
+                pane.exitVisual(true)
+            else if (backend.message.length > 0)
                 backend.dismissMessage()
             else if (backend.folder.selectedCount > 1)
                 backend.folder.selectOnly(view.item ? view.item.currentIndex : -1)
@@ -254,23 +293,23 @@ FocusScope {
         const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
         pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null, openedWithShift)
     }
-    Shortcut { sequences: ["Alt+Return", "Alt+Enter", "Menu"]; enabled: pane.keys; onActivated: pane.showKeyFileMenu(false) }
-    Shortcut { sequence: "Shift+F10"; enabled: pane.keys; onActivated: pane.showKeyFileMenu(true) }
-    Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
+    Shortcut { sequences: ["Alt+Return", "Alt+Enter", "Menu"]; enabled: pane.keys; onActivated: { pane.finishFileAction(); pane.showKeyFileMenu(false) } }
+    Shortcut { sequence: "Shift+F10"; enabled: pane.keys; onActivated: { pane.finishFileAction(); pane.showKeyFileMenu(true) } }
+    Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: { pane.finishFileAction(); if (pane.current.path) fileOps.duplicate(pane.current.path) } }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: { pane.finishFileAction(); pane.openNewFolder(backend.path) } }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
-    Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
+    Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: { pane.finishFileAction(); pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) } }
     Shortcut { sequence: "Ctrl+1"; enabled: pane.viewKeys; onActivated: pane.viewMode = "columns" }
     Shortcut { sequence: "Ctrl+2"; enabled: pane.viewKeys; onActivated: pane.viewMode = "list" }
     Shortcut { sequence: "Ctrl+3"; enabled: pane.viewKeys; onActivated: pane.viewMode = "grid" }
     Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; enabled: pane.viewKeys; onActivated: pane.zoomBy(1) }
     Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.viewKeys; onActivated: pane.zoomBy(-1) }
     Shortcut { sequence: "Ctrl+0"; enabled: pane.viewKeys; onActivated: pane.zoom = 1 }
-    Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path) }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: { pane.finishFileAction(); if (pane.current.path) backend.open(pane.current.path) } }
     Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: pane.keys; onActivated: backend.goUp() }
     Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
@@ -282,14 +321,302 @@ FocusScope {
     Shortcut { sequence: "Ctrl+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(1) }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(-1) }
     Shortcut { sequence: "Ctrl+Alt+S"; enabled: pane.viewKeys; onActivated: pane.toggleFoldersFirst() }
+    // Vim-style file keys: y copies at once (yy again), x cuts, p pastes,
+    // dd trashes, D deletes for good, Y copies the path, r renames, a makes a
+    // folder, o opens, m opens the menu, u and Ctrl+R undo and redo.
+    Shortcut {
+        sequence: "Y"
+        enabled: pane.fileKeys && pane.vimMotions
+        onActivated: {
+            const twice = pane.pendingKey === "y"
+            pane.clearChord()
+            fileOps.copy(pane.selectedPaths())
+            pane.exitVisual(false)
+            if (!twice)
+                pane.startChord("y")
+        }
+    }
+    Shortcut {
+        sequence: "Shift+Y"
+        enabled: pane.fileKeys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            const paths = pane.selectedPaths()
+            fileOps.yank(paths.length > 0 ? paths : [backend.path])
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "X"
+        enabled: pane.fileKeys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            fileOps.cut(pane.selectedPaths())
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "P"
+        enabled: pane.fileKeys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            fileOps.paste(backend.path)
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "D"
+        enabled: pane.fileKeys && pane.vimMotions
+        onActivated: {
+            if (pane.pendingKey === "d") {
+                pane.clearChord()
+                pane.deleteSelected()
+                pane.exitVisual(false)
+            } else {
+                pane.startChord("d")
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Shift+D"
+        enabled: pane.fileKeys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            pane.confirmDelete(pane.selectedPaths())
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "R"
+        enabled: pane.fileKeys && pane.vimMotions && !pane.inTrash
+        onActivated: {
+            pane.clearChord()
+            if (pane.current.path)
+                pane.openRename(pane.current)
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "A"
+        enabled: pane.fileKeys && pane.vimMotions && !pane.inTrash
+        onActivated: {
+            pane.clearChord()
+            pane.openNewFolder(backend.path)
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "O"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            if (pane.current.path)
+                backend.open(pane.current.path)
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "M"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.finishFileAction()
+            pane.showKeyFileMenu(false)
+        }
+    }
+    Shortcut {
+        sequence: "U"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            fileOps.undo()
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+R"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            fileOps.redo()
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "Shift+P"
+        enabled: pane.fileKeys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            pane.togglePin(pane.current.isDir ? pane.current.path : backend.path)
+        }
+    }
+    // Vim motions: gg and G go to the first and last item, gh to home,
+    // H and L back and forward, - to the parent folder, : types a path,
+    // . shows the hidden files, Ctrl+D and Ctrl+U step half a screen, and
+    // V selects visually.
+    Shortcut {
+        sequence: "G"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            if (pane.pendingKey === "g") {
+                pane.clearChord()
+                if (view.item && view.item.jumpFirst)
+                    view.item.jumpFirst()
+            } else {
+                pane.startChord("g")
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Shift+G"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            if (view.item && view.item.jumpLast)
+                view.item.jumpLast()
+        }
+    }
+    Shortcut {
+        sequence: "H"
+        enabled: pane.keys && pane.vimMotions && pane.pendingKey === "g"
+        onActivated: {
+            pane.clearChord()
+            backend.navigate(places.home)
+        }
+    }
+    Shortcut {
+        sequence: "Shift+H"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            backend.back()
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "Shift+L"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            backend.forward()
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: "-"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            backend.goUp()
+            pane.exitVisual(false)
+        }
+    }
+    Shortcut {
+        sequence: ":"
+        enabled: pane.paneKeys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            pathBar.editPath()
+        }
+    }
+    Shortcut {
+        sequence: "."
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            backend.folder.showHidden = !backend.folder.showHidden
+        }
+    }
+    Shortcut {
+        sequence: "Shift+R"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            backend.folder.reload()
+            places.refresh()
+            plugins.refresh()
+        }
+    }
+    Shortcut {
+        sequence: "V"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            if (view.item && view.item.toggleVisual)
+                view.item.toggleVisual()
+        }
+    }
+    // i: start filtering this folder, as a bare letter does with the motions
+    // off; the typing goes on in the path bar, and Escape ends it.
+    Shortcut {
+        sequence: "I"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            pane.exitVisual(false)
+            pathBar.startNarrow()
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+D"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            if (view.item && view.item.halfPage)
+                view.item.halfPage(1)
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+U"
+        enabled: pane.keys && pane.vimMotions
+        onActivated: {
+            pane.clearChord()
+            if (view.item && view.item.halfPage)
+                view.item.halfPage(-1)
+        }
+    }
     Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.viewKeys; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
+    // See keys before shortcuts and the view handle them. Only the second
+    // key of a chord keeps it waiting; even a motion at the edge of a list
+    // or an unbound key must interrupt d before it can become dd. Modifier
+    // keys alone aren't commands, so allow them to be pressed first.
+    Keys.onShortcutOverride: (event) => {
+        if (!pane.vimMotions || !pane.keys || !pane.pendingKey.length)
+            return
+        // Escape is left for the pane's Escape shortcut, which is enabled
+        // while a chord waits and clears it there.
+        if (event.key === Qt.Key_Escape)
+            return
+        if (event.key === Qt.Key_Shift || event.key === Qt.Key_Control
+                || event.key === Qt.Key_Alt || event.key === Qt.Key_Meta
+                || event.key === Qt.Key_AltGr)
+            return
+        const plain = !(event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+        const completes = plain && ((pane.pendingKey === "d" && event.key === Qt.Key_D)
+            || (pane.pendingKey === "y" && event.key === Qt.Key_Y)
+            || (pane.pendingKey === "g" && (event.key === Qt.Key_G || event.key === Qt.Key_H)))
+        if (!completes)
+            pane.clearChord()
+    }
     // A letter or a digit typed over the files narrows the folder to the
     // items whose names have what's typed (see PathBar.narrowBy). Whatever
     // the view leaves (it takes the arrows and paging) comes up to here.
     Keys.onPressed: (event) => {
         if (!pane.keys || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
             return
-        if (backend.folder.startsNarrowing(event.text)) {
+        // The Vim motions speak for their own keys: h, j, k and l among
+        // them, and g for the chords. While they are the keyboard's language,
+        // a bare one is a motion rather than the first letter of a filter, so
+        // the view's handling gets it; with the motions off, the built-in
+        // typing gets the letters as the first of a filter instead.
+        if (pane.vimMotions && (event.key === Qt.Key_H || event.key === Qt.Key_J
+                || event.key === Qt.Key_K || event.key === Qt.Key_L || event.key === Qt.Key_G)) {
+            event.accepted = true
+            return
+        }
+        // With the motions off a bare letter or digit still starts the
+        // filter; with them on the filter begins with i instead, so no other
+        // letter starts it by accident.
+        if (!pane.vimMotions && backend.folder.startsNarrowing(event.text)) {
             pathBar.narrowBy(event.text)
             event.accepted = true
         }
@@ -335,6 +662,8 @@ FocusScope {
         // on its row while a new file pushes its item down: loaded then puts
         // it back on the item.
         function onCurrentIndexChanged() {
+            // A chord is waiting only for the key that follows it.
+            pane.clearChord()
             if (backend.navigating)
                 return
             const path = backend.folder.get(view.item.currentIndex).path
@@ -773,6 +1102,7 @@ FocusScope {
                   : "FolderGrid.qml"
             // A new view picks up the selection the old one had.
             onLoaded: {
+                item.vimMotions = Qt.binding(() => pane.vimMotions)
                 if (pane.viewMode === "columns")
                     item.detailsPane = pane
                 item.zoom = Qt.binding(() => pane.zoom)
@@ -925,6 +1255,8 @@ FocusScope {
         x: LayoutMirroring.enabled ? 0 : -pane.barLeft
         width: pane.barLeft + pane.width
         onEditDone: pane.focusView()
+        pendingKey: pane.pendingKey
+        visualMode: pane.visualMode
         closable: pane.closable
         onCloseRequested: pane.closeRequested()
     }

@@ -70,6 +70,9 @@ ApplicationWindow {
     // Columns on a first launch; after that, whichever view was used last.
     property string viewMode: "columns"
     property real zoom: 1
+    // Vim motions and file keys, off until asked for (V). Shared by every
+    // pane of the window, and by its file choosers.
+    property bool vimMotions: false
 
     // The pane keys, the sidebar and the details go to.
     property var activePane: leftPane
@@ -93,6 +96,7 @@ ApplicationWindow {
     Settings {
         property alias viewMode: win.viewMode
         property alias zoom: win.zoom
+        property alias vimMotions: win.vimMotions
     }
 
     // Ctrl+Alt+N: a second pane on the right, starting where the active
@@ -122,6 +126,10 @@ ApplicationWindow {
 
     Shortcut { sequence: "?"; enabled: !win.typing || win.helpVisible; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut { sequence: "Escape"; enabled: win.helpVisible; onActivated: win.helpVisible = false }
+    // Turns the Vim motions on and off. Not in a file chooser: it shares the
+    // setting with every window of the process, but another process's
+    // chooser would not see the change.
+    Shortcut { sequence: "Shift+V"; enabled: !win.typing && !chooser; onActivated: win.vimMotions = !win.vimMotions }
     Shortcut { sequence: "Ctrl+Alt+N"; enabled: !win.typing; onActivated: win.openSplit() }
     Shortcut { sequence: "Ctrl+W"; enabled: win.split && !win.rightPane.modalOpen && !(win.activePane && win.activePane.modalOpen); onActivated: win.closeSplit() }
     // Tab moves the keyboard: sidebar, left pane and its details column
@@ -184,6 +192,7 @@ ApplicationWindow {
             Sidebar {
                 id: sidebar
                 pane: win.activePane
+                vimMotions: win.vimMotions
                 Layout.topMargin: parent.parent.barHeight
                 Layout.preferredWidth: Math.round(190 * theme.textScale)
                 Layout.fillHeight: true
@@ -223,7 +232,11 @@ ApplicationWindow {
             active: win.helpVisible
             visible: active
             source: "HelpOverlay.qml"
-            onLoaded: item.forceActiveFocus()
+            onLoaded: {
+                item.vimMotions = Qt.binding(() => win.vimMotions)
+                item.canToggleVimMotions = !chooser
+                item.forceActiveFocus()
+            }
         }
         Connections {
             target: help.item

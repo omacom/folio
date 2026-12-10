@@ -27,6 +27,9 @@ QtObject {
     // Set while the cursor is moved on purpose, so moving it doesn't also
     // reset the selection.
     property bool quiet: false
+    // Vim's visual mode (v): the cursor moves extend the selection from the
+    // anchor until v, Escape, a click, or a file action ends it.
+    property bool visualMode: false
 
     function moveTo(index) {
         quiet = true
@@ -54,6 +57,14 @@ QtObject {
                 anchor = backend.folder.indexOfPath(anchorPath)
             return
         }
+        if (visualMode && view.currentIndex >= 0) {
+            if (anchor < 0)
+                setAnchor(view.currentIndex)
+            backend.folder.selectRange(anchor, view.currentIndex, false)
+            view.positionViewAtIndex(view.currentIndex, ListView.Contain)
+            placed()
+            return
+        }
         backend.folder.selectOnly(view.currentIndex)
         setAnchor(view.currentIndex)
         view.positionViewAtIndex(view.currentIndex, ListView.Contain)
@@ -63,6 +74,7 @@ QtObject {
     function click(index, modifiers) {
         if (index < 0)
             return
+        visualMode = false
         const adding = (modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         if (modifiers & Qt.ShiftModifier) {
             // With no anchor (let go of by a click on empty space), the
@@ -113,7 +125,7 @@ QtObject {
         const to = event.key === Qt.Key_Home ? 0
                  : event.key === Qt.Key_End ? view.count - 1
                  : Math.max(0, Math.min(view.count - 1, from + (event.key === Qt.Key_PageUp ? -pageStep : pageStep)))
-        if (event.modifiers & Qt.ShiftModifier)
+        if ((event.modifiers & Qt.ShiftModifier) || visualMode)
             extendTo(to)
         else
             select(to, false)
@@ -220,9 +232,67 @@ QtObject {
         return true
     }
 
-    // Handles paging, Ctrl+Space selection toggling, and arrow navigation.
-    function handleKey(event) {
-        return page(event) || toggleAtCursor(event) || (grid ? stepGrid(event) : stepList(event))
+    // Moves by `delta` items (Vim's h, j, k and l), extending the range when
+    // Shift is held or visual mode is active.
+    function step(delta, extend) {
+        if (view.count === 0 || delta === 0)
+            return
+        if (view.currentIndex < 0) {
+            jumpTo(0)
+            return
+        }
+        const to = Math.max(0, Math.min(view.count - 1, view.currentIndex + delta))
+        if (extend || visualMode)
+            extendTo(to)
+        else
+            jumpTo(to)
+    }
+
+    // Puts the cursor on `index`, keeping the selection to one item, or
+    // extending the range in visual mode.
+    function jumpTo(index) {
+        if (view.count === 0)
+            return
+        const to = Math.max(0, Math.min(view.count - 1, index))
+        if (visualMode) {
+            extendTo(to)
+            return
+        }
+        select(to, false)
+    }
+    function jumpFirst() { jumpTo(0) }
+    function jumpLast() { jumpTo(view.count - 1) }
+    // Ctrl+D and Ctrl+U: half a screenful down or up.
+    function halfPage(direction) {
+        if (view.count === 0)
+            return
+        const delta = Math.max(1, Math.floor(pageStep / 2)) * (direction < 0 ? -1 : 1)
+        jumpTo(Math.max(0, view.currentIndex) + delta)
+    }
+    // v: visual mode on or off.
+    function toggleVisual() {
+        if (view.count === 0)
+            return
+        if (visualMode) {
+            visualMode = false
+            return
+        }
+        if (view.currentIndex < 0)
+            select(0, false)
+        setAnchor(view.currentIndex)
+        backend.folder.selectOnly(view.currentIndex)
+        visualMode = true
+    }
+    // Escape ends visual mode; `narrow` keeps only the cursor selected,
+    // as leaving visual mode with Escape does in Vim.
+    function exitVisual(narrow) {
+        if (!visualMode)
+            return
+        visualMode = false
+        if (narrow && view.currentIndex >= 0) {
+            backend.folder.selectOnly(view.currentIndex)
+            setAnchor(view.currentIndex)
+        }
     }
 
     // Extends from the anchor to where the cursor goes.
@@ -241,6 +311,7 @@ QtObject {
     // No cursor, as a click on empty space leaves it. What's selected (by
     // Ctrl+A or the rubber band since) stays selected.
     function letGo() {
+        visualMode = false
         moveTo(-1)
         setAnchor(-1)
     }
@@ -248,6 +319,7 @@ QtObject {
     // Puts the cursor on `row` (or, for -1, the first item). `keep` leaves a
     // selection of several alone, for a folder that was only re-read.
     function select(row, keep) {
+        visualMode = false
         const index = row >= 0 ? row : (view.count > 0 ? 0 : -1)
         moveTo(index)
         if (!(keep && backend.folder.selectedCount > 0)) {
