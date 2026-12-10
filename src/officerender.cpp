@@ -15,6 +15,7 @@
 #include <memory>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <unistd.h>
 
 namespace {
 const QSet<QString> &sheetExtensions() {
@@ -78,8 +79,7 @@ void OfficeRender::trim(qint64 limit, const QString &keep) {
 }
 
 // LibreOffice itself rather than the script that starts it, where it's found
-// beside it: the script leaves soffice.bin running as a grandchild, which
-// outlives a preview that's closed while it converts.
+// beside it: the script leaves soffice.bin running as a grandchild.
 static QString converter() {
     const QString soffice = QStandardPaths::findExecutable("soffice");
     if (soffice.isEmpty())
@@ -88,11 +88,20 @@ static QString converter() {
     return QFileInfo(binary).isExecutable() ? binary : soffice;
 }
 
+// The conversion and whatever it started: it runs as a process group of its own.
+static void stop(QProcess *process) {
+    const qint64 pid = process->processId();
+    if (pid > 0)
+        ::kill(-pid_t(pid), SIGKILL);
+    process->kill();
+}
+
 void OfficeRender::cancel() {
     if (m_process) {
         m_process->disconnect(this);
-        m_process->kill();
-        m_process->deleteLater();
+        QProcess *process = m_process;
+        connect(process, &QProcess::finished, process, &QObject::deleteLater);
+        stop(process);
         m_process = nullptr;
     }
     m_path.clear();
@@ -134,14 +143,27 @@ void OfficeRender::render(const QString &path, const QString &mime, const QStrin
 
     auto *process = new QProcess(this);
     m_process = process;
-    process->setProgram(soffice);
-    process->setArguments({"-env:UserInstallation=" + QUrl::fromLocalFile(profile).toString(), "--headless",
-                           "--norestore", "--nolockcheck", "--convert-to", filter, "--outdir", out->path(), path});
+    const QStringList arguments{"-env:UserInstallation=" + QUrl::fromLocalFile(profile).toString(), "--headless",
+                                "--norestore", "--nolockcheck", "--convert-to", filter, "--outdir", out->path(), path};
+    // The preview is closed by ending its process, which runs no cleanup, so
+    // the kernel is asked to end the conversion with it. LibreOffice itself is
+    // simply killed. The script that starts it would die alone and leave it
+    // running, so a shell stands over the script and takes the whole group
+    // down when it's told the preview is gone.
+    const bool direct = QFileInfo(soffice).fileName() == "soffice.bin";
+    if (direct) {
+        process->setProgram(soffice);
+        process->setArguments(arguments);
+    } else {
+        process->setProgram("/bin/sh");
+        process->setArguments(QStringList{"-c", "trap 'kill -KILL 0' TERM; \"$@\" & wait $!", "sh", soffice} + arguments);
+    }
     process->setStandardOutputFile(QProcess::nullDevice());
     process->setStandardErrorFile(QProcess::nullDevice());
-    // The preview is closed by ending its process, which runs no cleanup:
-    // the kernel takes the conversion with it.
-    process->setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
+    process->setChildProcessModifier([direct] {
+        ::setpgid(0, 0);
+        ::prctl(PR_SET_PDEATHSIG, direct ? SIGKILL : SIGTERM);
+    });
 
     const auto finish = [this, process, out, path, mime, extension, target, attempt](bool ok) {
         if (process != m_process)
@@ -184,6 +206,6 @@ void OfficeRender::render(const QString &path, const QString &mime, const QStrin
             finish(false);
     });
     // A document LibreOffice can't get through is given up on.
-    QTimer::singleShot(90 * 1000, process, [process] { process->kill(); });
+    QTimer::singleShot(90 * 1000, process, [process] { stop(process); });
     process->start();
 }

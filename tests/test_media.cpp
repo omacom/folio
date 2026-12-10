@@ -15,6 +15,9 @@
 #include <QThread>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include "previewer.h"
 
@@ -773,6 +776,41 @@ private slots:
         QTRY_COMPARE(done.count(), 1);
         QVERIFY(done.at(0).at(1).toString().isEmpty());
         QVERIFY(!done.at(0).at(2).toString().isEmpty());
+        done.clear();
+
+        // A conversion that's given up takes what the script started with it,
+        // and so does one whose preview is ended without a goodbye.
+        write(soffice, "#!/bin/sh\nfor last; do :; done\nsleep 300 &\necho $! > \"$last.pid\"\nwait\n");
+        const auto alive = [](const QString &file) {
+            QFile f(file);
+            if (!f.open(QIODevice::ReadOnly))
+                return false;
+            const QByteArray stat = [&] { QFile s("/proc/" + f.readAll().trimmed() + "/stat"); return s.open(QIODevice::ReadOnly) ? s.readAll() : QByteArray(); }();
+            return !stat.isEmpty() && !stat.contains(") Z ");
+        };
+        const QString slow = dir.filePath("slow.docx");
+        write(slow, "x");
+        render.render(slow, {}, "docx");
+        QTRY_VERIFY(alive(slow + ".pid"));
+        render.cancel();
+        QTRY_VERIFY(!alive(slow + ".pid"));
+        QCOMPARE(done.count(), 0);
+
+        const QString orphan = dir.filePath("orphan.docx");
+        write(orphan, "x");
+        const pid_t child = ::fork();
+        if (child == 0) {
+            // (Only async-signal-unsafe in theory: the child is this test, single-threaded here, and never returns.)
+            OfficeRender *left = new OfficeRender;
+            left->render(orphan, {}, "docx");
+            for (;;)
+                ::pause();
+        }
+        QVERIFY(child > 0);
+        QTRY_VERIFY(alive(orphan + ".pid"));
+        ::kill(child, SIGKILL);
+        ::waitpid(child, nullptr, 0);
+        QTRY_VERIFY(!alive(orphan + ".pid"));
     }
 
     void previewerReadsTextButNotBinaries()
