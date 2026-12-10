@@ -1,4 +1,5 @@
 #include "places.h"
+#include "networkpaths.h"
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
@@ -64,27 +65,6 @@ FolioBookmark parseBookmarkLine(const QString &line) {
     return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
 }
 
-// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
-// retained for plugins, but only local folders can be shown as pins today.
-QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
-    QVariantList pinned;
-    QStringList seen;
-    for (const FolioBookmark &entry : bookmarks) {
-        if (entry.localPath.isEmpty())
-            continue;
-        // Home's visible folders are already under Home; Omarchy also seeds
-        // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
-            || !QFileInfo(entry.localPath).isDir())
-            continue;
-        seen << entry.localPath;
-        const QString label = entry.label.trimmed();
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
-                              {"path", entry.localPath}, {"icon", "folder"}};
-    }
-    return pinned;
-}
-
 // Whether `device` is a real block device (not loop, zram, or a USB bus node).
 bool isBlockDevice(const QString &device) {
     return device.startsWith("/dev/") && !device.startsWith("/dev/loop")
@@ -137,6 +117,30 @@ QString volumeKeyFor(const Disk::Volume &volume) {
 }
 
 } // namespace
+
+// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
+// retained for plugins, but only local folders can be shown as pins today.
+QVariantList Places::pinnedBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home,
+                                     const QStringList &hidden, const QStringList &networkRoots) {
+    QVariantList pinned;
+    QStringList seen;
+    for (const FolioBookmark &entry : bookmarks) {
+        if (entry.localPath.isEmpty())
+            continue;
+        // Home's visible folders are already under Home; Omarchy also seeds
+        // a few of those as bookmarks for the file dialogs.
+        // A saved network pin need not be online to be shown. stat() here
+        // would wake automounts, blocking startup and each sidebar refresh.
+        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
+            || (!NetworkPaths::contains(entry.localPath, networkRoots) && !QFileInfo(entry.localPath).isDir()))
+            continue;
+        seen << entry.localPath;
+        const QString label = entry.label.trimmed();
+        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
+                              {"path", entry.localPath}, {"icon", "folder"}};
+    }
+    return pinned;
+}
 
 Places::Places(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home), m_realHome(home.isEmpty()) {
@@ -443,7 +447,7 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    m_pinned = pinnedBookmarks(bookmarks, m_home, m_hidden, NetworkPaths::roots());
 }
 
 bool Places::isPinned(const QString &path) const {

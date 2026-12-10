@@ -28,7 +28,7 @@ Rectangle {
         cancelPending(target)
         if (pane)
             pane.startAt(path)
-        target.navigate(path)
+        target.navigatePlace(path)
     }
     function finish() {
         if (pane)
@@ -42,6 +42,8 @@ Rectangle {
     // while every property lookup on it returns undefined.
     function live(obj) { return !!obj && obj.objectName !== undefined }
     function cancelPending(forTarget) {
+        if (live(forTarget))
+            forTarget.cancelPlaceNavigation()
         const kept = []
         for (const m of pendingMounts) {
             if (!live(m.target) || m.target === forTarget) {

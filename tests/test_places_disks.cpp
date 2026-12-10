@@ -12,11 +12,16 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QSemaphore>
+#include <QElapsedTimer>
+#include <QThreadPool>
+#include <QtConcurrent>
 
 #include <sys/stat.h>
 #include <thread>
 
 #include "mounter.h"
+#include "networkpaths.h"
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
 // keyword.
@@ -101,6 +106,181 @@ class PlacesDisksTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    void cancelledSidebarProbeCannotNavigateBeforeDriveMountCompletes()
+    {
+        QTemporaryDir home;
+        const QString target = home.filePath("old-pin");
+        QVERIFY(QDir().mkpath(target));
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        auto release = std::make_shared<QSemaphore>();
+        auto started = std::make_shared<std::atomic<bool>>(false);
+        auto finished = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock = qScopeGuard([&] { release->release(); });
+        backend.probePlace(target, [release, started, finished] {
+            started->store(true);
+            const bool ready = release->tryAcquire(1, 3000);
+            finished->store(true);
+            return ready;
+        });
+        QTRY_VERIFY(started->load());
+        QSignalSpy paths(&backend, &Backend::pathChanged);
+        // Like Sidebar.openDrive(), cancel before the new mount has a path.
+        backend.cancelPlaceNavigation();
+        QVERIFY(backend.busy().isEmpty());
+        release->release();
+        QTRY_VERIFY(finished->load());
+        QTest::qWait(50);
+        QCOMPARE(paths.count(), 0);
+        QCOMPARE(backend.path(), home.path());
+    }
+
+    void replacedQueuedSidebarProbesNeverTouchTheFilesystem()
+    {
+        QTemporaryDir home;
+        const QString target = home.filePath("reachable");
+        QVERIFY(QDir().mkpath(target));
+        QThreadPool pool;
+        pool.setMaxThreadCount(1);
+        auto release = std::make_shared<QSemaphore>();
+        auto started = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock = qScopeGuard([&] { release->release(); });
+        const auto blocker = QtConcurrent::run(&pool, [release, started] {
+            started->store(true);
+            release->tryAcquire(1, 3000);
+        });
+        QTRY_VERIFY(started->load());
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        auto abandonedCalls = std::make_shared<std::atomic<int>>(0);
+        QList<QFuture<bool>> abandoned;
+        for (int i = 0; i < 8; ++i) {
+            backend.probePlace(target, [abandonedCalls] { ++*abandonedCalls; return false; }, &pool);
+            abandoned << backend.m_placeProbe;
+        }
+        backend.probePlace(target, [] { return true; }, &pool);
+        for (const auto &future : abandoned)
+            QVERIFY(future.isCanceled());
+        release->release();
+        QTRY_COMPARE(backend.path(), target);
+        QCOMPARE(abandonedCalls->load(), 0);
+    }
+
+    void destroyingBackendCancelsItsQueuedSidebarProbe()
+    {
+        QTemporaryDir home;
+        QThreadPool pool;
+        pool.setMaxThreadCount(1);
+        auto release = std::make_shared<QSemaphore>();
+        auto started = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock = qScopeGuard([&] { release->release(); });
+        const auto blocker = QtConcurrent::run(&pool, [release, started] {
+            started->store(true);
+            release->tryAcquire(1, 3000);
+        });
+        QTRY_VERIFY(started->load());
+        auto touched = std::make_shared<std::atomic<bool>>(false);
+        auto backend = std::make_unique<Backend>(home.path());
+        backend->probePlace(home.path(), [touched] { touched->store(true); return true; }, &pool);
+        const auto future = backend->m_placeProbe;
+        backend.reset();
+        QVERIFY(future.isCanceled());
+        release->release();
+        QVERIFY(pool.waitForDone(3000));
+        QVERIFY(!touched->load());
+    }
+
+    void networkMountPathsAreReadWithoutTouchingTheFilesystem()
+    {
+        const auto roots = NetworkPaths::roots(
+            "systemd-1 /shares/office autofs rw 0 0\n"
+            "//server/docs /shares/my\\040docs cifs rw 0 0\n"
+            "server:/data /shares/nfs nfs4 rw 0 0\n"
+            "remote /shares/ssh fuse.sshfs rw 0 0\n"
+            "/dev/sda /local ext4 rw 0 0\n");
+        for (const auto &path : {"/shares/office", "/shares/office/subfolder", "/shares/my docs",
+                                 "/shares/nfs", "/shares/ssh"})
+            QVERIFY2(NetworkPaths::contains(path, roots), path);
+        QVERIFY(!NetworkPaths::contains("/shares/office-old", roots));
+        QVERIFY(!NetworkPaths::contains("/local", roots));
+        QVERIFY(!NetworkPaths::contains("/shares", roots));
+    }
+
+    void networkPinsStayVisibleWhenTheirDirectoriesAreUnavailable()
+    {
+        QTemporaryDir home;
+        const QString root = home.filePath("Work/offline");
+        const QString local = home.filePath("Work/local");
+        QVERIFY(QDir().mkpath(local));
+        // Neither the mount nor its child exists in the test. Checking
+        // isDir() would discard both, as an offline automount would be.
+        QList<FolioBookmark> bookmarks;
+        const auto add = [&](const QString &path, const QString &label) {
+            bookmarks << FolioBookmark{QUrl::fromLocalFile(path).toString(), path, label};
+        };
+        add(root, "Office");
+        add(root + "/child", "Shared docs");
+        add(root, "Duplicate");
+        add(root + "-missing", "Missing local folder");
+        add(local, "Local");
+        const auto pins = Places::pinnedBookmarks(bookmarks, home.path(), {}, {root});
+        QCOMPARE(pins.size(), 3);
+        QCOMPARE(pins[0].toMap().value("name").toString(), QString("Office"));
+        QCOMPARE(pins[1].toMap().value("path").toString(), root + "/child");
+        QCOMPARE(pins[2].toMap().value("path").toString(), local);
+    }
+
+    void sidebarMountWaitKeepsProcessingEventsAndCanBeSuperseded()
+    {
+        QTemporaryDir home;
+        const QString target = home.filePath("target");
+        QVERIFY(QDir().mkpath(target));
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        auto release = std::make_shared<QSemaphore>();
+        auto finished = std::make_shared<std::atomic<bool>>(false);
+        auto started = std::make_shared<std::atomic<bool>>(false);
+        const auto unblock = qScopeGuard([&] { release->release(); });
+        QElapsedTimer timer;
+        timer.start();
+        backend.probePlace(target, [release, finished, started] {
+            started->store(true);
+            const bool ready = release->tryAcquire(1, 3000);
+            finished->store(true);
+            return ready;
+        });
+        QVERIFY2(timer.elapsed() < 1000, "The mount probe blocked the UI thread");
+        QVERIFY(!backend.busy().isEmpty());
+        // This test covers a running probe; a queued one is now skipped.
+        QTRY_VERIFY(started->load());
+        bool ticked = false;
+        QTimer::singleShot(0, &backend, [&] { ticked = true; });
+        QTRY_VERIFY(ticked);
+        backend.navigate(home.path());
+        QVERIFY(backend.busy().isEmpty());
+        release->release();
+        QTRY_VERIFY(finished->load());
+        QTest::qWait(50);
+        QCOMPARE(backend.path(), home.path());
+    }
+
+    void sidebarMountProbeReportsFailureAndOpensSuccessfulTargets()
+    {
+        QTemporaryDir home;
+        const QString target = home.filePath("target");
+        QVERIFY(QDir().mkpath(target));
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.probePlace(target, [] { return false; });
+        QTRY_VERIFY(backend.busy().isEmpty());
+        QVERIFY(!backend.message().isEmpty());
+        QCOMPARE(backend.path(), home.path());
+        backend.probePlace(target, [] { return true; });
+        QTRY_COMPARE(backend.path(), target);
+        QVERIFY(backend.message().isEmpty());
+        QVERIFY(backend.busy().isEmpty());
+    }
+
     void drivesChangeOnlyWhileNoFilesDo()
     {
         // A drive's change waits for every pane's file work, which may be
@@ -2479,6 +2659,8 @@ private slots:
                         property string path: ""
                         property var folder: ({ sortMode: "name" })
                         function navigate(p) {}
+                        function navigatePlace(p) { navigate(p) }
+                        function cancelPlaceNavigation() {}
                         function showMessage(m) {}
                     }
                     property QtObject places: QtObject {
@@ -2619,6 +2801,8 @@ private slots:
                         property string path: ""
                         property var folder: ({ sortMode: "name" })
                         function navigate(p) {}
+                        function navigatePlace(p) { navigate(p) }
+                        function cancelPlaceNavigation() {}
                         function showMessage(m) {}
                     }
                     property QtObject rightPane: QtObject {
@@ -2821,6 +3005,8 @@ private slots:
                     id: mockBackend
                     property string path: "/tmp/home/Documents"
                     function navigate(p) { path = p }
+                    function navigatePlace(p) { navigate(p) }
+                        function cancelPlaceNavigation() {}
                     function open(p) { path = p }
                     function showMessage(m) {}
                     function clearRecents() { win.cleared++ }
@@ -3564,6 +3750,7 @@ private slots:
                         id: p
                         property var started: []
                         property var navigated: []
+                        property bool pinProbePending: false
                         property string currentPath: "/etc"
                         property var paneFileOps: win.fileOps
                         property string viewMode: "list"
@@ -3571,6 +3758,9 @@ private slots:
                         property var sortOrders: []
                         property QtObject paneBackend: QtObject {
                             property string path: p.currentPath
+                            function navigatePlace(to) { navigate(to) }
+                            function cancelPlaceNavigation() { p.pinProbePending = false }
+                            function finishPinProbe() { if (p.pinProbePending) navigate("/obsolete-pin") }
                             function navigate(to) {
                                 p.currentPath = to
                                 p.navigated = p.navigated.concat([to])
@@ -3636,9 +3826,17 @@ private slots:
             return out.toStringList();
         };
 
+        // A new drive request cancels an older pin probe before it can emit
+        // pathChanged and remove the pending drive's on-mounted navigation.
+        leftPane->setProperty("pinProbePending", true);
+
         // 1. Delayed mounted() navigates the requesting pane after sidebar.pane switches in split view,
         //    even if the other pane navigates from the sidebar while the mount is in flight.
         QVERIFY(QMetaObject::invokeMethod(sidebar, "openDrive", Q_ARG(QVariant, unmountedDrive)));
+        QVERIFY(!leftPane->property("pinProbePending").toBool());
+        auto *pinBackend = leftPane->property("paneBackend").value<QObject *>();
+        QVERIFY(QMetaObject::invokeMethod(pinBackend, "finishPinProbe"));
+        QVERIFY(leftPane->property("navigated").toStringList().isEmpty());
         QCOMPARE(root->property("mountCalls").toStringList(), QStringList({vol1}));
         QCOMPARE(root->property("mountIdentities").toStringList(), QStringList({"disk-1"}));
         QCOMPARE(pendingVolumes(), QStringList({vol1}));

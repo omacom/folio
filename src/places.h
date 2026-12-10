@@ -134,6 +134,8 @@ private:
     static QList<Mount> readMounts();
     void mountsRead();
     void refreshPinned();
+    static QVariantList pinnedBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home,
+                                       const QStringList &hidden, const QStringList &networkRoots);
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;
