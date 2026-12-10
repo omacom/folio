@@ -12,12 +12,14 @@ FolioMenu {
     // pinned rather than one of home's own.
     property var place: ({})
     property bool pinned: false
+    property bool tabsAvailable: false
     readonly property int pinIndex: pinned ? places.pinned.findIndex(pin => pin.path === place.path) : -1
 
     signal renameRequested(string path)
     signal trashRequested(string path)
     signal deleteRequested(string path)
     signal movePinRequested(string path, string destination)
+    signal folderTabRequested(string path)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
     // beside the row, with its first entry already highlighted. When opened
@@ -34,6 +36,11 @@ FolioMenu {
     FolioMenuItem {
         text: qsTr("Rename…")
         onTriggered: menu.renameRequested(menu.place.path)
+    }
+    FolioMenuItem {
+        shown: menu.tabsAvailable
+        text: qsTr("Open in New Tab")
+        onTriggered: menu.folderTabRequested(menu.place.path)
     }
     FolioMenuItem {
         text: menu.pinned ? qsTr("Unpin") : qsTr("Hide")

@@ -565,15 +565,15 @@ struct FolioWindowFixture {
                                               : windows->findChildren<QQuickWindow *>().first());
         if (!window)
             return;
-        window->setProperty("viewMode", viewMode);
+        pane = leftPane = window->property("activePane").value<QQuickItem *>();
+        if (!leftPane)
+            return;
+        leftPane->setProperty("viewMode", viewMode);
         window->setProperty("settled", true);
         window->resize(size);
         window->show();
         window->requestActivate();
         if (!QTest::qWaitForWindowExposed(window) || !QTest::qWaitForWindowFocused(window))
-            return;
-        pane = leftPane = window->property("activePane").value<QQuickItem *>();
-        if (!leftPane)
             return;
         if (minRightWidth > 0) {
             QMetaObject::invokeMethod(window, "openSplit");

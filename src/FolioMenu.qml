@@ -127,9 +127,10 @@ Menu {
     property bool trackShift: false
     property bool shifted: false
     property bool waitingForShiftRelease: false
+    property var ops: typeof fileOps === "undefined" ? null : fileOps
 
     function syncShift(ignoreInitial) {
-        const down = fileOps.shiftHeld()
+        const down = !!ops && ops.shiftHeld()
         waitingForShiftRelease = ignoreInitial === true && down
         shifted = !waitingForShiftRelease && down
     }
@@ -137,9 +138,9 @@ Menu {
     Timer {
         interval: 50
         repeat: true
-        running: menu.trackShift && menu.visible
+        running: menu.trackShift && menu.visible && !!menu.ops
         onTriggered: {
-            const down = fileOps.shiftHeld()
+            const down = menu.ops.shiftHeld()
             if (menu.waitingForShiftRelease) {
                 if (!down)
                     menu.waitingForShiftRelease = false

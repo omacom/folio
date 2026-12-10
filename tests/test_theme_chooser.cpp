@@ -793,8 +793,7 @@ private slots:
             return window;
         };
         const auto uri = [&](const QString &name) { return QUrl::fromLocalFile(home.filePath(name)).toString(); };
-        // The window's own pane, as its QML sees it.
-        const auto paneOf = [](QQuickWindow *window) { return qmlContext(window)->contextProperty("backend").value<Backend *>(); };
+        const auto paneOf = [](QQuickWindow *window) { return window->property("activeBackend").value<Backend *>(); };
         // What the pane lists, by name.
         const auto listed = [](QQuickWindow *window) {
             QStringList names;
@@ -815,6 +814,12 @@ private slots:
         QQuickWindow *window = open(request);
         QVERIFY(window);
         QTRY_COMPARE(listed(window), QStringList({"b.png", "c.png", "sub"}));
+        QVERIFY(!findVisibleItem(window->contentItem(), [](QQuickItem *item) { return item->objectName() == "folderTabs"; }));
+        Backend *const chooserBackend = paneOf(window);
+        QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
+        QCOMPARE(paneOf(window), chooserBackend);
+        QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+        QVERIFY(window->isVisible());
         // The columns show a file's details as a column after it, and the
         // details offer no way to open the file in its app instead.
         const auto column = [&]() -> QQuickItem * {
@@ -1851,7 +1856,7 @@ private slots:
             QQuickWindow *window = nullptr;
             for (QWindow *each : QGuiApplication::topLevelWindows()) {
                 if (!before.contains(each) && qmlContext(each)
-                    && qmlContext(each)->contextProperty("backend").value<Backend *>() == leftBackend) {
+                    && each->property("activeBackend").value<Backend *>() == leftBackend) {
                     window = qobject_cast<QQuickWindow *>(each);
                     break;
                 }
