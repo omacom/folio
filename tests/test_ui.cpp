@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPainter>
+#include <QQmlExpression>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
 
@@ -8265,6 +8266,105 @@ private slots:
         QTRY_VERIFY(backBtn->property("pointerHovered").toBool());
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
+    }
+
+    // Tabs: Ctrl+T and Ctrl+W open and close them, the strip shows only once
+    // a side has two, and they drag along it to change order and to the
+    // other half of the window to move sides.
+    void tabsOpenCloseAndDragToReorderAndMoveSides()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        for (const char *name : {"a", "b", "c"})
+            QVERIFY(QDir(home.path()).mkdir(name));
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1400, 800), 3);
+        QVERIFY(f.ready);
+        QQuickWindow *w = f.window.data();
+        const auto eval = [&](const QString &js) {
+            QQmlExpression e(qmlContext(w->contentItem()), w, js);
+            const QVariant v = e.evaluate();
+            if (e.hasError())
+                qWarning() << e.error().toString();
+            return v;
+        };
+        const auto names = [&](const QString &side) {
+            return eval(QStringLiteral("%1Tabs.map(p => p.paneBackend.path.split('/').pop()).join(',')").arg(side)).toString();
+        };
+        // One tab: no strip, and Ctrl+W has nothing to close.
+        QCOMPARE(w->property("leftStripHeight").toInt(), 0);
+        QTest::keyClick(w, Qt::Key_W, Qt::ControlModifier);
+        QCOMPARE(names("left"), QFileInfo(home.path()).fileName());
+        // Ctrl+T opens the folder shown in another tab; Ctrl+W closes it.
+        QTest::keyClick(w, Qt::Key_T, Qt::ControlModifier);
+        QTRY_COMPARE(eval("leftTabs.length").toInt(), 2);
+        QVERIFY(w->property("leftStripHeight").toInt() > 0);
+        QCOMPARE(eval("leftIndex").toInt(), 1);
+        QTest::keyClick(w, Qt::Key_1, Qt::AltModifier);
+        QTRY_COMPARE(eval("leftIndex").toInt(), 0);
+        QTest::keyClick(w, Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_COMPARE(eval("leftIndex").toInt(), 1);
+        QTest::keyClick(w, Qt::Key_W, Qt::ControlModifier);
+        QTRY_COMPARE(eval("leftTabs.length").toInt(), 1);
+        QCOMPARE(w->property("leftStripHeight").toInt(), 0);
+
+        eval(QStringLiteral("newTab('left', '%1/a', leftCurrent)").arg(home.path()));
+        eval(QStringLiteral("newTab('left', '%1/b', leftCurrent)").arg(home.path()));
+        const QString first = QFileInfo(home.path()).fileName();
+        QTRY_COMPARE(names("left"), first + ",a,b");
+
+        // Where each tab is, read off the strip itself.
+        const auto tabX = [&](const QString &side, int index) {
+            return eval(QStringLiteral("(() => { const s = stripFor('%1'); const y = s.mapToItem(null, 0, s.height / 2).y;"
+                                       " for (let x = 0; x < width; x += 4) if (s.indexAtScene(x, y) === %2 && s.indexAtScene(x + 30, y) === %2) return x + 20;"
+                                       " return -1 })()").arg(side).arg(index)).toInt();
+        };
+        const int y = eval("stripFor('left').mapToItem(null, 0, stripFor('left').height / 2).y").toInt();
+        const auto drag = [&](QPoint from, QPoint to) {
+            QTest::mousePress(w, Qt::LeftButton, {}, from);
+            for (int i = 1; i <= 10; ++i) {
+                QTest::mouseMove(w, from + (to - from) * i / 10);
+                QTest::qWait(10);
+            }
+            QTest::mouseRelease(w, Qt::LeftButton, {}, to);
+            QTest::qWait(20);
+        };
+        QTRY_VERIFY(tabX("left", 2) > 0);
+        drag(QPoint(tabX("left", 2), y), QPoint(tabX("left", 0), y));
+        QTRY_COMPARE(names("left"), "b," + first + ",a");
+        QCOMPARE(w->property("tabDropSide").toString(), QString());
+
+        // Onto the right half: the window splits, and the tab is its right side.
+        drag(QPoint(tabX("left", 0), y), QPoint(1200, 500));
+        QTRY_VERIFY(w->property("split").toBool());
+        QCOMPARE(names("right"), QStringLiteral("b"));
+        QCOMPARE(names("left"), first + ",a");
+        // One tab there has no strip; a second brings it, and from it a
+        // tab drags back onto the left side.
+        QCOMPARE(w->property("rightStripHeight").toInt(), 0);
+        drag(QPoint(tabX("left", 1), y), QPoint(1200, 500));
+        QTRY_COMPARE(names("right"), QStringLiteral("b,a"));
+        QCOMPARE(names("left"), first);
+        QTRY_VERIFY(tabX("right", 1) > 0);
+        const int ry = eval("stripFor('right').mapToItem(null, 0, stripFor('right').height / 2).y").toInt();
+        drag(QPoint(tabX("right", 1), ry), QPoint(500, 500));
+        QTRY_COMPARE(names("left"), first + ",a");
+        QCOMPARE(names("right"), QStringLiteral("b"));
+        // Closing the last tab on the right closes the split.
+        eval("selectTab('right', 0)");
+        QTest::keyClick(w, Qt::Key_W, Qt::ControlModifier);
+        QTRY_VERIFY(!w->property("split").toBool());
+        eval("closeTabAt('left', 1)");
+        QTRY_COMPARE(names("left"), first);
+        // The last tab on the left stays where it is.
+        drag(QPoint(tabX("left", 0), y), QPoint(1200, 500));
+        QVERIFY(!w->property("split").toBool());
+
+        // Ctrl+Shift+PgDn moves the tab shown along its side.
+        eval(QStringLiteral("newTab('left', '%1/c', leftCurrent)").arg(home.path()));
+        eval("selectTab('left', 0)");
+        QTest::keyClick(w, Qt::Key_PageDown, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(names("left"), "c," + first);
+        QCOMPARE(eval("leftIndex").toInt(), 1);
     }
 };
 
