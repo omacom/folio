@@ -2,6 +2,7 @@ import QtQuick
 import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
+import Folio 1.0
 import "Format.js" as Format
 
 // Home's folders, pinned folders, views, drives and plugins' sections. The one holding the current folder stays lit while you
@@ -475,6 +476,7 @@ Rectangle {
 
     Flickable {
         id: flick
+        objectName: "sidebarFlick"
         anchors.fill: parent
         // A long sidebar scrolls to just above the buttons at its foot,
         // with room under the last row for the fade there.
@@ -483,6 +485,10 @@ Rectangle {
         clip: true
         acceptedButtons: Qt.NoButton
         boundsBehavior: Flickable.StopAtBounds
+        // Wheel and touchpad scroll as in the folder views.
+        flickDeceleration: 1800
+        maximumFlickVelocity: 5000
+        KineticScroll { target: flick }
 
         ColumnLayout {
             id: column
