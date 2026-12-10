@@ -5,11 +5,11 @@ import QtQuick
 // Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
 // Executable (for one's own files), Burn (for disk images), plugins' own
 // actions for it, Share (whatever plugins offer for it), Pin, Terminal,
-// Trash. On empty space: Undo, Paste, New Folder,
-// Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
-// Delete…, without the entries that change files or plugins' actions. On a
-// plugin's item: Open, and nothing for files. Entries show their keys, so
-// the menu also teaches the shortcuts.
+// Properties, Trash. On empty space: Undo, Paste, New Folder, Copy Path,
+// Terminal, the folder's Properties, hidden files. In the trash: Restore,
+// Empty Trash and Delete…, without the entries that change files or
+// plugins' actions. On a plugin's item: Open, and nothing for files.
+// Entries show their keys, so the menu also teaches the shortcuts.
 FolioMenu {
     id: fileMenu
     trackShift: true
@@ -29,6 +29,8 @@ FolioMenu {
     signal openWithRequested(string path, string mime)
     // A disk image, and the drive (from fileOps.burnTargets) to burn it to.
     signal burnRequested(string path, var drive)
+    // What Properties shows: the items, or the folder shown.
+    signal propertiesRequested(var paths)
     // In the trash the menu is about getting things back, or letting go.
     readonly property bool trashView: fileOps.inTrash(folder)
     // Plugins' views list items, which only open.
@@ -330,6 +332,14 @@ FolioMenu {
                                                        : fileMenu.folder.startsWith("/"))
         text: qsTr("Open Terminal Here")
         onTriggered: fileOps.openTerminal(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
+    }
+    // Size, dates, owner and permissions: of the items, or on empty space
+    // of the folder shown. Not in the trash, which has its own details.
+    FolioMenuItem {
+        shown: !fileMenu.trashView && (fileMenu.forItem ? fileMenu.forFiles : fileMenu.folder.startsWith("/"))
+        text: qsTr("Properties")
+        keys: fileMenu.forItem ? "Ctrl+I" : ""
+        onTriggered: fileMenu.propertiesRequested(fileMenu.forItem ? fileMenu.paths : [fileMenu.folder])
     }
     FolioMenuItem {
         shown: !fileMenu.forItem

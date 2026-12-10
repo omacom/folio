@@ -1,5 +1,7 @@
 #include "test_helpers.h"
 
+#include <sys/mount.h>
+
 #include <QDragLeaveEvent>
 #include <QWindow>
 
@@ -9,6 +11,7 @@
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QSemaphore>
+#include <QThreadPool>
 #include <QSignalSpy>
 #include <QThread>
 #include <QtConcurrent>
@@ -780,6 +783,114 @@ private slots:
         other["isDefault"] = true;
         const QVariantMap twin{{"id", "nvim-qt.desktop"}, {"name", "Neovim"}, {"isDefault", false}};
         QCOMPARE(FileOps::foldHandlerRepeats({other, writer, twin}), QVariantList({other, writer, twin}));
+    }
+
+    void fileOpsSetsWhoMayUseAFileOrFolder()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("plan.md"), folder = dir.filePath("work"), link = dir.filePath("link");
+        write(file, "plan");
+        QVERIFY(QDir(dir.path()).mkdir("work"));
+        QVERIFY(QFile::link(file, link));
+        const auto mode = [](const QString &path) {
+            struct stat st;
+            return ::lstat(QFile::encodeName(path).constData(), &st) == 0 ? int(st.st_mode & 07777) : -1;
+        };
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 0600) == 0);
+        FileOps ops;
+        QSignalSpy changed(&ops, &FileOps::modesChanged);
+        QSignalSpy set(&ops, &FileOps::modeSet);
+
+        // One bit at a time, each on the mode left by the one before: asked
+        // for quickly one after another, none undoes another.
+        ops.setModeBit(file, 040, true);
+        ops.setModeBit(file, 004, true);
+        ops.setModeBit(file, 0200, false);
+        QTRY_COMPARE(set.count(), 3);
+        QCOMPARE(mode(file), 0444);
+        QCOMPARE(set.last().at(2).toString(), QString());
+        QCOMPARE(set.last().at(3).toInt(), 0444);
+        // Numbered in the order asked, and answered in it.
+        QCOMPARE(set.at(1).at(0).toInt(), set.at(0).at(0).toInt() + 1);
+        QCOMPARE(set.at(2).at(0).toInt(), set.at(1).at(0).toInt() + 1);
+        QCOMPARE(changed.count(), 3);
+        QCOMPARE(changed.first().first().toStringList(), QStringList{file});
+
+        // Only the nine bits for who may do what: a folder's setgid stays.
+        QVERIFY(::chmod(QFile::encodeName(folder).constData(), 02755) == 0);
+        QCOMPARE(FileOps::changeModeBit(folder, 0020, true).mode, 02775);
+        QCOMPARE(mode(folder), 02775);
+        QVERIFY(!FileOps::changeModeBit(folder, 04000, false).problem.isEmpty());
+        QVERIFY(!FileOps::changeModeBit(folder, 0030, false).problem.isEmpty());
+        QCOMPARE(mode(folder), 02775);
+
+        // Never through a link, so its target is left as it was.
+        const FileOps::ModeChange viaLink = FileOps::changeModeBit(link, 0002, true);
+        QVERIFY(!viaLink.problem.isEmpty());
+        QCOMPARE(mode(file), 0444);
+        const FileOps::ModeChange gone = FileOps::changeModeBit(dir.filePath("gone"), 0400, true);
+        QVERIFY(!gone.problem.isEmpty());
+        QCOMPARE(gone.mode, -1);
+        // Turned down, it says why and what the item has now.
+        const int ticket = ops.setModeBit(link, 0002, true);
+        QTRY_COMPARE(set.count(), 4);
+        QCOMPARE(set.last().at(0).toInt(), ticket);
+        QVERIFY(!set.last().at(2).toString().isEmpty());
+        QCOMPARE(changed.count(), 3);
+    }
+
+    // A change held up on a slow drive keeps a closed pane's file work, and
+    // Folio, going until it's made; and one turned down meanwhile answers
+    // after it, not before, so the last answer in means all are.
+    void fileOpsModeChangesFinishInOrderBeforeLettingGo()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("plan.md");
+        write(file, "plan");
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 0600) == 0);
+        const QByteArray pipe = QFile::encodeName(dir.filePath("pipe"));
+        QVERIFY(mkfifo(pipe.constData(), 0600) == 0);
+        QVERIFY(QDir(dir.path()).mkdir("into"));
+        const auto mode = [&] {
+            struct stat st;
+            return ::lstat(QFile::encodeName(file).constData(), &st) == 0 ? int(st.st_mode & 07777) : -1;
+        };
+
+        // The slow drive: nothing on the line moves until it's let go.
+        QSemaphore slow;
+        FileOps::modeWrites()->start([&slow] { slow.acquire(); });
+        bool letGo = false;
+        const auto release = qScopeGuard([&] {
+            if (!letGo)
+                slow.release();
+        });
+
+        QPointer<FileOps> ops = new FileOps;
+        QSignalSpy set(ops.data(), &FileOps::modeSet);
+        const int made = ops->setModeBit(file, 040, true);
+        // Busy with a copy that waits on the pipe, so the next is turned down.
+        QGuiApplication::clipboard()->setMimeData(FileOps::mimeDataFor({QString::fromLocal8Bit(pipe)}, false));
+        ops->paste(dir.filePath("into"));
+        QVERIFY(!ops->busy().isEmpty());
+        const int refused = ops->setModeBit(file, 004, true);
+        ops->cancel();
+        QTRY_VERIFY(ops->busy().isEmpty());
+
+        // Closed with the change still under way: it stays for it.
+        ops->deleteWhenDone();
+        QTest::qWait(50);
+        QVERIFY(ops);
+        QCOMPARE(set.count(), 0);
+
+        slow.release();
+        letGo = true;
+        QTRY_VERIFY(!ops);
+        QCOMPARE(set.count(), 2);
+        QCOMPARE(set.at(0).at(0).toInt(), made);
+        QCOMPARE(set.at(0).at(2).toString(), QString());
+        QCOMPARE(set.at(1).at(0).toInt(), refused);
+        QVERIFY(!set.at(1).at(2).toString().isEmpty());
+        QCOMPARE(mode(), 0640);
     }
 
     void fileOpsAllAppsListsLaunchableFileHandlers()
@@ -5951,6 +6062,190 @@ private slots:
         QTRY_VERIFY(!model->loading());
         QCOMPARE(obj->property("loadedCount").toInt(), 2);
         QCOMPARE(model->rowCount(), 2);
+    }
+
+    void inspectionAddsUpWhatFoldersHold()
+    {
+        // A folder's size is all it holds, counted once for a file linked
+        // in twice, never through a link, and without the folder itself.
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("photos/2026/may"));
+        write(home.filePath("photos/a.jpg"), QByteArray(1000, 'a'));
+        write(home.filePath("photos/2026/b.jpg"), QByteArray(2500, 'b'));
+        write(home.filePath("photos/2026/may/c.jpg"), QByteArray(500, 'c'));
+        QVERIFY(::link(QFile::encodeName(home.filePath("photos/2026/b.jpg")).constData(),
+                       QFile::encodeName(home.filePath("photos/2026/may/b-again.jpg")).constData()) == 0);
+        write(home.filePath("elsewhere.bin"), QByteArray(9000, 'x'));
+        QVERIFY(QFile::link(home.filePath("elsewhere.bin"), home.filePath("photos/link")));
+
+        const std::atomic<bool> go = false;
+        // A link takes the room of where it points, written out.
+        const qint64 link = QFile::encodeName(home.filePath("elsewhere.bin")).size();
+        const Inspection::Totals folder = Inspection::measure({home.filePath("photos")}, go);
+        QCOMPARE(folder.bytes, 4000 + link);
+        QCOMPARE(folder.files, qint64(5)); // a, b, c, b again, and the link
+        QCOMPARE(folder.folders, qint64(2));
+        QCOMPARE(folder.unreadable, qint64(0));
+
+        // Several items count themselves too, folders and files alike.
+        const Inspection::Totals both = Inspection::measure({home.filePath("photos"), home.filePath("elsewhere.bin")}, go);
+        QCOMPARE(both.bytes, 13000 + link);
+        QCOMPARE(both.files, qint64(6));
+        QCOMPARE(both.folders, qint64(3));
+
+        // A file inside a folder also asked about, as a search can list
+        // them, and the same item twice, count once.
+        const Inspection::Totals overlap = Inspection::measure(
+            {home.filePath("photos"), home.filePath("photos/2026/b.jpg"), home.filePath("photos")}, go);
+        QCOMPARE(overlap.bytes, folder.bytes);
+        QCOMPARE(overlap.files, folder.files);
+        QCOMPARE(overlap.folders, folder.folders);
+
+        // Many items in one folder, none inside another, are all counted.
+        QVERIFY(QDir(home.path()).mkdir("many"));
+        QStringList many;
+        for (int i = 0; i < 2000; ++i) {
+            many.append(home.filePath(QString("many/%1.txt").arg(i)));
+            write(many.last(), "ab");
+        }
+        QElapsedTimer quick;
+        quick.start();
+        const Inspection::Totals siblings = Inspection::measure(many, go);
+        QCOMPARE(siblings.files, qint64(2000));
+        QCOMPARE(siblings.bytes, qint64(4000));
+        QVERIFY2(quick.elapsed() < 2000, qPrintable(QString::number(quick.elapsed())));
+
+        // A link asked about counts as what it leads to: a folder with all
+        // it holds, a file at its size. A link that leads nowhere is itself.
+        QVERIFY(QFile::link(home.filePath("photos"), home.filePath("photos-link")));
+        const Inspection::Totals viaLink = Inspection::measure({home.filePath("photos-link")}, go);
+        QCOMPARE(viaLink.bytes, folder.bytes);
+        QCOMPARE(viaLink.files, folder.files);
+        QCOMPARE(viaLink.folders, folder.folders);
+        QCOMPARE(Inspection::measure({home.filePath("photos/link")}, go).bytes, qint64(9000));
+        QVERIFY(QFile::link(home.filePath("gone"), home.filePath("dangling")));
+        const Inspection::Totals dangling = Inspection::measure({home.filePath("dangling")}, go);
+        QCOMPARE(dangling.files, qint64(1));
+        QCOMPARE(dangling.unreadable, qint64(0));
+
+        // A link that leads nowhere, inside a folder also asked about,
+        // counts once, with the folder.
+        QVERIFY(QFile::link(home.filePath("gone"), home.filePath("photos/2026/dangling")));
+        const Inspection::Totals withLink = Inspection::measure({home.filePath("photos")}, go);
+        const Inspection::Totals linkToo = Inspection::measure(
+            {home.filePath("photos"), home.filePath("photos/2026/dangling")}, go);
+        QCOMPARE(linkToo.files, withLink.files);
+        QCOMPARE(linkToo.bytes, withLink.bytes);
+
+        // Stopped, it counts no further.
+        const std::atomic<bool> stopped = true;
+        QCOMPARE(Inspection::measure({home.filePath("photos")}, stopped).files, qint64(0));
+    }
+
+    void inspectionReadsOneItem()
+    {
+        QTemporaryDir home;
+        const QString file = home.filePath("notes.txt");
+        write(file, "hello");
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 04751) == 0);
+        QVERIFY(QFile::link(file, home.filePath("shortcut")));
+        QVERIFY(QFile::link(home.filePath("gone"), home.filePath("dangling")));
+
+        const QVariantMap facts = Inspection::read(file);
+        QCOMPARE(facts.value("name").toString(), QString("notes.txt"));
+        QCOMPARE(facts.value("location").toString(), QDir(home.path()).absolutePath());
+        QCOMPARE(facts.value("size").toLongLong(), qint64(5));
+        QCOMPARE(facts.value("mime").toString(), QString("text/plain"));
+        QCOMPARE(facts.value("permissions").toString(), QString("rwsr-x--x"));
+        QCOMPARE(facts.value("octal").toString(), QString("4751"));
+        QCOMPARE(facts.value("owner").toString(), QString::fromLocal8Bit(qgetenv("USER")));
+        QVERIFY(facts.value("modified").toDateTime().isValid());
+        QVERIFY(!facts.value("isDir").toBool());
+
+        const QVariantMap link = Inspection::read(home.filePath("shortcut"));
+        QVERIFY(link.value("isLink").toBool());
+        QCOMPARE(link.value("linkTarget").toString(), file);
+        QCOMPARE(link.value("size").toLongLong(), qint64(5));
+
+        const QVariantMap broken = Inspection::read(home.filePath("dangling"));
+        QVERIFY(broken.value("brokenLink").toBool());
+        QCOMPARE(broken.value("mime").toString(), QString("inode/symlink"));
+
+        QVERIFY(Inspection::read(home.filePath("never")).value("missing").toBool());
+        QVERIFY(Inspection::read(home.path()).value("isDir").toBool());
+    }
+
+    void inspectionCountStopsAtBindMounts()
+    {
+        // A bind mount is on the same drive as the folder holding it, and
+        // one of a folder above leads back round for ever: the count stops
+        // at it, as it does at any other mount. Binding takes privileges a
+        // test seldom has (run under `unshare -rm` it does).
+        QTemporaryDir home;
+        for (const char *folder : {"photos/loop", "photos/other", "elsewhere"})
+            QVERIFY(QDir(home.path()).mkpath(folder));
+        write(home.filePath("photos/a.jpg"), QByteArray(1000, 'x'));
+        write(home.filePath("elsewhere/b.bin"), QByteArray(500, 'x'));
+        const auto bind = [&](const QString &from, const QString &to) {
+            return ::mount(QFile::encodeName(from).constData(), QFile::encodeName(to).constData(), nullptr,
+                           MS_BIND, nullptr) == 0;
+        };
+        if (!bind(home.path(), home.filePath("photos/loop")))
+            QSKIP("Can't bind mount here; run under unshare -rm.");
+        const auto unbind = qScopeGuard([&] {
+            ::umount2(QFile::encodeName(home.filePath("photos/other")).constData(), MNT_DETACH);
+            ::umount2(QFile::encodeName(home.filePath("photos/loop")).constData(), MNT_DETACH);
+        });
+        QVERIFY(bind(home.filePath("elsewhere"), home.filePath("photos/other")));
+        std::atomic<bool> go = false;
+        const Inspection::Totals totals = Inspection::measure({home.filePath("photos")}, go);
+        QCOMPARE(totals.bytes, qint64(1000));
+        QCOMPARE(totals.files, qint64(1));
+        // A file picked inside a bind mount, with the folder it's mounted
+        // in: the folder's count doesn't reach it, so it's counted itself.
+        const Inspection::Totals picked = Inspection::measure({home.filePath("photos"), home.filePath("photos/other/b.bin")}, go);
+        QCOMPARE(picked.bytes, qint64(1500));
+        QCOMPARE(picked.files, qint64(2));
+        // And one picked inside a plain folder of it is still counted once.
+        const Inspection::Totals inner = Inspection::measure({home.filePath("photos"), home.filePath("photos/a.jpg")}, go);
+        QCOMPARE(inner.bytes, qint64(1000));
+    }
+
+    void inspectionRereadsPermissionsOffTheWindow()
+    {
+        QTemporaryDir home;
+        const QString file = home.filePath("notes.txt");
+        write(file, "hello");
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 0644) == 0);
+        // Only the permissions and owner, nothing that reads the file.
+        const QVariantMap mode = Inspection::readMode(file);
+        QCOMPARE(mode.value("octal").toString(), QString("0644"));
+        QCOMPARE(mode.value("permissions").toString(), QString("rw-r--r--"));
+        QVERIFY(mode.value("yours").toBool());
+        QVERIFY(!mode.contains("mime") && !mode.contains("size"));
+        QVERIFY(Inspection::readMode(home.filePath("never")).isEmpty());
+
+        // Changed, it's read again off the window, and the rest stays.
+        Inspection inspection;
+        inspection.setPaths({file});
+        QTRY_COMPARE(inspection.facts().value("octal").toString(), QString("0644"));
+        const QString mime = inspection.facts().value("mime").toString();
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 0600) == 0);
+        QSignalSpy changed(&inspection, &Inspection::factsChanged);
+        inspection.rereadMode();
+        QCOMPARE(inspection.facts().value("octal").toString(), QString("0644"));
+        QTRY_COMPARE(inspection.facts().value("octal").toString(), QString("0600"));
+        QCOMPARE(inspection.facts().value("mime").toString(), mime);
+        // Another item by then: the late answer is dropped.
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 0640) == 0);
+        inspection.rereadMode();
+        const QString other = home.filePath("other.txt");
+        write(other, "x");
+        inspection.setPaths({other});
+        const QString own = Inspection::readMode(other).value("octal").toString();
+        QTRY_COMPARE(inspection.facts().value("octal").toString(), own);
+        QTest::qWait(200);
+        QCOMPARE(inspection.facts().value("octal").toString(), own);
     }
 
     void fileOpsFolderCopyReportsByteProgress()
