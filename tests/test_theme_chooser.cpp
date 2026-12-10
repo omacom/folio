@@ -1198,6 +1198,8 @@ private slots:
         QVERIFY(QTest::qWaitForWindowFocused(window));
         QTRY_VERIFY(window->property("settled").toBool());
         QCOMPARE(window->width(), 875);
+        // A chooser keeps room for its bar of buttons, whatever the text size.
+        QCOMPARE(window->minimumSize(), QSize(720, choose ? 460 : 420));
         QTRY_COMPARE(backend->folder()->count(), 2);
 
         auto *pane = window->property("activePane").value<QQuickItem *>();

@@ -965,6 +965,31 @@ private slots:
         QTRY_COMPARE(scrolled(), 261.0);
     }
 
+    // A window of Files' own shrinks to a quarter of a laptop's screen, by
+    // less the larger the text, and never needs more room than it did.
+    void windowShrinksToAQuarterOfTheScreen()
+    {
+        QTemporaryDir home;
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("columns"), QSize(1200, 600), 0);
+        QVERIFY(f.ready);
+        QCOMPARE(f.window->minimumSize(), QSize(480, 280));
+        // Two panes side by side keep the room they had, for their dialogs.
+        QMetaObject::invokeMethod(f.window, "openSplit");
+        QTRY_COMPARE(f.window->minimumWidth(), 720);
+        QMetaObject::invokeMethod(f.window, "closeSplit");
+        QTRY_COMPARE(f.window->minimumWidth(), 480);
+
+        QTemporaryDir configDir;
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", configDir.path());
+        QVERIFY(QDir(configDir.path()).mkpath("omarchy"));
+        write(configDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 15\n");
+        f.theme.followSystemFont();
+        QTRY_COMPARE(f.window->minimumSize(), QSize(600, 350));
+        write(configDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 24\n");
+        f.theme.followSystemFont();
+        QTRY_COMPARE(f.window->minimumSize(), QSize(720, 460));
+    }
+
     // A click on a folder in the last column, the one showing what's inside
     // the selected folder, goes there: the folder it's in is shown, with it
     // selected and its own contents beside it.
