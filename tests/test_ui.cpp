@@ -7202,6 +7202,39 @@ private slots:
             QTRY_COMPARE(backend.path(), home.filePath("one"));
             QVERIFY(!bar->property("editing").toBool());
 
+            // Among several, nothing is picked at first, and ↑ and ↓ pass
+            // through that again at either end.
+            const QStringList both{"~/omarchy/", "~/one/"};
+            const auto picked = [&] { return list->property("currentIndex").toInt(); };
+            type("~/o");
+            QCOMPARE(list->property("model").toStringList(), both);
+            QCOMPARE(picked(), -1);
+            for (const int row : {0, 1, -1, 0}) {
+                QTest::keyClick(window, Qt::Key_Down);
+                QCOMPARE(picked(), row);
+            }
+            for (const int row : {-1, 1, 0, -1}) {
+                QTest::keyClick(window, Qt::Key_Up);
+                QCOMPARE(picked(), row);
+            }
+            // Tab goes no further than they agree until one is picked.
+            QTest::keyClick(window, Qt::Key_Tab);
+            QCOMPARE(list->property("model").toStringList(), both);
+            QTest::keyClick(window, Qt::Key_Up);
+            QTest::keyClick(window, Qt::Key_Tab);
+            QCOMPARE(list->property("model").toStringList(), QStringList("~/one/two/"));
+            QCOMPARE(picked(), -1);
+            QTest::keyClick(window, Qt::Key_Escape);
+            QVERIFY(!bar->property("editing").toBool());
+            QCOMPARE(backend.path(), home.filePath("one"));
+            // Return goes to the one picked, not the first.
+            backend.navigate(home.path());
+            type("~/o");
+            QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Return);
+            QCOMPARE(backend.path(), home.filePath("one"));
+
             // Narrow closable pane at 2x textScale hides back/forward so close stays inside the bar.
             bar->setProperty("closable", true);
             bar->setProperty("width", 200);
