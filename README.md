@@ -22,7 +22,8 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Arrows, ⏎ | Move, open |
 | Space | Preview |
 | Backspace, Alt+← / Alt+→ | Up, back, forward |
-| Ctrl+L | Type a path |
+| Ctrl+L | Type a path, or words for the folders zoxide knows |
+| Ctrl+G | Jump to a folder zoxide knows |
 | Type a name | Show only what matches here |
 | / | Search here and below |
 | Ctrl+C / X / V | Copy, cut, paste |

@@ -377,6 +377,10 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     syncFoldersFirst(ff, this);
     if (s_working == this)
         moveWorkingDirectory();
+    // A local folder gone to counts for zoxide, as a `cd` in the shell does;
+    // views, the trash and other machines' folders aren't places `z` could go.
+    if (!FolderModel::isView(clean) && !FolderModel::isTrash(clean) && !clean.startsWith(gvfsRoot() + "/"))
+        Zoxide::add(clean);
     emit pathChanged();
     emit placeChanged();
     return true;

@@ -42,6 +42,7 @@
     "other": "%Ln éléments seront supprimés définitivement. Cette action est irréversible."
   },
   "A folder here is already called %1.": "Un dossier ici s’appelle déjà %1.",
+  "A folder you've been to, or a path": "Un dossier déjà visité, ou un chemin",
   "A folder, or a server's address like sftp://host/": "Un dossier, ou l’adresse d’un serveur comme sftp://host/",
   "A name can't contain \"/\".": "Un nom ne peut pas contenir \"/\".",
   "A screenful up or down": "Un écran vers le haut ou le bas",
@@ -266,6 +267,7 @@
   "Hide Hidden Files": "Masquer les fichiers cachés",
   "Home": "Dossier personnel",
   "Into a folder / back out": "Entrer dans un dossier / en sortir",
+  "Jump to a folder zoxide knows": "Aller à un dossier connu de zoxide",
   "Keep Both": "Conserver les deux",
   "Keyboard shortcuts": "Raccourcis clavier",
   "Kind": "Type",

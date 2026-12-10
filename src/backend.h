@@ -12,6 +12,7 @@
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
+#include "zoxide.h"
 
 class FileOps;
 
@@ -23,6 +24,8 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(FolderModel *folder READ folder CONSTANT)
     Q_PROPERTY(Mounter *mounter READ mounter CONSTANT)
+    // The folders zoxide suggests for what's typed in the path bar.
+    Q_PROPERTY(Zoxide *zoxide READ zoxide CONSTANT)
     Q_PROPERTY(QString path READ path NOTIFY pathChanged)
     // What the place is called: changes with the path, and with a plugin's
     // labels (a poll, a language switch) while its view is shown.
@@ -79,6 +82,7 @@ public:
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
+    Zoxide *zoxide() { return &m_zoxide; }
     QString path() const { return m_folder.path(); }
     QString title() const;
     QVariantList crumbs() const;
@@ -141,6 +145,10 @@ public:
     Q_INVOKABLE QString typedPath() const;
     Q_INVOKABLE bool goTyped(const QString &text);
     Q_INVOKABLE QString completePath(const QString &text) const;
+    // Looks up the folders to suggest for what's typed (see Zoxide), and
+    // lets them go once the path bar closes.
+    Q_INVOKABLE void suggest(const QString &text) { m_zoxide.query(text, path(), m_home); }
+    Q_INVOKABLE void stopSuggesting() { m_zoxide.clear(); }
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.
     Q_INVOKABLE void togglePreview(const QString &path);
@@ -246,6 +254,7 @@ private:
     Places *m_places = nullptr;
     FileOps *m_fileOps = nullptr;
     Mounter m_mounter;
+    Zoxide m_zoxide;
     // What's being connected to, as the window names it, and whether it's
     // a bare server, which lands in the matching home folder.
     QString m_mountName;

@@ -40,6 +40,7 @@
     "other": "%Ln items will be deleted permanently. This can't be undone."
   },
   "A folder here is already called %1.": "A folder here is already called %1.",
+  "A folder you've been to, or a path": "A folder you've been to, or a path",
   "A folder, or a server's address like sftp://host/": "A folder, or a server's address like sftp://host/",
   "A name can't contain \"/\".": "A name can't contain \"/\".",
   "A screenful up or down": "A screenful up or down",
@@ -249,6 +250,7 @@
   "Hide Hidden Files": "Hide Hidden Files",
   "Home": "Home",
   "Into a folder / back out": "Into a folder / back out",
+  "Jump to a folder zoxide knows": "Jump to a folder zoxide knows",
   "Keep Both": "Keep Both",
   "Keyboard shortcuts": "Keyboard shortcuts",
   "Kind": "Kind",
