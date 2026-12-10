@@ -4587,6 +4587,71 @@ private slots:
         QVERIFY(foundFoldersFirst);
     }
 
+    // #393: the wheel, hover and clicks reached the folder behind the help overlay.
+    void helpOverlayKeepsTheMouseFromTheFolderBehind()
+    {
+        QTemporaryDir dir;
+        Theme theme(dir.filePath("theme"));
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 520
+                height: 240
+                visible: true
+                Flickable {
+                    objectName: "behind"
+                    anchors.fill: parent
+                    contentWidth: width
+                    contentHeight: 5000
+                    property alias hovered: hover.hovered
+                    property int clicks: 0
+                    HoverHandler { id: hover }
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.AllButtons
+                        onPressed: parent.parent.clicks += 1
+                    }
+                }
+                HelpOverlay { anchors.fill: parent }
+            }
+        )qml", QUrl("qrc:/FolioUI/")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *behind = window->findChild<QQuickItem *>("behind");
+        QVERIFY(behind);
+
+        const auto wheelDown = [&](QPointF at) {
+            QWheelEvent ev(at, window->mapToGlobal(at), QPoint(), QPoint(0, -120), Qt::NoButton,
+                           Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+
+        // On the dimmed backdrop, outside the card.
+        wheelDown(QPointF(5, 5));
+        // On the card, well past the end of the shortcuts list.
+        for (int i = 0; i < 100; ++i)
+            wheelDown(QPointF(window->width() / 2.0, window->height() / 2.0));
+        QTest::qWait(300);
+        QCOMPARE(behind->property("contentY").toReal(), 0.0);
+
+        // Nor does it show the files behind as hovered.
+        QTest::mouseMove(window, QPoint(5, 5));
+        QTest::mouseMove(window, QPoint(window->width() / 2, window->height() / 2));
+        QCoreApplication::processEvents();
+        QVERIFY(!behind->property("hovered").toBool());
+
+        // Nor do clicks other than the left one, on the backdrop or on the card.
+        for (const QPoint at : {QPoint(5, 5), QPoint(window->width() / 2, window->height() / 2)})
+            for (const Qt::MouseButton button : {Qt::RightButton, Qt::MiddleButton})
+                QTest::mouseClick(window, button, Qt::NoModifier, at);
+        QCoreApplication::processEvents();
+        QCOMPARE(behind->property("clicks").toInt(), 0);
+    }
+
     void folioCheckBoxAndCheckedMenuItemsWorkConsistently()
     {
         QTemporaryDir home;
