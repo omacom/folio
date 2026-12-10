@@ -24,7 +24,7 @@ FocusScope {
     // while it has the keyboard and steps through the chain itself, passing
     // over whatever lies outside it.
     Shortcut { sequence: "Tab"; enabled: dialog.activeFocus; onActivated: dialog.step(true) }
-    Shortcut { sequence: "Shift+Backtab"; enabled: dialog.activeFocus; onActivated: dialog.step(false) }
+    Shortcut { sequence: "Backtab"; enabled: dialog.activeFocus; onActivated: dialog.step(false) }
     function step(forward) {
         let next = Window.activeFocusItem
         do {

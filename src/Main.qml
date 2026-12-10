@@ -128,7 +128,7 @@ ApplicationWindow {
     // (while there's an app to pick there), right pane and its details, and
     // around. Shift+Tab goes back.
     Shortcut { sequence: "Tab"; enabled: !win.typing; onActivated: win.moveKeyboard(1) }
-    Shortcut { sequence: "Shift+Backtab"; enabled: !win.typing; onActivated: win.moveKeyboard(-1) }
+    Shortcut { sequence: "Backtab"; enabled: !win.typing; onActivated: win.moveKeyboard(-1) }
     function moveKeyboard(step) {
         // A file chooser's bar is the last stop: its name, or its answer.
         const bar = chooserBar.item

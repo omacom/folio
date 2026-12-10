@@ -1722,7 +1722,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(window->activeFocusItem()->property("text").toString(), QString("Cancel"));
         QCOMPARE(dialog->property("current").toInt(), 1);
-        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_Backtab);
         QCOMPARE(window->activeFocusItem(), field);
 
         // Row height scales with theme.textScale so 2.0x text never clips.
@@ -2072,7 +2072,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_Tab);
             QCOMPARE(focused(), next);
         }
-        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_Backtab);
         QCOMPARE(focused(), QString("Empty"));
         QTest::keyClick(window, Qt::Key_Tab);
         QTest::keyClick(window, Qt::Key_Return);
@@ -4278,7 +4278,7 @@ private slots:
         QVERIFY(dialog->hasActiveFocus());
         QVERIFY(focusedText() != QStringLiteral("Keep Both"));
 
-        QTest::keyClick(host.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(host.window, Qt::Key_Backtab);
         QCoreApplication::processEvents();
         QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
 
@@ -6278,11 +6278,17 @@ private slots:
         QCOMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("grid"));
         QCOMPARE(f.leftBackend->folder()->sortMode(), QStringLiteral("name"));
 
-        // 5. Tab navigation moves between sidebar and pane, skipping ViewButtons (Qt.NoFocus).
+        // 5. Tab and Shift+Tab move between sidebar and pane, skipping ViewButtons (Qt.NoFocus).
         QTest::keyClick(f.window, Qt::Key_Tab);
         QTRY_VERIFY(f.sidebar->hasActiveFocus());
         QVERIFY(!viewBtn->hasActiveFocus() && !sortBtn->hasActiveFocus());
         QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.leftPane->hasActiveFocus());
+        QVERIFY(!f.sidebar->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Backtab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QVERIFY(!viewBtn->hasActiveFocus() && !sortBtn->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Backtab);
         QTRY_VERIFY(f.leftPane->hasActiveFocus());
         QVERIFY(!f.sidebar->hasActiveFocus());
     }
