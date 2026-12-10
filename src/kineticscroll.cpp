@@ -1,5 +1,6 @@
 #include "kineticscroll.h"
 
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QWheelEvent>
 #include <QtMath>
@@ -62,6 +63,9 @@ void KineticScroll::setTarget(QQuickItem *target) {
     if (m_target)
         m_target->removeEventFilter(this);
     m_target = target;
+    m_coasting = false;
+    m_suppressDuplicateScrollEnd = false;
+    m_samples.clear();
     if (m_target)
         m_target->installEventFilter(this);
     emit targetChanged();
@@ -141,6 +145,8 @@ bool KineticScroll::handleDiscreteWheel(const QPoint &angleDelta) {
         return false;
 
     QMetaObject::invokeMethod(m_target, "cancelFlick");
+    m_coasting = false;
+    m_suppressDuplicateScrollEnd = false;
     m_animatingHorizontal = horiz;
     m_wheelTarget = target;
     m_lastAnimatedValue = current;
@@ -155,8 +161,12 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
     if (watched != m_target)
         return QObject::eventFilter(watched, event);
 
+    if (event == m_forwardingEvent)
+        return false;
+
     if (event->type() == QEvent::MouseButtonPress) {
         stopWheelAnimation();
+        m_suppressDuplicateScrollEnd = false;
         m_samples.clear();
         return false;
     }
@@ -176,6 +186,7 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
     if (phase == Qt::ScrollMomentum) {
         m_samples.clear();
         m_coasting = false;
+        m_suppressDuplicateScrollEnd = false;
         stopWheelAnimation();
         return false;
     }
@@ -185,6 +196,7 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
     // Quick handle 1:1 finger movement natively.
     if (phase == Qt::ScrollBegin) {
         stopWheelAnimation();
+        m_suppressDuplicateScrollEnd = false;
         if (m_coasting) {
             m_coasting = false;
             QMetaObject::invokeMethod(m_target, "cancelFlick");
@@ -197,6 +209,7 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
 
     if (phase == Qt::ScrollUpdate || (phase == Qt::NoScrollPhase && !we->pixelDelta().isNull())) {
         stopWheelAnimation();
+        m_suppressDuplicateScrollEnd = false;
         if (m_coasting) {
             m_coasting = false;
             QMetaObject::invokeMethod(m_target, "cancelFlick");
@@ -224,15 +237,56 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
         const qreal vx = canX ? qBound(-limit, v.x(), limit) : 0.0;
         const qreal vy = canY ? qBound(-limit, v.y(), limit) : 0.0;
         if (qHypot(vx, vy) >= kMinFlickVelocity) {
-            m_coasting = true;
-            QMetaObject::invokeMethod(m_target, "cancelFlick");
-            QMetaObject::invokeMethod(m_target, "flick", Q_ARG(qreal, vx), Q_ARG(qreal, vy));
+            // Let Flickable process ScrollEnd first so it clears its drag state
+            // (pressed, scrollingPhase, dragging, stealGrab) and runs
+            // returnToBounds() (snapping any fractional position left by an
+            // interrupted prior coast) before our flick timeline starts.
+            QPointer<KineticScroll> self(this);
+            QPointer<QQuickItem> target = m_target;
+            m_suppressDuplicateScrollEnd = false;
+            const QEvent *prevForwarding = m_forwardingEvent;
+            m_forwardingEvent = event;
+            QCoreApplication::sendEvent(target, we);
+            if (!self) {
+                we->ignore();
+                return true;
+            }
+            m_forwardingEvent = prevForwarding;
+            if (target && target == m_target) {
+                QMetaObject::invokeMethod(target, "cancelFlick");
+                QMetaObject::invokeMethod(target, "flick", Q_ARG(qreal, vx), Q_ARG(qreal, vy));
+                m_coasting = target->property("flicking").toBool();
+                m_suppressDuplicateScrollEnd = m_coasting;
+                m_flickScrollEndTimestamp = we->timestamp();
+            } else {
+                m_coasting = false;
+                m_suppressDuplicateScrollEnd = false;
+            }
             // Keep ScrollEnd unaccepted so enclosing Flickables (e.g. horizontal
             // columns around a vertical column list) still receive the gesture
             // end to coast or clear their own velocity samples.
             we->ignore();
             return true;
         }
+        // Qt's QWindowSystemInterface::handleWheelEvent() splits a zero-delta
+        // ScrollEnd (such as Wayland's axis_stop) into two consecutive
+        // QWheelEvents with the same timestamp (vertical + horizontal compat).
+        // The first already forwarded ScrollEnd to m_target and started
+        // flicking; ignore the single companion event so it neither clears
+        // m_coasting nor runs returnToBounds() again on the active flick.
+        if (m_suppressDuplicateScrollEnd
+            && we->pixelDelta().isNull()
+            && we->angleDelta().isNull()
+            && we->timestamp() == m_flickScrollEndTimestamp
+            && m_coasting
+            && m_target
+            && m_target->property("flicking").toBool()) {
+            m_suppressDuplicateScrollEnd = false;
+            we->ignore();
+            return true;
+        }
+        m_suppressDuplicateScrollEnd = false;
+        m_coasting = false;
         return false;
     }
 
