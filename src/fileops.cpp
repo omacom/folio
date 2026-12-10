@@ -14,6 +14,7 @@
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStorageInfo>
 #include <QStandardPaths>
@@ -23,6 +24,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -2187,6 +2189,39 @@ void FileOps::emptyTrash() {
         });
 }
 
+// Where `name` is beside `path`. Not by QDir::filePath(), which returns a
+// name starting with ":" alone, as a resource's path.
+static QString beside(const QString &path, const QString &name) {
+    const QString folder = QFileInfo(path).absolutePath();
+    return folder.endsWith(u'/') ? folder + name : folder + u'/' + name;
+}
+
+// All of the name `withExtension`, else what's before its extension. Only a
+// name with one is looked up on the drive, as a folder has none.
+QString FileOps::searchedPart(const QString &path, bool withExtension) {
+    const QString name = QFileInfo(path).fileName();
+    const int dot = withExtension ? -1 : extensionStart(name, false);
+    return dot > 0 && !QFileInfo(path).isDir() ? name.left(dot) : name;
+}
+
+std::optional<FileOps::Step> FileOps::renameOne(const QString &path, const QString &name, QString *error) {
+    const QFileInfo info(path);
+    const QString destination = beside(path, name);
+    // Refuse an existing entry up front so fallback rename paths can't
+    // overwrite a dangling symlink, while still allowing case-only renames
+    // on case-insensitive drives (where both paths name the same item).
+    if (taken(destination) && !sameItem(path, destination)) {
+        *error = tr("%1 already exists here.").arg(name);
+        return {};
+    }
+    if (!QFile::rename(path, destination)) {
+        *error = taken(destination) ? tr("%1 already exists here.").arg(name)
+                                    : tr("Couldn't rename %1.").arg(info.fileName());
+        return {};
+    }
+    return identified({false, destination, path});
+}
+
 QString FileOps::rename(const QString &path, const QString &name) {
     const QString clean = name.trimmed();
     const QFileInfo info(path);
@@ -2196,18 +2231,206 @@ QString FileOps::rename(const QString &path, const QString &name) {
         return tr("A name can't contain \"/\".");
     if (!canStart(Lane::Files))
         return tr("Try again once the work under way is done.");
-    const QString destination = QDir(info.absolutePath()).filePath(clean);
-    // Refuse an existing entry up front so fallback rename paths can't
-    // overwrite a dangling symlink, while still allowing case-only renames
-    // on case-insensitive drives (where both paths name the same item).
-    if (taken(destination) && !sameItem(path, destination))
-        return tr("%1 already exists here.").arg(clean);
-    if (!QFile::rename(path, destination))
-        return taken(destination) ? tr("%1 already exists here.").arg(clean)
-                                  : tr("Couldn't rename %1.").arg(info.fileName());
-    remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
-    emit renamed(path, destination);
+    QString error;
+    const std::optional<Step> step = renameOne(path, clean, &error);
+    if (!step)
+        return error;
+    remember({Renaming, info.fileName(), 1, {*step}});
+    emit renamed(path, step->path);
     emit done(info.absolutePath(), clean);
+    return {};
+}
+
+// Whether the drive the items are on takes names that differ only in case
+// for one, as exFAT does: an item's own name, its case turned, then reaches
+// that item. A to z are turned, which every such drive heeds and not all
+// heed more; the other letters only in a name with none of those. Where case
+// counts, a hard link so named reaches a file too. For a file with more than
+// one link the folder's listing tells: it holds the turned name only where
+// case counts, as a drive that takes the two for one lists only the name as
+// stored. The folder is read only when no item tells without it, as listing
+// a big one on a network drive stalls the typing that asks.
+// shortcut: says no when no item's name has a letter to turn, and the drive
+// then refuses the second of such names partway; ask the drive itself once
+// there's a way to.
+static bool caseBlind(const QStringList &paths) {
+    const auto turned = [](QString name, bool all) {
+        for (QChar &c : name)
+            if (all || c.unicode() < 128)
+                c = c.isLower() ? c.toUpper() : c.toLower();
+        return name;
+    };
+    QStringList linked;
+    for (const QString &path : paths) {
+        const QString name = QFileInfo(path).fileName();
+        QString other = turned(name, false);
+        if (other == name)
+            other = turned(name, true);
+        struct stat item, there;
+        if (other == name || ::lstat(QFile::encodeName(path).constData(), &item) != 0
+            || ::lstat(QFile::encodeName(beside(path, other)).constData(), &there) != 0 || item.st_ino == 0
+            || item.st_dev != there.st_dev || item.st_ino != there.st_ino)
+            continue;
+        // A folder or a file with one link has no other name to be reached by.
+        if (S_ISDIR(item.st_mode) || item.st_nlink == 1)
+            return true;
+        linked << other;
+    }
+    if (linked.isEmpty())
+        return false;
+    // All in one folder, which planRenames() has made sure of.
+    const QStringList entries = QDir(QFileInfo(paths.first()).absolutePath())
+                                    .entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                                               QDir::Unsorted);
+    const QSet<QString> listed(entries.cbegin(), entries.cend());
+    for (const QString &other : linked)
+        if (!listed.contains(other))
+            return true;
+    return false;
+}
+
+QList<std::pair<QString, QString>> FileOps::planRenames(const QStringList &paths, const QString &find,
+                                                        const QString &replace, bool regex, bool withExtension,
+                                                        QString *problem, bool *empty) {
+    const auto refuse = [problem](const QString &why) {
+        *problem = why;
+        return QList<std::pair<QString, QString>>();
+    };
+    // A folder renamed before what's in it would leave the rest, and their
+    // undo, pointing at nothing.
+    const QString folder = paths.isEmpty() ? QString() : QFileInfo(paths.first()).absolutePath();
+    for (const QString &path : paths)
+        if (QFileInfo(path).absolutePath() != folder)
+            return refuse(tr("These items aren't all in one folder."));
+    if (find.isEmpty())
+        return refuse(tr("Type what to replace."));
+    const QRegularExpression pattern(regex ? find : QString());
+    if (!pattern.isValid())
+        return refuse(tr("Not a valid pattern: %1 (at character %2)")
+                          .arg(pattern.errorString(), QString::number(pattern.patternErrorOffset())));
+    // The pattern only ever makes a name; the item stays in its folder.
+    QList<std::pair<QString, QString>> renames;
+    QSet<QString> names, folded;
+    // Which two names differ only in case doesn't change the drive's answer,
+    // so it's asked once, at the first two.
+    std::optional<bool> blind;
+    const auto oneName = [&] {
+        if (!blind)
+            blind = caseBlind(paths);
+        return *blind;
+    };
+    for (const QString &path : paths) {
+        const QString old = QFileInfo(path).fileName();
+        const QString part = searchedPart(path, withExtension);
+        QString name = part;
+        if (regex) {
+            // A match PCRE2 gives up on (one backtracking too long) ends the
+            // matches early, which only isValid() says after: replace()
+            // would stop there, part done, without a word. It says so too
+            // once an empty match has reached the end, past which Qt looks
+            // anyway; nothing's left to find there.
+            auto matches = pattern.globalMatch(name);
+            bool ended = false;
+            while (matches.hasNext()) {
+                const QRegularExpressionMatch match = matches.next();
+                ended = match.capturedLength() == 0 && match.capturedEnd() == name.size();
+            }
+            if (!matches.isValid() && !ended)
+                return refuse(tr("The pattern is too complex."));
+            name.replace(pattern, replace);
+        } else {
+            name.replace(find, replace);
+        }
+        if (name == part)
+            continue;
+        // Nothing left, or nothing but the extension kept (".png").
+        if (name.trimmed().isEmpty()) {
+            if (empty)
+                *empty = true;
+            return refuse(tr("A name can't be empty."));
+        }
+        name += old.mid(part.size());
+        if (name.contains('/'))
+            return refuse(tr("A name can't contain \"/\"."));
+        // QFile::rename() would cut the name short at it.
+        if (name.contains(QChar::Null))
+            return refuse(tr("Couldn't rename %1.").arg(old));
+        if (name == "." || name == "..")
+            return refuse(tr("A name can't be \".\" or \"..\"."));
+        if (QFile::encodeName(name).size() > NAME_MAX)
+            return refuse(tr("%1 is too long for a name.").arg(name));
+        // Two that differ only in case are one name where the drive says so.
+        if (names.contains(name) || (folded.contains(name.toCaseFolded()) && oneName()))
+            return refuse(tr("Two items would be named %1.").arg(name));
+        names.insert(name);
+        folded.insert(name.toCaseFolded());
+        renames.append({path, name});
+    }
+    return renames;
+}
+
+QVariantMap FileOps::renamePreview(const QStringList &paths, const QString &find, const QString &replace,
+                                   bool regex, bool withExtension) const {
+    QString problem;
+    bool empty = false;
+    const QList<std::pair<QString, QString>> renames =
+        planRenames(paths, find, replace, regex, withExtension, &problem, &empty);
+    // The renames are in the items' order, less those that keep their name.
+    QVariantList names;
+    names.reserve(paths.size());
+    qsizetype next = 0;
+    for (const QString &path : paths) {
+        const QString from = QFileInfo(path).fileName();
+        QString to = from;
+        if (next < renames.size() && renames.at(next).first == path)
+            to = renames.at(next++).second;
+        names << QVariantMap{{"from", from}, {"to", to}};
+    }
+    return {{"count", int(renames.size())}, {"names", names}, {"problem", problem}, {"empty", empty}};
+}
+
+QString FileOps::renameAll(const QStringList &paths, const QString &find, const QString &replace, bool regex,
+                           bool withExtension) {
+    QString problem;
+    const QList<std::pair<QString, QString>> renames =
+        planRenames(paths, find, replace, regex, withExtension, &problem);
+    if (renames.isEmpty())
+        return problem;
+    // The new names too: a copy under way may be about to make one.
+    QStringList touched = paths;
+    for (const auto &[path, name] : renames)
+        touched << beside(path, name);
+    if (!canStart(Lane::Files) || overlapsActiveWork(touched))
+        return tr("Try again once the work under way is done.");
+    // Every new name is free before anything's renamed, so a name that's
+    // taken changes nothing. A swap or a chain (a to b while b goes on) is
+    // refused as taken, not ordered to work.
+    for (const auto &[path, name] : renames)
+        if (const QString there = beside(path, name); taken(there) && !sameItem(path, there))
+            return tr("%1 already exists here.").arg(name);
+    // Renamed one at a time on the UI thread: many items on a slow network
+    // drive stall the window, which inBackground(), as trash() uses,
+    // wouldn't.
+    QList<Step> steps;
+    QString error;
+    for (const auto &[path, name] : renames) {
+        const std::optional<Step> step = renameOne(path, name, &error);
+        if (!step)
+            break;
+        steps << *step;
+        emit renamed(path, step->path);
+    }
+    if (steps.isEmpty())
+        return error;
+    // Stopped partway, what was renamed stays renamed, as one change to
+    // undo. Those items have new names now, so nothing's returned to try
+    // them again with; failed() says what stopped the rest.
+    const QFileInfo first(renames.first().first);
+    remember({Renaming, first.fileName(), int(steps.size()), steps});
+    if (!error.isEmpty())
+        emit failed(error);
+    else
+        emit done(first.absolutePath(), renames.first().second);
     return {};
 }
 
@@ -2307,6 +2530,9 @@ static QString didMessage(const FileOps::Change &change, bool undoing) {
     const int n = change.count;
     switch (change.kind) {
     case FileOps::Renaming:
+        if (n > 1)
+            return undoing ? FileOps::tr("Undid renaming %Ln items.", "", n)
+                           : FileOps::tr("Redid renaming %Ln items.", "", n);
         return undoing ? FileOps::tr("Undid renaming %1.").arg(name) : FileOps::tr("Redid renaming %1.").arg(name);
     case FileOps::Moving:
         return undoing ? FileOps::tr("Undid moving %Ln items.", "", n) : FileOps::tr("Redid moving %Ln items.", "", n);

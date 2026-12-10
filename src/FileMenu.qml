@@ -20,6 +20,8 @@ FolioMenu {
     property string folder
 
     signal renameRequested(var target)
+    // The selection's paths, to replace text in each of their names.
+    signal batchRenameRequested(var paths)
     signal newFolderRequested(string folder)
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
@@ -179,7 +181,7 @@ FolioMenu {
         shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Rename…")
         keys: "F2"
-        onTriggered: fileMenu.renameRequested(fileMenu.target)
+        onTriggered: fileMenu.forSelection ? fileMenu.batchRenameRequested(fileMenu.paths) : fileMenu.renameRequested(fileMenu.target)
     }
     FolioMenuItem {
         shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles

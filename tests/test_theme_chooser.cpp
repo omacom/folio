@@ -2104,6 +2104,1067 @@ private slots:
         QCOMPARE(f.rightBackend->folder()->selectedCount(), 1);
     }
 
+    // F2 on several selected items replaces text in their names, what it
+    // would do said as it's typed; on one item it's the single rename.
+    void f2OnSeveralItemsReplacesTextInTheirNames()
+    {
+        QTemporaryDir dir;
+        for (const char *name : {"a 1.txt", "a 2.txt", "b.txt", "y-1.txt"})
+            write(dir.filePath(name), name);
+        const QStringList before{"a 1.txt", "a 2.txt", "b.txt", "y-1.txt"};
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 640), 4);
+        QVERIFY(f.ready);
+        FolderModel *folder = f.backend->folder();
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        // The pane's dialog that's up, by a property only it has.
+        const auto shown = [&](const char *property) {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) { return item->metaObject()->indexOfProperty(property) >= 0; });
+        };
+        const auto focused = [&] { return f.window->activeFocusItem(); };
+        const auto colorOf = [](QQuickItem *text) { return text->property("color").value<QColor>(); };
+        const auto names = [&] { return QDir(dir.path()).entryList(QDir::Files); };
+
+        // One selected: its name to edit, as before.
+        QTRY_COMPARE(f.pane->property("current").toMap().value("path").toString(), dir.filePath("a 1.txt"));
+        QCOMPARE(folder->selectedCount(), 1);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(shown("creating"));
+        QVERIFY(!shown("applyProblem"));
+        QCOMPARE(focused()->property("text").toString(), QString("a 1.txt"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        // Two selected: what to replace is asked for, not said to be wrong,
+        // and there's nothing to rename yet.
+        QTest::keyClick(f.window, Qt::Key_Down, Qt::ShiftModifier);
+        QTRY_COMPARE(folder->selectedCount(), 2);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = shown("applyProblem")));
+        QVERIFY(!shown("creating"));
+        QQuickItem *summary = findVisibleItem(dialog, [](QQuickItem *item) {
+            return item->inherits("QQuickText") && item->property("text").toString() == "Type what to replace.";
+        });
+        QVERIFY(summary);
+        QCOMPARE(colorOf(summary), f.theme.foreground());
+        const auto button = [&](const QString &text) {
+            return findVisibleItem(dialog, [&](QQuickItem *item) {
+                return item->inherits("QQuickAbstractButton") && item->property("text").toString() == text;
+            });
+        };
+        QQuickItem *renameButton = button("Rename");
+        QQuickItem *regexBox = button("Regex");
+        QVERIFY(renameButton && regexBox);
+        QVERIFY(!renameButton->isEnabled());
+        // A name as the list of them shows it.
+        const auto listed = [&](const QString &name) {
+            return findVisibleItem(dialog, [&](QQuickItem *item) {
+                return item->inherits("QQuickText") && item->property("text").toString() == name;
+            });
+        };
+
+        // Typed, it says how many names change and lists each as it would be.
+        QQuickItem *findField = focused();
+        QVERIFY(dialog->isAncestorOf(findField));
+        typeText(f.window, "a ");
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QQuickItem *replaceField = focused();
+        QVERIFY(replaceField != findField && dialog->isAncestorOf(replaceField));
+        typeText(f.window, "y-");
+        QTRY_COMPARE(summary->property("text").toString(), QString("2 names change."));
+        QTRY_VERIFY(listed("y-1.txt") && listed("y-2.txt"));
+        QCOMPARE(colorOf(summary), f.theme.foreground());
+        QVERIFY(renameButton->isEnabled());
+
+        // A name that's taken only renaming finds: nothing's renamed, the
+        // dialog stays and says why until what's asked changes.
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(summary->property("text").toString(), QString("y-1.txt already exists here."));
+        QCOMPARE(colorOf(summary), f.theme.red());
+        QVERIFY(shown("applyProblem"));
+        QCOMPARE(names(), before);
+        // Rename tries again, as the drive may say otherwise by then.
+        QVERIFY(renameButton->isEnabled());
+        QVERIFY(QFile::rename(dir.filePath("y-1.txt"), dir.filePath("y-2.txt")));
+        replaceField->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(summary->property("text").toString(), QString("y-2.txt already exists here."));
+        QVERIFY(QFile::rename(dir.filePath("y-2.txt"), dir.filePath("y-1.txt")));
+        QCOMPARE(names(), before);
+        // Regex checked, or not, is asking something else.
+        clickItem(f.window, regexBox);
+        QTRY_COMPARE(summary->property("text").toString(), QString("2 names change."));
+        QTRY_VERIFY(listed("y-1.txt") && listed("y-2.txt"));
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(!regexBox->property("checked").toBool());
+        replaceField->forceActiveFocus();
+        QMetaObject::invokeMethod(replaceField, "selectAll");
+        typeText(f.window, "x-");
+        QTRY_COMPARE(summary->property("text").toString(), QString("2 names change."));
+        QTRY_VERIFY(listed("x-1.txt") && listed("x-2.txt"));
+        QVERIFY(!listed("y-1.txt"));
+        QVERIFY(renameButton->isEnabled());
+
+        // The pattern's hint shows only while Regex is checked.
+        QQuickItem *hint = nullptr;
+        for (QQuickItem *item : dialog->findChildren<QQuickItem *>())
+            if (item->inherits("QQuickText") && item->property("text").toString().startsWith("Perl-style pattern (PCRE2). \\1 is the first group."))
+                hint = item;
+        QVERIFY(hint);
+        QVERIFY(!hint->isVisible());
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(regexBox->property("checked").toBool());
+        QTRY_VERIFY(hint->isVisible());
+
+        // A pattern that isn't valid says so, and Enter renames nothing.
+        findField->forceActiveFocus();
+        QMetaObject::invokeMethod(findField, "selectAll");
+        typeText(f.window, "(");
+        QTRY_VERIFY(summary->property("text").toString().startsWith("Not a valid pattern: "));
+        QCOMPARE(colorOf(summary), f.theme.red());
+        QVERIFY(!renameButton->isEnabled());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(shown("applyProblem"));
+        QCOMPARE(names(), before);
+
+        // Unchecked, the same text is plain, found nowhere: no problem, and
+        // still nothing to rename.
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(!regexBox->property("checked").toBool());
+        QTRY_COMPARE(summary->property("text").toString(), QString("No names change."));
+        QCOMPARE(colorOf(summary), f.theme.foreground());
+        QVERIFY(!renameButton->isEnabled());
+        QVERIFY(!hint->isVisible());
+        // Nor does Enter take it for done.
+        findField->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(shown("applyProblem"));
+        QCOMPARE(names(), before);
+
+        // Enter renames them, as one change to undo, and the dialog goes.
+        findField->forceActiveFocus();
+        QMetaObject::invokeMethod(findField, "selectAll");
+        typeText(f.window, "a ");
+        QTRY_VERIFY(renameButton->isEnabled());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QCOMPARE(names(), (QStringList{"b.txt", "x-1.txt", "x-2.txt", "y-1.txt"}));
+        QCOMPARE(f.pane->property("paneFileOps").value<FileOps *>()->undoName(), QString("Undo Rename"));
+        FileOps::forgetHistory();
+    }
+
+    // The names of the items being renamed, each as it is and as it would
+    // be, follow what's typed; an extension is left alone unless it's asked
+    // for. A click on a name puts it in Replace and renames nothing, and the
+    // keyboard reaches the list past the checkboxes. Opened again on other
+    // items it lists those, and renames them as it listed them.
+    void batchRenameListsEachNameAsItIsAndWouldBe()
+    {
+        QTest::failOnWarning(QRegularExpression("BatchRenameDialog"));
+        QTemporaryDir dir, away;
+        for (const char *name : {"a 1.txt", "a 2.txt"})
+            write(dir.filePath(name), name);
+        QVERIFY(QDir(dir.path()).mkpath("my.dir"));
+        const QStringList before{"a 1.txt", "a 2.txt", "my.dir"};
+        const auto names = [&] { return QDir(dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot); };
+        FileOps::forgetHistory();
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 800), 3);
+        QVERIFY(f.ready);
+        // English from its catalog, for the count's one form.
+        QCoreApplication::installTranslator(&f.translator);
+        const auto untranslated = qScopeGuard([&] { QCoreApplication::removeTranslator(&f.translator); });
+        FolderModel *folder = f.backend->folder();
+        auto *ops = f.pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(ops);
+        QSignalSpy renamed(ops, &FileOps::renamed);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(folder->selectedCount(), 3);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                         return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                     })));
+        const auto focused = [&] { return f.window->activeFocusItem(); };
+        // As drawn: a theme's mixed color can come back in another spec.
+        const auto colorOf = [](QObject *item) { return item->property("color").value<QColor>().rgba(); };
+        const auto button = [&](const QString &text) {
+            return findVisibleItem(dialog, [&](QQuickItem *item) {
+                return item->inherits("QQuickAbstractButton") && item->property("text").toString() == text;
+            });
+        };
+        const auto said = [&](const QString &text) {
+            return findVisibleItem(dialog, [&](QQuickItem *item) {
+                return item->inherits("QQuickText") && item->property("text").toString() == text;
+            });
+        };
+        QQuickItem *extensionBox = button("Include extension");
+        QQuickItem *regexBox = button("Regex");
+        QVERIFY(extensionBox && regexBox);
+        QVERIFY(!extensionBox->property("checked").toBool());
+        // Side by side at this width, in that order, mirrored right to left.
+        const auto sideBySide = [&](bool mirrored) {
+            const QRectF extension(extensionBox->mapToScene(QPointF(0, 0)), extensionBox->size());
+            const QRectF regex(regexBox->mapToScene(QPointF(0, 0)), regexBox->size());
+            return qFuzzyCompare(extension.top() + 1, regex.top() + 1)
+                   && (mirrored ? regex.right() <= extension.left() : extension.right() <= regex.left());
+        };
+        QTRY_VERIFY(sideBySide(false));
+        {
+            const Qt::LayoutDirection direction = QGuiApplication::layoutDirection();
+            const auto restoreDirection = qScopeGuard([direction] { QGuiApplication::setLayoutDirection(direction); });
+            QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+            QTRY_VERIFY(sideBySide(true));
+        }
+        QTRY_VERIFY(sideBySide(false));
+        QVERIFY(said("Click a name to put it in Replace."));
+        QVERIFY(said("Current") && said("New"));
+        QQuickItem *list = findVisibleItem(dialog, [](QQuickItem *item) { return item->inherits("QQuickListView"); });
+        QVERIFY(list);
+        // The bordered box the list is in, under its headings.
+        QQuickItem *box = dialog->findChild<QQuickItem *>("namesBox");
+        QVERIFY(box && box->isAncestorOf(list));
+        const auto edgeOf = [&] { return colorOf(box->property("border").value<QObject *>()); };
+        const auto delegates = [&] { return list->property("contentItem").value<QQuickItem *>()->childItems(); };
+        // Its names as drawn in it, not its hover tip's.
+        const auto textsOf = [](QQuickItem *row) {
+            QList<QQuickItem *> texts;
+            for (QQuickItem *item : row->findChildren<QQuickItem *>())
+                if (item->inherits("QQuickText") && row->isAncestorOf(item))
+                    texts << item;
+            return texts;
+        };
+        // Each row as shown, its name now and after.
+        const auto rows = [&] {
+            QStringList shown;
+            for (QQuickItem *row : delegates()) {
+                const QList<QQuickItem *> texts = textsOf(row);
+                if (texts.size() == 2)
+                    shown << texts[0]->property("text").toString() + " | " + texts[1]->property("text").toString();
+            }
+            shown.sort();
+            return shown;
+        };
+        const auto row = [&](const QString &name) -> QQuickItem * {
+            for (QQuickItem *row : delegates())
+                if (const QList<QQuickItem *> texts = textsOf(row);
+                    texts.size() == 2 && texts[0]->property("text").toString() == name)
+                    return row;
+            return nullptr;
+        };
+        const auto rowAt = [&](int index) -> QQuickItem * {
+            for (QQuickItem *row : delegates())
+                if (row->property("index").toInt() == index)
+                    return row;
+            return nullptr;
+        };
+        // The rows whose new name is marked as changing, in the theme's
+        // yellow; every other name, current or new, in its foreground.
+        QVERIFY(f.theme.yellow().rgba() != f.theme.foreground().rgba());
+        const auto marked = [&] {
+            QStringList marked;
+            for (QQuickItem *row : delegates()) {
+                const QList<QQuickItem *> texts = textsOf(row);
+                if (texts.size() != 2)
+                    continue;
+                if (colorOf(texts[0]) != f.theme.foreground().rgba())
+                    return QStringList{"current name in another color"};
+                if (colorOf(texts[1]) == f.theme.yellow().rgba())
+                    marked << texts[0]->property("text").toString();
+                else if (colorOf(texts[1]) != f.theme.foreground().rgba())
+                    return QStringList{"new name in another color"};
+            }
+            marked.sort();
+            return marked;
+        };
+
+        // Opened with nothing in Replace, each name listed as it is.
+        QQuickItem *findField = focused();
+        QVERIFY(findField && dialog->isAncestorOf(findField));
+        QCOMPARE(findField->property("text").toString(), QString());
+        QTRY_COMPARE(rows(), QStringList({"a 1.txt | a 1.txt", "a 2.txt | a 2.txt", "my.dir | my.dir"}));
+        QCOMPARE(marked(), QStringList());
+
+        // As it's typed, each name that changes is shown as it would be.
+        typeText(f.window, "a ");
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QQuickItem *replaceField = focused();
+        QVERIFY(replaceField != findField && dialog->isAncestorOf(replaceField));
+        typeText(f.window, "x-");
+        QTRY_COMPARE(rows(), QStringList({"a 1.txt | x-1.txt", "a 2.txt | x-2.txt", "my.dir | my.dir"}));
+        QVERIFY(said("2 names change."));
+        QCOMPARE(marked(), QStringList({"a 1.txt", "a 2.txt"}));
+
+        // A dot is found before a file's extension, and anywhere in a
+        // folder's name.
+        findField->forceActiveFocus();
+        QMetaObject::invokeMethod(findField, "selectAll");
+        typeText(f.window, ".");
+        replaceField->forceActiveFocus();
+        QMetaObject::invokeMethod(replaceField, "selectAll");
+        typeText(f.window, "_");
+        QTRY_COMPARE(rows(), QStringList({"a 1.txt | a 1.txt", "a 2.txt | a 2.txt", "my.dir | my_dir"}));
+        QVERIFY(said("1 name changes."));
+        QCOMPARE(marked(), QStringList({"my.dir"}));
+        // A name that's taken only renaming finds stands until what's asked
+        // changes, as checking Include extension does; with the extension
+        // included, the dot in it is found too.
+        write(dir.filePath("my_dir"), "taken");
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(said("my_dir already exists here."));
+        QCOMPARE(colorOf(said("my_dir already exists here.")), f.theme.red().rgba());
+        clickItem(f.window, extensionBox);
+        QTRY_VERIFY(extensionBox->property("checked").toBool());
+        QTRY_COMPARE(rows(), QStringList({"a 1.txt | a 1_txt", "a 2.txt | a 2_txt", "my.dir | my_dir"}));
+        QTRY_VERIFY(said("3 names change."));
+        QVERIFY(!said("my_dir already exists here."));
+        QVERIFY(QFile::rename(dir.filePath("my_dir"), away.filePath("my_dir")));
+        QCOMPARE(names(), before);
+        QCOMPARE(renamed.count(), 0);
+
+        // While there's a problem, the names are listed as they are.
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(said("Two items would be named _______."));
+        // The hint's examples, each of which works with the extension left
+        // out (renameAllReplacesInEachName has them).
+        QVERIFY(said("Perl-style pattern (PCRE2). \\1 is the first group.\n"
+                     "^ → 2026-  ·  $ → -v2  ·  (\\w+)-(\\w+) → \\2-\\1"));
+        QCOMPARE(rows(), QStringList({"a 1.txt | a 1.txt", "a 2.txt | a 2.txt", "my.dir | my.dir"}));
+        QCOMPARE(marked(), QStringList());
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(said("3 names change."));
+
+        // A click on a name puts in Replace what's searched of it: all of it
+        // with the extension, and renames nothing.
+        QVERIFY(edgeOf() != f.theme.accent().rgba());
+        clickItem(f.window, row("a 2.txt"));
+        QTRY_COMPARE(findField->property("text").toString(), QString("a 2.txt"));
+        QVERIFY(findField->hasActiveFocus());
+        // Without, what's before it; a folder has none.
+        clickItem(f.window, extensionBox);
+        QTRY_VERIFY(!extensionBox->property("checked").toBool());
+        clickItem(f.window, row("a 1.txt"));
+        QTRY_COMPARE(findField->property("text").toString(), QString("a 1"));
+        QVERIFY(findField->hasActiveFocus());
+        clickItem(f.window, row("my.dir"));
+        QTRY_COMPARE(findField->property("text").toString(), QString("my.dir"));
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(names(), before);
+        QCOMPARE(renamed.count(), 0);
+        QCOMPARE(ops->undoName(), QString());
+
+        // Tab goes from the fields over the checkboxes to the list, which
+        // shows it has the keyboard, and where Down moves and Enter or Space
+        // does what a click does; on to the buttons.
+        list->setProperty("currentIndex", 0);
+        replaceField->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QCOMPARE(focused(), extensionBox);
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QCOMPARE(focused(), regexBox);
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        // The list, or the row it has current.
+        QVERIFY(list->hasActiveFocus());
+        QCOMPARE(edgeOf(), f.theme.accent().rgba());
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), 1);
+        QColor current = f.theme.accent();
+        current.setAlphaF(0.18);
+        QCOMPARE(colorOf(rowAt(1)), current.rgba());
+        QCOMPARE(QColor::fromRgba(colorOf(rowAt(0))).alpha(), 0);
+        const QString second = textsOf(rowAt(1)).value(0)->property("text").toString();
+        QVERIFY(before.contains(second));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(findField->hasActiveFocus());
+        QCOMPARE(findField->property("text").toString(), second == "my.dir" ? second : second.chopped(4));
+        const QString first = textsOf(rowAt(0)).value(0)->property("text").toString();
+        list->forceActiveFocus();
+        list->setProperty("currentIndex", 0);
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QTRY_VERIFY(findField->hasActiveFocus());
+        QCOMPARE(findField->property("text").toString(), first == "my.dir" ? first : first.chopped(4));
+        findField->setProperty("text", QString());
+        list->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Enter, Qt::KeypadModifier);
+        QTRY_VERIFY(findField->hasActiveFocus());
+        QCOMPARE(findField->property("text").toString(), first == "my.dir" ? first : first.chopped(4));
+        QCOMPARE(names(), before);
+        QCOMPARE(renamed.count(), 0);
+        QCOMPARE(ops->undoName(), QString());
+        list->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QCOMPARE(focused(), button("Cancel"));
+
+        // Escape leaves them alone, from the list too.
+        clickItem(f.window, extensionBox);
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(extensionBox->property("checked").toBool() && regexBox->property("checked").toBool());
+        list->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QCOMPARE(names(), before);
+
+        // Opened again on two of them: their names, nothing in Replace, and
+        // the extension left out again. What it lists is what's renamed:
+        // without the extension, then with it, each undone after.
+        const auto reopen = [&] {
+            QMetaObject::invokeMethod(f.pane, "focusView");
+            QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+            QTRY_VERIFY(folder->indexOf("a 2.txt") >= 0 && folder->indexOf("my.dir") >= 0);
+            folder->selectRows({folder->indexOf("a 2.txt"), folder->indexOf("my.dir")});
+            QTRY_COMPARE(folder->selectedCount(), 2);
+            QTest::keyClick(f.window, Qt::Key_F2);
+            QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                             return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                         })));
+            extensionBox = button("Include extension");
+            regexBox = button("Regex");
+            list = findVisibleItem(dialog, [](QQuickItem *item) { return item->inherits("QQuickListView"); });
+            QVERIFY(extensionBox && regexBox && list);
+            QTRY_VERIFY((findField = focused()) && dialog->isAncestorOf(findField));
+            QCOMPARE(findField->property("text").toString(), QString());
+            QVERIFY(!extensionBox->property("checked").toBool());
+            QVERIFY(!regexBox->property("checked").toBool());
+            QTRY_COMPARE(rows(), QStringList({"a 2.txt | a 2.txt", "my.dir | my.dir"}));
+            typeText(f.window, ".");
+            QTest::keyClick(f.window, Qt::Key_Tab);
+            replaceField = focused();
+            QCOMPARE(replaceField->property("text").toString(), QString());
+            typeText(f.window, "_");
+        };
+        const auto renameAsListed = [&](const QStringList &listed, const QStringList &renamedTo) {
+            QTRY_COMPARE(rows(), listed);
+            replaceField->forceActiveFocus();
+            QTest::keyClick(f.window, Qt::Key_Return);
+            QTRY_VERIFY(!f.pane->property("asking").toBool());
+            QCOMPARE(names(), renamedTo);
+            ops->undo();
+            QTRY_VERIFY(ops->busy().isEmpty());
+            QCOMPARE(names(), before);
+        };
+        reopen();
+        QVERIFY(said("1 name changes."));
+        renameAsListed({"a 2.txt | a 2.txt", "my.dir | my_dir"}, {"a 1.txt", "a 2.txt", "my_dir"});
+        reopen();
+        clickItem(f.window, extensionBox);
+        renameAsListed({"a 2.txt | a 2_txt", "my.dir | my_dir"}, {"a 1.txt", "a 2_txt", "my_dir"});
+        FileOps::forgetHistory();
+    }
+
+    // More than eight items scroll within eight rows, and what's typed
+    // changes what's in them without moving the list.
+    void batchRenameListScrollsAndKeepsItsPlace()
+    {
+        QTest::failOnWarning(QRegularExpression("BatchRenameDialog"));
+        QTemporaryDir dir;
+        for (int i = 1; i <= 12; ++i)
+            write(dir.filePath(QString("f%1.txt").arg(i, 2, 10, QChar('0'))), "x");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 900), 12);
+        QVERIFY(f.ready);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(f.backend->folder()->selectedCount(), 12);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                         return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                     })));
+        QQuickItem *findField = f.window->activeFocusItem();
+        QVERIFY(findField && dialog->isAncestorOf(findField));
+        QQuickItem *list = findVisibleItem(dialog, [](QQuickItem *item) { return item->inherits("QQuickListView"); });
+        QVERIFY(list);
+        QCOMPARE(list->property("count").toInt(), 12);
+        QTRY_VERIFY(list->height() > 0 && list->property("contentHeight").toReal() > list->height());
+
+        list->forceActiveFocus();
+        for (int i = 0; i < 11; ++i)
+            QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), 11);
+        QTRY_VERIFY(list->property("contentY").toReal() > 0);
+        const qreal scrolled = list->property("contentY").toReal();
+        const auto last = [&] {
+            QStringList texts;
+            for (QQuickItem *row : list->property("contentItem").value<QQuickItem *>()->childItems())
+                if (row->property("index").toInt() == 11)
+                    for (QQuickItem *item : row->findChildren<QQuickItem *>())
+                        if (item->inherits("QQuickText") && row->isAncestorOf(item))
+                            texts << item->property("text").toString();
+            return texts.join(" | ");
+        };
+        QCOMPARE(last(), QString("f12.txt | f12.txt"));
+        findField->forceActiveFocus();
+        typeText(f.window, "f1");
+        QTRY_COMPARE(last(), QString("f12.txt | 2.txt"));
+        QCOMPARE(list->property("contentY").toReal(), scrolled);
+        QCOMPARE(list->property("currentIndex").toInt(), 11);
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+    }
+
+    // Enter before anything's typed renames nothing and leaves the dialog
+    // up. With Regex checked, a click on a name puts it in Replace escaped,
+    // so that it finds just that name.
+    void batchRenameWaitsForWhatToReplaceAndEscapesAPattern()
+    {
+        QTest::failOnWarning(QRegularExpression("BatchRenameDialog"));
+        QTemporaryDir dir;
+        for (const char *name : {"a (1).txt", "a 1.txt"})
+            write(dir.filePath(name), name);
+        const QStringList before{"a (1).txt", "a 1.txt"};
+        const auto names = [&] { return QDir(dir.path()).entryList(QDir::Files); };
+        FileOps::forgetHistory();
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 800), 2);
+        QVERIFY(f.ready);
+        auto *ops = f.pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(ops);
+        QSignalSpy renamed(ops, &FileOps::renamed);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(f.backend->folder()->selectedCount(), 2);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                         return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                     })));
+        QQuickItem *findField = f.window->activeFocusItem();
+        QVERIFY(findField && dialog->isAncestorOf(findField));
+
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTest::keyClick(f.window, Qt::Key_Enter, Qt::KeypadModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(dialog->isVisible());
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(names(), before);
+        QCOMPARE(renamed.count(), 0);
+        QCOMPARE(ops->undoName(), QString());
+
+        QQuickItem *regexBox = findVisibleItem(dialog, [](QQuickItem *item) {
+            return item->inherits("QQuickAbstractButton") && item->property("text").toString() == "Regex";
+        });
+        QQuickItem *list = findVisibleItem(dialog, [](QQuickItem *item) { return item->inherits("QQuickListView"); });
+        QVERIFY(regexBox && list);
+        // Each row as shown, its name now and after, and the row of a name.
+        const auto textsOf = [](QQuickItem *row) {
+            QStringList texts;
+            for (QQuickItem *item : row->findChildren<QQuickItem *>())
+                if (item->inherits("QQuickText") && row->isAncestorOf(item))
+                    texts << item->property("text").toString();
+            return texts;
+        };
+        const auto rows = [&] {
+            QStringList shown;
+            for (QQuickItem *row : list->property("contentItem").value<QQuickItem *>()->childItems())
+                if (const QStringList texts = textsOf(row); texts.size() == 2)
+                    shown << texts.join(" | ");
+            shown.sort();
+            return shown;
+        };
+        const auto row = [&](const QString &name) -> QQuickItem * {
+            for (QQuickItem *row : list->property("contentItem").value<QQuickItem *>()->childItems())
+                if (const QStringList texts = textsOf(row); texts.size() == 2 && texts[0] == name)
+                    return row;
+            return nullptr;
+        };
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(regexBox->property("checked").toBool());
+        QTRY_VERIFY(row("a (1).txt"));
+        // Below the pattern's hint, the list is Tabbed to, then Enter on it.
+        regexBox->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(list->hasActiveFocus());
+        list->setProperty("currentIndex", row("a (1).txt")->property("index"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(findField->property("text").toString(), QString("a \\(1\\)"));
+        QVERIFY(findField->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        typeText(f.window, "b");
+        QTRY_COMPARE(rows(), QStringList({"a (1).txt | b.txt", "a 1.txt | a 1.txt"}));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QCOMPARE(names(), before);
+    }
+
+    // A click on a name leaves it to be replaced by nothing yet: what with
+    // is asked for, not said to be wrong, and nothing's renamed until it's
+    // typed. Any other problem is still in red, and replacing part of a name
+    // with nothing renames.
+    void batchRenameAsksWhatToReplaceAClickedNameWith()
+    {
+        QTest::failOnWarning(QRegularExpression("BatchRenameDialog"));
+        QTemporaryDir dir;
+        const QStringList before{"shot 1-folio.png", "shot 2.png", "shot 3.png"};
+        for (const QString &name : before)
+            write(dir.filePath(name), name.toUtf8());
+        const auto names = [&] { return QDir(dir.path()).entryList(QDir::Files); };
+        FileOps::forgetHistory();
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 800), 3);
+        QVERIFY(f.ready);
+        // English from its catalog, for the count's one form.
+        QCoreApplication::installTranslator(&f.translator);
+        const auto untranslated = qScopeGuard([&] { QCoreApplication::removeTranslator(&f.translator); });
+        auto *ops = f.pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(ops);
+        QSignalSpy renamed(ops, &FileOps::renamed);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(f.backend->folder()->selectedCount(), 3);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                         return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                     })));
+        QQuickItem *findField = f.window->activeFocusItem();
+        QVERIFY(findField && dialog->isAncestorOf(findField));
+        const auto button = [&](const QString &text) {
+            return findVisibleItem(dialog, [&](QQuickItem *item) {
+                return item->inherits("QQuickAbstractButton") && item->property("text").toString() == text;
+            });
+        };
+        QQuickItem *renameButton = button("Rename");
+        QQuickItem *regexBox = button("Regex");
+        QQuickItem *list = findVisibleItem(dialog, [](QQuickItem *item) { return item->inherits("QQuickListView"); });
+        QQuickItem *summary = findVisibleItem(dialog, [](QQuickItem *item) {
+            return item->inherits("QQuickText") && item->property("text").toString() == "Type what to replace.";
+        });
+        QVERIFY(renameButton && regexBox && list && summary);
+        const auto said = [&] { return summary->property("text").toString(); };
+        const auto colorOf = [](QQuickItem *text) { return text->property("color").value<QColor>().rgba(); };
+        // A row by its current name, and each row as shown, its name now
+        // and after.
+        const auto textsOf = [](QQuickItem *row) {
+            QStringList texts;
+            for (QQuickItem *item : row->findChildren<QQuickItem *>())
+                if (item->inherits("QQuickText") && row->isAncestorOf(item))
+                    texts << item->property("text").toString();
+            return texts;
+        };
+        const auto row = [&](const QString &name) -> QQuickItem * {
+            for (QQuickItem *row : list->property("contentItem").value<QQuickItem *>()->childItems())
+                if (const QStringList texts = textsOf(row); texts.size() == 2 && texts[0] == name)
+                    return row;
+            return nullptr;
+        };
+        const auto rows = [&] {
+            QStringList shown;
+            for (QQuickItem *row : list->property("contentItem").value<QQuickItem *>()->childItems())
+                if (const QStringList texts = textsOf(row); texts.size() == 2)
+                    shown << texts.join(" | ");
+            shown.sort();
+            return shown;
+        };
+        const QStringList asTheyAre{"shot 1-folio.png | shot 1-folio.png", "shot 2.png | shot 2.png",
+                                    "shot 3.png | shot 3.png"};
+
+        // Typed, a name left empty is wrong: nothing to replace it with may
+        // be what's meant.
+        typeText(f.window, "shot 3");
+        QTRY_COMPARE(said(), QString("A name can't be empty."));
+        QCOMPARE(colorOf(summary), f.theme.red().rgba());
+        QVERIFY(!renameButton->isEnabled());
+
+        // Clicked, a name's all in Replace, with nothing to replace it with.
+        QTRY_VERIFY(row("shot 2.png"));
+        clickItem(f.window, row("shot 2.png"));
+        QTRY_COMPARE(findField->property("text").toString(), QString("shot 2"));
+        QTRY_COMPARE(said(), QString("Type what to replace it with."));
+        QCOMPARE(colorOf(summary), f.theme.foreground().rgba());
+        QVERIFY(!renameButton->isEnabled());
+        QCOMPARE(rows(), asTheyAre);
+        QVERIFY(findField->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(said(), QString("Type what to replace it with."));
+        QCOMPARE(names(), before);
+        QCOMPARE(renamed.count(), 0);
+        QCOMPARE(ops->undoName(), QString());
+
+        // Typed, what it changes is said as ever; taken back, it's asked
+        // for again.
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QQuickItem *replaceField = f.window->activeFocusItem();
+        QVERIFY(replaceField != findField && dialog->isAncestorOf(replaceField));
+        typeText(f.window, "x");
+        QTRY_COMPARE(said(), QString("1 name changes."));
+        QCOMPARE(colorOf(summary), f.theme.foreground().rgba());
+        QVERIFY(renameButton->isEnabled());
+        QTest::keyClick(f.window, Qt::Key_Backspace);
+        QTRY_COMPARE(said(), QString("Type what to replace it with."));
+        QCOMPARE(colorOf(summary), f.theme.foreground().rgba());
+        QVERIFY(!renameButton->isEnabled());
+        // Replaced with only a space, the name's still empty: that's wrong.
+        typeText(f.window, " ");
+        QTRY_COMPARE(said(), QString("A name can't be empty."));
+        QCOMPARE(colorOf(summary), f.theme.red().rgba());
+        QTest::keyClick(f.window, Qt::Key_Backspace);
+        QTRY_COMPARE(said(), QString("Type what to replace it with."));
+        // Once Replace is typed in, a name left empty is wrong again, even
+        // as the click had it.
+        findField->forceActiveFocus();
+        QMetaObject::invokeMethod(findField, "selectAll");
+        typeText(f.window, "shot 2");
+        QTRY_COMPARE(said(), QString("A name can't be empty."));
+        QCOMPARE(colorOf(summary), f.theme.red().rgba());
+        QVERIFY(!renameButton->isEnabled());
+
+        // A pattern that isn't valid is still a problem, in red, with
+        // nothing to replace with.
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(regexBox->property("checked").toBool());
+        findField->forceActiveFocus();
+        QMetaObject::invokeMethod(findField, "selectAll");
+        typeText(f.window, "(");
+        QTRY_VERIFY(said().startsWith("Not a valid pattern: "));
+        QCOMPARE(colorOf(summary), f.theme.red().rgba());
+        QVERIFY(!renameButton->isEnabled());
+
+        // Replacing part of a name with nothing renames it.
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(!regexBox->property("checked").toBool());
+        findField->forceActiveFocus();
+        QMetaObject::invokeMethod(findField, "selectAll");
+        typeText(f.window, "-folio");
+        QTRY_COMPARE(said(), QString("1 name changes."));
+        QCOMPARE(colorOf(summary), f.theme.foreground().rgba());
+        QCOMPARE(rows(), QStringList({"shot 1-folio.png | shot 1.png", "shot 2.png | shot 2.png",
+                                      "shot 3.png | shot 3.png"}));
+        QVERIFY(renameButton->isEnabled());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QCOMPARE(names(), QStringList({"shot 1.png", "shot 2.png", "shot 3.png"}));
+        QCOMPARE(contents(dir.filePath("shot 1.png")), QByteArray("shot 1-folio.png"));
+        ops->undo();
+        QTRY_VERIFY(ops->busy().isEmpty());
+        QCOMPARE(names(), before);
+
+        // Opened again, nothing of a click before is kept: Replace set some
+        // other way, a name left empty is wrong.
+        const auto reopen = [&] {
+            QMetaObject::invokeMethod(f.pane, "focusView");
+            QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+            QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 3);
+            QTest::keyClick(f.window, Qt::Key_F2);
+            QTRY_VERIFY(f.pane->property("asking").toBool());
+            QTRY_VERIFY(findField->hasActiveFocus());
+            QTRY_COMPARE(said(), QString("Type what to replace."));
+        };
+        reopen();
+        QTRY_VERIFY(row("shot 3.png"));
+        clickItem(f.window, row("shot 3.png"));
+        QTRY_COMPARE(said(), QString("Type what to replace it with."));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        reopen();
+        findField->setProperty("text", QString("shot 3"));
+        QTRY_COMPARE(said(), QString("A name can't be empty."));
+        QCOMPARE(colorOf(summary), f.theme.red().rgba());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QCOMPARE(names(), before);
+        FileOps::forgetHistory();
+    }
+
+    // A name a click put in Replace follows the checkboxes: with its
+    // extension or without, escaped as a pattern or not, still asking what
+    // to replace it with, and the keyboard stays on the checkbox. Typed
+    // over, Replace is left alone. Opened again, nothing of it is kept.
+    void batchRenameRefillsAClickedNameAsTheCheckboxesChange()
+    {
+        QTest::failOnWarning(QRegularExpression("BatchRenameDialog"));
+        QTemporaryDir dir;
+        const QStringList before{"a (1).txt", "b.txt"};
+        for (const QString &name : before)
+            write(dir.filePath(name), name.toUtf8());
+        const auto names = [&] { return QDir(dir.path()).entryList(QDir::Files); };
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 800), 2);
+        QVERIFY(f.ready);
+        const auto open = [&] {
+            QMetaObject::invokeMethod(f.pane, "focusView");
+            QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+            QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 2);
+            QTest::keyClick(f.window, Qt::Key_F2);
+            QTRY_VERIFY(f.pane->property("asking").toBool());
+        };
+        open();
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                         return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                     })));
+        QQuickItem *findField = f.window->activeFocusItem();
+        QVERIFY(findField && dialog->isAncestorOf(findField));
+        const auto button = [&](const QString &text) {
+            return findVisibleItem(dialog, [&](QQuickItem *item) {
+                return item->inherits("QQuickAbstractButton") && item->property("text").toString() == text;
+            });
+        };
+        QQuickItem *renameButton = button("Rename");
+        QQuickItem *extensionBox = button("Include extension");
+        QQuickItem *regexBox = button("Regex");
+        QQuickItem *list = findVisibleItem(dialog, [](QQuickItem *item) { return item->inherits("QQuickListView"); });
+        QQuickItem *summary = findVisibleItem(dialog, [](QQuickItem *item) {
+            return item->inherits("QQuickText") && item->property("text").toString() == "Type what to replace.";
+        });
+        QVERIFY(renameButton && extensionBox && regexBox && list && summary);
+        const auto replace = [&] { return findField->property("text").toString(); };
+        const auto row = [&](const QString &name) -> QQuickItem * {
+            for (QQuickItem *row : list->property("contentItem").value<QQuickItem *>()->childItems())
+                for (QQuickItem *item : row->findChildren<QQuickItem *>())
+                    if (item->inherits("QQuickText") && row->isAncestorOf(item)
+                        && item->property("text").toString() == name)
+                        return row;
+            return nullptr;
+        };
+        // Still asking what to replace the clicked name with, as after the
+        // click itself.
+        const auto asking = [&] {
+            return summary->property("text").toString() == "Type what to replace it with."
+                   && summary->property("color").value<QColor>().rgba() == f.theme.foreground().rgba()
+                   && !renameButton->isEnabled();
+        };
+
+        QTRY_VERIFY(row("a (1).txt"));
+        clickItem(f.window, row("a (1).txt"));
+        QTRY_COMPARE(replace(), QString("a (1)"));
+        QTRY_VERIFY(asking());
+
+        // With the extension, and without again, by a click on the checkbox.
+        clickItem(f.window, extensionBox);
+        QTRY_VERIFY(extensionBox->property("checked").toBool());
+        QTRY_COMPARE(replace(), QString("a (1).txt"));
+        QTRY_VERIFY(asking());
+        QVERIFY(extensionBox->hasActiveFocus());
+        clickItem(f.window, extensionBox);
+        QTRY_VERIFY(!extensionBox->property("checked").toBool());
+        QTRY_COMPARE(replace(), QString("a (1)"));
+        QTRY_VERIFY(asking());
+        QVERIFY(extensionBox->hasActiveFocus());
+
+        // Escaped as a pattern, and plain again, by Space on the checkbox;
+        // with the extension too.
+        regexBox->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QTRY_VERIFY(regexBox->property("checked").toBool());
+        QTRY_COMPARE(replace(), QString("a \\(1\\)"));
+        QTRY_VERIFY(asking());
+        QVERIFY(regexBox->hasActiveFocus());
+        clickItem(f.window, extensionBox);
+        QTRY_COMPARE(replace(), QString("a \\(1\\)\\.txt"));
+        QTRY_VERIFY(asking());
+        clickItem(f.window, extensionBox);
+        QTRY_COMPARE(replace(), QString("a \\(1\\)"));
+        regexBox->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QTRY_VERIFY(!regexBox->property("checked").toBool());
+        QTRY_COMPARE(replace(), QString("a (1)"));
+        QTRY_VERIFY(asking());
+        QVERIFY(regexBox->hasActiveFocus());
+
+        // Typed in, Replace stays as typed whatever is checked.
+        findField->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_End);
+        typeText(f.window, "x");
+        QTRY_COMPARE(replace(), QString("a (1)x"));
+        clickItem(f.window, extensionBox);
+        QTRY_VERIFY(extensionBox->property("checked").toBool());
+        QCOMPARE(replace(), QString("a (1)x"));
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(regexBox->property("checked").toBool());
+        QCOMPARE(replace(), QString("a (1)x"));
+        clickItem(f.window, regexBox);
+        QTRY_VERIFY(!regexBox->property("checked").toBool());
+        QCOMPARE(replace(), QString("a (1)x"));
+
+        // Closed after a click with the extension included: opened again,
+        // Replace is empty and the checkbox off, with no name put back.
+        clickItem(f.window, row("b.txt"));
+        QTRY_COMPARE(replace(), QString("b.txt"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        open();
+        QTRY_VERIFY(findField->hasActiveFocus());
+        QCOMPARE(replace(), QString());
+        QVERIFY(!extensionBox->property("checked").toBool());
+        QTRY_COMPARE(summary->property("text").toString(), QString("Type what to replace."));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QCOMPARE(names(), before);
+    }
+
+    // Hovered, a row whose names are cut short shows both in full, the
+    // current one over the new one, wrapped within the window; a row whose
+    // names fit shows nothing. Hovering picks nothing and renames nothing.
+    void batchRenameShowsNamesCutShortInFullOnHover()
+    {
+        QTest::failOnWarning(QRegularExpression("BatchRenameDialog"));
+        QTemporaryDir dir;
+        const QString longName = QString("Photos from the long summer by the sea ").repeated(5) + "1.txt";
+        for (const QString &name : {QString("a.txt"), longName})
+            write(dir.filePath(name), name.toUtf8());
+        const auto names = [&] {
+            QStringList names = QDir(dir.path()).entryList(QDir::Files);
+            names.sort();
+            return names;
+        };
+        const QStringList before = names();
+        QCOMPARE(before.size(), 2);
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 800), 2);
+        QVERIFY(f.ready);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(f.backend->folder()->selectedCount(), 2);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                         return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                     })));
+        QQuickItem *findField = f.window->activeFocusItem();
+        QVERIFY(findField && dialog->isAncestorOf(findField));
+        QQuickItem *list = findVisibleItem(dialog, [](QQuickItem *item) { return item->inherits("QQuickListView"); });
+        QVERIFY(list);
+        // A row by the name it's drawn with, its hover tip, and where the
+        // pointer is over it.
+        const auto row = [&](const QString &name) -> QQuickItem * {
+            for (QQuickItem *row : list->property("contentItem").value<QQuickItem *>()->childItems())
+                for (QQuickItem *item : row->findChildren<QQuickItem *>())
+                    if (item->inherits("QQuickText") && row->isAncestorOf(item)
+                        && item->property("text").toString() == name)
+                        return row;
+            return nullptr;
+        };
+        const auto tipOf = [](QQuickItem *row) -> QObject * {
+            for (QObject *object : row->findChildren<QObject *>())
+                if (object->inherits("QQuickToolTip"))
+                    return object;
+            return nullptr;
+        };
+        const auto areaOf = [](QQuickItem *row) -> QQuickItem * {
+            for (QQuickItem *item : row->findChildren<QQuickItem *>())
+                if (item->inherits("QQuickMouseArea"))
+                    return item;
+            return nullptr;
+        };
+        // Moved twice, as a move to where the pointer already is, left there
+        // by an earlier test, goes unseen.
+        const auto hover = [&](QQuickItem *item) {
+            const QPoint at = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+            QTest::mouseMove(f.window, at + QPoint(1, 0));
+            QTest::mouseMove(f.window, at);
+        };
+        QTRY_VERIFY(row(longName) && row("a.txt"));
+        QQuickItem *longRow = row(longName), *shortRow = row("a.txt");
+        QObject *longTip = tipOf(longRow), *shortTip = tipOf(shortRow);
+        QVERIFY(longTip && shortTip && areaOf(shortRow));
+        // At once, so that one that shouldn't show would have by now.
+        shortTip->setProperty("delay", 0);
+        const int current = list->property("currentIndex").toInt();
+
+        hover(longRow);
+        QTRY_VERIFY(longTip->property("visible").toBool());
+        QCOMPARE(longTip->property("text").toString(), longName + "\n" + longName);
+        // Wider than the window on one line, it wraps within it.
+        auto *tipText = longTip->property("contentItem").value<QQuickItem *>();
+        QVERIFY(tipText);
+        QVERIFY(longTip->property("implicitWidth").toReal() > f.window->width());
+        QTRY_VERIFY(tipText->property("lineCount").toInt() > 2);
+        const QPointF tipLeft = tipText->mapToScene(QPointF(0, 0));
+        QVERIFY(tipLeft.x() >= 0 && tipLeft.x() + tipText->width() <= f.window->width());
+        QCOMPARE(list->property("currentIndex").toInt(), current);
+
+        hover(shortRow);
+        QTRY_VERIFY(areaOf(shortRow)->property("containsMouse").toBool());
+        QTRY_VERIFY(!longTip->property("visible").toBool());
+        QVERIFY(!shortTip->property("visible").toBool());
+        QCOMPARE(list->property("currentIndex").toInt(), current);
+        QVERIFY(findField->hasActiveFocus());
+        QCOMPARE(findField->property("text").toString(), QString());
+        QCOMPARE(names(), before);
+
+        // The new name in full under the current one.
+        typeText(f.window, "summer");
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        typeText(f.window, "winter");
+        hover(longRow);
+        QTRY_VERIFY(longTip->property("visible").toBool());
+        QTRY_COMPARE(longTip->property("text").toString(),
+                     longName + "\n" + QString(longName).replace("summer", "winter"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QCOMPARE(names(), before);
+    }
+
+    // Recents lists files from anywhere: several in two folders aren't
+    // renamed together, which the dialog says as Rename… opens it.
+    void batchRenameRefusesItemsFromSeveralFolders()
+    {
+        QTemporaryDir dir, data;
+        const auto restore = dataHomeAt(data.path());
+        QVERIFY(QDir(dir.path()).mkpath("one") && QDir(dir.path()).mkpath("two"));
+        write(dir.filePath("one/a.txt"), "1");
+        write(dir.filePath("two/a.txt"), "2");
+        QVERIFY(FolderModel::recordRecent(dir.filePath("one/a.txt")));
+        QVERIFY(FolderModel::recordRecent(dir.filePath("two/a.txt")));
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 640), 2);
+        QVERIFY(f.ready);
+        f.backend->navigate(FolderModel::recentPath());
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(f.backend->folder()->selectedCount(), 2);
+
+        QTest::keyClick(f.window, Qt::Key_Menu);
+        QObject *menu = nullptr;
+        QTRY_VERIFY([&] {
+            for (QObject *child : f.pane->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("forSelection") >= 0)
+                    menu = child;
+            return menu && menu->property("opened").toBool();
+        }());
+        QVERIFY(menu->property("forSelection").toBool());
+        int rename = -1;
+        for (int i = 0; i < menu->property("count").toInt(); ++i)
+            if (QQuickItem *entry = menuItemAt(menu, i); entry && entry->property("text").toString() == "Rename…")
+                rename = i;
+        QVERIFY(rename >= 0);
+        clickMenuItem(f.window, menu, rename);
+
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = findVisibleItem(f.pane, [](QQuickItem *item) {
+                         return item->metaObject()->indexOfProperty("applyProblem") >= 0;
+                     })));
+        const QString refused = "These items aren't all in one folder.";
+        QQuickItem *summary = findVisibleItem(dialog, [&](QQuickItem *item) {
+            return item->inherits("QQuickText") && item->property("text").toString() == refused;
+        });
+        QVERIFY(summary);
+        QCOMPARE(summary->property("color").value<QColor>(), f.theme.red());
+        QQuickItem *renameButton = findVisibleItem(dialog, [](QQuickItem *item) {
+            return item->inherits("QQuickAbstractButton") && item->property("text").toString() == "Rename";
+        });
+        QVERIFY(renameButton && !renameButton->isEnabled());
+
+        // Typing doesn't change it, and Enter renames nothing.
+        QTRY_VERIFY(f.window->activeFocusItem() && dialog->isAncestorOf(f.window->activeFocusItem()));
+        typeText(f.window, "a");
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QCOMPARE(summary->property("text").toString(), refused);
+        QVERIFY(dialog->isVisible());
+        QVERIFY(QFileInfo::exists(dir.filePath("one/a.txt")) && QFileInfo::exists(dir.filePath("two/a.txt")));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+    }
+
     void textScaleLayoutControlsAndFileRow()
     {
         QTemporaryDir dir;
@@ -2819,9 +3880,10 @@ private slots:
                    && guestBtn->height() >= guestLabel->implicitHeight();
         }(), "Connect as Guest button should cap width and wrap cleanly in a 216 px split pane");
 
-        // ConfirmDialog, RenameDialog, and FormatDialog in a narrow 216 px split
-        // pane at 1.5x wrap their buttons inside dialogCard, and a reused
-        // ConfirmDialog resets scroll position when reopened.
+        // ConfirmDialog, RenameDialog, BatchRenameDialog and FormatDialog in a
+        // narrow 216 px split pane at 1.5x wrap their buttons inside
+        // dialogCard, and a reused ConfirmDialog resets scroll position when
+        // reopened.
         QQmlComponent narrowDialogsComp(&engine);
         narrowDialogsComp.setData(R"qml(
             import QtQuick
@@ -2830,6 +3892,7 @@ private slots:
                 width: 216; height: 370; visible: true
                 ConfirmDialog { id: confirmDlg; objectName: "confirmDlg"; anchors.fill: parent }
                 RenameDialog { id: renameDlg; objectName: "renameDlg"; anchors.fill: parent }
+                BatchRenameDialog { id: batchDlg; objectName: "batchDlg"; anchors.fill: parent }
                 FormatDialog { id: formatDlg; objectName: "formatDlg"; anchors.fill: parent }
             }
         )qml", QUrl("qrc:/FolioUI/TextScaleNarrowDialogsTest.qml"));
@@ -2847,6 +3910,11 @@ private slots:
                     ]
                 }
                 function rename() { return "" }
+                function renamePreview() {
+                    return { count: 2, problem: "", empty: false,
+                             names: [{ from: "a 1.txt", to: "x-1.txt" }, { from: "a 2.txt", to: "x-2.txt" }] }
+                }
+                function renameAll() { return "" }
                 function suggestNewFolderName() { return "Untitled Folder" }
                 function createFolder() { return "" }
                 function format() {}
@@ -2881,8 +3949,9 @@ private slots:
 
         auto *confirmDlg = narrowWin->findChild<QQuickItem *>("confirmDlg");
         auto *renameDlg = narrowWin->findChild<QQuickItem *>("renameDlg");
+        auto *batchDlg = narrowWin->findChild<QQuickItem *>("batchDlg");
         auto *formatDlg = narrowWin->findChild<QQuickItem *>("formatDlg");
-        QVERIFY(confirmDlg && renameDlg && formatDlg);
+        QVERIFY(confirmDlg && renameDlg && batchDlg && formatDlg);
 
         // ConfirmDialog with a long message + scroll reset on reuse.
         const QString longBody = QStringLiteral("Deleting this archive permanently removes every file inside it. ").repeated(6);
@@ -2925,6 +3994,69 @@ private slots:
         QCoreApplication::processEvents();
         verifyDialogButtonsFit(renameDlg, {QStringLiteral("Cancel"), QStringLiteral("New Folder")});
         QMetaObject::invokeMethod(renameDlg, "close");
+
+        // BatchRenameDialog in 216 px split pane, with the pattern's hint
+        // showing: the card scrolls, and Tab from the checkboxes brings the
+        // list of names into sight.
+        QMetaObject::invokeMethod(batchDlg, "open", Q_ARG(QVariant, QStringList({"/tmp/a 1.txt", "/tmp/a 2.txt"})));
+        QQuickItem *regexBox = findButton(batchDlg, QStringLiteral("Regex"));
+        QVERIFY(regexBox);
+        regexBox->setProperty("checked", true);
+        QCoreApplication::processEvents();
+        QVERIFY(findVisibleItem(batchDlg, [](QQuickItem *it) {
+            return it->inherits("QQuickText") && it->property("text").toString().startsWith("Perl-style pattern (PCRE2).");
+        }));
+        // Both checkboxes and their labels inside the card, the second
+        // under the first rather than cut off.
+        QQuickItem *extensionBox = findButton(batchDlg, QStringLiteral("Include extension"));
+        QQuickItem *batchCard = batchDlg->findChild<QQuickItem *>("dialogCard");
+        QVERIFY(extensionBox && batchCard);
+        const auto fits = [&](QQuickItem *box) {
+            QQuickItem *label = nullptr;
+            for (QQuickItem *child : box->property("contentItem").value<QQuickItem *>()->childItems())
+                if (child->inherits("QQuickText"))
+                    label = child;
+            if (!label)
+                return false;
+            const QPointF boxLeft = box->mapToItem(batchCard, QPointF(0, 0));
+            const QPointF labelRight = label->mapToItem(batchCard, QPointF(label->width(), 0));
+            return boxLeft.x() >= -0.5 && boxLeft.x() + box->width() <= batchCard->width() + 0.5
+                   && labelRight.x() <= batchCard->width() + 0.5 && box->height() + 0.5 >= label->implicitHeight();
+        };
+        for (QQuickItem *box : {extensionBox, regexBox})
+            QTRY_VERIFY2(fits(box), qPrintable(QString("'%1' overflows the narrow batch rename card")
+                                                   .arg(box->property("text").toString())));
+        QVERIFY(regexBox->mapToItem(batchCard, QPointF(0, 0)).y()
+                >= extensionBox->mapToItem(batchCard, QPointF(0, 0)).y() + extensionBox->height());
+        QQuickItem *namesList = findVisibleItem(batchDlg, [](QQuickItem *it) { return it->inherits("QQuickListView"); });
+        QVERIFY(namesList);
+        QCOMPARE(namesList->property("count").toInt(), 2);
+        QQuickItem *batchFlick = findVisibleItem(batchDlg->findChild<QQuickItem *>("dialogCard"), [](QQuickItem *it) {
+            return it->inherits("QQuickFlickable") && !it->inherits("QQuickListView");
+        });
+        QVERIFY(batchFlick);
+        QTRY_VERIFY(batchFlick->property("contentHeight").toReal() > batchFlick->height());
+        // The row the list has current, as the card shows it: the one the
+        // card reveals once the list has the keyboard.
+        const auto currentInSight = [&] {
+            auto *current = namesList->property("currentItem").value<QQuickItem *>();
+            if (!current)
+                return false;
+            const QPointF tl = current->mapToItem(batchFlick, QPointF(0, 0));
+            return tl.y() >= -0.5 && tl.y() + current->height() <= batchFlick->height() + 0.5;
+        };
+        narrowWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(narrowWin));
+        regexBox->forceActiveFocus();
+        QCoreApplication::processEvents();
+        batchFlick->setProperty("contentY", 0.0);
+        QVERIFY(namesList->property("currentItem").value<QQuickItem *>());
+        QVERIFY(!currentInSight());
+        QTest::keyClick(narrowWin, Qt::Key_Tab);
+        QTRY_VERIFY(namesList->hasActiveFocus());
+        QTRY_VERIFY2(currentInSight(), "Tab should reveal the list's current row inside the scrolled card");
+        verifyDialogButtonsFit(batchDlg, {QStringLiteral("Cancel"), QStringLiteral("Rename")});
+        QMetaObject::invokeMethod(batchDlg, "close");
 
         // FormatDialog in 216 px split pane.
         const QVariantMap formatTarget{{"id", "usb0"}, {"label", "MYDRIVE"}, {"title", "USB Flash Drive (64 GB)"}};
