@@ -51,6 +51,12 @@ elseif(WAYLAND_CLIENT_FOUND)
 else()
   message(STATUS "Wayland xdg-foreign-v2 transient-parent support: disabled")
 endif()
+# Vim's keys go through Qt's shortcuts with QWindowSystemInterface; without
+# it they reach only the keys the views handle themselves.
+if(TARGET Qt6::GuiPrivate)
+  target_link_libraries(folio_core PUBLIC Qt6::GuiPrivate)
+  target_compile_definitions(folio_core PUBLIC FOLIO_QPA_KEYS=1)
+endif()
 target_compile_options(folio_core PUBLIC -Wall -Wextra)
 
 # Precompile Folio's QML and JS with qmlcachegen so cold start loads compiled
