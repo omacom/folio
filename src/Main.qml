@@ -70,6 +70,15 @@ ApplicationWindow {
     // Columns on a first launch; after that, whichever view was used last.
     property string viewMode: "columns"
     property real zoom: 1
+    // How wide the sidebar is at the usual text size: as it comes until its
+    // edge is dragged, then as wide as it was left. A window too narrow for
+    // a wide one (a tiled window, a file chooser) shows it at two fifths of
+    // its own width, and keeps the width that was chosen.
+    readonly property real sidebarDefault: 190
+    readonly property real sidebarNarrowest: 140
+    readonly property real sidebarWidest: Math.max(sidebarDefault, width * 0.4 / theme.textScale)
+    property real sidebarWidth: sidebarDefault
+    function sidebarFit(width) { return Math.max(sidebarNarrowest, Math.min(width, sidebarWidest)) }
 
     // The pane keys, the sidebar and the details go to.
     property var activePane: leftPane
@@ -89,10 +98,12 @@ ApplicationWindow {
     onActiveChanged: if (active && activePane) activePane.paneBackend.keepWorkingDirectory()
     onActivePaneChanged: if (active && activePane) activePane.paneBackend.keepWorkingDirectory()
 
-    // Remembers the view between launches (~/.config/folio/folio.conf).
+    // Remembers the view and the sidebar's width between launches
+    // (~/.config/folio/folio.conf).
     Settings {
         property alias viewMode: win.viewMode
         property alias zoom: win.zoom
+        property alias sidebarWidth: win.sidebarWidth
     }
 
     // Ctrl+Alt+N: a second pane on the right, starting where the active
@@ -185,10 +196,16 @@ ApplicationWindow {
                 id: sidebar
                 pane: win.activePane
                 Layout.topMargin: parent.parent.barHeight
-                Layout.preferredWidth: Math.round(190 * theme.textScale)
+                Layout.preferredWidth: Math.round(win.sidebarFit(win.sidebarWidth) * theme.textScale)
                 Layout.fillHeight: true
             }
-            Rectangle { Layout.topMargin: parent.parent.barHeight; Layout.fillHeight: true; implicitWidth: 1; color: Qt.alpha(theme.foreground, 0.12) }
+            Rectangle {
+                id: sidebarLine
+                Layout.topMargin: parent.parent.barHeight
+                Layout.fillHeight: true
+                implicitWidth: 1
+                color: sidebarEdge.pressed ? theme.accent : Qt.alpha(theme.foreground, 0.12)
+            }
 
             FolderPane {
                 id: leftPane
@@ -208,6 +225,33 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
             }
+        }
+
+        // The sidebar's edge: dragged, it makes the sidebar wider or narrower,
+        // and a double click puts it back as it came. Wider than the line it
+        // lies over, so it's easy to catch.
+        MouseArea {
+            id: sidebarEdge
+            objectName: "sidebarEdge"
+            x: sidebarLine.x - 4
+            y: sidebarLine.y
+            width: sidebarLine.width + 8
+            height: sidebarLine.height
+            cursorShape: Qt.SplitHCursor
+            preventStealing: true
+            // The width the drag began at, and where in the window.
+            property real widthThen: 0
+            property real pressedAt: 0
+            onPressed: (mouse) => {
+                widthThen = sidebar.width / theme.textScale
+                pressedAt = mapToItem(null, mouse.x, 0).x
+            }
+            // Mirrored, the sidebar is on the right and grows to the left.
+            onPositionChanged: (mouse) => {
+                const moved = mapToItem(null, mouse.x, 0).x - pressedAt
+                win.sidebarWidth = win.sidebarFit(widthThen + (LayoutMirroring.enabled ? -moved : moved) / theme.textScale)
+            }
+            onDoubleClicked: win.sidebarWidth = widthThen = win.sidebarDefault
         }
 
         Loader {
