@@ -1616,6 +1616,8 @@ private slots:
             QVERIFY(r.out.isEmpty());
             QVERIFY2(r.err.contains("invalid sort mode: bogus"), r.err.constData());
             QVERIFY2(r.err.contains("usage: folio preview"), r.err.constData());
+            // The usage names every order --sort takes, in the menu's order.
+            QVERIFY2(r.err.contains("--sort " + FolderModel::sortModes().join('|').toUtf8() + "]"), r.err.constData());
         }
         {
             const auto r = run({"preview", "--sort"});
