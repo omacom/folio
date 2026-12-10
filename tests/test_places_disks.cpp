@@ -556,6 +556,151 @@ private slots:
         QCOMPARE(legacyFile.readAll(), legacyContents);
     }
 
+    void placesRenamePinUpdatesBookmarkLabelWithoutTouchingDisk()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        for (const char *dir : {"Work/Projects", "Work/hype", "Work/other/Projects", "Work/omarchy", "Downloads"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+
+        const QString projects = home.filePath("Work/Projects");
+        const QString hype = home.filePath("Work/hype");
+        const QString otherProjects = home.filePath("Work/other/Projects");
+        const QString omarchy = home.filePath("Work/omarchy");
+        const QString downloads = home.filePath("Downloads");
+        const QString unmounted = home.filePath("Work/unmounted");
+
+        const QString legacyPath = home.filePath(".config/gtk-3.0/bookmarks");
+        const QString jsonPath = home.filePath(".config/folio/bookmarks.json");
+        QVERIFY(QDir().mkpath(QFileInfo(legacyPath).absolutePath()));
+        QVERIFY(QDir().mkpath(QFileInfo(jsonPath).absolutePath()));
+        const QByteArray legacyContents = QUrl::fromLocalFile(projects).toEncoded() + " Legacy\n";
+        write(legacyPath, legacyContents);
+
+        const auto bookmark = [](const QString &uri, const QString &label) {
+            return QJsonObject{{"uri", uri}, {"label", label}};
+        };
+        const auto uriFor = [](const QString &path) {
+            return QString::fromLatin1(QUrl::fromLocalFile(path).toEncoded());
+        };
+        QJsonArray initial;
+        initial << bookmark(uriFor(projects), "")
+                << bookmark(uriFor(hype), "Slides")
+                << bookmark(uriFor(hype + "/"), "Duplicate Slides")
+                << bookmark(uriFor(otherProjects), "")
+                << bookmark(uriFor(omarchy), "")
+                << bookmark(uriFor(downloads), "Downloads")
+                << bookmark(uriFor(unmounted), "")
+                << bookmark("sftp://studio/srv", "Studio");
+        write(jsonPath, QJsonDocument(initial).toJson());
+
+        Places places(home.path());
+        const auto pinName = [](const Places &p, const QString &path) -> QString {
+            for (const QVariant &v : p.pinned()) {
+                const QVariantMap map = v.toMap();
+                if (map.value("path").toString() == path)
+                    return map.value("name").toString();
+            }
+            return {};
+        };
+        const auto savedEntries = [&]() -> QJsonArray {
+            QFile file(jsonPath);
+            if (!file.open(QIODevice::ReadOnly))
+                return {};
+            return QJsonDocument::fromJson(file.readAll()).array();
+        };
+
+        QCOMPARE(pinName(places, projects), QString("Projects"));
+        QCOMPARE(pinName(places, hype), QString("Slides"));
+        QCOMPARE(pinName(places, otherProjects), QString("Projects"));
+        QCOMPARE(pinName(places, omarchy), QString("Omarchy"));
+
+        // Renaming a pin without an alias trims whitespace, updates only its
+        // label in bookmarks.json, leaves the physical folder and sibling
+        // duplicate-named pin untouched, and persists across reload.
+        QSignalSpy changed(&places, &Places::changed);
+        QCOMPARE(places.renamePin(projects, "  Client Projects  "), QString());
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(pinName(places, projects), QString("Client Projects"));
+        QCOMPARE(pinName(places, otherProjects), QString("Projects"));
+        QVERIFY(QFileInfo(projects).isDir());
+        QVERIFY(!QFileInfo::exists(home.filePath("Work/Client Projects")));
+        QCOMPARE(pinName(Places(home.path()), projects), QString("Client Projects"));
+
+        // Renaming a pin that already has a custom alias updates all bookmark
+        // entries for that path (allowing "/" in labels) without touching disk.
+        QCOMPARE(places.renamePin(hype, "/nas/Slides"), QString());
+        QCOMPARE(changed.count(), 2);
+        QCOMPARE(pinName(places, hype), QString("/nas/Slides"));
+        QVERIFY(QFileInfo(hype).isDir());
+        QVERIFY(!QFileInfo::exists(home.filePath("Work/Slides")));
+        const QJsonArray afterHype = savedEntries();
+        QCOMPARE(afterHype.size(), 8);
+        QCOMPARE(afterHype.at(1).toObject().value("label").toString(), QString("/nas/Slides"));
+        QCOMPARE(afterHype.at(2).toObject().value("label").toString(), QString("/nas/Slides"));
+        QCOMPARE(afterHype.at(7).toObject().value("uri").toString(), QString("sftp://studio/srv"));
+
+        // Duplicate display labels on distinct pinned paths are allowed.
+        QCOMPARE(places.renamePin(otherProjects, "/nas/Slides"), QString());
+        QCOMPARE(pinName(places, otherProjects), QString("/nas/Slides"));
+        QCOMPARE(pinName(places, hype), QString("/nas/Slides"));
+
+        // Whitespace-only, unchanged, unpinned, and Home folder inputs are no-ops.
+        const int beforeNoOps = changed.count();
+        QCOMPARE(places.renamePin(projects, "   "), QString());
+        QCOMPARE(places.renamePin(projects, "Client Projects"), QString());
+        QCOMPARE(places.renamePin(home.filePath("Work/not-pinned"), "Nope"), QString());
+        QCOMPARE(places.renamePin(downloads, "My Downloads"), QString());
+        QCOMPARE(changed.count(), beforeNoOps);
+        QCOMPARE(pinName(places, projects), QString("Client Projects"));
+        QCOMPARE(savedEntries().at(5).toObject().value("label").toString(), QString("Downloads"));
+
+        // Renaming back to the folder's default display name resets the stored
+        // label to empty (so later on-disk renames update the label naturally).
+        QCOMPARE(places.renamePin(projects, "Projects"), QString());
+        QCOMPARE(pinName(places, projects), QString("Projects"));
+        QCOMPARE(savedEntries().at(0).toObject().value("label").toString(), QString());
+        QCOMPARE(places.renamePin(omarchy, "omarchy"), QString());
+        QCOMPARE(pinName(places, omarchy), QString("omarchy"));
+        QCOMPARE(savedEntries().at(4).toObject().value("label").toString(), QString("omarchy"));
+        QCOMPARE(places.renamePin(omarchy, "Omarchy"), QString());
+        QCOMPARE(pinName(places, omarchy), QString("Omarchy"));
+        QCOMPARE(savedEntries().at(4).toObject().value("label").toString(), QString());
+
+        // An unmounted/missing bookmarked target can still update its stored
+        // label without emitting a spurious sidebar rebuild.
+        const int beforeMissing = changed.count();
+        QCOMPARE(places.renamePin(unmounted, "Offline NAS"), QString());
+        QCOMPARE(changed.count(), beforeMissing);
+        QCOMPARE(savedEntries().at(6).toObject().value("label").toString(), QString("Offline NAS"));
+
+        // Unwritable bookmark directory reports failure without mutating state.
+        if (::geteuid() != 0) {
+            const QString folioDir = QFileInfo(jsonPath).absolutePath();
+            const auto permissions = QFile::permissions(folioDir);
+            QVERIFY(QFile::setPermissions(folioDir, QFile::ReadOwner | QFile::ExeOwner));
+            const auto restore = qScopeGuard([&] { QFile::setPermissions(folioDir, permissions); });
+            const int beforeFail = changed.count();
+            const QString err = places.renamePin(projects, "Blocked");
+            QVERIFY(err.startsWith("Couldn't save the pin"));
+            QCOMPARE(changed.count(), beforeFail);
+            QCOMPARE(pinName(places, projects), QString("Projects"));
+        }
+
+        // Corrupt bookmarks.json is reported and never overwritten.
+        const QByteArray corrupt = "{broken json";
+        write(jsonPath, corrupt);
+        QVERIFY(places.renamePin(projects, "Still Blocked").startsWith("Couldn't save the pin"));
+        QFile corruptFile(jsonPath);
+        QVERIFY(corruptFile.open(QIODevice::ReadOnly));
+        QCOMPARE(corruptFile.readAll(), corrupt);
+
+        // Legacy GTK bookmarks file is never modified.
+        QFile legacyFile(legacyPath);
+        QVERIFY(legacyFile.open(QIODevice::ReadOnly));
+        QCOMPARE(legacyFile.readAll(), legacyContents);
+    }
+
     // Hide in a Home folder's sidebar menu takes it out of Home; Show in
     // Home puts it back. A hidden one can be pinned, and a rename takes its
     // hiding (or its pin) along.

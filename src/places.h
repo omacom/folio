@@ -53,6 +53,9 @@ public:
     Q_INVOKABLE bool isPinned(const QString &path) const;
     // Moves a pin to the row occupied by another pin.
     Q_INVOKABLE bool movePin(const QString &path, const QString &destination);
+    // Renames a pin's display label in Folio's bookmarks without touching the
+    // folder on disk. Returns an empty string, or why it couldn't be saved.
+    Q_INVOKABLE QString renamePin(const QString &path, const QString &name);
 
     // Home's folders can be left out of its section (Hide in the sidebar's
     // menu) and put back (Show in Home in the folder's own menu, in home).
