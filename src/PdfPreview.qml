@@ -14,7 +14,11 @@ Item {
     property int activeSelectionPage: -1
     readonly property var tracked: new WeakSet()
 
-    function fit() { view.scaleToWidth(Math.min(width - 48, 960), height) }
+    // A spreadsheet's PDF has one sheet to a page, each named in its outline:
+    // the sheets are offered as tabs along the bottom, as in a spreadsheet.
+    readonly property bool sheets: previewer.sheets && sheetTabs.count > 0
+    // A sheet is as wide as its columns, so it gets the whole width.
+    function fit() { view.scaleToWidth(previewer.sheets ? width - 48 : Math.min(width - 48, 960), height) }
     function zoomBy(factor) { view.renderScale = Math.max(0.1, Math.min(10, view.renderScale * factor)) }
     function scroll(direction) { page(direction) }
     function page(direction) {
@@ -78,6 +82,7 @@ Item {
     PdfMultiPageView {
         id: view
         anchors.fill: parent
+        anchors.bottomMargin: pdf.sheets ? sheetBar.height : 0
         document: doc
         visible: doc.status === PdfDocument.Ready
         Component.onCompleted: pdf.trackSelections()
@@ -94,7 +99,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 16
-        visible: doc.pageCount > 1
+        visible: doc.pageCount > 1 && !pdf.sheets
         width: pageLabel.implicitWidth + 20
         height: pageLabel.implicitHeight + 10
         radius: Math.min(4, theme.radius)
@@ -110,5 +115,59 @@ Item {
             color: theme.secondaryForeground
             size: 12
         }
+    }
+
+    Rectangle {
+        id: sheetBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: pdf.sheets
+        height: Math.round(38 * theme.textScale)
+        color: theme.background
+        Rectangle { width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
+
+        ListView {
+            id: sheetList
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            orientation: ListView.Horizontal
+            spacing: 2
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            currentIndex: view.currentPage
+            model: PdfBookmarkModel { id: sheetModel; document: doc }
+            delegate: Item {
+                id: tab
+                required property string title
+                required property int page
+                readonly property bool current: view.currentPage === page
+                width: Math.min(260, label.implicitWidth + 28)
+                height: sheetList.height
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.topMargin: 5
+                    anchors.bottomMargin: 5
+                    radius: Math.min(6, theme.radius)
+                    color: tab.current ? Qt.alpha(theme.accent, 0.18)
+                         : hover.hovered ? Qt.alpha(theme.foreground, 0.07) : "transparent"
+                }
+                FolioText {
+                    id: label
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, 232)
+                    elide: Text.ElideRight
+                    text: tab.title
+                    size: 13
+                    color: tab.current ? theme.foreground : theme.secondaryForeground
+                    font.weight: tab.current ? Font.DemiBold : Font.Normal
+                }
+                HoverHandler { id: hover }
+                TapHandler { onTapped: view.goToPage(tab.page) }
+            }
+        }
+        // Counted apart from the list, which makes its tabs only once shown.
+        Repeater { id: sheetTabs; model: sheetModel; Item {} }
     }
 }

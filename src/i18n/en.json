@@ -535,5 +535,7 @@
   "type a name": "type a name",
   "unknown error": "unknown error",
   "unsupported security scheme": "unsupported security scheme",
-  "“%1” already exists in %2.": "“%1” already exists in %2."
+  "“%1” already exists in %2.": "“%1” already exists in %2.",
+  "Previewing documents needs LibreOffice.": "Previewing documents needs LibreOffice.",
+  "Couldn't make a preview of this document.": "Couldn't make a preview of this document."
 }
