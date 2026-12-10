@@ -1001,18 +1001,25 @@ QString Backend::completePath(const QString &text) const {
     return complete(text, m_home, path());
 }
 
-QStringList Backend::suggestPaths(const QString &text) const {
+QStringList Backend::suggest(const QString &text, const QString &home, const QString &current) {
     if (text.trimmed().isEmpty() || text.contains("://") || FolderModel::isView(text.trimmed()))
         return {};
     const QString head = text.left(text.lastIndexOf('/') + 1);
-    // Asked on every key, so never of another machine, which may be slow to answer.
-    const QString folder = QDir::cleanPath(expandTyped(head.isEmpty() ? "." : head, m_home, path()));
-    if ((folder + "/").startsWith(gvfsRoot() + "/"))
+    // Asked on every key, so never of another machine, which may be slow to
+    // answer. Expanding a relative path already reads the folder it's from.
+    const auto remote = [](const QString &folder) { return (folder + "/").startsWith(gvfsRoot() + "/"); };
+    const QString typed = text.trimmed();
+    const bool relative = !typed.startsWith('/') && !typed.startsWith("~/");
+    if ((relative && remote(current)) || remote(QDir::cleanPath(expandTyped(head.isEmpty() ? "." : head, home, current))))
         return {};
-    QStringList paths = completions(text, m_home, path(), Qt::CaseInsensitive);
+    QStringList paths = completions(text, home, current, Qt::CaseInsensitive);
     for (QString &name : paths)
         name = head + name + "/";
     return paths;
+}
+
+QStringList Backend::suggestPaths(const QString &text) const {
+    return suggest(text, m_home, path());
 }
 
 void Backend::newWindow() {

@@ -5188,6 +5188,14 @@ private slots:
         QCOMPARE(backend.suggestPaths(""), QStringList());
         QCOMPARE(backend.suggestPaths("sftp://host/"), QStringList());
         QCOMPARE(backend.suggestPaths("recent:"), QStringList());
+        // On a server, a relative path isn't looked up, not even to see whether
+        // the folder shown is still there (gone, it would mean home). Others are.
+        const QString server = Mounter::root() + "/sftp:host=gone";
+        QCOMPARE(Backend::suggest("Wo", h, server), QStringList());
+        QCOMPARE(Backend::suggest("./Wo", h, server), QStringList());
+        QCOMPARE(Backend::suggest(server + "/Wo", h, h), QStringList());
+        QCOMPARE(Backend::suggest("~/Wo", h, server), QStringList("~/Work/"));
+        QCOMPARE(Backend::suggest(h + "/Wo", h, server), QStringList(h + "/Work/"));
     }
 
     void backendKeepsTheWorkingDirectoryOnItsFolder()
