@@ -7174,6 +7174,34 @@ private slots:
             QTRY_COMPARE(backend.path(), home.filePath("one"));
             QVERIFY(back->isEnabled());
 
+            // Typing a path lists the folders it could be; ↓ and Return, Tab
+            // and a click each take one.
+            auto *list = window->findChild<QQuickItem *>("pathSuggestions");
+            QVERIFY(list);
+            const auto type = [&](const QString &text) {
+                QMetaObject::invokeMethod(bar, "editPath");
+                QVERIFY(!list->isVisible());
+                for (const QChar c : text)
+                    QTest::keyClick(window, c.toLatin1());
+            };
+            type("~/ON");
+            QTRY_VERIFY(list->isVisible());
+            QCOMPARE(list->property("count").toInt(), 1);
+            QVERIFY(bar->property("editing").toBool());
+            QTest::keyClick(window, Qt::Key_Tab);
+            QTRY_COMPARE(list->property("model").toStringList(), QStringList("~/one/two/"));
+            QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Return);
+            QCOMPARE(backend.path(), home.filePath("one/two"));
+            QVERIFY(!bar->property("editing").toBool());
+            QTRY_VERIFY(!list->isVisible());
+            type("~/on");
+            QTRY_VERIFY(list->isVisible());
+            QTRY_VERIFY(list->height() > 0);
+            click(list);
+            QTRY_COMPARE(backend.path(), home.filePath("one"));
+            QVERIFY(!bar->property("editing").toBool());
+
             // Narrow closable pane at 2x textScale hides back/forward so close stays inside the bar.
             bar->setProperty("closable", true);
             bar->setProperty("width", 200);

@@ -5179,6 +5179,15 @@ private slots:
         QCOMPARE(Backend::complete("~/c", h, h), QString("~/c"));               // hidden stays hidden
         QCOMPARE(Backend::complete("Wo", h, h), QString("Work/"));
         QCOMPARE(Backend::complete("Wo", h, "recent:"), QString("Work/"));
+
+        Backend backend(h);
+        QCOMPARE(backend.suggestPaths("~/work/FO"), QStringList());              // only the last part ignores case
+        QCOMPARE(backend.suggestPaths("~/Work/FO"), QStringList({"~/Work/folio/", "~/Work/forge/"}));
+        QCOMPARE(backend.suggestPaths("~/"), QStringList({"~/Documents/", "~/Work/"}));
+        QCOMPARE(backend.suggestPaths("~/.c"), QStringList("~/.config/"));
+        QCOMPARE(backend.suggestPaths(""), QStringList());
+        QCOMPARE(backend.suggestPaths("sftp://host/"), QStringList());
+        QCOMPARE(backend.suggestPaths("recent:"), QStringList());
     }
 
     void backendKeepsTheWorkingDirectoryOnItsFolder()
