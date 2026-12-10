@@ -5255,8 +5255,10 @@ private slots:
     {
         // "Show in folder" must work before Folio is already running too:
         // D-Bus starts it and holds ShowItems until it owns the service name.
-        const QString path = sourceFolder() + "/../share/org.freedesktop.FileManager1.service";
+        const QString path = sourceFolder() + "/../share/org.omarchy.folio.FileManager1.service";
         QVERIFY2(QFileInfo::exists(path), qPrintable(path + " is missing"));
+        QVERIFY2(!QFileInfo::exists(sourceFolder() + "/../share/org.freedesktop.FileManager1.service"),
+                 "FileManager1 service file must be app-prefixed so it does not collide with nautilus");
         const QSettings service(path, QSettings::IniFormat);
         QCOMPARE(service.value("D-BUS Service/Name").toString(), QString("org.freedesktop.FileManager1"));
         QCOMPARE(service.value("D-BUS Service/Exec").toString(), QString("/usr/bin/folio --file-manager-service"));
@@ -5419,7 +5421,7 @@ private slots:
     {
         // D-Bus activation file must exist so cold "Show in folder" activates
         // Folio and delivers ShowItems with the target filename intact (#127).
-        QFile service(QFileInfo(sourceFolder()).absolutePath() + "/share/org.freedesktop.FileManager1.service");
+        QFile service(QFileInfo(sourceFolder()).absolutePath() + "/share/org.omarchy.folio.FileManager1.service");
         QVERIFY(service.open(QIODevice::ReadOnly));
         const QString body = QString::fromUtf8(service.readAll());
         QVERIFY(body.contains("Name=org.freedesktop.FileManager1"));

@@ -33,6 +33,10 @@ Item {
     // Cut and not yet pasted: its picture faded and its name in the colour of
     // a disabled menu entry.
     readonly property bool cut: fileOps.cutCount > 0 && fileOps.isCut(path)
+    // Pointer hover only shows during mouse navigation; the keyboard cursor
+    // frame only shows during keyboard navigation.
+    readonly property bool pointerHovered: hover.hovered && InputMode.pointer
+    readonly property bool showCursor: tile.cursor && InputMode.keyboard
 
     signal clicked(int modifiers)
     signal activated()
@@ -217,9 +221,9 @@ Item {
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 fillColor: tile.current || tile.dropLit ? Qt.tint(theme.folderFill, Qt.alpha(theme.accent, 0.3))
-                    : hover.hovered ? Qt.tint(theme.folderFill, Qt.alpha(theme.foreground, 0.06))
+                    : tile.pointerHovered ? Qt.tint(theme.folderFill, Qt.alpha(theme.foreground, 0.06))
                     : theme.folderFill
-                strokeColor: tile.current || tile.cursor || tile.dropLit ? theme.accent : "transparent"
+                strokeColor: tile.current || tile.showCursor || tile.dropLit ? theme.accent : "transparent"
                 strokeWidth: tile.dropLit ? 2.5 : tile.current ? 1.5 : 1
                 joinStyle: tile.iconRadius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin
                 PathSvg { path: tile.folderPath(tile.iconRadius) }
@@ -311,14 +315,14 @@ Item {
             }
             Rectangle {
                 objectName: "selectionFrame"
-                visible: tile.current || tile.cursor || hover.hovered
+                visible: tile.current || tile.showCursor || tile.pointerHovered
                 x: parent.shown.x - 3
                 y: parent.shown.y - 3
                 width: parent.shown.width + 6
                 height: parent.shown.height + 6
                 color: "transparent"
                 border.width: tile.current ? 2 : 1
-                border.color: tile.current || tile.cursor ? theme.accent : Qt.alpha(theme.foreground, 0.2)
+                border.color: tile.current || tile.showCursor ? theme.accent : Qt.alpha(theme.foreground, 0.2)
                 radius: thumb.status !== Image.Ready && tile.kind === "disc"
                         ? width / 2
                         : tile.iconRadius > 0 ? tile.iconRadius + 3 : 0
@@ -345,11 +349,11 @@ Item {
                 size: 76
                 scaled: false
                 stroke: 1.2
-                color: tile.current ? theme.accent : hover.hovered ? tile.hoverColor : theme.foreground
+                color: tile.current ? theme.accent : tile.pointerHovered ? tile.hoverColor : theme.foreground
             }
             Rectangle {
                 objectName: "selectionFrame"
-                visible: tile.cursor
+                visible: tile.showCursor
                 anchors.centerIn: parent
                 width: 82
                 height: 82
