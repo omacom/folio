@@ -335,6 +335,9 @@ void Backend::startOver(const QString &folder) {
     m_folder.setQuery({});
     m_folder.setNarrow({});
     m_folder.clearSelection();
+    // Emptied first, so a folder it was already showing is arrived at afresh
+    // too: nothing open in it, and the view back at the top.
+    m_folder.setPath(QString());
     if (!go(folder, true, Arrival::Unselected))
         go(QDir::homePath(), true, Arrival::Unselected);
     emit historyChanged();

@@ -8381,12 +8381,20 @@ private slots:
 
         // Taken up again for the next tab on the left, it starts as a new
         // tab would: where it's sent, with no way back.
+        // Even sent to the folder it was left showing, with a folder open in it.
         f.leftBackend->navigate(home.filePath("b"));
+        f.leftBackend->navigate(home.path());
         QTRY_VERIFY(f.leftBackend->property("canBack").toBool());
+        FolderModel *left = f.leftBackend->folder();
+        QTRY_VERIFY(left->rowCount() > 0);
+        left->setExpanded(0, true);
+        QTRY_VERIFY(left->isExpanded(0));
         eval(QStringLiteral("newTab('left', '%1', leftCurrent)").arg(home.path()));
         QCOMPARE(eval("leftCurrent").value<QQuickItem *>(), f.leftPane);
         QTRY_COMPARE(f.leftBackend->path(), home.path());
         QVERIFY(!f.leftBackend->property("canBack").toBool());
+        QTRY_VERIFY(left->rowCount() > 0);
+        QVERIFY(!left->isExpanded(0));
         eval("closeTabAt('left', 0)");
         QTRY_COMPARE(names("left"), first);
 
