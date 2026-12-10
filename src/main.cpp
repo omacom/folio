@@ -315,6 +315,15 @@ int main(int argc, char *argv[]) {
         preQt.chooserArgv.push_back(nullptr);
         appArgv = preQt.chooserArgv.data();
     }
+    // Set before QGuiApplication is constructed: Qt's QDesktopUnixServices
+    // sends org.freedesktop.host.portal.Registry.Register once when it is
+    // created if the desktop file name is already known. Setting it afterwards
+    // makes both the queued retry and the portal service watcher fire Register
+    // on the same connection, and the portal rejects the second call with
+    // "Connection already associated with an application ID" on every launch.
+    // A chooser's windows have their own app id, so a window rule can float
+    // them; the preview mode sets folio-preview after construction.
+    QGuiApplication::setDesktopFileName(preQt.chooser ? "folio-chooser" : "folio");
     QGuiApplication app(appArgc, appArgv);
 
     // Inspect arguments after QGuiApplication has stripped Qt's own flags
@@ -353,11 +362,6 @@ int main(int argc, char *argv[]) {
     }
 
     setUp(app);
-
-    // Matches the window to folio.desktop, so the compositor (Wayland app_id)
-    // and the launcher pick up the installed icon. A chooser's windows have
-    // their own, so a window rule can float them.
-    app.setDesktopFileName(chooser ? "folio-chooser" : "folio");
 
     std::unique_ptr<Session> session;
     const auto ensureSession = [&]() -> Windows * {
