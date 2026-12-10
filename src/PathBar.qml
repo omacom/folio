@@ -34,10 +34,18 @@ Rectangle {
         editing = false
         editDone()
     }
+    function commitPath() {
+        if (!editing)
+            return false
+        if (backend.goTyped(pathField.text))
+            stopEditing()
+        return true
+    }
     // /: search this folder and every folder below it, as you type. The
     // results replace the folder until Escape, or until going elsewhere.
     readonly property bool searching: backend.folder.query.length > 0 || backend.folder.narrow.length > 0 || searchFocused
     readonly property bool searchFocused: searchField.activeFocus
+    readonly property bool searchPending: searchDelay.running
     // Whether the field narrows this folder to what's typed, rather than
     // searching every folder below it.
     property bool narrowing: false
@@ -131,9 +139,23 @@ Rectangle {
             visible: bar.editing
             font.pixelSize: Math.round(14 * theme.textScale)
             placeholderText: qsTr("A folder, or a server's address like sftp://host/")
-            onAccepted: {
-                if (backend.goTyped(text))
-                    bar.stopEditing()
+            // Accept Return/Enter directly so the key cannot bubble past the
+            // field after committing the typed path.
+            Keys.onReturnPressed: (event) => {
+                if (inputMethodComposing || (event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
+                    event.accepted = false
+                    return
+                }
+                event.accepted = true
+                bar.commitPath()
+            }
+            Keys.onEnterPressed: (event) => {
+                if (inputMethodComposing || (event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
+                    event.accepted = false
+                    return
+                }
+                event.accepted = true
+                bar.commitPath()
             }
             Keys.onEscapePressed: bar.stopEditing()
             Keys.onTabPressed: {
