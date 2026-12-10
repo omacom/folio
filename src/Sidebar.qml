@@ -483,6 +483,10 @@ Rectangle {
         clip: true
         acceptedButtons: Qt.NoButton
         boundsBehavior: Flickable.StopAtBounds
+        // The wheel moves the sidebar as it moves the folder views.
+        flickDeceleration: 1800
+        maximumFlickVelocity: 5000
+        KineticScroll { target: flick }
 
         ColumnLayout {
             id: column
