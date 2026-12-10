@@ -75,6 +75,138 @@ class ThemeChooserTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    void commandPaletteGoesToFoldersAndRunsActions()
+    {
+        QTemporaryDir home;
+        for (const char *d : {"Work/folio-plus/src", "Work/other", "Music"})
+            QDir(home.path()).mkpath(d);
+        write(home.filePath("a.txt"), "a");
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1000, 760), 3);
+        QVERIFY(f.ready);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        // Gone to most, so it's offered first.
+        for (const char *d : {"Work/folio-plus", "Work/folio-plus/src", "Work/folio-plus", "Work/folio-plus/src", "Work/folio-plus"}) {
+            f.backend->navigate(home.filePath(d));
+            QTRY_COMPARE(f.backend->path(), home.filePath(d));
+        }
+        f.backend->navigate(home.path());
+        QTRY_COMPARE(f.backend->path(), home.path());
+
+        const auto palette = [&] {
+            return findVisibleItem(f.pane, [](QQuickItem *item) { return item->metaObject()->indexOfProperty("acting") >= 0; });
+        };
+        QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = palette()));
+        QQuickItem *field = f.window->activeFocusItem();
+        QVERIFY(field && field->objectName() == QLatin1String("paletteField"));
+        QVariantList rows = dialog->property("rows").toList();
+        QVERIFY(!rows.isEmpty());
+        QCOMPARE(rows[0].toMap().value("path").toString(), home.filePath("Work/folio-plus"));
+
+        // Letters in order find it; Enter goes there.
+        field->setProperty("text", QStringLiteral("wkfp"));
+        QTRY_VERIFY(!dialog->property("rows").toList().isEmpty());
+        QCOMPARE(dialog->property("rows").toList()[0].toMap().value("path").toString(), home.filePath("Work/folio-plus"));
+        // What hasn't those letters in that order is left out.
+        for (const QVariant &row : dialog->property("rows").toList())
+            QVERIFY(!row.toMap().value("path").toString().endsWith("/Music"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), home.filePath("Work/folio-plus"));
+        QTRY_VERIFY(!dialog->isVisible());
+
+        // A path typed: finished from the folders there; Down picks the next.
+        QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY((dialog = palette()));
+        field = f.window->activeFocusItem();
+        field->setProperty("text", QStringLiteral("~/Wo"));
+        QTRY_COMPARE(dialog->property("rows").toList().size(), 1);
+        QCOMPARE(dialog->property("rows").toList()[0].toMap().value("detail").toString(), QStringLiteral("~/Work"));
+        field->setProperty("text", QStringLiteral("~/Work/"));
+        QTRY_COMPARE(dialog->property("rows").toList().size(), 3);
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QCOMPARE(dialog->property("current").toInt(), 1);
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), home.filePath("Work/folio-plus"));
+
+        // > for actions: Grid View, by a few of its letters.
+        QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY((dialog = palette()));
+        field = f.window->activeFocusItem();
+        field->setProperty("text", QStringLiteral(">grid"));
+        QTRY_VERIFY(dialog->property("acting").toBool());
+        const QVariantMap first = dialog->property("rows").toList().value(0).toMap();
+        QCOMPARE(first.value("name").toString(), QStringLiteral("Grid View"));
+        QCOMPARE(first.value("keys").toString(), QStringLiteral("Ctrl+3"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("grid"));
+
+        // Alt+Return goes there on the other side, opening the split; again
+        // from there, it goes back across.
+        QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY((dialog = palette()));
+        field = f.window->activeFocusItem();
+        field->setProperty("text", QStringLiteral("~/Music"));
+        QTRY_COMPARE(dialog->property("rows").toList().size(), 1);
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QQuickItem *right = nullptr;
+        QTRY_VERIFY((right = f.window->property("rightPane").value<QQuickItem *>()));
+        QTRY_COMPARE(right->property("paneBackend").value<Backend *>()->path(), home.filePath("Music"));
+        QCOMPARE(f.backend->path(), home.filePath("Work/folio-plus"));
+        QMetaObject::invokeMethod(right, "focusView");
+        QTRY_VERIFY(right->property("viewKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY((dialog = findVisibleItem(right, [](QQuickItem *item) { return item->metaObject()->indexOfProperty("acting") >= 0; })));
+        field = f.window->activeFocusItem();
+        field->setProperty("text", QStringLiteral("~/Work"));
+        QTRY_COMPARE(dialog->property("rows").toList().size(), 1);
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_COMPARE(f.backend->path(), home.filePath("Work"));
+        QCOMPARE(right->property("paneBackend").value<Backend *>()->path(), home.filePath("Music"));
+        // ...and the keyboard goes with it. Ctrl+Alt, which AltGr sends, is
+        // an ordinary Return.
+        QTRY_VERIFY(f.pane->property("viewKeys").toBool());
+        QMetaObject::invokeMethod(right, "focusView");
+        QTRY_VERIFY(right->property("viewKeys").toBool());
+        QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY((dialog = findVisibleItem(right, [](QQuickItem *item) { return item->metaObject()->indexOfProperty("acting") >= 0; })));
+        field = f.window->activeFocusItem();
+        field->setProperty("text", QStringLiteral("~/Work"));
+        QTRY_COMPARE(dialog->property("rows").toList().size(), 1);
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_COMPARE(right->property("paneBackend").value<Backend *>()->path(), home.filePath("Work"));
+        QMetaObject::invokeMethod(f.window, "closeSplit");
+        QTRY_VERIFY(!f.window->property("rightPane").value<QQuickItem *>());
+        f.backend->navigate(home.filePath("Work/folio-plus"));
+        QTRY_COMPARE(f.backend->path(), home.filePath("Work/folio-plus"));
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("viewKeys").toBool());
+
+        // Ctrl+Shift+P starts at the actions; one that opens a dialog does.
+        QTest::keyClick(f.window, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY((dialog = palette()));
+        field = f.window->activeFocusItem();
+        QCOMPARE(field->property("text").toString(), QStringLiteral(">"));
+        field->setProperty("text", QStringLiteral(">new folder"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(findVisibleItem(f.pane, [](QQuickItem *item) { return item->property("creating").toBool(); }));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+
+        // Nothing found says so; Escape leaves it as it was.
+        QTRY_VERIFY(f.pane->property("viewKeys").toBool());
+        // (Its dialog took the palette's place: it's made again.)
+        QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY((dialog = palette()));
+        field = findVisibleItem(dialog, [](QQuickItem *item) { return item->objectName() == QLatin1String("paletteField"); });
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", QStringLiteral("zzqqxx"));
+        QTRY_COMPARE(dialog->property("rows").toList().size(), 0);
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!palette());
+        QCOMPARE(f.backend->path(), home.filePath("Work/folio-plus"));
+    }
+
     void themeFallsBack()
     {
         QTemporaryDir dir;

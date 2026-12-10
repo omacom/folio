@@ -111,6 +111,10 @@ ApplicationWindow {
         }
         rightPane.focusView()
     }
+    // The split's other side from `pane`, or null with no split.
+    function otherPane(pane) {
+        return !rightPane ? null : pane === rightPane ? leftPane : rightPane
+    }
     function closeSplit() {
         if (!rightPane)
             return

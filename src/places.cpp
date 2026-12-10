@@ -2,8 +2,10 @@
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
+#include "netmounts.h"
 
 #include <QCollator>
+#include <QDateTime>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFile>
@@ -147,7 +149,138 @@ Places::Places(const QString &home, QObject *parent)
     connect(&m_poll, &QTimer::timeout, this, &Places::refresh);
     if (m_realHome)
         m_poll.start();
+    // A burst of visits is written once.
+    m_saveVisits.setSingleShot(true);
+    m_saveVisits.setInterval(2000);
+    connect(&m_saveVisits, &QTimer::timeout, this, &Places::writeVisits);
     refresh();
+}
+
+Places::~Places() {
+    if (m_saveVisits.isActive())
+        writeVisits();
+}
+
+QString Places::visitsPath() const {
+    return configPath() + "/folio/visits.json";
+}
+
+// {"/path": [count, last], …}
+void Places::readVisits() {
+    if (m_visitsRead)
+        return;
+    m_visitsRead = true;
+    QFile file(visitsPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject all = QJsonDocument::fromJson(file.readAll()).object();
+    for (auto it = all.begin(); it != all.end(); ++it) {
+        const QJsonArray pair = it.value().toArray();
+        if (pair.size() == 2 && it.key().startsWith('/'))
+            m_visits.insert(it.key(), {pair[0].toInt(), qint64(pair[1].toDouble())});
+    }
+}
+
+void Places::writeVisits() {
+    QJsonObject all;
+    for (auto it = m_visits.cbegin(); it != m_visits.cend(); ++it)
+        all.insert(it.key(), QJsonArray{it->count, double(it->last)});
+    QDir().mkpath(QFileInfo(visitsPath()).absolutePath());
+    QSaveFile file(visitsPath());
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(all).toJson(QJsonDocument::Compact));
+        file.commit();
+    }
+}
+
+// Visits, weighed by how lately the last was (as zoxide does).
+static double frecency(int count, qint64 last, qint64 now) {
+    const qint64 age = now - last;
+    constexpr qint64 hour = 3600 * 1000;
+    const double weight = age < hour ? 4 : age < 24 * hour ? 2 : age < 7 * 24 * hour ? 0.5 : 0.25;
+    return count * weight;
+}
+
+void Places::visited(const QString &path) {
+    if (!path.startsWith('/'))
+        return;
+    // Where it really is (a link such as ~/nas can lead onto a network
+    // drive), asked while the folder's open, so the drive answers.
+    const QString real = QFileInfo(path).canonicalFilePath();
+    const QString clean = real.isEmpty() ? QDir::cleanPath(path) : real;
+    if (NetMounts::contains(clean))
+        return;
+    // Not the trash, whose items are only there to be got back.
+    if (clean == QDir::cleanPath(FileOps::homeTrash() + "/files") || clean.startsWith(FileOps::homeTrash() + '/'))
+        return;
+    readVisits();
+    Visit &visit = m_visits[clean];
+    ++visit.count;
+    visit.last = QDateTime::currentMSecsSinceEpoch();
+    // Kept to the 500 most used, so the file stays small.
+    if (m_visits.size() > 500) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QList<std::pair<double, QString>> ranked;
+        for (auto it = m_visits.cbegin(); it != m_visits.cend(); ++it)
+            ranked << std::pair{frecency(it->count, it->last, now), it.key()};
+        std::sort(ranked.begin(), ranked.end());
+        for (qsizetype i = 0; i < ranked.size() - 400; ++i)
+            m_visits.remove(ranked[i].second);
+    }
+    m_saveVisits.start();
+}
+
+QVariantList Places::frequent(int limit) const {
+    const_cast<Places *>(this)->readVisits();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    struct Ranked {
+        double score;
+        qint64 last;
+        QString path;
+    };
+    QList<Ranked> ranked;
+    for (auto it = m_visits.cbegin(); it != m_visits.cend(); ++it)
+        ranked << Ranked{frecency(it->count, it->last, now), it->last, it.key()};
+    // Alike, the one gone to last first.
+    std::sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b) {
+        return a.score != b.score ? a.score > b.score : a.last != b.last ? a.last > b.last : a.path < b.path;
+    });
+    QVariantList out;
+    // Ones remembered from before a drive was known to be across the
+    // network are passed over too, never asked about.
+    const QStringList mounts = NetMounts::points();
+    for (const auto &[score, last, path] : ranked) {
+        if (out.size() >= limit)
+            break;
+        if (NetMounts::contains(path, mounts) || !QFileInfo(path).isDir())
+            continue;
+        out << QVariantMap{{"path", path}, {"name", path == "/" ? path : QFileInfo(path).fileName()}};
+    }
+    return out;
+}
+
+bool Places::isFolder(const QString &path) {
+    return QFileInfo(path).isDir();
+}
+
+QStringList Places::subfolders(const QString &folder, const QString &prefix, int limit) {
+    QDir::Filters filters = QDir::Dirs | QDir::NoDotAndDotDot;
+    if (prefix.startsWith('.'))
+        filters |= QDir::Hidden;
+    QStringList out;
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    QStringList names = QDir(folder).entryList(filters);
+    std::sort(names.begin(), names.end(), collator);
+    for (const QString &name : std::as_const(names)) {
+        if (!name.startsWith(prefix, Qt::CaseInsensitive))
+            continue;
+        out << QDir(folder).filePath(name);
+        if (out.size() >= limit)
+            break;
+    }
+    return out;
 }
 
 void Places::refresh() {

@@ -9,6 +9,7 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 - **The sidebar** holds everything in your home folder, Folio-pinned folders, Recents, Trash with restore, your drives, and the machines on your tailnet, which open over SFTP.
 - **Right-click** (or Alt+Enter) to open with another app, rename, duplicate, compress, share by Dropbox link, Taildrop or LocalSend, and delete. Copy and paste work with other apps, and nothing is ever overwritten.
 - **Split** the window in two with Ctrl+Alt+N to move things between folders.
+- **Ctrl+K** goes to a folder by a few of its letters ("wkfp" finds ~/Work/folio-plus), the folders gone to most and most lately first, or to a path typed from / or ~. Alt+Return opens the folder on the other side of the split, opening it if needed. After `>` (or with Ctrl+Shift+P) it runs any action by name instead, each with its keys.
 - **Plugins** add sidebar sections, Share entries and views; Tailscale, Dropbox and LocalSend are plugins too. [docs/plugins.md](docs/plugins.md) shows how to write one.
 
 | Columns | Preview |

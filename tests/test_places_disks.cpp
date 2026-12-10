@@ -101,6 +101,43 @@ class PlacesDisksTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    // The folders gone to most, and most lately, first; kept between runs;
+    // gone ones and the trash left out.
+    void visitsRankFoldersByUseAndRecency()
+    {
+        QTemporaryDir home;
+        for (const char *d : {"work", "music", "old", "gone", ".secret", "Work Notes"})
+            QDir(home.path()).mkpath(d);
+        {
+            Places places(home.path());
+            for (int i = 0; i < 3; ++i)
+                places.visited(home.filePath("music"));
+            places.visited(home.filePath("work"));
+            places.visited(home.filePath("work") + "/");
+            places.visited(home.filePath("gone"));
+            places.visited("recent:");
+            const QVariantList ranked = places.frequent();
+            QCOMPARE(ranked.size(), 3);
+            QCOMPARE(ranked[0].toMap().value("path").toString(), home.filePath("music"));
+            QCOMPARE(ranked[1].toMap().value("path").toString(), home.filePath("work"));
+            QCOMPARE(ranked[1].toMap().value("name").toString(), QStringLiteral("work"));
+            QCOMPARE(places.frequent(1).size(), 1);
+            QVERIFY(QDir(home.filePath("gone")).removeRecursively());
+            QCOMPARE(places.frequent().size(), 2);
+        }
+        // Written as it went away, read back.
+        Places again(home.path());
+        QCOMPARE(again.frequent().size(), 2);
+        QCOMPARE(again.frequent()[0].toMap().value("path").toString(), home.filePath("music"));
+
+        // A typed path's last part, finished.
+        QCOMPARE(Places::subfolders(home.path(), "w"), (QStringList{home.filePath("work"), home.filePath("Work Notes")}));
+        QCOMPARE(Places::subfolders(home.path(), "").size(), 4); // Not .secret, nor gone.
+        QCOMPARE(Places::subfolders(home.path(), ".s"), QStringList{home.filePath(".secret")});
+        QVERIFY(Places::isFolder(home.filePath("music")));
+        QVERIFY(!Places::isFolder(home.filePath("gone")));
+    }
+
     void drivesChangeOnlyWhileNoFilesDo()
     {
         // A drive's change waits for every pane's file work, which may be

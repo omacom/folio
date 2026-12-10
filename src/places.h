@@ -34,6 +34,7 @@ public:
     // `home` is overridable for tests; the real home also consults the XDG
     // user-dirs, so renamed or translated folders are found.
     explicit Places(const QString &home = {}, QObject *parent = nullptr);
+    ~Places() override;
 
     QString home() const { return m_home; }
     QVariantList places() const { return m_places; }
@@ -64,6 +65,19 @@ public:
     // hidden from Home, follows it to its new name. Saving either failing says
     // so (failed).
     Q_INVOKABLE void renamed(const QString &from, const QString &to);
+    // Folders opened, for Ctrl+K to offer the ones gone to most, and most
+    // lately: each folder on this computer shown counts as a visit.
+    Q_INVOKABLE void visited(const QString &path);
+    // The folders visited that are still there, {path, name}, the most
+    // used first: visits weigh more the more recent they are. At most
+    // `limit`.
+    Q_INVOKABLE QVariantList frequent(int limit = 50) const;
+    // The folders in `folder` whose names start with `prefix` (ignoring
+    // case), by name, at most `limit`; hidden ones only when the prefix
+    // starts with a dot. For a typed path to be finished.
+    // Whether `path` is a folder (links followed).
+    Q_INVOKABLE static bool isFolder(const QString &path);
+    Q_INVOKABLE static QStringList subfolders(const QString &folder, const QString &prefix, int limit = 20);
 
     // Lets go of the drive at `path`: ejects it when it can be (so a stick
     // or card is safe to pull out), otherwise unmounts it. Off the UI
@@ -138,6 +152,17 @@ private:
     QString legacyBookmarksPath() const;
     QString configPath() const;
     QString hiddenPath() const;
+    QString visitsPath() const;
+    void readVisits();
+    void writeVisits();
+    // Each folder's visits and the last, in ms since the epoch.
+    struct Visit {
+        int count = 0;
+        qint64 last = 0;
+    };
+    QHash<QString, Visit> m_visits;
+    bool m_visitsRead = false;
+    QTimer m_saveVisits;
     QStringList readHidden() const;
     bool writeHidden(const QStringList &names);
     QList<FolioBookmark> readBookmarks(bool *ok = nullptr, bool *fromLegacy = nullptr) const;
