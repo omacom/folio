@@ -100,7 +100,8 @@ inline QByteArray tailnet()
         "a":{"HostName":"studio","DNSName":"studio.example.ts.net.","OS":"linux","Online":true},
         "b":{"HostName":"nas","DNSName":"nas.example.ts.net.","OS":"linux","Online":false},
         "c":{"HostName":"Conference-Room","DNSName":"conference-room.example.ts.net.","OS":"macOS","Online":true},
-        "d":{"HostName":"phone","DNSName":"phone.example.ts.net.","OS":"android","Online":true},
+        "d":{"HostName":"phone","DNSName":"phone.example.ts.net.","OS":"android","Online":true,"TaildropTarget":1},
+        "h":{"HostName":"tablet","DNSName":"tablet.example.ts.net.","OS":"iOS","Online":true,"TaildropTarget":5},
         "e":{"HostName":"build","DNSName":"build.example.ts.net.","OS":"windows","Online":true},
         "f":{"HostName":"old-laptop","DNSName":"old-laptop.example.ts.net.","OS":"linux","Online":true,"Expired":true},
         "g":{"HostName":"guest","DNSName":"guest.example.ts.net.","OS":"macOS","Online":true,"ShareeNode":true}}})";

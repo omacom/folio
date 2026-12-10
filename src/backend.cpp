@@ -484,7 +484,7 @@ void Backend::setPlugins(Plugins *plugins) {
 
 void Backend::openItem(const QString &path) {
     const auto item = m_plugins ? m_plugins->item(path) : std::nullopt;
-    if (!item || m_mounter.busy())
+    if (!item || item->open.isEmpty() || m_mounter.busy())
         return;
     // Remembered as it's asked for, not once it's open: a machine that
     // didn't open (asleep) is still the one to try again, and the sidebar
