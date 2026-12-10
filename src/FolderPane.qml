@@ -50,12 +50,15 @@ FocusScope {
     // Each pane has its own view. The window's own pane is the one
     // remembered between launches; the right pane of a split starts with
     // the view of the pane it was split from.
+    // Whether this pane's view is the one the window remembers: the
+    // window's own pane, not a split's or a tab's.
+    property bool keepsView: !closable
     property string viewMode: host ? host.viewMode : "columns"
-    onViewModeChanged: if (host && !closable) host.viewMode = viewMode
+    onViewModeChanged: if (host && keepsView) host.viewMode = viewMode
     // How big the grid's tiles are, in steps (Ctrl+= / Ctrl+- / Ctrl+0, or
     // Ctrl+scroll), shared and remembered the same way as the view.
     property real zoom: host ? host.zoom : 1
-    onZoomChanged: if (host && !closable) host.zoom = zoom
+    onZoomChanged: if (host && keepsView) host.zoom = zoom
     readonly property var zoomSteps: [0.75, 1, 1.25, 1.5, 2]
     function zoomBy(step) {
         const at = zoomSteps.indexOf(zoom)

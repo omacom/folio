@@ -92,6 +92,9 @@ public:
     bool previewing() const { return m_preview.state() != QProcess::NotRunning; }
 
     Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
+    // A pane taken up again as a new tab starts as a new one would: at
+    // `folder`, with no way back, nothing selected and nothing searched for.
+    Q_INVOKABLE void startOver(const QString &folder);
     Q_INVOKABLE void open(const QString &path);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();

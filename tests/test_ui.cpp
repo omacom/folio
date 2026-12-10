@@ -8359,6 +8359,37 @@ private slots:
         drag(QPoint(tabX("left", 0), y), QPoint(1200, 500));
         QVERIFY(!w->property("split").toBool());
 
+        // Each tab has its own view: changing one's leaves the window's own
+        // pane, and what the window remembers, as they were.
+        QCOMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("list"));
+        eval(QStringLiteral("newTab('left', '%1/a', leftCurrent)").arg(home.path()));
+        eval("leftCurrent.viewMode = 'grid'");
+        QCOMPARE(eval("leftCurrent.viewMode").toString(), QStringLiteral("grid"));
+        QCOMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("list"));
+        QCOMPARE(w->property("viewMode").toString(), QStringLiteral("list"));
+
+        // The window's own pane, moved to the right, closes from its path bar
+        // like any lone right pane.
+        eval("selectTab('left', 0)");
+        eval("moveTabAcross('left', 0, -1)");
+        QTRY_VERIFY(w->property("split").toBool());
+        QCOMPARE(w->property("rightPane").value<QQuickItem *>(), f.leftPane);
+        QVERIFY(f.leftPane->property("closable").toBool());
+        QMetaObject::invokeMethod(f.leftPane, "closeRequested");
+        QTRY_VERIFY(!w->property("split").toBool());
+        QCOMPARE(names("left"), QStringLiteral("a"));
+
+        // Taken up again for the next tab on the left, it starts as a new
+        // tab would: where it's sent, with no way back.
+        f.leftBackend->navigate(home.filePath("b"));
+        QTRY_VERIFY(f.leftBackend->property("canBack").toBool());
+        eval(QStringLiteral("newTab('left', '%1', leftCurrent)").arg(home.path()));
+        QCOMPARE(eval("leftCurrent").value<QQuickItem *>(), f.leftPane);
+        QTRY_COMPARE(f.leftBackend->path(), home.path());
+        QVERIFY(!f.leftBackend->property("canBack").toBool());
+        eval("closeTabAt('left', 0)");
+        QTRY_COMPARE(names("left"), first);
+
         // Ctrl+Shift+PgDn moves the tab shown along its side.
         eval(QStringLiteral("newTab('left', '%1/c', leftCurrent)").arg(home.path()));
         eval("selectTab('left', 0)");
