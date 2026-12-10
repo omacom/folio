@@ -3370,6 +3370,214 @@ private slots:
         QVERIFY(flick->property("contentY").toReal() <= 1500.0 + 0.5);
     }
 
+    void kineticScrollHandlesHighResMouseWheelAndPreservesTouchpad()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Folio 1.0
+            Window {
+                width: 300; height: 200; visible: true
+                Flickable {
+                    id: flick
+                    objectName: "flick"
+                    property int ctrlWheels: 0
+                    anchors.fill: parent
+                    contentWidth: width
+                    contentHeight: 4000
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 1800
+                    maximumFlickVelocity: 5000
+                    KineticScroll { target: flick }
+                    WheelHandler {
+                        acceptedModifiers: Qt.ControlModifier
+                        onWheel: flick.ctrlWheels += 1
+                    }
+                }
+            }
+        )", QUrl("file:///HighResKineticScrollTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *flick = window->findChild<QQuickItem *>("flick");
+        QVERIFY(flick);
+
+        const QPointF center(150, 100);
+        const QPointingDevice *mouse = QPointingDevice::primaryPointingDevice();
+        QPointingDevice touchpad(QStringLiteral("touchpad"), 100,
+                                 QInputDevice::DeviceType::TouchPad,
+                                 QPointingDevice::PointerType::Finger,
+                                 QInputDevice::Capability::Position | QInputDevice::Capability::PixelScroll | QInputDevice::Capability::Scroll,
+                                 5, 2);
+
+        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, Qt::ScrollPhase phase,
+                                   Qt::MouseEventSource source, const QPointingDevice *dev,
+                                   quint64 ts, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            QWheelEvent ev(center, window->mapToGlobal(center), pixelDelta, angleDelta,
+                           Qt::NoButton, mods, phase, false, source, dev);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+
+        // (a) Standard discrete mouse wheel (120 angleDelta): both null pixelDelta (X11/macOS)
+        // and Wayland-style non-null pixelDelta animate smoothly by kWheelStepPixels (96 px).
+        flick->setProperty("contentY", 0);
+        sendWheel(QPoint(), QPoint(0, -120), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 100);
+        QTRY_VERIFY(qAbs(flick->property("contentY").toReal() - 96.0) < 1.0);
+
+        flick->setProperty("contentY", 0);
+        sendWheel(QPoint(0, -15), QPoint(0, -120), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 300);
+        QTRY_VERIFY(qAbs(flick->property("contentY").toReal() - 96.0) < 1.0);
+
+        // Ctrl+wheel with non-null pixelDelta and fractional angleDelta is still left for zoom.
+        flick->setProperty("contentY", 0);
+        sendWheel(QPoint(0, -2), QPoint(0, -15), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 450, Qt::ControlModifier);
+        QTRY_COMPARE(flick->property("ctrlWheels").toInt(), 1);
+        QTest::qWait(150);
+        QCOMPARE(flick->property("contentY").toReal(), 0.0);
+
+        // (b) High-res mouse wheel (e.g. Logitech G502 X Plus on Wayland with emulate_discrete_scroll=0):
+        // fractional angleDelta with tiny non-null pixelDelta scales proportionally to kWheelStepPixels.
+        // Single 15-unit tick (1/8 notch) -> 12 px.
+        flick->setProperty("contentY", 0);
+        sendWheel(QPoint(0, -2), QPoint(0, -15), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 600);
+        QTRY_VERIFY(qAbs(flick->property("contentY").toReal() - 12.0) < 1.0);
+
+        // Single 30-unit tick (1/4 notch) -> 24 px.
+        flick->setProperty("contentY", 0);
+        sendWheel(QPoint(0, -4), QPoint(0, -30), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 800);
+        QTRY_VERIFY(qAbs(flick->property("contentY").toReal() - 24.0) < 1.0);
+
+        // 8 fractional 15-unit ticks (= 1 physical notch) with alternating pixelDelta (including 0,
+        // matching QtWayland's accumulated remainder) accumulate cleanly to 96 px without resetting.
+        flick->setProperty("contentY", 0);
+        const int pixPattern[8] = { -2, -1, 0, -2, -2, -1, 0, -2 };
+        for (int i = 0; i < 8; ++i)
+            sendWheel(QPoint(0, pixPattern[i]), QPoint(0, -15), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 1000 + i * 2);
+        QTRY_VERIFY(qAbs(flick->property("contentY").toReal() - 96.0) < 1.0);
+
+        // Fast continuous high-res spin (24 ticks of -15 spaced 5 ms apart = 3 notches -> 288 px):
+        // must make progress during the spin (no stall) and settle at 288 px.
+        flick->setProperty("contentY", 0);
+        for (int i = 0; i < 24; ++i) {
+            sendWheel(QPoint(0, -2), QPoint(0, -15), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 1300 + i * 5);
+            QTest::qWait(5);
+        }
+        QVERIFY(flick->property("contentY").toReal() > 50.0);
+        QTRY_VERIFY(qAbs(flick->property("contentY").toReal() - 288.0) < 1.5);
+
+        // Horizontal high-res wheel tilt on a horizontal Flickable scales proportionally as well.
+        QQmlComponent horizComp(&engine);
+        horizComp.setData(R"(
+            import QtQuick
+            import Folio 1.0
+            Window {
+                width: 300; height: 200; visible: true
+                Flickable {
+                    id: hflick
+                    objectName: "hflick"
+                    anchors.fill: parent
+                    contentWidth: 2000
+                    contentHeight: height
+                    boundsBehavior: Flickable.StopAtBounds
+                    KineticScroll { target: hflick; horizontal: true }
+                }
+            }
+        )", QUrl("file:///HorizHighResKineticScrollTest.qml"));
+        QVERIFY2(horizComp.isReady(), qPrintable(horizComp.errorString()));
+        std::unique_ptr<QObject> hRoot(horizComp.create());
+        QVERIFY(hRoot);
+        auto *hWindow = qobject_cast<QQuickWindow *>(hRoot.get());
+        QVERIFY(hWindow);
+        QVERIFY(QTest::qWaitForWindowExposed(hWindow));
+        auto *hflick = hWindow->findChild<QQuickItem *>("hflick");
+        QVERIFY(hflick);
+        {
+            QWheelEvent ev(center, hWindow->mapToGlobal(center), QPoint(-4, 0), QPoint(-30, 0),
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false,
+                           Qt::MouseEventNotSynthesized, mouse);
+            ev.setTimestamp(1800);
+            QCoreApplication::sendEvent(hWindow, &ev);
+        }
+        QTRY_VERIFY(qAbs(hflick->property("contentX").toReal() - 24.0) < 1.0);
+
+        // (c) Genuine touchpad and continuous pixel-scroll events pass through untouched:
+        // (c1) Wayland touchpad gesture (ScrollBegin/ScrollUpdate with MouseEventSynthesizedBySystem):
+        // Qt Quick drags 1:1 by pixelDelta (NOT angleDelta * 96/120 = 768 px).
+        flick->setProperty("contentY", 500);
+        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollBegin, Qt::MouseEventNotSynthesized, mouse, 2000);
+        sendWheel(QPoint(0, -20), QPoint(0, -240), Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, mouse, 2016);
+        sendWheel(QPoint(0, -20), QPoint(0, -240), Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, mouse, 2032);
+        sendWheel(QPoint(0, -20), QPoint(0, -240), Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, mouse, 2048);
+        sendWheel(QPoint(0, -20), QPoint(0, -240), Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, mouse, 2064);
+        const qreal afterPadUpdates = flick->property("contentY").toReal();
+        QVERIFY2(afterPadUpdates > 515.0 && afterPadUpdates <= 580.5,
+                 qPrintable(QStringLiteral("Expected 1:1 touchpad drag within (515, 580.5], got %1").arg(afterPadUpdates)));
+        // End with zero velocity after pause so no coast or wheel animation runs afterwards.
+        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem, mouse, 2250);
+        QTest::qWait(150);
+        QCOMPARE(flick->property("contentY").toReal(), afterPadUpdates);
+
+        // (c2) Direct KineticScroll pass-through checks on a non-interactive target:
+        // verifies KineticScroll itself never intercepts TouchPad, synthesized continuous,
+        // or pixel-only events, and arrests any active wheel animation when they arrive.
+        QQmlComponent passComp(&engine);
+        passComp.setData(R"(
+            import QtQuick
+            import Folio 1.0
+            Item {
+                id: dummy
+                width: 300; height: 200
+                property real contentX: 0
+                property real contentY: 500
+                property real contentWidth: 300
+                property real contentHeight: 2000
+                property real originX: 0
+                property real originY: 0
+                function cancelFlick() {}
+                KineticScroll { target: dummy }
+            }
+        )", QUrl("file:///PassThroughKineticScrollTest.qml"));
+        QVERIFY2(passComp.isReady(), qPrintable(passComp.errorString()));
+        std::unique_ptr<QObject> passRoot(passComp.create());
+        auto *dummy = qobject_cast<QQuickItem *>(passRoot.get());
+        QVERIFY(dummy);
+
+        const auto sendToDummy = [&](QPoint pixelDelta, QPoint angleDelta, Qt::ScrollPhase phase,
+                                     Qt::MouseEventSource source, const QPointingDevice *dev, quint64 ts) {
+            QWheelEvent ev(center, center, pixelDelta, angleDelta,
+                           Qt::NoButton, Qt::NoModifier, phase, false, source, dev);
+            ev.setTimestamp(ts);
+            ev.ignore();
+            QCoreApplication::sendEvent(dummy, &ev);
+            return ev.isAccepted();
+        };
+
+        // X11/XCB-style TouchPad with NoScrollPhase & non-null pixelDelta passes through untouched.
+        QVERIFY(!sendToDummy(QPoint(0, -10), QPoint(0, -120), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, &touchpad, 2400));
+        // X11/XCB libinput-style TouchPad with NoScrollPhase & null pixelDelta also passes through.
+        QVERIFY(!sendToDummy(QPoint(0, 0), QPoint(0, -120), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, &touchpad, 2410));
+        // Wayland axis_source_continuous (e.g. TrackPoint: NoScrollPhase + SynthesizedBySystem) passes through.
+        QVERIFY(!sendToDummy(QPoint(0, -10), QPoint(0, -120), Qt::NoScrollPhase, Qt::MouseEventSynthesizedBySystem, mouse, 2420));
+        // Pure pixel-only event (angleDelta == 0) passes through.
+        QVERIFY(!sendToDummy(QPoint(0, -10), QPoint(0, 0), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 2430));
+        QTest::qWait(150);
+        QCOMPARE(dummy->property("contentY").toReal(), 500.0);
+
+        // TouchPad event mid-wheel-animation arrests the wheel animation immediately.
+        QVERIFY(sendToDummy(QPoint(0, -2), QPoint(0, -120), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, mouse, 2600));
+        QTest::qWait(25);
+        QVERIFY(!sendToDummy(QPoint(0, -4), QPoint(0, -30), Qt::NoScrollPhase, Qt::MouseEventNotSynthesized, &touchpad, 2625));
+        const qreal arrestedY = dummy->property("contentY").toReal();
+        QTest::qWait(150);
+        QCOMPARE(dummy->property("contentY").toReal(), arrestedY);
+        QVERIFY(arrestedY < 596.0);
+    }
+
     void columnsBandSelectsFromEmptySpaceWithoutNegativeScroll()
     {
         QTemporaryDir dir;

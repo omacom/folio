@@ -9,10 +9,10 @@
 #include <QVector>
 
 // Adds kinetic momentum after touchpad scroll gestures (Qt::ScrollEnd) and
-// smooth easing for discrete mouse-wheel notches on a Flickable (ListView,
-// GridView, or horizontal columns Flickable). Ctrl+wheel is left untouched
-// for zoom, and platforms that already deliver Qt::ScrollMomentum never
-// double-coast.
+// smooth easing for mouse-wheel scrolling (both discrete notches and high-res
+// wheels) on a Flickable (ListView, GridView, or horizontal columns Flickable).
+// Ctrl+wheel is left untouched for zoom, and platforms that already deliver
+// Qt::ScrollMomentum never double-coast.
 class KineticScroll : public QObject {
     Q_OBJECT
     Q_PROPERTY(QQuickItem *target READ target WRITE setTarget NOTIFY targetChanged)
