@@ -3856,6 +3856,91 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
     }
+
+    void physicalMountsFromMountInfoSkipsAutofsNetworkAndCoveredMounts()
+    {
+        const QByteArray mountInfo =
+            // System mounts, pseudo filesystems, loop and zram: all excluded.
+            "35 2 0:32 /@ / rw,noatime shared:1 - btrfs /dev/nvme0n1p2 rw\n"
+            "67 35 259:1 / /boot rw,relatime shared:2 - vfat /dev/nvme0n1p1 rw\n"
+            "99 35 0:32 /@home /home rw,noatime shared:3 - btrfs /dev/nvme0n1p2 rw\n"
+            "100 35 7:0 / /mnt/loop rw - ext4 /dev/loop0 rw\n"
+            "101 35 253:0 / /mnt/zram rw - ext4 /dev/zram0 rw\n"
+            "102 35 0:85 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+            "103 35 0:87 / /run/user/1000/doc rw - fuse.portal portal rw\n"
+            "104 35 0:90 / /mnt/nfs rw - nfs4 server:/export rw\n"
+            // Unmounted systemd automount: excluded without probing.
+            "50 35 0:44 / /mnt/seagate rw,relatime shared:22 - autofs systemd-1 rw,direct\n"
+            // Systemd automount with a physical disk mounted on top: topmost exfat wins.
+            "51 35 0:45 / /mnt/usb rw,relatime shared:23 - autofs systemd-1 rw,direct\n"
+            "200 51 8:1 / /mnt/usb rw,nosuid,nodev shared:24 - exfat /dev/sda1 rw\n"
+            // Systemd automount with a CIFS share mounted on top: excluded.
+            "52 35 0:46 / /mnt/ugreen/personal rw,relatime shared:25 - autofs systemd-1 rw,direct\n"
+            "201 52 0:74 / /mnt/ugreen/personal rw shared:26 - cifs //192.168.1.187/personal_folder rw\n"
+            // Physical block mounts covered by tmpfs or cifs: hidden.
+            "202 35 8:17 / /mnt/covered-tmpfs rw - ext4 /dev/sdb1 rw\n"
+            "203 202 0:91 / /mnt/covered-tmpfs rw - tmpfs tmpfs rw\n"
+            "204 35 8:33 / /mnt/covered-cifs rw - ext4 /dev/sdc1 rw\n"
+            "205 204 0:92 / /mnt/covered-cifs rw - cifs //nas/share rw\n"
+            // Physical fuseblk (NTFS-3G) with no optional fields and multiple optional fields.
+            "206 35 8:49 / /mnt/ntfs rw - fuseblk /dev/sdd1 rw\n"
+            "207 35 8:65 / /run/media/me/Caf\xc3\xa9\\040USB\\011\\134040 rw shared:30 master:1 - ext4 /dev/sde1 rw\n"
+            // Reversed line order (e.g. mount --move): tmpfs covers btrfs via parent_id even though it appears first.
+            "211 210 0:93 / /mnt/moved rw - tmpfs tmpfs rw\n"
+            "210 35 8:113 / /mnt/moved rw - btrfs /dev/sdh1 rw\n"
+            // Reversed line order with a physical disk on top of autofs: exfat still wins.
+            "213 212 8:129 / /mnt/moved-usb rw - exfat /dev/sdi1 rw\n"
+            "212 35 0:47 / /mnt/moved-usb rw - autofs systemd-1 rw,direct\n"
+            // Ancestor-covered mount: CIFS over /mnt/parent hides the sibling disk at /mnt/parent/disk,
+            // while a disk mounted on top of that CIFS parent remains reachable.
+            "214 35 8:145 / /mnt/parent/disk rw - ext4 /dev/sdj1 rw\n"
+            "215 35 0:94 / /mnt/parent rw - cifs //nas/parent rw\n"
+            "216 215 8:161 / /mnt/parent/disk rw - ext4 /dev/sdk1 rw\n"
+            // Child mount inside a physical mount does not hide its parent.
+            "217 200 8:177 / /mnt/usb/sub rw - ext4 /dev/sdl1 rw\n"
+            // Malformed lines ignored cleanly.
+            "\n"
+            "broken short line\n"
+            "208 35 8:81 / relative/path rw - ext4 /dev/sdf1 rw\n"
+            "209 35 8:97 / /mnt/no-sep rw shared:31 ext4 /dev/sdg1 rw\n";
+
+        const QList<Places::Mount> mounts = Places::physicalMountsFromMountInfo(mountInfo);
+        QCOMPARE(mounts.size(), 6);
+
+        QCOMPARE(mounts.at(0).root, QString("/mnt/usb"));
+        QCOMPARE(mounts.at(0).device, QString("/dev/sda1"));
+        QCOMPARE(mounts.at(0).type, QString("exfat"));
+
+        QCOMPARE(mounts.at(1).root, QString("/mnt/ntfs"));
+        QCOMPARE(mounts.at(1).device, QString("/dev/sdd1"));
+        QCOMPARE(mounts.at(1).type, QString("fuseblk"));
+
+        QCOMPARE(mounts.at(2).root, QString::fromUtf8("/run/media/me/Caf\xc3\xa9 USB\t\\040"));
+        QCOMPARE(mounts.at(2).device, QString("/dev/sde1"));
+        QCOMPARE(mounts.at(2).type, QString("ext4"));
+
+        QCOMPARE(mounts.at(3).root, QString("/mnt/moved-usb"));
+        QCOMPARE(mounts.at(3).device, QString("/dev/sdi1"));
+        QCOMPARE(mounts.at(3).type, QString("exfat"));
+
+        QCOMPARE(mounts.at(4).root, QString("/mnt/parent/disk"));
+        QCOMPARE(mounts.at(4).device, QString("/dev/sdk1"));
+        QCOMPARE(mounts.at(4).type, QString("ext4"));
+
+        QCOMPARE(mounts.at(5).root, QString("/mnt/usb/sub"));
+        QCOMPARE(mounts.at(5).device, QString("/dev/sdl1"));
+        QCOMPARE(mounts.at(5).type, QString("ext4"));
+
+        // A self-parented namespace root (id == parentId) must not treat itself
+        // as a covering child that hides every physical mount beneath it.
+        const QByteArray selfParentedRoot =
+            "1 1 0:32 / / rw - btrfs /dev/nvme0n1p2 rw\n"
+            "20 1 8:1 / /mnt/usb rw - exfat /dev/sda1 rw\n";
+        const QList<Places::Mount> underSelfRoot = Places::physicalMountsFromMountInfo(selfParentedRoot);
+        QCOMPARE(underSelfRoot.size(), 1);
+        QCOMPARE(underSelfRoot.at(0).root, QString("/mnt/usb"));
+        QCOMPARE(underSelfRoot.at(0).device, QString("/dev/sda1"));
+    }
 };
 
 QTEST_MAIN(PlacesDisksTests)
