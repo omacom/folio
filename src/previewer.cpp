@@ -298,7 +298,13 @@ void Previewer::relist() {
         }
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, locale, latest, generation] {
-        return FolderModel::list(folder, showHidden, sort, nullptr, [&] { return *latest != generation; }, locale, foldersFirst);
+        const auto stop = [&] { return *latest != generation; };
+        const QStringList trashDirs = FileOps::inTrash(folder) ? FileOps::trashDirs() : QStringList();
+        const bool inTrashRoot = std::any_of(trashDirs.cbegin(), trashDirs.cend(),
+                                             [&](const QString &d) { return QDir::cleanPath(d + "/files") == folder; });
+        return inTrashRoot
+            ? FolderModel::listTrash(trashDirs, {}, showHidden, sort, stop, 1000, locale, {}, foldersFirst)
+            : FolderModel::list(folder, showHidden, sort, nullptr, stop, locale, foldersFirst);
     }));
 }
 

@@ -18,6 +18,7 @@ Item {
     required property string extension
     required property var size
     required property var modified
+    property var deleted: null
     required property int itemCount
     required property string icon
     required property bool selected
@@ -198,7 +199,7 @@ Item {
             Layout.preferredWidth: row.metaWidth
             Layout.leftMargin: 12
             horizontalAlignment: Text.AlignLeft
-            text: Format.when(row.modified, translator.dateLocale)
+            text: Format.when(row.deleted && !isNaN(row.deleted.getTime()) ? row.deleted : row.modified, translator.dateLocale)
             color: theme.secondaryForeground
             size: 12
             elide: Text.ElideRight

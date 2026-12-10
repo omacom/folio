@@ -3103,6 +3103,98 @@ private slots:
         QVERIFY(FolderModel::listTrash(dirs, {}, false, "name", [&] { return ++checks > 2; }).isEmpty());
     }
 
+    void trashSortsByDeletionDateAndDefaultsToNewest()
+    {
+        QTemporaryDir home, other;
+        QVERIFY(QDir().mkpath(home.filePath("files/folder")));
+        QVERIFY(QDir().mkpath(home.filePath("info")));
+        QVERIFY(QDir().mkpath(other.filePath("files")));
+        QVERIFY(QDir().mkpath(other.filePath("info")));
+
+        const auto setMtime = [](const QString &path, const QDateTime &dt) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+            QVERIFY(f.setFileTime(dt, QFileDevice::FileModificationTime));
+        };
+        const auto writeNote = [](const QString &infoPath, const QString &from, const QString &isoDate) {
+            write(infoPath, "[Trash Info]\nPath=" + QUrl::toPercentEncoding(from, "/")
+                                + "\nDeletionDate=" + isoDate.toUtf8() + "\n");
+        };
+
+        // `newer-mtime.txt` has the newest mtime but was deleted earliest;
+        // `older-mtime.txt` (on another drive) has the oldest mtime but was deleted last;
+        // `no-note.txt` has no .trashinfo and falls back to its mtime in between.
+        const QString pEarly = home.filePath("files/newer-mtime.txt");
+        const QString pLate = other.filePath("files/older-mtime.txt");
+        const QString pFallback = home.filePath("files/no-note.txt");
+        const QString pNested = home.filePath("files/folder/nested.txt");
+        write(pEarly, "a");
+        write(pLate, "b");
+        write(pFallback, "c");
+        write(pNested, "d");
+
+        const QDateTime earlyMtime(QDate(2026, 11, 20), QTime(12, 0));
+        const QDateTime lateMtime(QDate(2020, 1, 1), QTime(12, 0));
+        const QDateTime fallbackMtime(QDate(2026, 11, 5), QTime(12, 0));
+        setMtime(pEarly, earlyMtime);
+        setMtime(pLate, lateMtime);
+        setMtime(pFallback, fallbackMtime);
+        setMtime(pNested, lateMtime);
+
+        writeNote(home.filePath("info/newer-mtime.txt.trashinfo"), "/tmp/newer-mtime.txt", "2026-11-01T09:00:00");
+        writeNote(other.filePath("info/older-mtime.txt.trashinfo"), "/mnt/older-mtime.txt", "2026-11-10T18:30:00");
+        writeNote(home.filePath("info/folder.trashinfo"), "/tmp/folder", "2026-11-08T10:00:00");
+
+        const QStringList dirs{home.path(), other.path()};
+        const auto newest = FolderModel::listTrash(dirs, {}, false, "modified");
+        QCOMPARE(newest.size(), 4);
+        QCOMPARE(newest.at(0).name, QString("older-mtime.txt"));
+        QCOMPARE(newest.at(1).name, QString("folder"));
+        QCOMPARE(newest.at(2).name, QString("no-note.txt"));
+        QCOMPARE(newest.at(3).name, QString("newer-mtime.txt"));
+        // Real file mtime stays intact for thumbnail cache checks, while deleted carries DeletionDate.
+        QCOMPARE(newest.at(0).modified.toSecsSinceEpoch(), lateMtime.toSecsSinceEpoch());
+        QCOMPARE(newest.at(0).deleted, QDateTime(QDate(2026, 11, 10), QTime(18, 30)));
+        QVERIFY(!newest.at(2).deleted.isValid());
+
+        const auto oldest = FolderModel::listTrash(dirs, {}, false, "oldest");
+        QCOMPARE(oldest.size(), 4);
+        QCOMPARE(oldest.at(0).name, QString("newer-mtime.txt"));
+        QCOMPARE(oldest.at(1).name, QString("no-note.txt"));
+        QCOMPARE(oldest.at(2).name, QString("folder"));
+        QCOMPARE(oldest.at(3).name, QString("older-mtime.txt"));
+
+        // Searching inside Trash gives nested matches their enclosing trashed folder's DeletionDate.
+        const auto searched = FolderModel::listTrash(dirs, "nested", false, "modified");
+        QCOMPARE(searched.size(), 1);
+        QCOMPARE(searched.at(0).name, QString("folder/nested.txt"));
+        QCOMPARE(searched.at(0).deleted, QDateTime(QDate(2026, 11, 8), QTime(10, 0)));
+
+        // Trash defaults to newest first without inheriting ~'s sort, while per-folder overrides still persist.
+        QTemporaryDir userHome;
+        const auto restoreData = dataHomeAt(userHome.filePath(".local/share"));
+        const QString trash = QDir::cleanPath(FileOps::homeTrash() + "/files");
+        QVERIFY(QDir().mkpath(trash + "/sub"));
+
+        Backend backend(userHome.path());
+        backend.navigate(userHome.path());
+        backend.chooseSort("size");
+        QCOMPARE(Backend::sortFor(trash), QString("modified"));
+        QCOMPARE(Backend::sortFor(trash + "/sub"), QString("name"));
+
+        backend.navigate(trash);
+        QCOMPARE(backend.folder()->sortMode(), QString("modified"));
+        backend.chooseSort("name");
+        QCOMPARE(Backend::sortFor(trash), QString("name"));
+        QCOMPARE(Backend::sortFor(trash + "/sub"), QString("name"));
+        backend.chooseSort("oldest");
+        QCOMPARE(Backend::sortFor(trash), QString("oldest"));
+        QCOMPARE(Backend::sortFor(trash + "/sub"), QString("oldest"));
+        backend.chooseSort("modified");
+        QCOMPARE(Backend::sortFor(trash), QString("modified"));
+        QCOMPARE(Backend::sortFor(trash + "/sub"), QString("name"));
+    }
+
     void folderSortsFiveWays()
     {
         QVector<FolderModel::Entry> e(5);

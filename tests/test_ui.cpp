@@ -8266,6 +8266,88 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void trashViewsDisplayDeletionDate()
+    {
+        QTemporaryDir data, home;
+        const auto restore = dataHomeAt(data.path());
+        QVERIFY(QDir().mkpath(data.filePath("Trash/files/old-folder")));
+        QVERIFY(QDir().mkpath(data.filePath("Trash/info")));
+
+        const QString trashedFile = data.filePath("Trash/files/notes.txt");
+        write(trashedFile, "hello");
+        const QDateTime oldMtime(QDate(2020, 1, 2), QTime(8, 0));
+        {
+            QFile f(trashedFile);
+            QVERIFY(f.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+            QVERIFY(f.setFileTime(oldMtime, QFileDevice::FileModificationTime));
+        }
+        write(data.filePath("Trash/info/notes.txt.trashinfo"),
+              "[Trash Info]\nPath=/tmp/notes.txt\nDeletionDate=2025-11-10T14:25:00\n");
+        write(data.filePath("Trash/info/old-folder.trashinfo"),
+              "[Trash Info]\nPath=/tmp/old-folder\nDeletionDate=2025-11-12T09:15:00\n");
+
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+        std::unique_ptr<QQmlPropertyMap> plugins(QQmlPropertyMap::create());
+        plugins->insert("views", QVariantMap{});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", plugins.get());
+
+        const QString trash = data.filePath("Trash/files");
+        backend.navigate(trash);
+        QTRY_COMPARE(backend.folder()->count(), 2);
+        QCOMPARE(backend.folder()->sortMode(), QString("modified"));
+        // Most recently deleted (old-folder on Nov 12) comes before notes.txt (Nov 10).
+        QCOMPARE(backend.folder()->get(0).value("name").toString(), QString("old-folder"));
+        QCOMPARE(backend.folder()->get(1).value("name").toString(), QString("notes.txt"));
+
+        // Verify both FolderList (FileRow) and FolderGrid (FileTile) bind the deleted role
+        // and display DeletionDate instead of the 2020 mtime.
+        for (const QString &viewType : {QString("FolderList"), QString("FolderGrid")}) {
+            QQmlComponent component(&engine);
+            component.setData(QString(R"(
+                import QtQuick
+                Window {
+                    width: 800; height: 400; visible: true
+                    %1 { id: view; objectName: "view"; anchors.fill: parent }
+                }
+            )").arg(viewType).toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/TrashDateViewTest.qml"));
+            std::unique_ptr<QObject> root(component.create());
+            QVERIFY2(root, qPrintable(component.errorString()));
+            auto *window = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+            auto *view = root->findChild<QQuickItem *>("view");
+            QVERIFY(view);
+
+            auto textsIn = [&](int idx) {
+                QQuickItem *delegate = nullptr;
+                QMetaObject::invokeMethod(view, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, delegate), Q_ARG(int, idx));
+                QStringList out;
+                if (!delegate)
+                    return out;
+                for (auto *item : delegate->findChildren<QQuickItem *>()) {
+                    const QVariant t = item->property("text");
+                    if (t.isValid() && !t.toString().isEmpty())
+                        out << t.toString();
+                }
+                return out;
+            };
+            QTRY_VERIFY(!textsIn(0).isEmpty() && !textsIn(1).isEmpty());
+            const QString folderText = textsIn(0).join(" | ");
+            const QString fileText = textsIn(1).join(" | ");
+            QVERIFY2(folderText.contains("25") && !folderText.contains("20"),
+                     qPrintable(viewType + " folder: " + folderText));
+            QVERIFY2(fileText.contains("25") && !fileText.contains("20"),
+                     qPrintable(viewType + " file: " + fileText));
+        }
+    }
 };
 
 QTEST_MAIN(UiTests)

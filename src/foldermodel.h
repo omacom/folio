@@ -54,6 +54,7 @@ public:
         IsDirRole,
         SizeRole,
         ModifiedRole,
+        DeletedRole,
         KindRole,
         MimeRole,
         ExtensionRole,
@@ -70,6 +71,8 @@ public:
         bool isDir = false;
         qint64 size = 0;
         QDateTime modified;
+        // When a trashed item was deleted, from its .trashinfo note; invalid outside Trash.
+        QDateTime deleted;
         QString kind;
         QString mime;
         // A file's extension; a plugin item's subtitle.

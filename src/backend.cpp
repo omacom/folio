@@ -177,14 +177,19 @@ QHash<QString, QString> readSorts(QSettings &settings) {
 }
 
 // What `path` takes from the folders above it. Views (Recents, plugins')
-// have nothing above them.
+// have nothing above them; Trash defaults to newest first (most recently
+// deleted) rather than inheriting ~'s order.
 QString inherited(const QHash<QString, QString> &sorts, QString path) {
+    if (FolderModel::isTrash(path))
+        return "modified";
     if (FolderModel::isView(path) || !path.startsWith('/'))
         return "name";
     while (path != "/") {
         path = QFileInfo(path).path();
         if (sorts.contains(path))
             return sorts.value(path);
+        if (FolderModel::isTrash(path))
+            return "name";
     }
     return "name";
 }
