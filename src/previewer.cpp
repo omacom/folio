@@ -56,6 +56,8 @@ QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &ext
             return "image";
         return "thumbnail";
     }
+    if (OfficeRender::handles(mime, extension))
+        return "office";
     if (listsArchive(mime))
         return "archive";
     if (mime == "text/markdown")
@@ -338,6 +340,8 @@ QVariantMap Previewer::item() const {
 QString Previewer::url() const {
     if (m_index < 0 || m_index >= m_entries.size())
         return {};
+    if (!m_rendered.isEmpty())
+        return QUrl::fromLocalFile(m_rendered).toString();
     return QUrl::fromLocalFile(m_entries.at(m_index).path).toString();
 }
 
@@ -470,6 +474,40 @@ void Previewer::setIndex(int index, bool report) {
     m_readType.clear();
     m_linkTarget = isInvalidLink(e) ? QFileInfo(e.path).readSymLink() : QString();
     m_readingText = false;
+    m_rendered.clear();
+    m_renderError.clear();
+    m_sheets = false;
+    if (m_office)
+        m_office->cancel();
+    // An office file shows the PDF LibreOffice made of it: the one kept from
+    // last time, or a new one, rendered in the background.
+    if (m_viewer == "office") {
+        const QString pdf = OfficeRender::cached(e.path);
+        if (!pdf.isEmpty()) {
+            m_rendered = pdf;
+            m_sheets = OfficeRender::isSheet(e.mime, e.extension);
+            m_viewer = "pdf";
+        } else {
+            if (!m_office) {
+                m_office = new OfficeRender(this);
+                connect(m_office, &OfficeRender::done, this,
+                        [this](const QString &path, const QString &made, const QString &error) {
+                    if (m_index < 0 || m_index >= m_entries.size() || m_entries.at(m_index).path != path)
+                        return; // Stepped on to another item while this was rendered.
+                    const FolderModel::Entry &shown = m_entries.at(m_index);
+                    if (made.isEmpty()) {
+                        m_renderError = error;
+                    } else {
+                        m_rendered = made;
+                        m_sheets = OfficeRender::isSheet(shown.mime, shown.extension);
+                        m_viewer = "pdf";
+                    }
+                    emit changed();
+                });
+            }
+            m_office->render(e.path, e.mime, e.extension);
+        }
+    }
 
     // A folder's count and first pictures, a text's opening part and an
     // archive's names are read off the UI thread: a big folder, or any file
@@ -494,6 +532,9 @@ void Previewer::setIndex(int index, bool report) {
                 m_entries[m_index] = entry;
             m_text = read;
             m_viewer = viewerFor(entry.mime, entry.isDir, entry.extension);
+            // An office file its name didn't give away is left to its thumbnail.
+            if (m_viewer == "office")
+                m_viewer = "other";
             m_readingText = false;
             // A ".txt" that turns out to be binary is shown as a plain file.
             if ((m_viewer == "text" || m_viewer == "markdown") && m_text.isEmpty() && entry.size > 0)
