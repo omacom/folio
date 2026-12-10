@@ -5179,6 +5179,23 @@ private slots:
         QCOMPARE(Backend::complete("~/c", h, h), QString("~/c"));               // hidden stays hidden
         QCOMPARE(Backend::complete("Wo", h, h), QString("Work/"));
         QCOMPARE(Backend::complete("Wo", h, "recent:"), QString("Work/"));
+
+        Backend backend(h);
+        QCOMPARE(backend.suggestPaths("~/work/FO"), QStringList());              // only the last part ignores case
+        QCOMPARE(backend.suggestPaths("~/Work/FO"), QStringList({"~/Work/folio/", "~/Work/forge/"}));
+        QCOMPARE(backend.suggestPaths("~/"), QStringList({"~/Documents/", "~/Work/"}));
+        QCOMPARE(backend.suggestPaths("~/.c"), QStringList("~/.config/"));
+        QCOMPARE(backend.suggestPaths(""), QStringList());
+        QCOMPARE(backend.suggestPaths("sftp://host/"), QStringList());
+        QCOMPARE(backend.suggestPaths("recent:"), QStringList());
+        // On a server, a relative path isn't looked up, not even to see whether
+        // the folder shown is still there (gone, it would mean home). Others are.
+        const QString server = Mounter::root() + "/sftp:host=gone";
+        QCOMPARE(Backend::suggest("Wo", h, server), QStringList());
+        QCOMPARE(Backend::suggest("./Wo", h, server), QStringList());
+        QCOMPARE(Backend::suggest(server + "/Wo", h, h), QStringList());
+        QCOMPARE(Backend::suggest("~/Wo", h, server), QStringList("~/Work/"));
+        QCOMPARE(Backend::suggest(h + "/Wo", h, server), QStringList(h + "/Work/"));
     }
 
     void backendKeepsTheWorkingDirectoryOnItsFolder()

@@ -141,6 +141,8 @@ public:
     Q_INVOKABLE QString typedPath() const;
     Q_INVOKABLE bool goTyped(const QString &text);
     Q_INVOKABLE QString completePath(const QString &text) const;
+    // The folders a path being typed could go on to, whatever the case.
+    Q_INVOKABLE QStringList suggestPaths(const QString &text) const;
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.
     Q_INVOKABLE void togglePreview(const QString &path);
@@ -168,6 +170,8 @@ public:
 
     static QString expandTyped(const QString &text, const QString &home, const QString &current);
     static QString complete(const QString &text, const QString &home, const QString &current);
+    static QStringList suggest(const QString &text, const QString &home, const QString &current);
+    static QStringList completions(const QString &text, const QString &home, const QString &current, Qt::CaseSensitivity cs);
     static QString mountLabel(const QString &mountFolder);
     // A server address (sftp://, smb://, nfs://, ftp://, ftps://, dav://,
     // davs://, or \\server\share) as GIO mounts it, or empty when the text
