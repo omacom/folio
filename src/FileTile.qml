@@ -30,6 +30,9 @@ Item {
     // Ctrl+arrows, or taken out with Ctrl+Space): a thin frame shows where
     // Ctrl+Space would act.
     property bool cursor: false
+    // The keyboard's cursor resting on it, moved there by the keyboard: a
+    // name cut short is then shown whole after a moment.
+    property bool keyTip: false
     // Cut and not yet pasted: its picture faded and its name in the colour of
     // a disabled menu entry.
     readonly property bool cut: fileOps.cutCount > 0 && fileOps.isCut(path)
@@ -105,6 +108,16 @@ Item {
         maximumLineCount: 2
         elide: Text.ElideRight
         lineHeight: 1.15
+        HoverHandler { id: labelHover }
+        Loader {
+            active: label.truncated
+            sourceComponent: NameTip {
+                target: label
+                hovered: labelHover.hovered
+                pointer: labelHover.point.position
+                keyed: tile.keyTip
+            }
+        }
     }
 
     // Size and when, quietly, under the name: "28.0 KB · 2:14 PM" today,

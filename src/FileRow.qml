@@ -29,6 +29,9 @@ Item {
     // Ctrl+arrows, or taken out with Ctrl+Space): a thin frame shows where
     // Ctrl+Space would act.
     property bool cursor: false
+    // The keyboard's cursor resting on it, moved there by the keyboard: a
+    // name cut short is then shown whole after a moment.
+    property bool keyTip: false
     // Cut and not yet pasted: drawn in the colour of a disabled menu entry.
     readonly property bool cut: fileOps.cutCount > 0 && fileOps.isCut(path)
     // In a column to the left: the folder the next column is showing.
@@ -172,12 +175,23 @@ Item {
         // mirrored: left as they are, they'd follow their own script, and a
         // Latin name would sit at the far end of a right-to-left row.
         FolioText {
+            id: nameText
             Layout.fillWidth: true
             Layout.minimumWidth: 120
             horizontalAlignment: Text.AlignLeft
             text: row.name
             color: row.cut ? theme.secondaryForeground : row.current ? theme.accent : theme.foreground
             elide: Text.ElideMiddle
+            HoverHandler { id: nameHover }
+            Loader {
+                active: nameText.truncated
+                sourceComponent: NameTip {
+                    target: nameText
+                    hovered: nameHover.hovered
+                    pointer: nameHover.point.position
+                    keyed: row.keyTip
+                }
+            }
         }
         // The size and date columns grow with the text, so the system's text
         // size doesn't push them into the name.

@@ -83,6 +83,9 @@ GridView {
         zoom: grid.tileZoom
         current: selected
         cursor: GridView.isCurrentItem && !selected
+        // Not while scrolled out of sight: the tip isn't clipped with it.
+        keyTip: GridView.isCurrentItem && grid.activeFocus && selecting.keyed
+                && y + height > grid.contentY && y < grid.contentY + grid.height
         onClicked: (modifiers) => { selecting.click(index, modifiers); grid.forceActiveFocus() }
         onActivated: backend.open(path)
     }

@@ -27,6 +27,10 @@ QtObject {
     // Set while the cursor is moved on purpose, so moving it doesn't also
     // reset the selection.
     property bool quiet: false
+    // Whether the cursor was last moved by the keyboard, rather than put on
+    // a click (or by Folio itself): its item then shows a name cut short
+    // whole after a moment, as the mouse can't point at it.
+    property bool keyed: false
 
     function moveTo(index) {
         quiet = true
@@ -63,6 +67,7 @@ QtObject {
     function click(index, modifiers) {
         if (index < 0)
             return
+        keyed = false
         const adding = (modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         if (modifiers & Qt.ShiftModifier) {
             // With no anchor (let go of by a click on empty space), the
@@ -222,7 +227,10 @@ QtObject {
 
     // Handles paging, Ctrl+Space selection toggling, and arrow navigation.
     function handleKey(event) {
-        return page(event) || toggleAtCursor(event) || (grid ? stepGrid(event) : stepList(event))
+        const handled = page(event) || toggleAtCursor(event) || (grid ? stepGrid(event) : stepList(event))
+        if (handled)
+            keyed = true
+        return handled
     }
 
     // Extends from the anchor to where the cursor goes.
@@ -241,6 +249,7 @@ QtObject {
     // No cursor, as a click on empty space leaves it. What's selected (by
     // Ctrl+A or the rubber band since) stays selected.
     function letGo() {
+        keyed = false
         moveTo(-1)
         setAnchor(-1)
     }
@@ -248,6 +257,9 @@ QtObject {
     // Puts the cursor on `row` (or, for -1, the first item). `keep` leaves a
     // selection of several alone, for a folder that was only re-read.
     function select(row, keep) {
+        // A folder only re-read leaves the cursor as the keyboard had it.
+        if (!keep)
+            keyed = false
         const index = row >= 0 ? row : (view.count > 0 ? 0 : -1)
         moveTo(index)
         if (!(keep && backend.folder.selectedCount > 0)) {

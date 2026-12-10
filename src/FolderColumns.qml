@@ -588,6 +588,9 @@ FocusScope {
                     chevron: true
                     current: selected
                     cursor: ListView.isCurrentItem && !selected
+                    // Not while scrolled out of sight: the tip isn't clipped with it.
+                    keyTip: ListView.isCurrentItem && here.activeFocus && selecting.keyed
+                            && y + height > here.contentY && y < here.contentY + here.height
                     onClicked: (modifiers) => {
                         if (view.resumeDoubleClick(modifiers, tapScenePosition))
                             return

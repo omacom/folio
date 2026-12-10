@@ -59,10 +59,12 @@ FileListView {
     }
     Keys.onRightPressed: (event) => {
         if (!selecting.plain(event)) { event.accepted = false; return }
+        selecting.keyed = true
         LayoutMirroring.enabled ? shallower() : deeper()
     }
     Keys.onLeftPressed: (event) => {
         if (!selecting.plain(event)) { event.accepted = false; return }
+        selecting.keyed = true
         LayoutMirroring.enabled ? deeper() : shallower()
     }
     // A folder that couldn't be opened in place says why.
@@ -97,6 +99,9 @@ FileListView {
         tree: backend.folder.expandable
         current: selected
         cursor: ListView.isCurrentItem && !selected
+        // Not while scrolled out of sight: the tip isn't clipped with it.
+        keyTip: ListView.isCurrentItem && list.activeFocus && selecting.keyed
+                && y + height > list.contentY && y < list.contentY + list.height
         onToggled: { list.forceActiveFocus(); backend.folder.setExpanded(index, !expanded) }
         onClicked: (modifiers) => { selecting.click(index, modifiers); list.forceActiveFocus() }
         onActivated: backend.open(path)
