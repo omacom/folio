@@ -10,6 +10,8 @@
 #include <QTimer>
 #include <QVariantList>
 
+
+
 struct Disk;
 
 struct FolioBookmark {
@@ -69,6 +71,10 @@ public:
     // or card is safe to pull out), otherwise unmounts it. Off the UI
     // thread, through UDisks; `failed` says why when it can't.
     Q_INVOKABLE void eject(const QString &path, const QString &expectedIdentity);
+    // Locks an unlocked LUKS cleartext volume (and unmounts it first if mounted),
+    // then forgets any remembered session passphrase for the disk.
+    Q_INVOKABLE void lock(const QString &path, const QString &identity,
+                          const QString &filesystem = {}, const QString &volume = {});
     // Whatever shows a folder on the drive mounted at `root` leaves it,
     // before the drive is let go of or changed.
     Q_INVOKABLE void leave(const QString &root);
@@ -78,6 +84,15 @@ public:
     // says where it landed, `failed` why it couldn't.
     Q_INVOKABLE void mount(const QString &volume, const QString &expectedIdentity = {},
                            const QString &expectedVolumeKey = {});
+    // Unlocks a locked encrypted volume with `passphrase`, then mounts its
+    // cleartext filesystem. Off the UI thread, through UDisks.
+    // rememberMode: 0 = forget, 1 = session, 2 = forever.
+    Q_INVOKABLE void unlockAndMount(const QString &volume, const QString &expectedIdentity = {},
+                                    const QString &expectedVolumeKey = {}, const QString &passphrase = {},
+                                    int rememberMode = 0);
+    // Tries a saved/session passphrase; emits unlockPasswordNeeded if none is available.
+    Q_INVOKABLE void requestUnlock(const QString &volume, const QString &expectedIdentity = {},
+                                   const QString &expectedVolumeKey = {});
 
     struct Mount {
         Mount() = default;
@@ -94,7 +109,11 @@ public:
         bool canEject = false;
         bool canUnmount = false;
         qint64 free = -1;
+        qint64 size = 0;
+        bool encrypted = false;
+        bool locked = false;
         QString identity;
+        QString diskName;
         QString disk;
         QString filesystem;
         QString volumeKey;
@@ -123,6 +142,9 @@ signals:
     // `root` is where it landed, or empty if mounting didn't complete with a mount point.
     void mounted(const QString &volume, const QString &root, const QString &identity,
                  const QString &volumeKey);
+    // No saved passphrase is available for this locked encrypted volume.
+    void unlockPasswordNeeded(const QString &volume, const QString &identity,
+                              const QString &volumeKey, const QString &name);
 
 private:
     friend class PlacesDisksTests;
@@ -165,4 +187,6 @@ private:
         QString volumeKey;
     };
     QHash<QString, MountingEntry> m_mounting;
+    // Session-only LUKS passphrases (rememberMode==1), keyed by volume key/identity.
+    QHash<QString, QString> m_sessionPassphrases;
 };

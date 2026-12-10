@@ -62,6 +62,18 @@ Rectangle {
     }
     function openDrive(drive) {
         if (drive.volume) {
+            if (drive.locked === true) {
+                cancelPending(target)
+                const t = target
+                const id = drive.identity || ""
+                const key = drive.volumeKey || ""
+                const onLeft = () => cancelPending(t)
+                if (live(t) && t.pathChanged)
+                    t.pathChanged.connect(onLeft)
+                pendingMounts = pendingMounts.concat([{ volume: drive.volume, identity: id, volumeKey: key, pane: pane, target: t, onLeft: onLeft }])
+                places.requestUnlock(drive.volume, id, key)
+                return
+            }
             cancelPending(target)
             const t = target
             const id = drive.identity || ""
@@ -275,6 +287,35 @@ Rectangle {
     Connections {
         target: places
         function onFailed(message) { sidebar.target.showMessage(message) }
+        function onUnlockPasswordNeeded(volume, identity, volumeKey, name) {
+            // A locked drive needs a password; the pending mount was already registered.
+            const p = sidebar.pendingMounts.find(m => m.volume === volume && (!identity || !m.identity || m.identity === identity))
+            const paneObj = p ? p.pane : sidebar.pane
+            if (paneObj) {
+                // Show disk name (model) in prompt when available.
+                let diskName = name || ""
+                for (const d of (places.devices || [])) {
+                    if (d.volume === volume || d.filesystem === volume) {
+                        diskName = d.diskName || diskName
+                        break
+                    }
+                }
+                paneObj.openUnlock(volume, identity || "", volumeKey || "", diskName, null, () => {
+                    // Cancel: clear the pending spinner for this volume.
+                    const kept = []
+                    for (const m of sidebar.pendingMounts) {
+                        const same = m.volume === volume && (!identity || !m.identity || m.identity === identity)
+                        if (same) {
+                            if (sidebar.live(m.target) && m.target.pathChanged)
+                                m.target.pathChanged.disconnect(m.onLeft)
+                        } else {
+                            kept.push(m)
+                        }
+                    }
+                    sidebar.pendingMounts = kept
+                })
+            }
+        }
         function onMounted(volume, root, identity, volumeKey) {
             const kept = []
             const matched = []
@@ -317,6 +358,8 @@ Rectangle {
     component PlaceRow: AbstractButton {
         id: row
         property string glyph
+        property string badge
+        property bool iconHidden: false
         property bool active: false
         property bool dimmed: false
         // Position in `sidebar.rows`, so the keyboard highlight and scroll-into-view
@@ -390,11 +433,35 @@ Rectangle {
             spacing: 14
             // Kept in its place, but empty, while the row shows a button
             // over it. A plugin's mark can give the row an icon of its own.
-            Glyph {
-                name: row.mark && row.mark.icon ? row.mark.icon : row.glyph
-                opacity: !row.glyph ? 0 : row.dimmed && !row.pointerHovered && !row.keyed ? 0.65 : 1
-                color: row.active ? theme.brightForeground
-                     : row.dimmed && !row.pointerHovered && !row.keyed ? theme.secondaryForeground : theme.foreground
+            Item {
+                implicitWidth: 18
+                implicitHeight: 18
+                Glyph {
+                    anchors.centerIn: parent
+                    name: row.mark && row.mark.icon ? row.mark.icon : row.glyph
+                    opacity: row.iconHidden || (!row.glyph && !(row.mark && row.mark.icon)) ? 0 : row.dimmed && !row.pointerHovered && !row.keyed ? 0.65 : 1
+                    color: row.active ? theme.brightForeground
+                         : row.dimmed && !row.pointerHovered && !row.keyed ? theme.secondaryForeground : theme.foreground
+                }
+                Rectangle {
+                    visible: !!row.badge
+                    width: 12
+                    height: 12
+                    radius: 6
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.rightMargin: -4
+                    anchors.bottomMargin: -3
+                    color: row.active ? Qt.alpha(theme.background, 0.95) : theme.background
+                    border.width: 1
+                    border.color: Qt.alpha(theme.secondaryForeground, 0.35)
+                    Glyph {
+                        anchors.centerIn: parent
+                        name: row.badge
+                        size: 8
+                        color: row.active ? theme.brightForeground : theme.secondaryForeground
+                    }
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -641,15 +708,19 @@ Rectangle {
                     readonly property bool unmounted: !!modelData.volume
                     readonly property bool mounting: unmounted
                         && ((places.mounting !== undefined && places.mounting[modelData.volume] !== undefined
-                             && (!modelData.identity || places.mounting[modelData.volume].identity === modelData.identity)
-                             && (!modelData.volumeKey || places.mounting[modelData.volume].volumeKey === modelData.volumeKey))
+                             && (!modelData.identity || !places.mounting[modelData.volume].identity || places.mounting[modelData.volume].identity === modelData.identity)
+                             && (!modelData.volumeKey || !places.mounting[modelData.volume].volumeKey || places.mounting[modelData.volume].volumeKey === modelData.volumeKey))
                             || sidebar.pendingMounts.some(m => m.volume === modelData.volume
                                                                && (!m.identity || !modelData.identity || m.identity === modelData.identity)
                                                                && (!m.volumeKey || !modelData.volumeKey || m.volumeKey === modelData.volumeKey)))
                     rowIndex: sidebar.devicesAt + index
                     dropPath: modelData.path
+                    readonly property bool actionShown: !mounting && (unmounted || modelData.release !== "")
+                                 && (hovered || eject.hovered || keyed)
                     text: modelData.name
-                    glyph: eject.visible || mounting ? "" : modelData.icon
+                    glyph: actionShown || mounting ? "" : modelData.icon
+                    iconHidden: false
+                    badge: mounting ? "" : (modelData.encrypted === true ? (modelData.locked === true ? "lock" : "unlock") : "")
                     active: !!modelData.path && sidebar.activePath === modelData.path
                     dimmed: unmounted && !eject.pointerHovered && !mounting
                     onClicked: sidebar.openDrive(modelData)
@@ -669,10 +740,9 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         implicitWidth: Math.round(28 * theme.textScale)
                         implicitHeight: Math.round(28 * theme.textScale)
-                        visible: !driveRow.mounting && (driveRow.unmounted || driveRow.modelData.release !== "")
-                                 && (driveRow.pointerHovered || pointerHovered || driveRow.keyed)
-                        glyph: driveRow.unmounted ? "mount" : "eject"
-                        text: driveRow.unmounted ? qsTr("Mount")
+                        visible: driveRow.actionShown
+                        glyph: driveRow.unmounted ? (driveRow.modelData.locked === true ? "unlock" : "mount") : "eject"
+                        text: driveRow.unmounted ? (driveRow.modelData.locked === true ? qsTr("Unlock") : qsTr("Mount"))
                             : (driveRow.modelData.release === "eject" ? qsTr("Eject") : qsTr("Unmount"))
                         onClicked: driveRow.unmounted
                             ? sidebar.openDrive(driveRow.modelData)
@@ -681,7 +751,9 @@ Rectangle {
                     Spinner {
                         id: mountingSpinner
                         objectName: "mountSpinner"
-                        anchors.centerIn: eject
+                        anchors.left: parent.left
+                        anchors.leftMargin: driveRow.leftPadding + Math.round(9 * theme.textScale) - width / 2
+                        anchors.verticalCenter: parent.verticalCenter
                         visible: driveRow.mounting
                         color: theme.foreground
                     }

@@ -16,9 +16,12 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QThread>
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
+
+#include <QProcess>
 
 namespace {
 
@@ -576,7 +579,8 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
         drives << QVariantMap{{"name", name.isEmpty() ? m.root : name}, {"path", m.root}, {"icon", "drive"},
                               {"release", release}, {"free", m.free}, {"identity", m.identity},
                               {"disk", m.disk}, {"filesystem", m.filesystem}, {"volumeKey", m.volumeKey},
-                              {"mounts", m.mounts}};
+                              {"mounts", m.mounts}, {"encrypted", m.encrypted}, {"locked", false},
+                              {"diskName", m.diskName}};
     }
     // Unmounted filesystems follow the mounted ones, deduplicated against
     // already-mounted partitions so a drive never appears twice during
@@ -588,10 +592,19 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
             continue;
         seenDevices << m.device;
         seenVolumes.insert(m.filesystem);
-        const QString name = m.label.isEmpty() ? QFileInfo(m.device).fileName() : m.label;
+        QString name = m.label.isEmpty() ? QFileInfo(m.device).fileName() : m.label;
+        if (m.locked) {
+            name = m.size > 0 ? tr("%1 Encrypted").arg(Disks::size(m.size)) : tr("Encrypted");
+        } else if (m.label.isEmpty() && m.size > 0
+                   && (m.encrypted
+                       || m.filesystem.startsWith(QStringLiteral("/org/freedesktop/UDisks2/block_devices/dm_"))
+                       || m.device.startsWith(QStringLiteral("/dev/dm-")))) {
+            name = tr("%1 Volume").arg(Disks::size(m.size));
+        }
         drives << QVariantMap{{"name", name}, {"path", QString()}, {"icon", "drive"}, {"release", QString()},
                               {"free", qint64(-1)}, {"identity", m.identity}, {"disk", m.disk},
-                              {"volume", m.filesystem}, {"volumeKey", m.volumeKey}};
+                              {"volume", m.filesystem}, {"volumeKey", m.volumeKey}, {"encrypted", m.encrypted},
+                              {"locked", m.locked}, {"size", m.size}, {"diskName", m.diskName}};
     }
     return drives;
 }
@@ -666,8 +679,14 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                         label = hardware;
                 }
                 Mount entry{QString(), volume.device, volume.type, label};
+                entry.size = volume.size;
+                const bool lockedLuks = volume.cryptoBacking.isEmpty() && volume.type.startsWith("crypto");
+                const bool cleartext = !volume.cryptoBacking.isEmpty();
+                entry.encrypted = lockedLuks || cleartext;
+                entry.locked = lockedLuks;
                 entry.identity = disk.identity;
                 entry.disk = Disks::activityKey(disk);
+                entry.diskName = Disks::name(disk);
                 entry.filesystem = volume.block;
                 entry.volumeKey = volumeKeyFor(volume);
                 unmounted << entry;
@@ -700,11 +719,16 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                 if (label.isEmpty() && !volume.uuid.isEmpty()
                     && QFileInfo(root).fileName().compare(volume.uuid, Qt::CaseInsensitive) == 0)
                     label = Disks::name(disk);
+                if (label.isEmpty() && !volume.cryptoBacking.isEmpty() && volume.size > 0)
+                    label = tr("%1 Volume").arg(Disks::size(volume.size));
                 mount.label = label;
+                mount.size = volume.size;
+                mount.encrypted = !volume.cryptoBacking.isEmpty();
                 mount.canEject = ejectable;
                 mount.canUnmount = !volume.block.isEmpty() || (!diskHoldsSystem && !disk.filesystems.isEmpty());
                 mount.identity = disk.identity;
                 mount.disk = Disks::activityKey(disk);
+                mount.diskName = Disks::name(disk);
                 mount.filesystem = volume.block;
                 mount.volumeKey = volumeKeyFor(volume);
                 mount.mounts = ejectable ? disk.mounts : volume.mounts;
@@ -920,7 +944,16 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
             if (matches && !volume.block.isEmpty()) {
                 if (isSystemVolume(volume, {}))
                     return Places::tr("The drive was changed or removed.");
-                return disks->unmount(volume.block);
+                if (const QString error = disks->unmount(volume.block); !error.isEmpty())
+                    return error;
+                // For an unlocked LUKS volume, also lock the encrypted container
+                // so the disk is encrypted again after unmount.
+                if (!volume.cryptoBacking.isEmpty()) {
+                    const std::optional<Disk> fresh = disks->diskWithId(identity);
+                    if (fresh && fresh->unlocked.contains(volume.cryptoBacking))
+                        return disks->lock(volume.cryptoBacking);
+                }
+                return QString();
             }
         }
         if (disk->volumes.isEmpty()) {
@@ -938,11 +971,215 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
     }));
 }
 
+void Places::lock(const QString &path, const QString &identity, const QString &filesystem, const QString &volume) {
+    if (identity.isEmpty())
+        return;
+    if (m_releasingIdentities.contains(identity) || m_releasingRoots.contains(path))
+        return;
+
+    const QString clean = QDir::cleanPath(path);
+    if (!clean.isEmpty())
+        leave(clean);
+
+    // Forget remembered passphrase for this disk (session-only).
+    for (auto it = m_sessionPassphrases.begin(); it != m_sessionPassphrases.end(); ) {
+        const bool matchesIdentity = it.key().contains(identity);
+        const bool matchesVolume = !volume.isEmpty()
+            && (it.key() == QStringLiteral("volume:") + volume
+                || it.key() == QStringLiteral("volume-path:") + volume);
+        if (matchesIdentity || matchesVolume)
+            it = m_sessionPassphrases.erase(it);
+        else
+            ++it;
+    }
+
+    QVariantMap drive;
+    for (const QVariant &d : m_devices) {
+        if (d.toMap().value("identity").toString() == identity) {
+            drive = d.toMap();
+            break;
+        }
+    }
+    const QString name = !drive.value("name").toString().isEmpty() ? drive.value("name").toString()
+                                                                   : QFileInfo(path).fileName();
+
+    m_releasingIdentities.insert(identity);
+    const auto disks = Disks::instance();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, identity, name, running] {
+        Q_UNUSED(running);
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        m_releasingIdentities.remove(identity);
+        refresh();
+        if (!error.isEmpty())
+            emit failed(tr("Couldn't lock %1: %2").arg(name, error));
+    });
+    const QString fs = !filesystem.isEmpty() ? filesystem : volume;
+    watcher->setFuture(QtConcurrent::run([disks, identity, fs, path] {
+        const std::optional<Disk> disk = disks->diskWithId(identity);
+        if (!disk)
+            return Places::tr("The drive was changed or removed.");
+        const QString clean = QDir::cleanPath(path);
+        // If a cleartext filesystem is selected/matched, unmount it first (if mounted) then lock its backing LUKS.
+        for (const Disk::Volume &vol : disk->volumes) {
+            const bool selected = (!fs.isEmpty() && vol.block == fs);
+            const bool mountedHere = !clean.isEmpty() && std::any_of(vol.mounts.begin(), vol.mounts.end(), [&](const QString &m) { return QDir::cleanPath(m) == clean; });
+            if (!selected && !mountedHere)
+                continue;
+            if (!vol.mounts.isEmpty()) {
+                if (const QString err = disks->unmount(vol.block); !err.isEmpty())
+                    return err;
+            }
+            if (!vol.cryptoBacking.isEmpty()) {
+                const std::optional<Disk> fresh = disks->diskWithId(identity);
+                if (fresh && fresh->unlocked.contains(vol.cryptoBacking))
+                    return disks->lock(vol.cryptoBacking);
+                return QString();
+            }
+        }
+        // Fallback: lock any unlocked encrypted volume on the disk.
+        for (const QString &encrypted : disk->unlocked) {
+            if (const QString error = disks->lock(encrypted); !error.isEmpty())
+                return error;
+        }
+        return QString();
+    }));
+}
+
 QVariantMap Places::mounting() const {
     QVariantMap map;
     for (auto it = m_mounting.cbegin(); it != m_mounting.cend(); ++it)
         map.insert(it.key(), QVariantMap{{"identity", it.value().identity}, {"volumeKey", it.value().volumeKey}});
     return map;
+}
+
+namespace {
+QString keyringKeyFor(const QString &volumeKey, const QString &identity, const QString &volume) {
+    const QString id = identity.isEmpty() ? QStringLiteral("unknown") : identity;
+    if (!volumeKey.isEmpty())
+        return id + QStringLiteral("::volume:") + volumeKey;
+    return id + QStringLiteral("::path:") + volume;
+}
+}
+
+void Places::requestUnlock(const QString &volume, const QString &expectedIdentity,
+                           const QString &expectedVolumeKey) {
+    if (volume.isEmpty())
+        return;
+    QVariantMap drive;
+    for (const QVariant &d : m_devices) {
+        const QVariantMap row = d.toMap();
+        if (row.value("volume").toString() == volume) {
+            drive = row;
+            break;
+        }
+    }
+    const QString identity = drive.value("identity").toString();
+    const QString volumeKey = drive.value("volumeKey").toString();
+    const QString name = drive.value("name").toString().isEmpty() ? QFileInfo(volume).fileName()
+                                                                  : drive.value("name").toString();
+    const QString key = keyringKeyFor(volumeKey.isEmpty() ? expectedVolumeKey : volumeKey,
+                                      identity.isEmpty() ? expectedIdentity : identity, volume);
+    const QString saved = m_sessionPassphrases.value(key);
+    if (!saved.isEmpty()) {
+        unlockAndMount(volume, expectedIdentity, expectedVolumeKey, saved, 1);
+        return;
+    }
+    emit unlockPasswordNeeded(volume, identity.isEmpty() ? expectedIdentity : identity,
+                              volumeKey.isEmpty() ? expectedVolumeKey : volumeKey, name);
+}
+
+void Places::unlockAndMount(const QString &volume, const QString &expectedIdentity,
+                            const QString &expectedVolumeKey, const QString &passphrase, int rememberMode) {
+    if (volume.isEmpty())
+        return;
+    if (m_mounting.contains(volume))
+        return;
+
+    QVariantMap drive;
+    for (const QVariant &d : m_devices) {
+        const QVariantMap row = d.toMap();
+        if (row.value("volume").toString() == volume) {
+            drive = row;
+            break;
+        }
+    }
+    if (drive.isEmpty()) {
+        emit failed(tr("%1 is no longer there.").arg(QFileInfo(volume).fileName()));
+        emit mounted(volume, {}, expectedIdentity, expectedVolumeKey);
+        refresh();
+        return;
+    }
+
+    const QString identity = drive.value("identity").toString();
+    const QString volumeKey = drive.value("volumeKey").toString();
+    const QString name = drive.value("name").toString().isEmpty() ? QFileInfo(volume).fileName()
+                                                                  : drive.value("name").toString();
+    if (identity.isEmpty() || (!expectedIdentity.isEmpty() && identity != expectedIdentity)
+        || (!expectedVolumeKey.isEmpty() && volumeKey != expectedVolumeKey)) {
+        emit mounted(volume, {}, expectedIdentity.isEmpty() ? identity : expectedIdentity,
+                     expectedVolumeKey.isEmpty() ? volumeKey : expectedVolumeKey);
+        return;
+    }
+
+    const QString key = keyringKeyFor(volumeKey, identity, volume);
+    QString actualPassphrase = passphrase;
+    if (actualPassphrase.isEmpty())
+        actualPassphrase = m_sessionPassphrases.value(key);
+    if (actualPassphrase.isEmpty()) {
+        emit unlockPasswordNeeded(volume, identity, volumeKey, name);
+        return;
+    }
+
+    m_mounting.insert(volume, {identity, volumeKey});
+    emit mountingChanged();
+
+    struct Result { QString root; QString error; };
+    const auto disks = Disks::instance();
+    auto *watcher = new QFutureWatcher<Result>(this);
+    auto running = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, volume, identity, volumeKey, name, running, key, actualPassphrase, rememberMode] {
+        Q_UNUSED(running);
+        const Result result = watcher->result();
+        watcher->deleteLater();
+        m_mounting.remove(volume);
+        emit mountingChanged();
+        refresh();
+        if (!result.error.isEmpty()) {
+            // Drop any cached passphrase so a bad/stale secret doesn't loop.
+            m_sessionPassphrases.remove(key);
+            emit failed(tr("Couldn't unlock %1: %2").arg(name, result.error));
+            emit mounted(volume, {}, identity, volumeKey);
+        } else {
+            if (rememberMode == 1)
+                m_sessionPassphrases.insert(key, actualPassphrase);
+            else
+                m_sessionPassphrases.remove(key);
+            emit mounted(volume, result.root, identity, volumeKey);
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([disks, volume, identity, actualPassphrase]() -> Result {
+        const std::optional<Disk> disk = disks->diskWithId(identity);
+        if (!disk)
+            return {{}, Places::tr("The drive was changed or removed.")};
+        QString cleartext;
+        if (const QString error = disks->unlock(volume, actualPassphrase, &cleartext); !error.isEmpty())
+            return {{}, error};
+        if (cleartext.isEmpty() || cleartext == "/")
+            return {{}, Places::tr("The drive couldn't be unlocked.")};
+        // Give udisks a moment to expose the cleartext filesystem object.
+        QString mountPoint;
+        QString mountError;
+        for (int i = 0; i < 20; ++i) {
+            mountError = disks->mount(cleartext, &mountPoint);
+            if (mountError.isEmpty())
+                return {QDir::cleanPath(mountPoint), {}};
+            QThread::msleep(150);
+        }
+        return {{}, mountError};
+    }));
 }
 
 void Places::mount(const QString &volume, const QString &expectedIdentity, const QString &expectedVolumeKey) {
