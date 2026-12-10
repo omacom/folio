@@ -75,7 +75,6 @@
   "Clear queue": "Clear queue",
   "Clear what waits behind it": "Clear what waits behind it",
   "Close": "Close",
-  "Close the right pane": "Close the right pane",
   "Close this pane": "Close this pane",
   "Columns, list or grid": "Columns, list or grid",
   "Compress": "Compress",
@@ -535,5 +534,12 @@
   "type a name": "type a name",
   "unknown error": "unknown error",
   "unsupported security scheme": "unsupported security scheme",
-  "“%1” already exists in %2.": "“%1” already exists in %2."
+  "“%1” already exists in %2.": "“%1” already exists in %2.",
+  "Close tab (Ctrl+W)": "Close tab (Ctrl+W)",
+  "New tab (Ctrl+T)": "New tab (Ctrl+T)",
+  "Open in New Tab": "Open in New Tab",
+  "New tab, close tab": "New tab, close tab",
+  "Next or previous tab": "Next or previous tab",
+  "Go to a tab": "Go to a tab",
+  "Move the tab along": "Move the tab along"
 }

@@ -329,6 +329,20 @@ void Backend::navigate(const QString &path, bool selectFirst) {
     go(path, true, selectFirst ? Arrival::First : Arrival::Unselected);
 }
 
+void Backend::startOver(const QString &folder) {
+    m_history.clear();
+    m_index = -1;
+    m_folder.setQuery({});
+    m_folder.setNarrow({});
+    m_folder.clearSelection();
+    // Emptied first, so a folder it was already showing is arrived at afresh
+    // too: nothing open in it, and the view back at the top.
+    m_folder.setPath(QString());
+    if (!go(folder, true, Arrival::Unselected))
+        go(QDir::homePath(), true, Arrival::Unselected);
+    emit historyChanged();
+}
+
 bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
