@@ -736,6 +736,12 @@ private slots:
         QCOMPARE(pdf, OfficeRender::cachePath(doc));
         QCOMPARE(OfficeRender::cached(doc), pdf);
         QVERIFY(done.at(0).at(2).toString().isEmpty());
+        // The pages are their owner's alone, as the document may be.
+        QCOMPARE(QFileInfo(pdf).permissions() & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther), QFile::Permissions());
+        QCOMPARE(QFileInfo(OfficeRender::cacheDir()).permissions() & (QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther), QFile::Permissions());
+        // A cache over its limit drops older PDFs, never the one just made.
+        OfficeRender::trim(1, pdf);
+        QCOMPARE(OfficeRender::cached(doc), pdf);
         // Nothing but the PDF is left behind.
         QCOMPARE(QDir(OfficeRender::cacheDir()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList({QFileInfo(pdf).fileName()}));
         done.clear();
@@ -743,6 +749,22 @@ private slots:
         // Changed, the file has no PDF until it's rendered again.
         write(doc, "a longer version of the same document");
         QVERIFY(OfficeRender::cached(doc).isEmpty());
+
+        // Saved again while it converts, it's converted again rather than
+        // kept as the new version's pages: the stand-in changes the file
+        // the first time it runs.
+        write(soffice, "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = --outdir ] && out=$2; shift; done\n"
+                       "[ \"${1##*.}\" = broken ] && exit 1\n"
+                       "[ -e \"$1.seen\" ] || { touch \"$1.seen\"; printf 'saved again, and longer still' > \"$1\"; }\n"
+                       "name=${1##*/}\nprintf '%%PDF-1.4' > \"$out/${name%.*}.pdf\"\n");
+        const QString stale = OfficeRender::cachePath(doc);
+        render.render(doc, {}, "docx");
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(QFile::exists(doc + ".seen"));
+        QVERIFY(done.at(0).at(1).toString() != stale);
+        QCOMPARE(done.at(0).at(1).toString(), OfficeRender::cachePath(doc));
+        QVERIFY(!QFile::exists(stale));
+        done.clear();
 
         // A file LibreOffice can't convert answers with what went wrong.
         const QString broken = dir.filePath("letter.broken");

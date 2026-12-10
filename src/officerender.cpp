@@ -13,6 +13,8 @@
 #include <QUrl>
 #include <algorithm>
 #include <memory>
+#include <signal.h>
+#include <sys/prctl.h>
 
 namespace {
 const QSet<QString> &sheetExtensions() {
@@ -64,14 +66,26 @@ QString OfficeRender::cached(const QString &path) {
     return QFileInfo(pdf).size() > 0 ? pdf : QString();
 }
 
-void OfficeRender::trim(qint64 limit) {
+void OfficeRender::trim(qint64 limit, const QString &keep) {
     QFileInfoList files = QDir(cacheDir()).entryInfoList({"*.pdf"}, QDir::Files, QDir::Time); // newest first
     qint64 total = 0;
     for (const QFileInfo &file : files) {
         total += file.size();
-        if (total > limit)
+        // The one just made is about to be shown, however big it is.
+        if (total > limit && file.absoluteFilePath() != keep)
             QFile::remove(file.absoluteFilePath());
     }
+}
+
+// LibreOffice itself rather than the script that starts it, where it's found
+// beside it: the script leaves soffice.bin running as a grandchild, which
+// outlives a preview that's closed while it converts.
+static QString converter() {
+    const QString soffice = QStandardPaths::findExecutable("soffice");
+    if (soffice.isEmpty())
+        return {};
+    const QString binary = QFileInfo(QFileInfo(soffice).canonicalFilePath()).absolutePath() + "/soffice.bin";
+    return QFileInfo(binary).isExecutable() ? binary : soffice;
 }
 
 void OfficeRender::cancel() {
@@ -84,18 +98,24 @@ void OfficeRender::cancel() {
     m_path.clear();
 }
 
-void OfficeRender::render(const QString &path, const QString &mime, const QString &extension) {
+void OfficeRender::render(const QString &path, const QString &mime, const QString &extension, int attempt) {
     cancel();
     m_path = path;
 
-    const QString soffice = QStandardPaths::findExecutable("soffice");
+    const QString soffice = converter();
     if (soffice.isEmpty()) {
         m_path.clear();
         emit done(path, {}, tr("Previewing documents needs LibreOffice."));
         return;
     }
 
+    // A document's pages are as private as the document: the cache is its owner's alone.
+    const QString folio = QFileInfo(cacheDir()).absolutePath();
     QDir().mkpath(cacheDir());
+    QFile::setPermissions(folio, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    QFile::setPermissions(cacheDir(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    // The file as it is now: saved again while it converts, the PDF is of the old one.
+    const QString target = cachePath(path);
     // Its own LibreOffice profile, so a LibreOffice the owner has open is neither waited on nor disturbed.
     const QString profile = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
                           + "/folio/libreoffice";
@@ -119,20 +139,34 @@ void OfficeRender::render(const QString &path, const QString &mime, const QStrin
                            "--norestore", "--nolockcheck", "--convert-to", filter, "--outdir", out->path(), path});
     process->setStandardOutputFile(QProcess::nullDevice());
     process->setStandardErrorFile(QProcess::nullDevice());
+    // The preview is closed by ending its process, which runs no cleanup:
+    // the kernel takes the conversion with it.
+    process->setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGKILL); });
 
-    const auto finish = [this, process, out, path](bool ok) {
+    const auto finish = [this, process, out, path, mime, extension, target, attempt](bool ok) {
         if (process != m_process)
             return;
         m_process = nullptr;
         m_path.clear();
         process->deleteLater();
+        // Saved while it was converted: what was made may be of either
+        // version, so it's made again, a couple of times at most.
+        if (ok && cachePath(path) != target) {
+            if (attempt < 2) {
+                render(path, mime, extension, attempt + 1);
+                return;
+            }
+            ok = false;
+        }
         QString pdf;
         if (ok) {
             const QFileInfoList made = QDir(out->path()).entryInfoList({"*.pdf"}, QDir::Files);
             if (!made.isEmpty() && made.first().size() > 0) {
-                pdf = cachePath(path);
+                pdf = target;
                 QFile::remove(pdf);
-                if (!QFile::rename(made.first().absoluteFilePath(), pdf))
+                if (QFile::rename(made.first().absoluteFilePath(), pdf))
+                    QFile::setPermissions(pdf, QFile::ReadOwner | QFile::WriteOwner);
+                else
                     pdf.clear();
             }
         }
@@ -140,7 +174,7 @@ void OfficeRender::render(const QString &path, const QString &mime, const QStrin
             emit done(path, {}, tr("Couldn't make a preview of this document."));
             return;
         }
-        trim();
+        trim(500ll * 1024 * 1024, pdf);
         emit done(path, pdf, {});
     };
     connect(process, &QProcess::finished, this,

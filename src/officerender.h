@@ -27,11 +27,12 @@ public:
     static QString cachePath(const QString &path);
     static QString cacheDir();
     // Drops the PDFs used longest ago once the cache passes `limit` bytes.
-    static void trim(qint64 limit = 500ll * 1024 * 1024);
+    // `keep` stays whatever its size: the PDF about to be shown.
+    static void trim(qint64 limit = 500ll * 1024 * 1024, const QString &keep = {});
 
     // Renders `path`, dropping whatever was being rendered before. Answers
     // with done(): the PDF, or a sentence saying what went wrong.
-    void render(const QString &path, const QString &mime, const QString &extension);
+    void render(const QString &path, const QString &mime, const QString &extension, int attempt = 0);
     void cancel();
     QString rendering() const { return m_path; }
 
