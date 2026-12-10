@@ -1,9 +1,9 @@
 import QtQuick
 
-// The menu of a folder in the sidebar's Home or Pinned section: Rename…,
-// Hide (taking it out of Home, until Show in Home in its own menu puts it
-// back) or Unpin, and Trash, which with Shift held becomes Delete… (for
-// good, after asking).
+// The menu of a folder in the sidebar's Library, Home or Pinned section:
+// Rename…, Hide (taking it out of the sidebar, until Show in Home in its own
+// menu puts it back) or Unpin, and Trash, which with Shift held becomes
+// Delete… (for good, after asking).
 FolioMenu {
     id: menu
     trackShift: true
