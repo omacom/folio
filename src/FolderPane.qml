@@ -758,6 +758,24 @@ FocusScope {
 
         Item { implicitHeight: 16 }
 
+        // The list's headings, which sort it. Over the view rather than in
+        // it, so they stay put while the rows scroll.
+        SortHeader {
+            objectName: "sortHeader"
+            visible: pane.viewMode === "list"
+            Layout.fillWidth: true
+            // The list's own margins, so the headings sit over its columns.
+            Layout.leftMargin: 20
+            Layout.rightMargin: 24
+            orders: pane.sortOrders
+            sortMode: backend.folder.sortMode
+            zoom: pane.zoom
+            tree: backend.folder.expandable
+            // A heading is pressed in this pane, so the keys follow it here,
+            // as they do after a click on one of its rows.
+            onSortChosen: (mode) => { pane.focusView(); backend.chooseSort(mode) }
+        }
+
         // Columns, list or grid: each takes the folder's model and keeps the
         // pane's one selection. Loaded by URL so unused views aren't compiled
         // at cold start.
