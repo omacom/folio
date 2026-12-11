@@ -5,18 +5,29 @@
 #include "previewer.h"
 
 #include <QClipboard>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
 #include <QDir>
+#include <QDirIterator>
+#include <QEventLoop>
 #include <QEventLoopLocker>
+#include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QLocale>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QMimeType>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QStorageInfo>
 #include <QStandardPaths>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QTimer>
@@ -31,11 +42,12 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
-// keyword.
+// keyword. File trash still uses GFile until the per-volume implementation
+// is complete; desktop application handling uses XDG files directly.
 #undef signals
-#include <gio/gdesktopappinfo.h>
 #include <gio/gio.h>
 #define signals Q_SIGNALS
 
@@ -601,6 +613,127 @@ static qint64 measureBytes(const QString &path, const FileOps::Job *job) {
         ::closedir(dir);
     }
     return total;
+}
+
+class ScopedFd {
+public:
+    ScopedFd() = default;
+    explicit ScopedFd(int fd) : m_fd(fd) {}
+    ~ScopedFd() { if (m_fd >= 0) ::close(m_fd); }
+    ScopedFd(const ScopedFd &) = delete;
+    ScopedFd &operator=(const ScopedFd &) = delete;
+    ScopedFd(ScopedFd &&other) noexcept : m_fd(std::exchange(other.m_fd, -1)) {}
+    ScopedFd &operator=(ScopedFd &&other) noexcept {
+        if (this != &other) {
+            if (m_fd >= 0) ::close(m_fd);
+            m_fd = std::exchange(other.m_fd, -1);
+        }
+        return *this;
+    }
+    int get() const { return m_fd; }
+    explicit operator bool() const { return m_fd >= 0; }
+
+private:
+    int m_fd = -1;
+};
+
+static ScopedFd privateDirectoryAt(int parent, const QByteArray &name) {
+    if (::mkdirat(parent, name.constData(), 0700) != 0 && errno != EEXIST)
+        return {};
+    const int fd = ::openat(parent, name.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return {};
+    struct stat status {};
+    if (::fstat(fd, &status) != 0 || !S_ISDIR(status.st_mode) || status.st_uid != ::geteuid()
+        || (status.st_mode & 0077) != 0) {
+        ::close(fd);
+        return {};
+    }
+    return ScopedFd(fd);
+}
+
+static QString trashOnMountedVolume(const QString &path) {
+    const QFileInfo item(path);
+    const QString source = item.absoluteFilePath();
+    const QStorageInfo volume(item.isSymLink() ? item.absolutePath() : source);
+    const QString root = volume.rootPath();
+    if (!volume.isValid() || !volume.isReady() || root.isEmpty())
+        return {};
+
+    const QByteArray rootName = QFile::encodeName(root);
+    ScopedFd rootFd(::open(rootName.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!rootFd)
+        return {};
+
+    const QByteArray uid = QByteArray::number(::geteuid());
+    const QString uidName = QString::fromLocal8Bit(uid);
+    ScopedFd trashFd;
+    QString trashPath;
+    struct stat sharedStatus {};
+    if (::fstatat(rootFd.get(), ".Trash", &sharedStatus, AT_SYMLINK_NOFOLLOW) == 0
+        && S_ISDIR(sharedStatus.st_mode) && (sharedStatus.st_mode & S_ISVTX) != 0) {
+        ScopedFd sharedFd(::openat(rootFd.get(), ".Trash", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (sharedFd) {
+            struct stat openedStatus {};
+            if (::fstat(sharedFd.get(), &openedStatus) == 0 && S_ISDIR(openedStatus.st_mode)
+                && (openedStatus.st_mode & S_ISVTX) != 0 && (trashFd = privateDirectoryAt(sharedFd.get(), uid)))
+                trashPath = root + "/.Trash/" + uidName;
+        }
+    }
+    if (!trashFd && (trashFd = privateDirectoryAt(rootFd.get(), QByteArrayLiteral(".Trash-") + uid)))
+        trashPath = root + "/.Trash-" + uidName;
+    if (!trashFd)
+        return {};
+
+    ScopedFd filesFd = privateDirectoryAt(trashFd.get(), QByteArrayLiteral("files"));
+    ScopedFd infoFd = privateDirectoryAt(trashFd.get(), QByteArrayLiteral("info"));
+    if (!filesFd || !infoFd)
+        return {};
+
+    const QString relativePath = QDir(root).relativeFilePath(source);
+    if (relativePath.isEmpty() || relativePath == QStringLiteral(".") || relativePath == QStringLiteral("..")
+        || relativePath.startsWith(QStringLiteral("../")) || QDir::isAbsolutePath(relativePath))
+        return {};
+    const QByteArray note = "[Trash Info]\nPath=" + QUrl::toPercentEncoding(relativePath, "/")
+        + "\nDeletionDate=" + QDateTime::currentDateTime().toString("yyyy-MM-ddTHH:mm:ss").toUtf8() + "\n";
+    const QByteArray originalName = QFile::encodeName(item.fileName());
+    const QByteArray sourceName = QFile::encodeName(source);
+    for (quint64 suffix = 1; ; ++suffix) {
+        const QByteArray name = suffix == 1 ? originalName : originalName + '.' + QByteArray::number(suffix);
+        const QByteArray infoName = name + ".trashinfo";
+        const int infoFile = ::openat(infoFd.get(), infoName.constData(),
+                                      O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (infoFile < 0) {
+            if (errno == EEXIST)
+                continue;
+            return {};
+        }
+        bool written = true;
+        qsizetype offset = 0;
+        while (offset < note.size()) {
+            const ssize_t count = ::write(infoFile, note.constData() + offset,
+                                          static_cast<size_t>(note.size() - offset));
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count <= 0) {
+                written = false;
+                break;
+            }
+            offset += count;
+        }
+        const int closeResult = ::close(infoFile);
+        if (!written || closeResult != 0) {
+            ::unlinkat(infoFd.get(), infoName.constData(), 0);
+            return {};
+        }
+        if (::renameat2(AT_FDCWD, sourceName.constData(), filesFd.get(), name.constData(), RENAME_NOREPLACE) == 0)
+            return trashPath + "/files/" + QString::fromLocal8Bit(name.constData(), name.size());
+        const int renameError = errno;
+        ::unlinkat(infoFd.get(), infoName.constData(), 0);
+        if (renameError == EEXIST)
+            continue;
+        return {};
+    }
 }
 
 // Puts one item at `to`. A rename is instant on the same drive; across
@@ -1870,9 +2003,9 @@ QString FileOps::trashedSince(const QString &original, const QStringList &before
 // The home trash is filled here rather than by GIO, which doesn't say where
 // in the trash an item went, and undo needs to know that to bring it back.
 // Each item gets its note first, under a name no other item can take at
-// the same time, then goes in, as the freedesktop Trash spec has it. Other
-// drives' trash folders, with their own rules, are GIO's to fill, and the
-// item is looked for there once it's gone.
+// the same time, then goes in, as the freedesktop Trash spec has it. Mounted
+// volumes use their own safe trash directory when available; GIO remains a
+// fallback for mounts Folio cannot handle directly.
 QString FileOps::trashOne(const QString &path, QString *error) {
     const QFileInfo item(path);
     const QString trash = homeTrash();
@@ -1909,6 +2042,8 @@ QString FileOps::trashOne(const QString &path, QString *error) {
             }
         }
     }
+    if (const QString volumeTrash = trashOnMountedVolume(path); !volumeTrash.isEmpty())
+        return volumeTrash;
     const QStringList before = trashedFrom(item.absoluteFilePath());
     GFile *file = g_file_new_for_path(QFile::encodeName(path).constData());
     GError *problem = nullptr;
@@ -2599,22 +2734,48 @@ QVariantList FileOps::foldHandlerRepeats(QVariantList apps) {
     return apps;
 }
 
-// App metadata lookups (g_app_info_get_all, g_app_info_get_all_for_type,
-// g_app_info_get_default_for_type) scan desktop files on disk and run on the
-// UI thread whenever the selection changes in Columns view. Cache them keyed
-// by the mtimes of the config/applications locations and a local epoch bumped
-// by setDefaultApp().
+struct DesktopEntry {
+    QString id, path, name, type, exec, executable, tryExecutable, icon, workingDirectory;
+    QStringList mimeTypes, onlyShowIn, notShowIn;
+    bool hidden = false, noDisplay = false, terminal = false, dbusActivatable = false;
+    bool valid = false;
+};
+
+// App metadata comes from XDG desktop entries and mimeapps.list. These lookups
+// run on the UI thread when a selection changes in Columns view, so cache them
+// by the config locations and a local epoch bumped by association writes or
+// changes reported by the desktop-entry watcher.
 struct AppCache {
     QByteArray stamp;
     QString editorName;
     bool hasEditorName = false;
+    bool desktopEntriesLoaded = false;
     QHash<QString, QString> defaultNames;
     QHash<QString, QVariantList> appsByMime;
     QVariantList allApps;
     bool hasAllApps = false;
+    QHash<QString, DesktopEntry> desktopEntries;
+    QStringList desktopEntryOrder;
 };
 
 static quint64 s_appCacheEpoch = 0;
+
+static QFileSystemWatcher *desktopEntryWatcher() {
+    static auto *watcher = new QFileSystemWatcher(qApp);
+    static bool connected = false;
+    if (!connected) {
+        connected = true;
+        QObject::connect(watcher, &QFileSystemWatcher::fileChanged, watcher, [](const QString &path) {
+            ++s_appCacheEpoch;
+            if (QFileInfo::exists(path))
+                desktopEntryWatcher()->addPath(path);
+        });
+        QObject::connect(watcher, &QFileSystemWatcher::directoryChanged, watcher, [](const QString &) {
+            ++s_appCacheEpoch;
+        });
+    }
+    return watcher;
+}
 
 static void appendStatStamp(QByteArray &out, const QString &path) {
     struct stat st{};
@@ -2626,6 +2787,33 @@ static void appendStatStamp(QByteArray &out, const QString &path) {
         out += QByteArray::number(qint64(st.st_size));
     }
     out += '|';
+}
+
+// The session's desktops, lowercased as mimeapps.list names them.
+static QStringList desktopNames() {
+    QStringList names;
+    for (const QString &desktop : qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':'), Qt::SkipEmptyParts))
+        if (!names.contains(desktop.toLower()))
+            names << desktop.toLower();
+    return names;
+}
+
+// Every mimeapps.list that can hold defaults, in XDG precedence order: each
+// desktop's own file before the generic one, config before data.
+static QStringList mimeAppsFiles() {
+    QStringList files;
+    const QStringList desktops = desktopNames();
+    const auto add = [&](const QString &dir) {
+        for (const QString &desktop : desktops)
+            files << dir + '/' + desktop + QStringLiteral("-mimeapps.list");
+        files << dir + QStringLiteral("/mimeapps.list");
+    };
+    for (const QString &config : QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation))
+        add(config);
+    for (const QString &data : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
+        add(data + QStringLiteral("/applications"));
+    files.removeDuplicates();
+    return files;
 }
 
 static AppCache &appCache() {
@@ -2641,25 +2829,30 @@ static AppCache &appCache() {
     stamp += '|';
     stamp += qgetenv("XDG_CONFIG_HOME");
     stamp += '|';
+    stamp += qgetenv("XDG_CONFIG_DIRS");
+    stamp += '|';
     stamp += qgetenv("XDG_DATA_HOME");
     stamp += '|';
     stamp += qgetenv("XDG_DATA_DIRS");
     stamp += '|';
+    stamp += qgetenv("XDG_CURRENT_DESKTOP");
+    stamp += '|';
     appendStatStamp(stamp, home + "/.local/state/omarchy/defaults/editor");
-    for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation))
-        appendStatStamp(stamp, dir + "/mimeapps.list");
-    for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation)) {
+    for (const QString &file : mimeAppsFiles())
+        appendStatStamp(stamp, file);
+    for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
         appendStatStamp(stamp, dir + "/applications");
-        appendStatStamp(stamp, dir + "/applications/mimeapps.list");
-    }
     if (cache.stamp != stamp) {
         cache.stamp = stamp;
         cache.editorName.clear();
         cache.hasEditorName = false;
+        cache.desktopEntriesLoaded = false;
         cache.defaultNames.clear();
         cache.appsByMime.clear();
         cache.allApps.clear();
         cache.hasAllApps = false;
+        cache.desktopEntries.clear();
+        cache.desktopEntryOrder.clear();
     }
     return cache;
 }
@@ -2668,57 +2861,345 @@ static AppCache &appCache() {
 // the editor picked under Setup > Default > Editor: it's named after that
 // editor (Visual Studio Code, Neovim), found as the app that runs it, rather
 // than its own "Editor".
-static QString appName(GAppInfo *app) {
-    const QString own = QString::fromUtf8(g_app_info_get_name(app));
-    if (qstrcmp(g_app_info_get_id(app), "omarchy-launch-editor.desktop") != 0)
+static QString desktopName(const QString &path) {
+    QSettings settings(path, QSettings::IniFormat);
+    settings.beginGroup(QStringLiteral("Desktop Entry"));
+    const QString locale = QLocale().name();
+    QString name = settings.value("Name[" + locale + "]").toString();
+    if (name.isEmpty())
+        name = settings.value("Name[" + locale.section(QLatin1Char('_'), 0, 0) + "]").toString();
+    return name.isEmpty() ? settings.value(QStringLiteral("Name")).toString() : name;
+}
+
+static QString desktopEntryRawValue(const QString &path, const QString &key) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    bool inDesktopEntry = false;
+    while (!file.atEnd()) {
+        QByteArray bytes = file.readLine();
+        if (bytes.startsWith("\xEF\xBB\xBF"))
+            bytes.remove(0, 3);
+        const QString line = QString::fromUtf8(bytes).trimmed();
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            inDesktopEntry = line == QLatin1String("[Desktop Entry]");
+            continue;
+        }
+        if (!inDesktopEntry || line.startsWith(QLatin1Char('#')))
+            continue;
+        const qsizetype equals = line.indexOf(QLatin1Char('='));
+        if (equals > 0 && line.first(equals) == key)
+            return line.mid(equals + 1);
+    }
+    return {};
+}
+
+static QStringList semicolonList(const QString &value) {
+    return value.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+}
+
+static DesktopEntry readDesktopEntry(const QString &id, const QString &path) {
+    QSettings settings(path, QSettings::IniFormat);
+    settings.beginGroup(QStringLiteral("Desktop Entry"));
+    DesktopEntry entry;
+    entry.id = id;
+    entry.path = path;
+    entry.name = desktopName(path);
+    entry.type = settings.value(QStringLiteral("Type")).toString();
+    entry.exec = desktopEntryRawValue(path, QStringLiteral("Exec"));
+    entry.executable = QProcess::splitCommand(entry.exec).value(0);
+    entry.tryExecutable = settings.value(QStringLiteral("TryExec")).toString();
+    entry.icon = settings.value(QStringLiteral("Icon")).toString();
+    entry.workingDirectory = settings.value(QStringLiteral("Path")).toString();
+    entry.mimeTypes = semicolonList(settings.value(QStringLiteral("MimeType")).toString());
+    entry.onlyShowIn = semicolonList(settings.value(QStringLiteral("OnlyShowIn")).toString());
+    entry.notShowIn = semicolonList(settings.value(QStringLiteral("NotShowIn")).toString());
+    entry.hidden = settings.value(QStringLiteral("Hidden"), false).toBool();
+    entry.noDisplay = settings.value(QStringLiteral("NoDisplay"), false).toBool();
+    entry.terminal = settings.value(QStringLiteral("Terminal"), false).toBool();
+    entry.dbusActivatable = settings.value(QStringLiteral("DBusActivatable"), false).toBool();
+    entry.valid = settings.status() == QSettings::NoError && entry.type == QLatin1String("Application")
+        && (entry.hidden || (!entry.name.isEmpty() && (!entry.executable.isEmpty() || entry.dbusActivatable)));
+    return entry;
+}
+
+static void loadDesktopEntries(AppCache &cache) {
+    if (cache.desktopEntriesLoaded)
+        return;
+    cache.desktopEntriesLoaded = true;
+    QFileSystemWatcher *watcher = desktopEntryWatcher();
+    const QStringList previousFiles = watcher->files();
+    const QStringList previousDirectories = watcher->directories();
+    if (!previousFiles.isEmpty())
+        watcher->removePaths(previousFiles);
+    if (!previousDirectories.isEmpty())
+        watcher->removePaths(previousDirectories);
+    for (const QString &data : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation)) {
+        const QString root = data + "/applications";
+        if (QFileInfo(root).isDir())
+            watcher->addPath(root);
+        QDirIterator dirs(root, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (dirs.hasNext()) {
+            const QString directory = dirs.next();
+            watcher->addPath(directory);
+        }
+        QStringList files;
+        QDirIterator it(root, {QStringLiteral("*.desktop")}, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            files << path;
+            watcher->addPath(path);
+        }
+        std::sort(files.begin(), files.end());
+        for (const QString &path : files) {
+            QString id = QDir(root).relativeFilePath(path);
+            id.replace(QLatin1Char('/'), QLatin1Char('-'));
+            // The first XDG data directory wins when two entries have the
+            // same desktop ID; a Hidden entry therefore shadows system apps.
+            if (!cache.desktopEntries.contains(id)) {
+                const DesktopEntry entry = readDesktopEntry(id, path);
+                if (entry.valid) {
+                    cache.desktopEntries.insert(id, entry);
+                    cache.desktopEntryOrder << id;
+                }
+            }
+        }
+    }
+}
+
+static QStringList mimeParents(const QString &mime) {
+    QStringList types{mime};
+    QMimeDatabase database;
+    for (qsizetype i = 0; i < types.size(); ++i)
+        for (const QString &parent : database.mimeTypeForName(types.at(i)).parentMimeTypes())
+            if (!types.contains(parent))
+                types << parent;
+    return types;
+}
+
+static QStringList mimeAppIds(const QString &mime) {
+    AppCache &cache = appCache();
+    loadDesktopEntries(cache);
+    const QStringList parents = mimeParents(mime);
+    QStringList ids, blacklist;
+    // Each mimeapps.list contributes defaults and additions before extending
+    // the removal blacklist used by every lower-precedence file.
+    for (const QString &path : mimeAppsFiles()) {
+        QSettings settings(path, QSettings::IniFormat);
+        for (const QString &section : {QStringLiteral("Default Applications"), QStringLiteral("Added Associations")}) {
+            settings.beginGroup(section);
+            for (const QString &type : parents)
+                for (const QString &id : semicolonList(settings.value(type).toString()))
+                    if (!blacklist.contains(id) && !ids.contains(id))
+                        ids << id;
+            settings.endGroup();
+        }
+        settings.beginGroup(QStringLiteral("Removed Associations"));
+        for (const QString &type : parents)
+            for (const QString &id : semicolonList(settings.value(type).toString()))
+                if (!blacklist.contains(id))
+                    blacklist << id;
+    }
+    for (const QString &id : cache.desktopEntryOrder) {
+        const DesktopEntry &entry = cache.desktopEntries[id];
+        if (!blacklist.contains(id)
+            && std::any_of(parents.cbegin(), parents.cend(), [&](const QString &type) {
+                   return entry.mimeTypes.contains(type);
+               }) && !ids.contains(id))
+            ids << id;
+    }
+    return ids;
+}
+
+// A default that can't run—hidden, or its TryExec isn't installed—is
+// skipped for the next one. NoDisplay entries still count: Omarchy's editor
+// handler is one, and its type's apps would otherwise never be named.
+static bool launchableDefault(const DesktopEntry &entry) {
+    if (entry.hidden)
+        return false;
+    return entry.tryExecutable.isEmpty() || !QStandardPaths::findExecutable(entry.tryExecutable).isEmpty();
+}
+
+static QString defaultDesktopApp(const QString &mime) {
+    AppCache &cache = appCache();
+    loadDesktopEntries(cache);
+    const QStringList parents = mimeParents(mime);
+    for (const QString &type : parents) {
+        for (const QString &path : mimeAppsFiles()) {
+            QSettings settings(path, QSettings::IniFormat);
+            settings.beginGroup(QStringLiteral("Default Applications"));
+            for (const QString &id : semicolonList(settings.value(type).toString()))
+                if (cache.desktopEntries.contains(id) && launchableDefault(cache.desktopEntries.value(id)))
+                    return id;
+        }
+    }
+    const QStringList ids = mimeAppIds(mime);
+    for (const QString &id : ids)
+        if (cache.desktopEntries.contains(id) && launchableDefault(cache.desktopEntries.value(id)))
+            return id;
+    return {};
+}
+
+static bool shouldShow(const DesktopEntry &entry) {
+    if (entry.hidden || entry.noDisplay)
+        return false;
+    if (!entry.tryExecutable.isEmpty() && QStandardPaths::findExecutable(entry.tryExecutable).isEmpty())
+        return false;
+    const QStringList desktops = qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    if (!entry.onlyShowIn.isEmpty()
+        && std::none_of(desktops.cbegin(), desktops.cend(), [&](const QString &desktop) { return entry.onlyShowIn.contains(desktop); }))
+        return false;
+    return std::none_of(desktops.cbegin(), desktops.cend(), [&](const QString &desktop) { return entry.notShowIn.contains(desktop); });
+}
+
+static QString appName(const DesktopEntry &entry) {
+    const QString own = entry.name;
+    if (entry.id != QLatin1String("omarchy-launch-editor.desktop"))
         return own;
     AppCache &cache = appCache();
     if (!cache.hasEditorName) {
         QVariantList visible;
-        GList *all = g_app_info_get_all();
-        for (GList *l = all; l; l = l->next) {
-            auto *info = G_APP_INFO(l->data);
-            if (const char *executable = g_app_info_get_executable(info); executable && g_app_info_should_show(info))
-                visible << QVariantMap{{"executable", QString::fromUtf8(executable)},
-                                       {"name", QString::fromUtf8(g_app_info_get_name(info))}};
+        loadDesktopEntries(cache);
+        for (const QString &id : cache.desktopEntryOrder) {
+            const DesktopEntry &candidate = cache.desktopEntries[id];
+            if (shouldShow(candidate) && !candidate.executable.isEmpty())
+                visible << QVariantMap{{"executable", candidate.executable}, {"name", candidate.name}};
         }
-        g_list_free_full(all, g_object_unref);
         cache.editorName = FileOps::editorAppName(visible);
         cache.hasEditorName = true;
     }
     return cache.editorName.isEmpty() ? own : cache.editorName;
 }
 
-// Default GAppInfo for `mime` (caller unrefs), or null.
-static GAppInfo *defaultAppInfo(const QString &mime) {
-    char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
-    if (!type)
-        return nullptr;
-    GAppInfo *app = g_app_info_get_default_for_type(type, FALSE);
-    g_free(type);
-    return app;
+// Expands the XDG Desktop Entry Exec field for one local file.
+static QStringList desktopArguments(const DesktopEntry &entry, const QString &path, QString *program) {
+    QStringList command = QProcess::splitCommand(entry.exec);
+    if (command.isEmpty())
+        return {};
+    *program = command.takeFirst();
+    QStringList args;
+    const QString uri = QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
+    bool hasFileCode = false;
+    static const QRegularExpression fieldCode(QStringLiteral("%([fFuUick%mdDnNv])"));
+    for (const QString &arg : command) {
+        if (arg == "%i") {
+            if (!entry.icon.isEmpty())
+                args << QStringLiteral("--icon") << entry.icon;
+            continue;
+        }
+        if (arg == "%f" || arg == "%F") {
+            hasFileCode = true;
+            args << path;
+            continue;
+        }
+        if (arg == "%u" || arg == "%U") {
+            hasFileCode = true;
+            args << uri;
+            continue;
+        }
+        QString expanded;
+        qsizetype start = 0;
+        auto it = fieldCode.globalMatch(arg);
+        while (it.hasNext()) {
+            const auto match = it.next();
+            expanded += arg.mid(start, match.capturedStart() - start);
+            const QChar code = match.captured(1).front();
+            switch (code.unicode()) {
+            case 'f': expanded += path; hasFileCode = true; break;
+            case 'u': expanded += uri; hasFileCode = true; break;
+            case 'F':
+            case 'U': hasFileCode = true; break;
+            case 'c': expanded += entry.name; break;
+            case 'k': expanded += entry.path; break;
+            case '%': expanded += QLatin1Char('%'); break;
+            default: break; // Deprecated field codes are ignored.
+            }
+            start = match.capturedEnd();
+        }
+        expanded += arg.mid(start);
+        if (!expanded.isEmpty())
+            args << expanded;
+    }
+    // Launchers pass the selected file even when an older desktop entry
+    // omits a file field code; many existing applications rely on this.
+    if (!hasFileCode)
+        args << path;
+    return args;
+}
+
+static bool dbusFailureMeansAppUnavailable(const QString &errorName) {
+    static const QSet<QString> unavailable{
+        QStringLiteral("org.freedesktop.DBus.Error.NameHasNoOwner"),
+        QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"),
+        QStringLiteral("org.freedesktop.DBus.Error.UnknownInterface"),
+        QStringLiteral("org.freedesktop.DBus.Error.UnknownMethod"),
+        QStringLiteral("org.freedesktop.DBus.Error.UnknownObject"),
+    };
+    return unavailable.contains(errorName);
 }
 
 // Launches desktop app `appId` with `path`; returns empty on success (or
 // `missing` if `appId` isn't found), or a sentence saying why launch failed.
 static QString launchDesktopApp(const QString &path, const QString &appId, const QString &missing = {}) {
-    GDesktopAppInfo *app = g_desktop_app_info_new(appId.toUtf8().constData());
-    if (!app)
+    AppCache &cache = appCache();
+    loadDesktopEntries(cache);
+    if (!cache.desktopEntries.contains(appId))
         return missing;
-    GList *files = g_list_append(nullptr, g_file_new_for_path(QFile::encodeName(path).constData()));
-    GError *error = nullptr;
-    QString problem;
-    if (!g_app_info_launch(G_APP_INFO(app), files, nullptr, &error))
-        problem = FileOps::tr("Couldn't open %1 with %2: %3")
-                      .arg(QFileInfo(path).fileName(), QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))),
-                           QString::fromUtf8(error ? error->message : ""));
-    if (error)
-        g_error_free(error);
-    g_list_free_full(files, g_object_unref);
-    g_object_unref(app);
-    if (problem.isEmpty())
-        FolderModel::recordRecentAsync(path);
-    return problem;
+    // The D-Bus wait runs a nested event loop. Another pane can change a MIME
+    // default and reload this cache while we wait, so keep our own copy.
+    const DesktopEntry entry = cache.desktopEntries.value(appId);
+    if (entry.dbusActivatable && QDBusConnection::sessionBus().isConnected()) {
+        const QString service = appId.endsWith(QStringLiteral(".desktop")) ? appId.chopped(8) : appId;
+        QString objectPath = service;
+        objectPath.replace(QLatin1Char('-'), QLatin1Char('_'));
+        objectPath.replace(QLatin1Char('.'), QLatin1Char('/'));
+        objectPath.prepend(QLatin1Char('/'));
+        QDBusMessage message = QDBusMessage::createMethodCall(
+            service, objectPath, QStringLiteral("org.freedesktop.Application"),
+            QStringLiteral("Open"));
+        message << QStringList{QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded)} << QVariantMap{};
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        QDBusPendingCallWatcher watcher(bus.asyncCall(message, 5000));
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&watcher, &QDBusPendingCallWatcher::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timeout.start(1000);
+        if (!watcher.isFinished())
+            loop.exec();
+        if (!watcher.isFinished())
+            return FileOps::tr("Couldn't open %1 with %2: %3")
+                .arg(QFileInfo(path).fileName(), entry.name, FileOps::tr("the app did not respond"));
+        const QDBusMessage reply = watcher.reply();
+        if (reply.type() == QDBusMessage::ReplyMessage) {
+            FolderModel::recordRecentAsync(path);
+            return {};
+        }
+        if (!dbusFailureMeansAppUnavailable(reply.errorName()))
+            return FileOps::tr("Couldn't open %1 with %2: %3")
+                .arg(QFileInfo(path).fileName(), entry.name, reply.errorMessage());
+    }
+    QString program;
+    QStringList args = desktopArguments(entry, path, &program);
+    if (program.isEmpty())
+        return FileOps::tr("Couldn't open %1 with %2: %3")
+            .arg(QFileInfo(path).fileName(), entry.name, FileOps::tr("this app has no launch command"));
+    QString workingDirectory = entry.workingDirectory;
+    if (workingDirectory.isEmpty())
+        workingDirectory = QFileInfo(path).absolutePath();
+    if (entry.terminal) {
+        const QString terminal = QStandardPaths::findExecutable(QStringLiteral("xdg-terminal-exec"));
+        if (terminal.isEmpty())
+            return FileOps::tr("Couldn't start a terminal: xdg-terminal-exec isn't installed.");
+        args.prepend(program);
+        program = terminal;
+    }
+    if (!QProcess::startDetached(program, args, workingDirectory))
+        return FileOps::tr("Couldn't open %1 with %2: %3")
+            .arg(QFileInfo(path).fileName(), entry.name, FileOps::tr("the app couldn't be started"));
+    FolderModel::recordRecentAsync(path);
+    return {};
 }
 
 QString FileOps::defaultAppName(const QString &mime) {
@@ -2727,11 +3208,8 @@ QString FileOps::defaultAppName(const QString &mime) {
     AppCache &cache = appCache();
     if (const auto it = cache.defaultNames.constFind(mime); it != cache.defaultNames.cend())
         return *it;
-    QString name;
-    if (GAppInfo *app = defaultAppInfo(mime)) {
-        name = appName(app);
-        g_object_unref(app);
-    }
+    const QString id = defaultDesktopApp(mime);
+    const QString name = appCache().desktopEntries.contains(id) ? appName(appCache().desktopEntries.value(id)) : QString();
     cache.defaultNames.insert(mime, name);
     return name;
 }
@@ -2740,12 +3218,7 @@ QString FileOps::defaultAppFor(const QString &path) {
     const QString mime = mimeFor(path);
     if (mime == "inode/symlink")
         return {};
-    GAppInfo *app = defaultAppInfo(mime);
-    if (!app)
-        return {};
-    const QString id = QString::fromUtf8(g_app_info_get_id(app));
-    g_object_unref(app);
-    return id;
+    return defaultDesktopApp(mime);
 }
 
 QString FileOps::openInDefaultApp(const QString &path) {
@@ -2768,30 +3241,25 @@ QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) con
     if (const auto it = cache.appsByMime.constFind(mime); it != cache.appsByMime.cend())
         return *it;
     QVariantList apps;
-    char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
-    if (!type)
-        return apps;
-    QString defaultId;
-    if (GAppInfo *fallback = defaultAppInfo(mime)) {
-        defaultId = QString::fromUtf8(g_app_info_get_id(fallback));
-        g_object_unref(fallback);
-    }
-    GList *all = g_app_info_get_all_for_type(type);
-    for (GList *l = all; l; l = l->next) {
-        auto *info = G_APP_INFO(l->data);
-        const QString id = QString::fromUtf8(g_app_info_get_id(info));
+    loadDesktopEntries(cache);
+    const QString defaultId = defaultDesktopApp(mime);
+    QStringList ids = mimeAppIds(mime);
+    if (!defaultId.isEmpty() && !ids.contains(defaultId))
+        ids.prepend(defaultId);
+    for (const QString &id : ids) {
+        const DesktopEntry entry = cache.desktopEntries.value(id);
+        if (entry.id.isEmpty())
+            continue;
         // Hidden apps aren't offered, but the default is always listed,
         // even a hidden one (Omarchy's editor handler), so it can be named.
-        if (!g_app_info_should_show(info) && id != defaultId)
+        if (!shouldShow(entry) && id != defaultId)
             continue;
-        const QVariantMap app{{"id", id}, {"name", appName(info)}, {"isDefault", id == defaultId}};
+        const QVariantMap app{{"id", id}, {"name", appName(entry)}, {"isDefault", id == defaultId}};
         if (id == defaultId)
             apps.prepend(app);
         else
             apps << app;
     }
-    g_list_free_full(all, g_object_unref);
-    g_free(type);
     // Named after Neovim, the editor handler and Neovim itself would be two
     // entries of one name: the handler, which follows the picked editor,
     // stands for both.
@@ -2803,29 +3271,23 @@ QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) con
 QVariantList FileOps::allApps(const QString &path, const QString &knownMime) const {
     AppCache &cache = appCache();
     if (!cache.hasAllApps) {
+        loadDesktopEntries(cache);
         QVariantList apps;
-        QSet<QString> ids;
-        GList *all = g_app_info_get_all();
-        for (GList *l = all; l; l = l->next) {
-            auto *info = G_APP_INFO(l->data);
+        for (const QString &id : cache.desktopEntryOrder) {
+            const DesktopEntry &entry = cache.desktopEntries[id];
             // An app that takes a file or a URL: a calculator has nothing to do
-            // with either. %u and %U are URIs to GIO, so an app that only names
-            // those (a browser, say) is offered too. Hidden apps are left out:
-            // they stand for another, like Omarchy's editor handler, which its
-            // type's apps already name.
-            if (!g_app_info_should_show(info))
+            // with either. %u and %U name URIs, so an app that only names those
+            // (a browser, say) is offered too. Hidden apps are left out: they
+            // stand for another, like Omarchy's editor handler, which its type's
+            // apps already name.
+            if (!shouldShow(entry))
                 continue;
-            if (!g_app_info_supports_files(info) && !g_app_info_supports_uris(info))
+            const bool takesFiles = entry.exec.contains(QLatin1String("%f")) || entry.exec.contains(QLatin1String("%F"));
+            const bool takesUris = entry.exec.contains(QLatin1String("%u")) || entry.exec.contains(QLatin1String("%U"));
+            if (!takesFiles && !takesUris)
                 continue;
-            const QString id = QString::fromUtf8(g_app_info_get_id(info));
-            // The same app is found in both /usr and ~/.local, and some ship
-            // twice under one name.
-            if (id.isEmpty() || ids.contains(id))
-                continue;
-            ids.insert(id);
-            apps << QVariantMap{{"id", id}, {"name", appName(info)}};
+            apps << QVariantMap{{"id", id}, {"name", appName(entry)}};
         }
-        g_list_free_full(all, g_object_unref);
         std::sort(apps.begin(), apps.end(), [](const QVariant &a, const QVariant &b) {
             return QString::localeAwareCompare(a.toMap().value("name").toString(), b.toMap().value("name").toString()) < 0;
         });
@@ -2859,25 +3321,145 @@ void FileOps::openWith(const QString &path, const QString &appId) {
         emit failed(problem);
 }
 
+// Percent-decodes a section or key name, so entries written either plain
+// (XDG) or escaped (QSettings) are found.
+static QString decodeIniName(const QString &name) {
+    QString out;
+    out.reserve(name.size());
+    for (qsizetype i = 0; i < name.size(); ++i) {
+        if (name.at(i) == QLatin1Char('%') && i + 2 < name.size()) {
+            const int hi = name.at(i + 1).digitValue();
+            const int lo = name.at(i + 2).digitValue();
+            if (hi >= 0 && hi <= 15 && lo >= 0 && lo <= 15) {
+                out += QChar(hi * 16 + lo);
+                i += 2;
+                continue;
+            }
+        }
+        out += name.at(i);
+    }
+    return out;
+}
+
+struct MimeAppsKeyUpdate {
+    QString section;
+    QString key;
+    QString value;
+};
+
+// Sets one key in the plain XDG format other desktop tools read: a bare
+// [Section] header and an unquoted key=value line. QSettings::IniFormat
+// escapes spaces in section names and quotes values holding semicolons, so
+// the file is edited line by line instead and every other line is kept as it
+// was. An empty value removes the key; a missing key or section is added at
+// its end.
+static void setMimeAppsKey(QStringList &lines, const QString &section, const QString &key, const QString &value) {
+    QString current;
+    qsizetype sectionEnd = -1;
+    bool found = false;
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        const QString trimmed = lines.at(i).trimmed();
+        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+            if (current == section)
+                sectionEnd = i;
+            current = decodeIniName(trimmed.mid(1, trimmed.size() - 2));
+            continue;
+        }
+        if (current != section || found)
+            continue;
+        const qsizetype eq = lines.at(i).indexOf(QLatin1Char('='));
+        if (eq < 0 || decodeIniName(lines.at(i).mid(0, eq).trimmed()) != key)
+            continue;
+        if (value.isEmpty())
+            lines.removeAt(i);
+        else
+            lines[i] = key + QLatin1Char('=') + value;
+        found = true;
+    }
+    if (!found && !value.isEmpty()) {
+        if (current == section)
+            sectionEnd = lines.size();
+        if (sectionEnd < 0) {
+            if (!lines.isEmpty() && !lines.last().trimmed().isEmpty())
+                lines << QString();
+            lines << QLatin1Char('[') + section + QLatin1Char(']');
+            sectionEnd = lines.size();
+        }
+        lines.insert(sectionEnd, key + QLatin1Char('=') + value);
+    }
+}
+
+// Apply every association change in memory and publish it with one atomic
+// replacement. A failed write must leave the previous defaults usable.
+static bool setMimeAppsKeys(const QString &path, const QList<MimeAppsKeyUpdate> &updates) {
+    QStringList lines;
+    QFile input(path);
+    if (input.exists()) {
+        if (!input.open(QIODevice::ReadOnly | QIODevice::Text))
+            return false;
+        QTextStream in(&input);
+        while (!in.atEnd())
+            lines << in.readLine();
+        if (in.status() != QTextStream::Ok || input.error() != QFile::NoError)
+            return false;
+        input.close();
+    }
+    for (const MimeAppsKeyUpdate &update : updates)
+        setMimeAppsKey(lines, update.section, update.key, update.value);
+
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    QTextStream out(&file);
+    for (const QString &line : std::as_const(lines))
+        out << line << '\n';
+    out.flush();
+    if (out.status() != QTextStream::Ok || file.error() != QFile::NoError) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
+}
+
 void FileOps::setDefaultApp(const QString &path, const QString &appId) {
-    GDesktopAppInfo *app = g_desktop_app_info_new(appId.toUtf8().constData());
-    if (!app)
+    AppCache &cache = appCache();
+    loadDesktopEntries(cache);
+    if (!cache.desktopEntries.contains(appId))
         return;
     // Set for the file's exact type, so a Ruby file's choice doesn't change
     // what every plain-text file opens with.
     const QString mime = mimeFor(path);
-    char *type = g_content_type_from_mime_type(mime.toUtf8().constData());
-    GError *error = nullptr;
-    if (!type || !g_app_info_set_as_default_for_type(G_APP_INFO(app), type, &error))
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    QDir().mkpath(config);
+    const QStringList desktops = desktopNames();
+    const QString file = config + "/" + (desktops.isEmpty() ? QString() : desktops.constFirst() + QLatin1Char('-'))
+        + "mimeapps.list";
+    // Read through QSettings, which understands both the plain XDG file and
+    // one QSettings itself wrote, then save in the plain XDG format.
+    const QSettings settings(file, QSettings::IniFormat);
+    const auto joined = [&](const QString &section) {
+        QStringList ids = semicolonList(settings.value(section + '/' + mime).toString());
+        ids.removeAll(appId);
+        return ids;
+    };
+    QStringList defaults = joined(QStringLiteral("Default Applications"));
+    defaults.prepend(appId);
+    QStringList added = joined(QStringLiteral("Added Associations"));
+    added.prepend(appId);
+    const QStringList removed = joined(QStringLiteral("Removed Associations"));
+    const auto value = [](const QStringList &ids) { return ids.join(QLatin1Char(';')) + QLatin1Char(';'); };
+    if (!setMimeAppsKeys(file, {
+            {QStringLiteral("Default Applications"), mime, value(defaults)},
+            {QStringLiteral("Added Associations"), mime, value(added)},
+            {QStringLiteral("Removed Associations"), mime, removed.isEmpty() ? QString() : value(removed)},
+        })) {
         emit failed(tr("Couldn't make %1 the default app for %2: %3")
-                        .arg(QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))), QMimeDatabase().mimeTypeForName(mime).comment(),
-                             QString::fromUtf8(error ? error->message : "")));
-    else
-        ++s_appCacheEpoch;
-    if (error)
-        g_error_free(error);
-    g_free(type);
-    g_object_unref(app);
+                        .arg(appName(cache.desktopEntries.value(appId)), QMimeDatabase().mimeTypeForName(mime).comment(),
+                             tr("the MIME association couldn't be saved")));
+        return;
+    }
+    ++s_appCacheEpoch;
 }
 
 void FileOps::openTerminal(const QString &folder) {

@@ -1,6 +1,12 @@
 #include "test_helpers.h"
 
 #include <QDragLeaveEvent>
+#include <QDBusConnection>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QTimer>
 #include <QWindow>
 
 #include <QClipboard>
@@ -15,10 +21,33 @@
 
 #include <algorithm>
 #include <random>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
 
 #include "filemanager1.h"
+
+class DelayedDesktopApplication : public QObject, protected QDBusContext {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Application")
+
+public:
+    bool completed = false;
+    int openCount = 0;
+
+public slots:
+    void Open(const QStringList &, const QVariantMap &)
+    {
+        ++openCount;
+        const QDBusMessage request = message();
+        const QDBusConnection bus = connection();
+        setDelayedReply(true);
+        QTimer::singleShot(1500, this, [this, bus, request] {
+            completed = true;
+            bus.send(request.createReply());
+        });
+    }
+};
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -896,6 +925,181 @@ private slots:
 
         // For an unclaimed type with no default, every visible file handler stays.
         QCOMPARE(idsOf(ops.allApps(note, "application/octet-stream")), idsOf(base));
+    }
+
+    void fileOpsDesktopAppDefaultsRefreshAndFallback()
+    {
+        const QString isolatedDir = qEnvironmentVariable("FOLIO_TEST_DESKTOP_REGRESSION_DIR");
+        if (isolatedDir.isEmpty()) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString home = dir.filePath("home");
+            const QString config = dir.filePath("config");
+            const QString dataHome = dir.filePath("data-home");
+            const QString dataSystem = dir.filePath("data-system");
+            const QString bin = dir.filePath("bin");
+            const QString argsFile = dir.filePath("launch-args");
+            for (const QString &sub : {home + "/.local/state/omarchy/defaults", config,
+                                       dataHome + "/applications", dataSystem + "/applications", bin})
+                QVERIFY(QDir().mkpath(sub));
+            const QString launcher = bin + "/record-launch";
+            write(launcher, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$RECORDED_ARGS\"\n");
+            QVERIFY(QFile::setPermissions(launcher, QFile::ReadOwner | QFile::ExeOwner));
+            const auto desktop = [&](const QString &base, const QString &id, const QString &body) {
+                write(base + "/applications/" + id, "[Desktop Entry]\nType=Application\n" + body.toUtf8());
+            };
+            desktop(dataHome, "specific.desktop",
+                    "Name=Specific Type\nExec=/usr/bin/true %f\nMimeType=text/x-python;\n");
+            desktop(dataHome, "org.example.Reader.desktop",
+                    "Name=Reader\nExec=" + launcher + " \"two words\" %f\nDBusActivatable=true\nMimeType=text/plain;\n");
+            desktop(dataHome, "replacement.desktop",
+                    "Name=Replacement\nExec=/usr/bin/true %f\nMimeType=text/plain;\n");
+            desktop(dataHome, "cached.desktop",
+                    "Name=Cached Original\nExec=/usr/bin/true %f\nMimeType=application/x-cache-test;\n");
+            write(config + "/mimeapps.list",
+                  "[Default Applications]\ntext/plain=org.example.Reader.desktop;\n");
+            write(dataHome + "/applications/mimeapps.list",
+                  "[Default Applications]\ntext/x-python=specific.desktop;\n"
+                  "application/x-cache-test=cached.desktop;\n");
+            write(dir.filePath("document.txt"), "plain text\n");
+
+            QProcess bus;
+            bus.setProgram("dbus-daemon");
+            bus.setArguments({"--session", "--nofork", "--print-address=1"});
+            bus.start();
+            QVERIFY2(bus.waitForStarted(5000), "could not start a private D-Bus session");
+            QTRY_VERIFY_WITH_TIMEOUT(bus.canReadLine(), 5000);
+            const QString busAddress = QString::fromUtf8(bus.readLine()).trimmed();
+            QVERIFY(!busAddress.isEmpty());
+            const auto stopBus = qScopeGuard([&] {
+                bus.terminate();
+                if (!bus.waitForFinished(1000)) {
+                    bus.kill();
+                    bus.waitForFinished();
+                }
+            });
+
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home);
+            env.insert("XDG_CONFIG_HOME", config);
+            env.insert("XDG_DATA_HOME", dataHome);
+            env.insert("XDG_DATA_DIRS", dataSystem + ":/usr/local/share:/usr/share");
+            env.insert("DBUS_SESSION_BUS_ADDRESS", busAddress);
+            env.insert("RECORDED_ARGS", argsFile);
+            env.insert("FOLIO_TEST_DESKTOP_REGRESSION_DIR", dir.path());
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            env.insert("QT_QPA_PLATFORMTHEME", "generic");
+            proc.setProcessEnvironment(env);
+            proc.start(QCoreApplication::applicationFilePath(), {"fileOpsDesktopAppDefaultsRefreshAndFallback"});
+            QVERIFY2(proc.waitForFinished(10000), "isolated desktop app child timed out");
+            const QByteArray out = proc.readAllStandardOutput() + proc.readAllStandardError();
+            QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
+            QVERIFY2(proc.exitCode() == 0, out.constData());
+            return;
+        }
+
+        QCOMPARE(FileOps::defaultAppName("text/x-python"), QString("Specific Type"));
+        QCOMPARE(FileOps::defaultAppName("application/x-cache-test"), QString("Cached Original"));
+        QCOMPARE(FileOps::defaultAppName("text/plain"), QString("Reader"));
+        const QString cachedEntry = QDir(QDir(isolatedDir).filePath("data-home/applications"))
+                                        .filePath("cached.desktop");
+        write(cachedEntry,
+              "[Desktop Entry]\nType=Application\nName=Cached Updated\nExec=/usr/bin/true %f\n"
+              "MimeType=application/x-cache-test;\n");
+        QTRY_COMPARE_WITH_TIMEOUT(FileOps::defaultAppName("application/x-cache-test"),
+                                  QString("Cached Updated"), 3000);
+
+        FileOps ops;
+        const QString note = QDir(isolatedDir).filePath("document.txt");
+        QCOMPARE(FileOps::defaultAppFor(note), QString("org.example.Reader.desktop"));
+        QCOMPARE(ops.openInDefaultApp(note), QString());
+        const QString argsFile = qEnvironmentVariable("RECORDED_ARGS");
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(argsFile), 3000);
+        QFile args(argsFile);
+        QVERIFY(args.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QStringList recorded = QString::fromUtf8(args.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        QCOMPARE(recorded.size(), 2);
+        QCOMPARE(recorded.constFirst(), QString("two words"));
+        QCOMPARE(recorded.constLast(), note);
+
+        QVERIFY(QFile::remove(argsFile));
+        DelayedDesktopApplication slowApp;
+        const QString serviceConnection = QStringLiteral("folio-test-slow-app");
+        QDBusConnection serviceBus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, serviceConnection);
+        QVERIFY(serviceBus.registerService("org.example.Reader"));
+        QVERIFY(serviceBus.registerObject("/org/example/Reader", &slowApp, QDBusConnection::ExportAllSlots));
+        const auto disconnectService = qScopeGuard([&] { QDBusConnection::disconnectFromBus(serviceConnection); });
+        QTimer::singleShot(100, &ops, [&] {
+            ops.setDefaultApp(note, "replacement.desktop");
+            ops.appsFor(note);
+        });
+        const QString timeout = ops.openInDefaultApp(note);
+        QVERIFY(timeout.contains(QString("the app did not respond")));
+        QCOMPARE(FileOps::defaultAppFor(note), QString("replacement.desktop"));
+        QCOMPARE(slowApp.openCount, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(slowApp.completed, 3000);
+        QVERIFY(!QFileInfo::exists(argsFile));
+    }
+
+    void fileOpsChangesDesktopDefaultAtomically()
+    {
+        QTemporaryDir dataHome, dataSystem, home;
+        QVERIFY(dataHome.isValid());
+        QVERIFY(dataSystem.isValid());
+        QVERIFY(home.isValid());
+        QVERIFY(QDir().mkpath(dataHome.filePath("applications")));
+        QVERIFY(QDir().mkpath(dataSystem.filePath("applications")));
+        const auto restoreDesktop = envGuard("XDG_CURRENT_DESKTOP", QByteArray("Hyprland"));
+        const auto restoreDataHome = envGuard("XDG_DATA_HOME", dataHome.path());
+        const auto restoreDataDirs = envGuard("XDG_DATA_DIRS",
+                                               dataSystem.path().toUtf8() + ":/usr/local/share:/usr/share");
+        const QString apps = dataHome.filePath("applications");
+        write(apps + "/old-handler.desktop",
+              "[Desktop Entry]\nType=Application\nName=Old Handler\nExec=/usr/bin/true %f\nMimeType=text/plain;\n");
+        write(apps + "/new-handler.desktop",
+              "[Desktop Entry]\nType=Application\nName=New Handler\nExec=/usr/bin/true %f\nMimeType=text/plain;\n");
+
+        const QString desktopDefaults = slotConfig->filePath("hyprland-mimeapps.list");
+        const QString genericDefaults = slotConfig->filePath("mimeapps.list");
+        const QByteArray originalDesktopDefaults =
+            "[Default Applications]\ntext/plain=old-handler.desktop;\n\n[Added Associations]\ntext/plain=old-handler.desktop;\n";
+        const QByteArray originalGenericDefaults =
+            "[Default Applications]\ntext/plain=old-handler.desktop;\n";
+        write(desktopDefaults, originalDesktopDefaults);
+        write(genericDefaults, originalGenericDefaults);
+        const QString note = home.filePath("note.txt");
+        write(note, "hello\n");
+
+        QCOMPARE(FileOps::defaultAppFor(note), QString("old-handler.desktop"));
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        ops.setDefaultApp(note, "new-handler.desktop");
+        QCOMPARE(failed.count(), 0);
+        const QByteArray savedDesktopDefaults = contents(desktopDefaults);
+        QVERIFY(savedDesktopDefaults.contains("text/plain=new-handler.desktop;"));
+        QCOMPARE(contents(genericDefaults), originalGenericDefaults);
+        QCOMPARE(FileOps::defaultAppFor(note), QString("new-handler.desktop"));
+
+        // Force a short write after QSaveFile has opened its temporary file.
+        // The selected app and all association keys must remain usable.
+        struct rlimit previousLimit {};
+        QVERIFY(getrlimit(RLIMIT_FSIZE, &previousLimit) == 0);
+        struct sigaction previousAction {};
+        QVERIFY(sigaction(SIGXFSZ, nullptr, &previousAction) == 0);
+        struct sigaction ignoredAction {};
+        ignoredAction.sa_handler = SIG_IGN;
+        sigemptyset(&ignoredAction.sa_mask);
+        QVERIFY(sigaction(SIGXFSZ, &ignoredAction, nullptr) == 0);
+        const auto restoreSignal = qScopeGuard([&] { sigaction(SIGXFSZ, &previousAction, nullptr); });
+        struct rlimit shortLimit = previousLimit;
+        shortLimit.rlim_cur = 1;
+        QVERIFY(setrlimit(RLIMIT_FSIZE, &shortLimit) == 0);
+        const auto restoreLimit = qScopeGuard([&] { setrlimit(RLIMIT_FSIZE, &previousLimit); });
+        ops.setDefaultApp(note, "old-handler.desktop");
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(contents(desktopDefaults), savedDesktopDefaults);
+        QCOMPARE(FileOps::defaultAppFor(note), QString("new-handler.desktop"));
     }
 
     void fileOpsMakesFilesExecutable()
