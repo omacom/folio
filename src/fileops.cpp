@@ -3,6 +3,7 @@
 #include "foldermodel.h"
 #include "notifications.h"
 #include "previewer.h"
+#include "unlocked.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -212,6 +213,10 @@ int FileOps::extensionStart(const QString &name, bool isDir) {
 
 // Whether something is at `path`, a link that leads nowhere included.
 static bool taken(const QString &path) {
+    if (Unlocked::covers(path)) {
+        Unlocked::Item item;
+        return Unlocked::stat(path, &item) && item.ok;
+    }
     const QFileInfo info(path);
     return info.exists() || info.isSymLink();
 }
@@ -761,8 +766,14 @@ static bool alreadyIn(const QString &path, const QString &folder) {
 QStringList FileOps::clashes(const QStringList &paths, const QString &folder) {
     QStringList clash;
     const QString target = QDir::cleanPath(folder);
+    // Nothing goes into an unlocked folder, which transfer() says.
+    if (Unlocked::covers(target))
+        return clash;
     for (const QString &path : outermost(paths)) {
         const QFileInfo info(path);
+        // Copied out of an unlocked folder, it's kept beside what's there.
+        if (Unlocked::covers(path))
+            continue;
         if (clashing(path, QDir(target).filePath(info.fileName())))
             clash << path;
     }
@@ -773,6 +784,10 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
                               const QHash<QString, Choice> &choices, Job *job, QList<Step> *steps) {
     QStringList made;
     const QString target = QDir::cleanPath(folder);
+    if (Unlocked::covers(target)) {
+        *error = QObject::tr("Nothing can be put into an unlocked folder.");
+        return made;
+    }
     const QStringList outer = outermost(paths);
     QSet<QString> measuredPaths;
     if (job) {
@@ -818,6 +833,28 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
         if (job && job->cancelled)
             break;
         const QFileInfo info(path);
+        // Out of an unlocked folder, only copied, by its helper: moving it
+        // would make it anyone's to read where it lands.
+        if (Unlocked::covers(path)) {
+            if (mode == Move) {
+                *error = QObject::tr("Items in an unlocked folder can only be copied out of it.");
+                break;
+            }
+            const QString name = freeName(target, info.fileName());
+            const QString destination = QDir(target).filePath(name);
+            const bool copied = Unlocked::copyOut(path, destination, error,
+                                                  [job] { return job && job->cancelled; }, job ? &job->bytes : nullptr);
+            if (taken(destination)) {
+                made << name;
+                if (steps)
+                    *steps << identified({true, destination, {}});
+            }
+            if (!copied)
+                break;
+            if (job)
+                ++job->done;
+            continue;
+        }
         if (!info.exists() && !info.isSymLink()) {
             *error = QObject::tr("%1 is no longer there.").arg(info.fileName());
             break;
@@ -896,6 +933,9 @@ void FileOps::paste(const QString &folder) {
 }
 
 bool FileOps::sameDrive(const QString &path, const QString &folder) {
+    // Out of an unlocked folder, nothing moves: it's copied.
+    if (Unlocked::covers(path))
+        return false;
     // QStorageInfo follows a link, but a link is on the drive of the folder
     // it's in, wherever it leads.
     const QFileInfo item(path);
@@ -1522,6 +1562,9 @@ static bool ownFile(const QString &path, struct stat *st) {
 }
 
 bool FileOps::canSetExecutable(const QStringList &paths) const {
+    // An unlocked folder's items keep the permissions they have.
+    if (std::any_of(paths.begin(), paths.end(), &Unlocked::covers))
+        return false;
     struct stat st;
     return !paths.isEmpty() && std::all_of(paths.begin(), paths.end(), [&st](const QString &path) { return ownFile(path, &st); });
 }
@@ -1535,7 +1578,7 @@ bool FileOps::executable(const QStringList &paths) const {
 
 void FileOps::setExecutable(const QStringList &paths, bool on) {
     // A copy still being written takes its source's mode once it's done.
-    if (paths.isEmpty() || !idle())
+    if (paths.isEmpty() || !idle() || std::any_of(paths.begin(), paths.end(), &Unlocked::covers))
         return;
     QStringList changed, failures;
     const auto fail = [&](const QString &path, int why) {
@@ -1802,6 +1845,10 @@ void FileOps::extract(const QStringList &archives) {
 void FileOps::trash(const QStringList &paths) {
     if (paths.isEmpty())
         return;
+    if (std::any_of(paths.begin(), paths.end(), &Unlocked::covers)) {
+        emit failed(tr("Items in an unlocked folder can only be deleted for good."));
+        return;
+    }
     const int count = paths.size();
     auto work = [paths](Job &job) {
         Outcome result;
@@ -2047,7 +2094,15 @@ QString FileOps::restoreOne(const QString &trashedPath, QString *error, Job *job
     return destination;
 }
 
+bool FileOps::isUnlocked(const QString &path) {
+    return Unlocked::covers(path);
+}
+
 bool FileOps::deleteTrashed(const QString &trashedPath) {
+    // An unlocked folder has no trash Folio could put things in, without
+    // others reading them there: its items go for good.
+    if (Unlocked::covers(trashedPath))
+        return Unlocked::remove(trashedPath);
     const QFileInfo item(trashedPath);
     const bool removed = item.isDir() && !item.isSymLink() ? QDir(trashedPath).removeRecursively()
                                                            : QFile::remove(trashedPath);
@@ -2202,6 +2257,16 @@ QString FileOps::rename(const QString &path, const QString &name) {
     // on case-insensitive drives (where both paths name the same item).
     if (taken(destination) && !sameItem(path, destination))
         return tr("%1 already exists here.").arg(clean);
+    // In an unlocked folder, by its helper, and not undone: undo would go
+    // by paths Folio can't reach itself.
+    if (Unlocked::covers(path)) {
+        if (!Unlocked::rename(path, destination))
+            return errno == EEXIST ? tr("%1 already exists here.").arg(clean)
+                                   : tr("Couldn't rename %1.").arg(info.fileName());
+        emit renamed(path, destination);
+        emit done(info.absolutePath(), clean);
+        return {};
+    }
     if (!QFile::rename(path, destination))
         return taken(destination) ? tr("%1 already exists here.").arg(clean)
                                   : tr("Couldn't rename %1.").arg(info.fileName());
@@ -2228,11 +2293,17 @@ QString FileOps::createFolder(const QString &folder, const QString &name) {
         return tr("A name can't contain \"/\".");
     if (!canStart(Lane::Files))
         return tr("Try again once the work under way is done.");
-    if (!QFileInfo(folder).isDir() || inTrash(folder))
+    if (!Unlocked::isFolder(folder) || inTrash(folder))
         return tr("Folders can't be made here.");
     const QString destination = QDir::cleanPath(QDir(folder).filePath(clean));
     if (taken(destination))
         return tr("%1 already exists here.").arg(clean);
+    if (Unlocked::covers(folder)) {
+        if (!Unlocked::makeFolder(destination))
+            return errno == EEXIST ? tr("%1 already exists here.").arg(clean) : tr("Couldn't create a folder here.");
+        emit done(folder, clean);
+        return {};
+    }
     if (!QDir(folder).mkdir(clean))
         return taken(destination) ? tr("%1 already exists here.").arg(clean)
                                   : tr("Couldn't create a folder here.");
@@ -2716,7 +2787,9 @@ static QString launchDesktopApp(const QString &path, const QString &appId, const
         g_error_free(error);
     g_list_free_full(files, g_object_unref);
     g_object_unref(app);
-    if (problem.isEmpty())
+    // A copy of an unlocked item goes when Folio does: Recents would only
+    // keep its name.
+    if (problem.isEmpty() && !Unlocked::isCopy(path))
         FolderModel::recordRecentAsync(path);
     return problem;
 }
@@ -2748,7 +2821,14 @@ QString FileOps::defaultAppFor(const QString &path) {
     return id;
 }
 
-QString FileOps::openInDefaultApp(const QString &path) {
+QString FileOps::openInDefaultApp(const QString &shown, QObject *context,
+                                  const std::function<void(const QString &)> &unsaved) {
+    // Another app can't read an unlocked item: it gets a copy of it, whose
+    // changes Folio writes back.
+    QString copyProblem;
+    const QString path = Unlocked::shareable(shown, &copyProblem, context, unsaved);
+    if (path.isEmpty())
+        return copyProblem;
     if (const QString problem = linkProblem(path); !problem.isEmpty())
         return problem;
     // xdg-open asks only for the file's exact type, so a type with no
@@ -2850,7 +2930,13 @@ QVariantList FileOps::allApps(const QString &path, const QString &knownMime) con
     return foldHandlerRepeats(std::move(combined));
 }
 
-void FileOps::openWith(const QString &path, const QString &appId) {
+void FileOps::openWith(const QString &shown, const QString &appId) {
+    QString copyProblem;
+    const QString path = Unlocked::shareable(shown, &copyProblem, this, [this](const QString &problem) { emit failed(problem); });
+    if (path.isEmpty()) {
+        emit failed(copyProblem);
+        return;
+    }
     if (const QString problem = linkProblem(path); !problem.isEmpty()) {
         emit failed(problem);
         return;
@@ -2881,6 +2967,10 @@ void FileOps::setDefaultApp(const QString &path, const QString &appId) {
 }
 
 void FileOps::openTerminal(const QString &folder) {
+    if (Unlocked::covers(folder)) {
+        emit failed(tr("A terminal can't open in an unlocked folder."));
+        return;
+    }
     // xdg-terminal-exec starts the terminal Omarchy is set up with.
     if (!QProcess::startDetached("xdg-terminal-exec", {"--dir=" + folder}, folder))
         emit failed(tr("Couldn't start a terminal: xdg-terminal-exec isn't installed."));

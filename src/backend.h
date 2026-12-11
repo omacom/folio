@@ -12,6 +12,7 @@
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
+#include "unlocked.h"
 
 class FileOps;
 
@@ -32,6 +33,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool previewing READ previewing NOTIFY previewingChanged)
+    // Unlocking the folder shown; its busy text says so.
+    Q_PROPERTY(bool unlocking READ unlocking NOTIFY busyChanged)
     // What the details column shows beyond the listing, for the item last
     // given to describe(), once they've been read in the background: a
     // picture's dimensions, a text's opening lines, an archive's names, or
@@ -102,6 +105,15 @@ public:
     Q_INVOKABLE void perform(const QString &plugin, const QString &action, const QStringList &paths,
                              const QString &target = {});
     Q_INVOKABLE void dismissMessage();
+    // Opens the folder shown, which the user may not open, for this Folio
+    // alone and while it runs, once Omarchy has the password (see
+    // Unlocked). Only inside home, as its real path says, links followed.
+    Q_INVOKABLE void unlock();
+    Q_INVOKABLE bool canUnlock() const {
+        return !m_unlocking && m_folder.denied() && !m_folder.loading() && !unlockTarget().isEmpty()
+               && !Unlocked::covers(path());
+    }
+    bool unlocking() const { return m_unlocking != 0; }
     Q_INVOKABLE void clearRecents();
     Q_INVOKABLE void showMessage(const QString &message) { setMessage(message); }
     // Good news that needs no answer ("Link copied"): shown for a few
@@ -199,6 +211,7 @@ signals:
     void activateRequested();
 
 private:
+    QString unlockTarget() const;
     enum class Arrival { First, Unselected, Picked, LeftBehind };
 
     static QString gvfsRoot();
@@ -250,6 +263,8 @@ private:
     // a bare server, which lands in the matching home folder.
     QString m_mountName;
     bool m_mountBare = false;
+    // The unlock running, by its run in m_runs; 0 when none is.
+    int m_unlocking = 0;
     // The plugin actions running, each with its busy text, oldest first.
     QList<std::pair<int, QString>> m_runs;
     int m_lastRun = 0;

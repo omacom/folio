@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "unlocked.h"
 
 #include <QCache>
 #include <QCollator>
@@ -38,6 +39,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static QString desktopRecentFile() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
@@ -71,6 +73,14 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
             m_watcher.addPath(file);
     });
     connect(&m_debounce, &QTimer::timeout, this, &FolderModel::reload);
+    // An unlocked folder has no watch: Folio itself says when it changed it,
+    // or when it can't be read any more.
+    connect(Unlocked::instance(), &Unlocked::changed, this, [this] {
+        if (!m_path.startsWith('/'))
+            return;
+        if (Unlocked::covers(m_path) || ::access(QFile::encodeName(m_path).constData(), R_OK | X_OK) != 0)
+            m_debounce.start();
+    });
     m_staleClear.setSingleShot(true);
     m_staleClear.setInterval(150);
     connect(&m_staleClear, &QTimer::timeout, this, &FolderModel::clearEntries);
@@ -430,7 +440,7 @@ void FolderModel::loadPath() {
                 m_watcher.addPath(file);
             else if (const QString desktop = desktopRecentFile(); QFileInfo::exists(desktop))
                 m_watcher.addPath(desktop);
-        } else {
+        } else if (!Unlocked::covers(m_path)) {
             m_watcher.addPath(m_path);
         }
     }
@@ -975,11 +985,34 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
     }
     QVector<Entry> entries;
     const QString absPath = QFileInfo(path).absoluteFilePath();
+    const QString prefix = absPath.endsWith(QLatin1Char('/')) ? absPath : absPath + QLatin1Char('/');
+    if (Unlocked::covers(absPath)) {
+        // An unlocked folder, read by its helper.
+        QVector<Unlocked::Item> items;
+        if (!Unlocked::list(absPath, &items)) {
+            if (error)
+                *error = errno == ENOENT || errno == ENOTDIR ? QObject::tr("This folder no longer exists.") : deniedError();
+            return entries;
+        }
+        QMimeDatabase mimes;
+        for (const Unlocked::Item &item : std::as_const(items)) {
+            if (stop && stop())
+                return {};
+            if (skipDotEntry(item.name.constData(), showHidden))
+                continue;
+            const QString name = exactFilename(item.name.constData());
+            if (name.isNull())
+                continue;
+            entries.push_back(entryFromStat(name, prefix + name, item.ok ? &item.st : nullptr, mimes, item.linkError));
+        }
+        sortEntries(entries, sort, locale, foldersFirst);
+        return entries;
+    }
     DIR *dir = ::opendir(QFile::encodeName(absPath).constData());
     if (!dir) {
         if (error) {
             if (errno == EACCES || errno == EPERM)
-                *error = QObject::tr("You don't have permission to open this folder.");
+                *error = deniedError();
             else
                 *error = QObject::tr("This folder no longer exists.");
         }
@@ -987,7 +1020,6 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
     }
 
     const int dfd = ::dirfd(dir);
-    const QString prefix = absPath.endsWith(QLatin1Char('/')) ? absPath : absPath + QLatin1Char('/');
     // Extension-only matching: reading every file's header would make large
     // folders and network mounts crawl.
     QMimeDatabase mimes;
@@ -1128,11 +1160,50 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         }
     };
     const QString absRoot = QFileInfo(root).absoluteFilePath();
+    const SearchFilter wanted(query);
+    const CompiledFilter compiledFilter(filter);
+    // An unlocked folder is searched through its helper, the same way:
+    // breadth first, and never into a linked folder.
+    if (Unlocked::covers(absRoot)) {
+        QMimeDatabase mimes;
+        const QString rootPrefix = absRoot.endsWith(QLatin1Char('/')) ? absRoot : absRoot + QLatin1Char('/');
+        std::deque<QString> folders{absRoot};
+        while (!folders.empty() && entries.size() < limit) {
+            if (stop && stop())
+                return {};
+            const QString currentDir = std::move(folders.front());
+            folders.pop_front();
+            QVector<Unlocked::Item> items;
+            if (!Unlocked::list(currentDir, &items))
+                continue;
+            const QString dirPrefix = currentDir.endsWith(QLatin1Char('/')) ? currentDir : currentDir + QLatin1Char('/');
+            for (const Unlocked::Item &item : std::as_const(items)) {
+                if (stop && stop())
+                    return {};
+                if (skipDotEntry(item.name.constData(), showHidden))
+                    continue;
+                const QString name = exactFilename(item.name.constData());
+                if (name.isNull())
+                    continue;
+                const bool isDir = item.ok && S_ISDIR(item.st.st_mode);
+                if (entries.size() < limit && wanted.matchesName(name, isDir)) {
+                    Entry e = entryFromStat(name, dirPrefix + name, item.ok ? &item.st : nullptr, mimes, item.linkError);
+                    e.name = (dirPrefix + name).mid(rootPrefix.size());
+                    if (compiledFilter.matches(e))
+                        entries.push_back(std::move(e));
+                }
+                if (isDir && !item.link)
+                    folders.push_back(dirPrefix + name);
+            }
+            tell(false);
+        }
+        tell(true);
+        sortEntries(entries, sort, locale, foldersFirst);
+        return entries;
+    }
     struct stat top;
     if (::stat(QFile::encodeName(absRoot).constData(), &top) != 0)
         return entries;
-    const SearchFilter wanted(query);
-    const CompiledFilter compiledFilter(filter);
 
     // Breadth first, so what's near comes before what's deep when there are
     // more matches than the limit.
@@ -1853,6 +1924,11 @@ void FolderModel::clearRecentAsync(QObject *context, const std::function<void(bo
 void FolderModel::summarize(Entry &entry, bool showHidden) {
     entry.itemCount = -1;
     entry.peek.clear();
+    // An unlocked folder's pictures stay in Folio: only its count is shown.
+    if (Unlocked::covers(entry.path)) {
+        entry.itemCount = itemCount(entry.path, showHidden);
+        return;
+    }
     DIR *dir = ::opendir(QFile::encodeName(entry.path).constData());
     if (!dir)
         return;
@@ -1913,6 +1989,15 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
 }
 
 static int itemCountBounded(const QString &folder, bool showHidden, const std::function<bool()> &stop, int limit) {
+    if (Unlocked::covers(folder)) {
+        QVector<Unlocked::Item> items;
+        if (!Unlocked::list(folder, &items) || (stop && stop()))
+            return -1;
+        const auto counted = std::count_if(items.cbegin(), items.cend(), [showHidden](const Unlocked::Item &item) {
+            return !skipDotEntry(item.name.constData(), showHidden) && isExactFilename(item.name.constData());
+        });
+        return limit > 0 && counted > limit ? -2 : int(counted);
+    }
     DIR *dir = ::opendir(QFile::encodeName(folder).constData());
     if (!dir)
         return -1;
@@ -1998,6 +2083,10 @@ void FolderModel::reload() {
         for (const QString &dir : trashDirs.mid(1))
             if (!m_watcher.directories().contains(dir + "/files"))
                 m_watcher.addPath(dir + "/files");
+        // A folder that couldn't be read couldn't be watched either; once
+        // it can (unlocked), it is.
+        if (error.isEmpty() && !isView(m_path) && !Unlocked::covers(m_path) && !m_watcher.directories().contains(m_path))
+            m_watcher.addPath(m_path);
         setError(error);
         setLoading(false);
         emit loaded();
@@ -2471,7 +2560,8 @@ void FolderModel::setExpanded(int row, bool expanded) {
     }
 
     m_expanded.insert(folder);
-    m_watcher.addPath(folder);
+    if (!Unlocked::covers(folder))
+        m_watcher.addPath(folder);
     emit dataChanged(at, at, {ExpandedRole});
     const quint64 opening = ++m_openings;
     m_opening.insert(folder, opening);
@@ -2584,9 +2674,15 @@ void FolderModel::setLoading(bool loading) {
     emit loadingChanged();
 }
 
+QString FolderModel::deniedError() {
+    return QObject::tr("You don't have permission to open this folder.");
+}
+
 void FolderModel::setError(const QString &error) {
     if (error == m_error)
         return;
     m_error = error;
+    // Told apart as it's set, in the language it was said in.
+    m_denied = !error.isEmpty() && error == deniedError();
     emit errorChanged();
 }

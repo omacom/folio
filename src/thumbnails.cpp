@@ -1,6 +1,7 @@
 #include "thumbnails.h"
 #include "foldermodel.h"
 #include "mounter.h"
+#include "unlocked.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -536,10 +537,10 @@ QImage Thumbnails::generate(const QString &path, const QString &mime, int pixels
 QImage Thumbnails::textPage(const QString &path, int pixels, const QColor &paper, const QColor &ink) {
     // Only a regular file: a FIFO or device named like text would block the
     // read, and the worker with it, until something writes to it.
-    if (!QFileInfo(path).isFile())
+    if (!Unlocked::covers(path) && !QFileInfo(path).isFile())
         return {};
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    QFile file;
+    if (!Unlocked::open(file, path))
         return {};
     const QByteArray head = file.read(4096);
     // Binary that merely claims to be text (or a cut through a multibyte
@@ -816,6 +817,20 @@ ThumbnailProvider::~ThumbnailProvider() {
     m_pool.waitForDone();
 }
 
+// A picture in an unlocked folder, read through its helper in Folio alone:
+// never kept on disk, and never handed to a thumbnailer, which couldn't
+// read it. Anything but a picture keeps its icon.
+static QImage unlockedPicture(const QString &path, int pixels) {
+    QFile file;
+    if (!Unlocked::open(file, path))
+        return {};
+    QImageReader reader(&file);
+    reader.setAutoTransform(true);
+    if (QSize size = reader.size(); size.isValid() && (size.width() > pixels || size.height() > pixels))
+        reader.setScaledSize(size.scaled(pixels, pixels, Qt::KeepAspectRatio));
+    return reader.read();
+}
+
 // The size comes in the id; no view sets a sourceSize to request one.
 QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, const QSize &) {
     auto *response = new ThumbnailResponse();
@@ -834,6 +849,10 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
         const int w = qBound(1, parts.at(1).toInt(), 2048);
         const int h = qBound(1, parts.at(2).toInt(), 2048);
         const QString path = QUrl::fromPercentEncoding(parts.mid(4).join('/').toUtf8());
+        if (Unlocked::covers(path)) {
+            response->finish({});
+            return response;
+        }
         dispatch(m_cachePool, 2, response, stopped, {}, [thumbnails, path, w, h] {
             const QImage thumbnail = thumbnails->cached(path);
             if (thumbnail.isNull())
@@ -871,6 +890,11 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
         const int pixels = qBound(256, parts.at(1).toInt(), 8192);
         const QString mime = QUrl::fromPercentEncoding(parts.at(3).toUtf8());
         const QString path = QUrl::fromPercentEncoding(parts.mid(4).join('/').toUtf8());
+        if (Unlocked::covers(path)) {
+            dispatch(m_pool, 1, response, stopped, QStringLiteral("No picture"),
+                     [path, pixels] { return unlockedPicture(path, pixels); });
+            return response;
+        }
         probeThenGenerate(
             m_cachePool, m_pool, 1, response, stopped, QStringLiteral("No picture"),
             [thumbnails, path, pixels](QImage &cached) {
@@ -896,6 +920,10 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
         const int size = qBound(64, parts.at(0).toInt(), 1024);
         const QString mime = QUrl::fromPercentEncoding(parts.at(2).toUtf8());
         const QString path = QUrl::fromPercentEncoding(parts.mid(3).join('/').toUtf8());
+        if (Unlocked::covers(path)) {
+            dispatch(m_pool, 0, response, stopped, {}, [path, size] { return unlockedPicture(path, size); });
+            return response;
+        }
         probeThenGenerate(
             m_cachePool, m_pool, 0, response, stopped, {},
             [thumbnails, path, size](QImage &cached) {

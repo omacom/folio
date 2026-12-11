@@ -43,6 +43,7 @@ Rectangle {
             [qsTr("A screenful up or down"), [["Page Up"], ["Page Down"]]],
             [qsTr("First or last item"), [["Home"], ["End"]]],
             [qsTr("Open"), [["⏎"]]],
+            [qsTr("Unlock a folder you may not open"), [["⏎"]]],
             [qsTr("Go to the parent folder"), [["Backspace"]]],
             [qsTr("Back / forward"), [["Alt", "←"], ["Alt", "→"]]],
             [qsTr("Go home"), [["Alt", "Home"]]],

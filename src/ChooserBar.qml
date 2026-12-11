@@ -60,6 +60,12 @@ Item {
             }
             return
         }
+        // The app asking couldn't read or write there: the folder is
+        // unlocked for this Folio alone.
+        if (paths.some(path => fileOps.isUnlocked(path))) {
+            backend.showMessage(qsTr("Another app can't use an unlocked folder. Copy what it needs out of it first."))
+            return
+        }
         // The app names the files it saves, so a folder taking one of those
         // names here can't be asked about: the files go somewhere else.
         const folders = chooser.mode === "saveFiles" ? chooser.folders(paths) : []
