@@ -66,7 +66,7 @@ Item {
 
     PdfDocument {
         id: doc
-        source: previewer.url
+        source: previewer.pdfUrl
         onSourceChanged: {
             pdf.activeSelection = null
             pdf.activeSelectionPage = -1

@@ -477,6 +477,25 @@ ApplicationWindow {
                 source: win.item.path && !win.invalidLink ? Format.thumb(win.item.path, win.item.mime, 1024, win.item.modified) : ""
                 visible: status === Image.Ready
             }
+            // An office document being turned into a PDF: its thumbnail, if
+            // there is one, with a word on what's happening.
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 16
+                visible: thumb.visible && win.viewer === "office"
+                width: converting.implicitWidth + 24
+                height: converting.implicitHeight + 12
+                radius: Math.min(4, theme.radius)
+                color: theme.background
+                FolioText {
+                    id: converting
+                    anchors.centerIn: parent
+                    text: qsTr("Making a preview…")
+                    color: theme.secondaryForeground
+                    size: 12
+                }
+            }
             ColumnLayout {
                 anchors.centerIn: parent
                 visible: !thumb.visible
@@ -522,7 +541,7 @@ ApplicationWindow {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     visible: !win.invalidLink
-                    text: thumb.status === Image.Loading ? qsTr("Making a preview…") : qsTr("No preview for this type. Press ⏎ to open it.")
+                    text: thumb.status === Image.Loading || win.viewer === "office" ? qsTr("Making a preview…") : qsTr("No preview for this type. Press ⏎ to open it.")
                     color: theme.secondaryForeground
                 }
             }
