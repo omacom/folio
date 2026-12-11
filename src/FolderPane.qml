@@ -184,10 +184,16 @@ FocusScope {
     }
 
     // Burn from an image's menu.
+    // arg() scans its own output again, so a file named "backup%1.iso" would
+    // have that %1 replaced by the drive's name and the drive left unnamed.
+    // One pass over the template leaves what it inserts alone.
+    function fill(template, image, drive) {
+        return template.replace(/%(\d+)/g, (placeholder, n) => n === "1" ? image : n === "2" ? drive : placeholder)
+    }
     function confirmBurn(path, drive) {
         const name = path.slice(path.lastIndexOf("/") + 1)
         openConfirm(qsTr("Burn %1?").arg(name),
-                    qsTr("Burning %1 erases everything on %2. This can't be undone.").arg(name, drive.title),
+                    fill(qsTr("Burning %1 erases everything on %2. This can't be undone."), name, drive.title),
                     qsTr("Burn"), () => fileOps.burn(path, drive.id), true)
     }
 
