@@ -1616,18 +1616,20 @@ private slots:
                 const opened = []
                 const queries = []
                 const defaults = []
+                const calls = []
                 return {
                     opened,
                     queries,
                     defaults,
-                    setDefaultApp: (path, id) => defaults.push([path, id]),
+                    calls,
+                    setDefaultApp: (path, id) => { defaults.push([path, id]); calls.push("default") },
                     allApps: (path, mime) => {
                         queries.push([path, mime])
                         return [{ id: "editor", name: "Zebra", isDefault: true },
                                 { id: "alpha", name: "Alpha" },
                                 { id: "viewer", name: "Viewer" }]
                     },
-                    openWith: (path, id) => opened.push([path, id])
+                    openWith: (path, id) => { opened.push([path, id]); calls.push("open") }
                 }
             })()
         )");
@@ -1748,6 +1750,10 @@ private slots:
         QCOMPARE(defaults.property(0).property(0).toString(), path);
         QCOMPARE(defaults.property(0).property(1).toString(), QString("alpha"));
         QCOMPARE(lastOpened(), QStringList({path, "alpha"}));
+        // In that order: the type's default is set before the app starts.
+        const QJSValue calls = ops.property("calls");
+        QCOMPARE(calls.property(calls.property("length").toInt() - 2).toString(), QString("default"));
+        QCOMPARE(calls.property(calls.property("length").toInt() - 1).toString(), QString("open"));
         open();
         QVERIFY(!always->property("checked").toBool());
         QTest::keyClick(window, Qt::Key_Return);
