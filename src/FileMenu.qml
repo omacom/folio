@@ -70,14 +70,14 @@ FolioMenu {
     // Alt+Return) beside the item it's about. When opened via Shift+F10,
     // ignore the Shift key that opened the menu until it is released and
     // pressed again.
-    function show(clicked, where, near, at, ignoreInitialShift) {
+    function show(clicked, where, near, at, ignoreInitialShift, actionFolder) {
         target = clicked
-        folder = where
+        folder = actionFolder || where
         targetMime = !forItem ? ""
                    : (backend.details.path === target.path && backend.details.mime)
                      || target.mime || (forFolder ? "inode/directory" : "application/octet-stream")
         apps = canOpenWith ? fileOps.appsFor(target.path, targetMime) : []
-        forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
+        forSelection = forItem && where === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
         syncShift(ignoreInitialShift)

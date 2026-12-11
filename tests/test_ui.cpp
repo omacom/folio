@@ -8266,6 +8266,133 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void pathBarSearchTogglesGlobalAndLocal()
+    {
+        QTemporaryDir home, dataDir;
+        QVERIFY(home.isValid() && dataDir.isValid());
+        const auto homeEnv = envGuard("HOME", home.path().toUtf8());
+        const auto dataEnv = envGuard("XDG_DATA_HOME", dataDir.path().toUtf8());
+        QVERIFY(QDir(home.path()).mkdir("alpha"));
+        QVERIFY(QDir(home.path()).mkdir("beta"));
+        write(home.filePath("alpha/target-local.txt"), "local");
+        write(home.filePath("beta/target-global.txt"), "global");
+        write(home.filePath("alpha/other.txt"), "other");
+
+        // 1. PathBar layout, local/global toggle, live searchRoot watcher, and narrow text room.
+        Backend backend(home.path());
+        backend.navigate(home.filePath("alpha"));
+        QTRY_COMPARE(backend.folder()->count(), 2);
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 900; height: 200; visible: true
+                PathBar { id: pb; width: 900 }
+                property alias pathBar: pb
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PathBarSearchToggleTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *pathBar = root->property("pathBar").value<QQuickItem *>();
+        QVERIFY(pathBar);
+        auto *searchField = pathBar->findChild<QQuickItem *>("searchField");
+        auto *localBtn = pathBar->findChild<QQuickItem *>("localSearchButton");
+        auto *globalBtn = pathBar->findChild<QQuickItem *>("globalSearchButton");
+        auto *backBtn = pathBar->findChild<QQuickItem *>("backButton");
+        QVERIFY(searchField && localBtn && globalBtn && backBtn);
+        QVERIFY(searchField->isVisible() && localBtn->isVisible() && globalBtn->isVisible());
+        QVERIFY(searchField->mapToScene(QPointF(searchField->width(), 0)).x()
+                <= backBtn->mapToScene(QPointF(0, 0)).x() + 1);
+        const qreal textRoom = searchField->width()
+                               - searchField->property("leftPadding").toReal()
+                               - searchField->property("rightPadding").toReal();
+        QVERIFY(textRoom >= 60.0);
+
+        // Local search (default) finds only alpha/target-local.txt.
+        QCOMPARE(pathBar->property("globalSearch").toBool(), false);
+        searchField->setProperty("text", QStringLiteral("target"));
+        QMetaObject::invokeMethod(searchField, "toResults");
+        QTRY_COMPARE(backend.folder()->count(), 1);
+        QCOMPARE(backend.folder()->searchRoot(), QString());
+
+        // Global search finds matches across Home and watches searchRoot for new files.
+        const QPoint globalPt = globalBtn->mapToScene(QPointF(globalBtn->width() / 2, globalBtn->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, globalPt);
+        QTRY_COMPARE(pathBar->property("globalSearch").toBool(), true);
+        QCOMPARE(backend.folder()->searchRoot(), home.path());
+        QTRY_COMPARE(backend.folder()->count(), 2);
+        write(home.filePath("target-root.txt"), "root");
+        QTRY_COMPARE(backend.folder()->count(), 3);
+
+        // Toggling back to local narrows results back to alpha.
+        const QPoint localPt = localBtn->mapToScene(QPointF(localBtn->width() / 2, localBtn->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, localPt);
+        QTRY_COMPARE(pathBar->property("globalSearch").toBool(), false);
+        QCOMPARE(backend.folder()->searchRoot(), QString());
+        QTRY_COMPARE(backend.folder()->count(), 1);
+
+        // 2. Local search filters Recents.
+        FolderModel::recordRecent(home.filePath("alpha/target-local.txt"));
+        FolderModel::recordRecent(home.filePath("alpha/other.txt"));
+        backend.navigate(FolderModel::recentPath());
+        QTRY_COMPARE(backend.folder()->count(), 2);
+        backend.folder()->setQuery(QStringLiteral("target"));
+        QTRY_COMPARE(backend.folder()->count(), 1);
+        QCOMPARE(backend.folder()->get(0).value("name").toString(), QStringLiteral("target-local.txt"));
+        backend.folder()->setQuery(QString());
+
+        // 3. Global search from Trash clears pane.inTrash while Home results are shown.
+        const QString trashFiles = dataDir.filePath("Trash/files");
+        QVERIFY(QDir().mkpath(trashFiles));
+        FolioWindowFixture f(home.path(), trashFiles, QStringLiteral("list"), QSize(1000, 600), 0);
+        QVERIFY(f.ready);
+        QVERIFY(f.pane->property("inTrash").toBool());
+        f.backend->folder()->setSearchRoot(home.path());
+        f.backend->folder()->setQuery(QStringLiteral("target"));
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QVERIFY(!f.pane->property("inTrash").toBool());
+
+        // Multi-selecting global search results keeps full selection in FileMenu while using Home scope.
+        f.backend->folder()->selectAll();
+        QCOMPARE(f.backend->folder()->selectedCount(), 3);
+        const QVariant first = f.backend->folder()->get(0);
+        QVERIFY(QMetaObject::invokeMethod(f.pane, "showFileMenu",
+                                          Q_ARG(QVariant, first),
+                                          Q_ARG(QVariant, f.backend->path()),
+                                          Q_ARG(QVariant, QVariant::fromValue<QObject *>(nullptr)),
+                                          Q_ARG(QVariant, QVariant::fromValue(QPointF(20, 20))),
+                                          Q_ARG(QVariant, false)));
+        QObject *fileMenu = nullptr;
+        for (QObject *child : f.pane->findChildren<QObject *>()) {
+            if (child->metaObject()->indexOfProperty("forSelection") >= 0
+                && child->metaObject()->indexOfProperty("trashView") >= 0) {
+                fileMenu = child;
+                break;
+            }
+        }
+        QVERIFY(fileMenu);
+        QVERIFY(fileMenu->property("forSelection").toBool());
+        QCOMPARE(fileMenu->property("paths").toStringList().size(), 3);
+        QVERIFY(!fileMenu->property("trashView").toBool());
+
+        f.backend->folder()->setQuery(QString());
+        QTRY_VERIFY(f.pane->property("inTrash").toBool());
+    }
 };
 
 QTEST_MAIN(UiTests)

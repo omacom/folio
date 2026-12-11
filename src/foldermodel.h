@@ -34,6 +34,9 @@ class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     // Set, the folder lists what matches it here and in every folder below.
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
+    // Optional root folder for `query` (e.g., home for global search). Empty
+    // searches `path` and every folder below it.
+    Q_PROPERTY(QString searchRoot READ searchRoot WRITE setSearchRoot NOTIFY searchRootChanged)
     // Set, the folder lists only its own items whose names contain it
     // (ignoring case), as typed over the view. Unlike a query it looks no
     // deeper and reads nothing again: it narrows what's already listed.
@@ -106,6 +109,8 @@ public:
     void setPath(const QString &path, const QString &sort, bool foldersFirst);
     QString query() const { return m_query; }
     void setQuery(const QString &query);
+    QString searchRoot() const { return m_searchRoot; }
+    void setSearchRoot(const QString &root);
     QString narrow() const { return m_narrow; }
     void setNarrow(const QString &narrow);
     // Whether a key's text starts narrowing: one letter or digit, in any
@@ -248,6 +253,7 @@ signals:
     void sortModeChanged();
     void foldersFirstChanged();
     void queryChanged();
+    void searchRootChanged();
     void narrowChanged();
     void itemsChanged();
     void filterChanged();
@@ -261,12 +267,14 @@ signals:
 private:
     void setLoading(bool loading);
     void loadPath();
+    void updateWatch();
     // A search of the folder and below, its matches shown as they're found.
     void searchHere(quint64 generation);
     // Matches just found, each put in its place in the folder's order.
     void insertFound(const QVector<Entry> &found);
     // The search whose matches are shown (or being found).
     QString m_shownQuery;
+    QString m_shownSearchRoot;
     void setEntries(const QVector<Entry> &entries);
     void clearEntries();
     QString cacheKey() const;
@@ -302,6 +310,7 @@ private:
     QString m_sort = "name";
     bool m_foldersFirst = false;
     QString m_query;
+    QString m_searchRoot;
     QString m_narrow;
     // Everything listed, while `m_narrow` shows only part of it.
     QVector<Entry> m_listed;

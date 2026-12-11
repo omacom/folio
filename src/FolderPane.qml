@@ -87,7 +87,8 @@ FocusScope {
     onAskingChanged: if (!asking) focusView()
     function showFileMenu(item, folder, anchor, at, openedWithShift) {
         fileMenuLoader.active = true
-        fileMenuLoader.item.show(item, folder, anchor, at, openedWithShift === true)
+        fileMenuLoader.item.show(item, folder, anchor, at, openedWithShift === true,
+                                 globalSearchResults ? backend.folder.searchRoot : "")
     }
     function openDialog(qml, init) {
         if (dialogLoader.item && dialogLoader.item.visible)
@@ -147,13 +148,16 @@ FocusScope {
     onCurrentChanged: Qt.callLater(follow)
     function follow() { if (backend.previewing && current.path && current.kind !== "item") backend.followSelection(current.path) }
 
+    // While a global search is showing Home files, actions follow those files
+    // rather than an underlying Trash or plugin view.
+    readonly property bool globalSearchResults: backend.folder.query.length > 0 && backend.folder.searchRoot.length > 0
     // In the trash, Delete means for good (after asking), and there's
     // Restore and Empty Trash. Nothing is renamed or made there: an item
     // without its note (or under another name) can't be restored.
-    readonly property bool inTrash: fileOps.inTrash(backend.path)
+    readonly property bool inTrash: !globalSearchResults && fileOps.inTrash(backend.path)
     // Plugins' views list items, not files: there's nothing to copy, move,
     // rename, make, pin or preview there, only items to open.
-    readonly property bool inView: backend.path.startsWith("plugin:")
+    readonly property bool inView: !globalSearchResults && backend.path.startsWith("plugin:")
     readonly property bool fileKeys: keys && !inView
     Binding { target: backend.folder; property: "items"; value: (plugins.views[backend.path] || {}).items || [] }
     // In a file chooser, only the files that fit the app's filter.
@@ -248,7 +252,7 @@ FocusScope {
                 pathBar.endSearch()
         }
     }
-    Shortcut { sequence: "/"; enabled: pane.paneKeys && backend.path !== "recent:"; onActivated: pathBar.search() }
+    Shortcut { sequence: "/"; enabled: pane.paneKeys; onActivated: pathBar.search() }
     // The right-click menu from the keyboard, beside the selected item.
     function showKeyFileMenu(openedWithShift) {
         const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
@@ -258,7 +262,7 @@ FocusScope {
     Shortcut { sequence: "Shift+F10"; enabled: pane.keys; onActivated: pane.showKeyFileMenu(true) }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash && !pane.globalSearchResults; onActivated: pane.openNewFolder(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is

@@ -50,7 +50,7 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(250);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
-        if (m_path == recentPath()) {
+        if (m_path == recentPath() && (m_query.isEmpty() || m_searchRoot.isEmpty())) {
             const QString file = recentFile();
             // Ignore migration lock churn when Folio's file still doesn't exist.
             if (!QFileInfo::exists(file))
@@ -288,7 +288,20 @@ void FolderModel::setQuery(const QString &query) {
         if (const auto *cached = recentListings().object(cacheKey()))
             setEntries(*cached);
     }
+    updateWatch();
     reload();
+}
+
+void FolderModel::setSearchRoot(const QString &root) {
+    const QString clean = root.isEmpty() ? QString() : QDir::cleanPath(root);
+    if (clean == m_searchRoot)
+        return;
+    m_searchRoot = clean;
+    emit searchRootChanged();
+    if (!m_parsing && !m_query.isEmpty()) {
+        updateWatch();
+        reload();
+    }
 }
 
 bool FolderModel::startsNarrowing(const QString &text) {
@@ -417,24 +430,36 @@ void FolderModel::loadPath() {
             m_staleClear.start();
         }
     }
+    updateWatch();
+    reload();
+}
+
+void FolderModel::updateWatch() {
+    if (!m_watcher.directories().isEmpty())
+        m_watcher.removePaths(m_watcher.directories());
+    if (!m_watcher.files().isEmpty())
+        m_watcher.removePaths(m_watcher.files());
+    if (!m_query.isEmpty() && !m_searchRoot.isEmpty()) {
+        m_watcher.addPath(m_searchRoot);
+        return;
+    }
+    if (m_path.isEmpty() || isPluginView(m_path))
+        return;
     // Plugins' views have nothing to watch: their plugins are polled. Recents
     // also watches its parent because its first listing may create the file,
     // and QSaveFile replaces it by renaming a temporary file into place.
-    if (!isPluginView(m_path)) {
-        if (m_path == recentPath()) {
-            const QString file = recentFile();
-            const QString directory = QFileInfo(file).absolutePath();
-            QDir().mkpath(directory);
-            m_watcher.addPath(directory);
-            if (QFileInfo::exists(file))
-                m_watcher.addPath(file);
-            else if (const QString desktop = desktopRecentFile(); QFileInfo::exists(desktop))
-                m_watcher.addPath(desktop);
-        } else {
-            m_watcher.addPath(m_path);
-        }
+    if (m_path == recentPath()) {
+        const QString file = recentFile();
+        const QString directory = QFileInfo(file).absolutePath();
+        QDir().mkpath(directory);
+        m_watcher.addPath(directory);
+        if (QFileInfo::exists(file))
+            m_watcher.addPath(file);
+        else if (const QString desktop = desktopRecentFile(); QFileInfo::exists(desktop))
+            m_watcher.addPath(desktop);
+    } else {
+        m_watcher.addPath(m_path);
     }
-    reload();
 }
 
 namespace {
@@ -1965,11 +1990,12 @@ void FolderModel::reload() {
     const QStringList filter = m_filter;
     const QStringList expanded = expandable() ? QStringList(m_expanded.begin(), m_expanded.end()) : QStringList();
     // A search of a folder shows its matches as they're found.
-    if (!query.isEmpty() && path != recentPath() && !isPluginView(path) && !isTrash(path)) {
+    if (!query.isEmpty() && (!m_searchRoot.isEmpty() || (path != recentPath() && !isPluginView(path) && !isTrash(path)))) {
         searchHere(generation);
         return;
     }
     m_shownQuery.clear();
+    m_shownSearchRoot.clear();
     const auto latest = m_latest;
     auto *watcher = new QFutureWatcher<std::tuple<QVector<Entry>, QString, QStringList, QHash<QString, QVector<Entry>>, QHash<QString, QString>>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
@@ -2016,7 +2042,8 @@ void FolderModel::reload() {
         const QStringList trashDirs = isTrash(path) ? FileOps::trashDirs() : QStringList();
         auto entries = isPluginView(path) ? listItems(items, query)
                      : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter, foldersFirst)
-                     : path == recentPath() ? listRecent(recentXbel, showHidden, 200, overtaken)
+                     : path == recentPath() ? (query.isEmpty() ? listRecent(recentXbel, showHidden, 200, overtaken)
+                                                               : narrowed(listRecent(recentXbel, showHidden, 200, overtaken), query))
                      : list(path, showHidden, sort, &error, overtaken, locale, foldersFirst);
         const CompiledFilter compiledFilter(filter);
         if (!isPluginView(path) && !compiledFilter.empty)
@@ -2320,7 +2347,8 @@ int FolderModel::indexOf(const QString &name) const {
 }
 
 void FolderModel::searchHere(quint64 generation) {
-    const QString path = m_path, query = m_query, sort = m_sort;
+    const QString searchPath = m_searchRoot.isEmpty() ? m_path : m_searchRoot;
+    const QString query = m_query, sort = m_sort;
     const bool showHidden = m_showHidden;
     const bool foldersFirst = m_foldersFirst;
     const QStringList filter = m_filter;
@@ -2329,8 +2357,9 @@ void FolderModel::searchHere(quint64 generation) {
     // A new search starts empty and fills in as matches are found. The same
     // one again (the folder changed under it) leaves its matches up, and
     // replaces them only if they've changed once it's done.
-    const bool fresh = query != m_shownQuery;
+    const bool fresh = query != m_shownQuery || searchPath != m_shownSearchRoot;
     m_shownQuery = query;
+    m_shownSearchRoot = searchPath;
     m_staleClear.stop();
     if (fresh)
         clearEntries();
@@ -2366,8 +2395,8 @@ void FolderModel::searchHere(quint64 generation) {
         emit loaded();
         countFolders(generation, std::exchange(m_recountAll, false));
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
-        search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter,
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [searchPath, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
+        search(searchPath, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter,
                [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst);
     }));
 }
