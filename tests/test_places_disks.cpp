@@ -2682,7 +2682,7 @@ private slots:
                 QMimeData data;
                 data.setUrls({QUrl::fromLocalFile(samplePath)});
                 const QPointF at = row->mapToItem(window->contentItem(), QPointF(row->width() / 2.0, row->height() / 2.0));
-                QDragEnterEvent enter(at, offered, &data, Qt::LeftButton, Qt::NoModifier);
+                QDragEnterEvent enter(at.toPoint(), offered, &data, Qt::LeftButton, Qt::NoModifier);
                 QGuiApplication::sendEvent(window, &enter);
                 QVERIFY(enter.isAccepted());
                 QDropEvent drop(at, offered, &data, Qt::LeftButton, Qt::NoModifier);
@@ -2728,7 +2728,7 @@ private slots:
                 QMimeData data;
                 data.setUrls({QUrl::fromLocalFile(samplePath)});
                 const QPointF at = docsRow->mapToItem(window->contentItem(), QPointF(docsRow->width() / 2.0, docsRow->height() / 2.0));
-                QDragEnterEvent enter(at, Qt::MoveAction, &data, Qt::LeftButton, Qt::NoModifier);
+                QDragEnterEvent enter(at.toPoint(), Qt::MoveAction, &data, Qt::LeftButton, Qt::NoModifier);
                 QGuiApplication::sendEvent(window, &enter);
                 QVERIFY(enter.isAccepted());
                 QCOMPARE(window->property("rightHover").toStringList(), QStringList{"hover:" + docsPath});
