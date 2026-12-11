@@ -174,6 +174,10 @@ public:
     // isn't one. `problem` says why when it's an address that can't be
     // mounted as written.
     static QString serverAddress(const QString &text, QString *problem = nullptr);
+    // A phone's or camera's MTP address as typed, or empty when the text
+    // isn't one. Its host is the device's serial, so its case is kept (QUrl
+    // would lower-case it, and GVfs wouldn't find the device).
+    static QString deviceAddress(const QString &text);
 
 signals:
     void sortsChanged();
