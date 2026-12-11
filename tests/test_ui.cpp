@@ -1615,9 +1615,12 @@ private slots:
             (() => {
                 const opened = []
                 const queries = []
+                const defaults = []
                 return {
                     opened,
                     queries,
+                    defaults,
+                    setDefaultApp: (path, id) => defaults.push([path, id]),
                     allApps: (path, mime) => {
                         queries.push([path, mime])
                         return [{ id: "editor", name: "Zebra", isDefault: true },
@@ -1720,10 +1723,42 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(dialog->property("current").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Tab);
+        QVERIFY(window->activeFocusItem()->property("text").toString().startsWith("Always open"));
+        QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(window->activeFocusItem()->property("text").toString(), QString("Cancel"));
         QCOMPARE(dialog->property("current").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
         QCOMPARE(window->activeFocusItem(), field);
+
+        // Always open with this app: ticked, the pick becomes the type's
+        // default before it opens; a plain Open leaves the default alone, and
+        // the box starts unticked on every dialog.
+        const QJSValue defaults = ops.property("defaults");
+        QQuickItem *always = nullptr;
+        for (QQuickItem *item : dialog->findChildren<QQuickItem *>())
+            if (item->property("text").toString().startsWith("Always open") && item->property("checkable").toBool())
+                always = item;
+        QVERIFY(always);
+        QVERIFY(!always->property("checked").toBool());
+        QCOMPARE(defaults.property("length").toInt(), 0);
+        QVERIFY(always->setProperty("checked", true));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(defaults.property("length").toInt(), 1);
+        QCOMPARE(defaults.property(0).property(0).toString(), path);
+        QCOMPARE(defaults.property(0).property(1).toString(), QString("alpha"));
+        QCOMPARE(lastOpened(), QStringList({path, "alpha"}));
+        open();
+        QVERIFY(!always->property("checked").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(defaults.property("length").toInt(), 1);
+        open();
+        QVERIFY(always->setProperty("checked", true));
+        type("nothing");
+        QVERIFY(!always->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(defaults.property("length").toInt(), 1);
+        open();
 
         // Row height scales with theme.textScale so 2.0x text never clips.
         QCOMPARE(dialog->property("rowHeight").toInt(), 34);
