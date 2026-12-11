@@ -53,6 +53,15 @@ Item {
         return "M3 8Q3 6 5 6H10L12 8H19Q21 8 21 10V17Q21 19 19 19H5Q3 19 3 17Z"
     }
 
+    readonly property bool builtin: [
+        "documents", "downloads", "pictures", "music", "videos", "recent", "trash",
+        "drive", "eject", "peer", "tailnet", "folder", "back", "forward", "down",
+        "filter", "grid", "list", "columns", "sort-name", "sort-kind", "sort-newest",
+        "sort-oldest", "sort-size", "play", "pause", "open", "audio", "check", "close", "file"
+    ].indexOf(name) !== -1
+    // Bundled Catppuccin language icons and Folio's own category icons.
+    readonly property bool fileIcon: name.startsWith("folio-")
+
     // Glyphs come with every row, tile and menu entry, so only the drawing
     // for this name is built. Any other name, "file" among them, is a page.
     readonly property string path: {
@@ -106,16 +115,20 @@ Item {
 
     Loader {
         anchors.fill: parent
-        active: glyph.picture
+        active: glyph.picture || glyph.fileIcon
         sourceComponent: Image {
-            source: "image://plugin-icon/" + String(glyph.color).slice(-6) + "/" + encodeURIComponent(glyph.name)
+            source: glyph.picture
+                ? "image://plugin-icon/" + String(glyph.color).slice(-6) + "/" + encodeURIComponent(glyph.name)
+                : "image://fileicon/" + (theme.light ? "latte" : "mocha") + "/"
+                  + String(glyph.color).slice(-6) + "/" + encodeURIComponent(glyph.name)
             sourceSize: Qt.size(glyph.effectiveSize * Screen.devicePixelRatio, glyph.effectiveSize * Screen.devicePixelRatio)
+            fillMode: Image.PreserveAspectFit
         }
     }
 
     Shape {
         anchors.fill: parent
-        visible: !glyph.picture
+        visible: !glyph.picture && !glyph.fileIcon
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {

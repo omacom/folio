@@ -249,7 +249,7 @@ Item {
                 y: (parent.height - height) / 2
                 asynchronous: true
                 fillMode: parent.crop ? Image.PreserveAspectCrop : Image.Stretch
-                source: tile.textPage
+                source: tile.textPage && !tile.icon.startsWith("folio-")
                         ? Format.page(tile.path, tile.zoom > 1 ? 512 : 256, tile.modified, theme.lighterBackground, theme.foreground)
                         : Format.thumb(tile.path, tile.mime, tile.zoom > 1 ? 512 : 256, tile.modified)
                 visible: status === Image.Ready
@@ -291,7 +291,8 @@ Item {
             Loader {
                 anchors.fill: parent
                 active: thumb.status !== Image.Ready
-                sourceComponent: tile.kind === "audio" ? waveArt
+                sourceComponent: tile.icon.startsWith("folio-") ? iconArt
+                               : tile.kind === "audio" ? waveArt
                                : tile.kind === "video" ? reelArt
                                : tile.kind === "disc" ? discArt
                                : tile.symbolStandIn ? symbolArt
@@ -305,6 +306,8 @@ Item {
                 const w = width, h = height
                 if (thumb.status === Image.Ready)
                     return Qt.rect(thumb.x, thumb.y, thumb.width, thumb.height)
+                if (thumb.status !== Image.Ready && tile.icon.startsWith("folio-"))
+                    return Qt.rect(0, 0, w, h)
                 if (tile.kind === "audio" || tile.kind === "video")
                     return Qt.rect(0, 0, w, h)
                 if (tile.kind === "disc")
@@ -379,6 +382,22 @@ Item {
             font.pixelSize: 9
             font.bold: true
             color: theme.background
+        }
+    }
+
+    Component {
+        id: iconArt
+
+        // A file with a known type is its icon, as Strata shows it: no card
+        // behind it, so the shape and color carry the type.
+        Item {
+            Glyph {
+                anchors.centerIn: parent
+                name: tile.icon
+                size: 68
+                scaled: false
+                color: theme.accent
+            }
         }
     }
 

@@ -152,6 +152,9 @@ function itemGlyph(item, kind) {
         return "folder"
     if (k === "item")
         return item.icon || "file"
+    // A bundled Catppuccin language icon wins over the category fallback.
+    if (item.icon && item.icon.startsWith("folio-"))
+        return item.icon
     return kindGlyph(k)
 }
 

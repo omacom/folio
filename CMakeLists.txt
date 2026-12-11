@@ -19,7 +19,7 @@ endif()
 # to build Folio alone, without Qt Test.
 option(BUILD_TESTING "Build the tests" ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Concurrent Svg)
 # On Qt 6.10+, Qt6Gui no longer auto-loads Qt6::GuiPrivate; request it
 # explicitly so Wayland xdg-foreign-v2 support stays enabled.
 set(QT_NO_PRIVATE_MODULE_WARNING ON)
@@ -40,7 +40,7 @@ list(REMOVE_ITEM folio_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(folio_core STATIC ${folio_sources})
 target_include_directories(folio_core PUBLIC src)
 target_link_libraries(folio_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent Qt6::Svg
   PkgConfig::GIO PkgConfig::FONTCONFIG ZLIB::ZLIB)
 if(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
   target_link_libraries(folio_core PUBLIC Qt6::GuiPrivate PkgConfig::WAYLAND_CLIENT)
@@ -83,6 +83,16 @@ qt_add_resources(folio_core "folio_assets"
   BASE src
   FILES src/omarchy.svg ${folio_i18n_files}
 )
+
+# File type icons live beside the QML: Catppuccin's VSCode associations for
+# code and config, and Folio's own line icons for the other categories.
+file(GLOB folio_file_icons CONFIGURE_DEPENDS
+  ${CMAKE_SOURCE_DIR}/data/icons/catppuccin/*.svg
+  ${CMAKE_SOURCE_DIR}/data/icons/filetypes/*.svg)
+qt_add_resources(folio_core "fileicons"
+  PREFIX "/icons"
+  BASE "${CMAKE_SOURCE_DIR}/data/icons"
+  FILES ${folio_file_icons})
 
 add_executable(folio src/main.cpp)
 target_link_libraries(folio PRIVATE folio_core)
@@ -140,5 +150,8 @@ endforeach()
 install(FILES share/folio.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/folio)
 install(FILES README.md docs/plugins.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+# File icons and their upstream licenses, so a package carries the notices.
+install(FILES data/icons/LICENSE.catppuccin data/icons/LICENSE.strata data/icons/LICENSE.lucide
+        data/icons/NOTICE DESTINATION ${CMAKE_INSTALL_DOCDIR}/icons)
 # The bundled plugins keep their modes, so their commands stay executable.
 install(DIRECTORY plugins DESTINATION ${CMAKE_INSTALL_DATADIR}/folio USE_SOURCE_PERMISSIONS)
