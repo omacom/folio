@@ -1,4 +1,5 @@
 #include "test_helpers.h"
+#include <QFontMetricsF>
 
 #include <QDragLeaveEvent>
 #include <QWindow>
@@ -280,6 +281,50 @@ private slots:
         QTRY_COMPARE(model.get(1).value("itemCount").toInt(), 0);
         QTRY_COMPARE(model.get(2).value("itemCount").toInt(), 2);
         QCOMPARE(model.get(0).value("itemCount").toInt(), -1);
+    }
+
+    // What a column that fits its names goes by: the widest name listed as
+    // it's drawn, not the one of most characters, whatever's typed to narrow it.
+    void widestNameIsMeasuredNotCounted()
+    {
+        QTemporaryDir dir;
+        const QString wide = QString::fromUtf8("日本語のなまえ.txt");
+        for (int i = 0; i < 12; ++i)
+            write(dir.filePath(QString("plain-letters-%1").arg(i, 2, 10, QChar('0'))), "x");
+        write(dir.filePath(wide), "x");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(dir.path());
+        QVERIFY(loaded.wait(3000));
+        QFont font = QGuiApplication::font();
+        font.setPixelSize(13);
+        const QFontMetricsF metrics(font);
+        QVERIFY(metrics.horizontalAdvance(wide) > metrics.horizontalAdvance("plain-letters-00"));
+        QCOMPARE(model.widestName(font.family(), 13), metrics.horizontalAdvance(wide));
+        model.setNarrow("plain");
+        QCOMPARE(model.count(), 12);
+        QCOMPARE(model.widestName(font.family(), 13), metrics.horizontalAdvance(wide));
+        // Nor is it one of many in a script of letters no wider than these.
+        const QString longest = "a-plain-name-longer-than-those.txt";
+        for (int i = 0; i < 9; ++i)
+            write(dir.filePath(QString::fromUtf8("Отчёт за квартал №%1.pdf").arg(i)), "x");
+        write(dir.filePath(longest), "x");
+        model.reload();
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.widestName(font.family(), 13), metrics.horizontalAdvance(longest));
+        // Nor among names whose accents are marks of their own.
+        QTemporaryDir marked;
+        const QString accented = QString::fromUtf8("é").repeated(12);
+        const QString plain = "a-plain-name-of-20ch";
+        for (int i = 0; i < 9; ++i)
+            write(marked.filePath(accented + QString::number(i)), "x");
+        write(marked.filePath(plain), "x");
+        FolderModel markedModel;
+        QSignalSpy markedLoaded(&markedModel, &FolderModel::loaded);
+        markedModel.setPath(marked.path());
+        QVERIFY(markedLoaded.wait(3000));
+        QVERIFY(metrics.horizontalAdvance(plain) > metrics.horizontalAdvance(accented + "0"));
+        QCOMPARE(markedModel.widestName(font.family(), 13), metrics.horizontalAdvance(plain));
     }
 
     void folderNarrowsToWhatsTyped()
