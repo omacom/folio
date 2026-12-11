@@ -71,8 +71,7 @@ Rectangle {
                 if (live(t) && t.pathChanged)
                     t.pathChanged.connect(onLeft)
                 pendingMounts = pendingMounts.concat([{ volume: drive.volume, identity: id, volumeKey: key, pane: pane, target: t, onLeft: onLeft }])
-                places.requestUnlock(drive.volume, id, key)
-                return
+                return places.requestUnlock(drive.volume, id, key)
             }
             cancelPending(target)
             const t = target
@@ -83,8 +82,10 @@ Rectangle {
                 t.pathChanged.connect(onLeft)
             pendingMounts = pendingMounts.concat([{ volume: drive.volume, identity: id, volumeKey: key, pane: pane, target: t, onLeft: onLeft }])
             places.mount(drive.volume, id, key)
+            return false
         } else {
             go(drive.path)
+            return false
         }
     }
 
@@ -127,11 +128,14 @@ Rectangle {
         const row = rows[i]
         if (!row)
             return
-        if (row.root !== undefined)
+        if (row.root !== undefined) {
             sidebar.target.open(row.path)
-        else
-            openDrive(row)
-        finish()
+            finish()
+            return
+        }
+        const prompted = openDrive(row)
+        if (!prompted)
+            finish()
     }
     function reveal(item) {
         const y = item.mapToItem(column, 0, 0).y
@@ -264,7 +268,11 @@ Rectangle {
     }
     Connections {
         target: driveMenuLoader.item
-        function onOpenRequested(drive) { sidebar.openDrive(drive); sidebar.finish() }
+        function onOpenRequested(drive) {
+            const prompted = sidebar.openDrive(drive)
+            if (!prompted)
+                sidebar.finish()
+        }
         function onFormatRequested(disk) { if (sidebar.pane) sidebar.pane.openFormat(disk) }
     }
 
@@ -289,9 +297,11 @@ Rectangle {
         function onFailed(message) { sidebar.target.showMessage(message) }
         function onUnlockPasswordNeeded(volume, identity, volumeKey, name) {
             // A locked drive needs a password; the pending mount was already registered.
-            const p = sidebar.pendingMounts.find(m => m.volume === volume && (!identity || !m.identity || m.identity === identity))
-            const paneObj = p ? p.pane : sidebar.pane
-            if (paneObj) {
+            const p = sidebar.pendingMounts.find(m => m.volume === volume && (!identity || !m.identity || m.identity === identity) && (!volumeKey || !m.volumeKey || m.volumeKey === volumeKey))
+            if (!p)
+                return
+            const paneObj = p.pane
+            if (paneObj && sidebar.live(paneObj)) {
                 // Show disk name (model) in prompt when available.
                 let diskName = name || ""
                 for (const d of (places.devices || [])) {
@@ -304,7 +314,7 @@ Rectangle {
                     // Cancel: clear the pending spinner for this volume.
                     const kept = []
                     for (const m of sidebar.pendingMounts) {
-                        const same = m.volume === volume && (!identity || !m.identity || m.identity === identity)
+                        const same = m.volume === volume && (!identity || !m.identity || m.identity === identity) && (!volumeKey || !m.volumeKey || m.volumeKey === volumeKey)
                         if (same) {
                             if (sidebar.live(m.target) && m.target.pathChanged)
                                 m.target.pathChanged.disconnect(m.onLeft)

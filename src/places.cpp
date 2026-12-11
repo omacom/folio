@@ -971,7 +971,8 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
     }));
 }
 
-void Places::lock(const QString &path, const QString &identity, const QString &filesystem, const QString &volume) {
+void Places::lock(const QString &path, const QString &identity, const QString &filesystem, const QString &volume,
+                   const QString &expectedVolumeKey) {
     if (identity.isEmpty())
         return;
     if (m_releasingIdentities.contains(identity) || m_releasingRoots.contains(path))
@@ -1017,16 +1018,20 @@ void Places::lock(const QString &path, const QString &identity, const QString &f
             emit failed(tr("Couldn't lock %1: %2").arg(name, error));
     });
     const QString fs = !filesystem.isEmpty() ? filesystem : volume;
-    watcher->setFuture(QtConcurrent::run([disks, identity, fs, path] {
+    watcher->setFuture(QtConcurrent::run([disks, identity, fs, path, expectedVolumeKey] {
         const std::optional<Disk> disk = disks->diskWithId(identity);
         if (!disk)
             return Places::tr("The drive was changed or removed.");
         const QString clean = QDir::cleanPath(path);
         // If a cleartext filesystem is selected/matched, unmount it first (if mounted) then lock its backing LUKS.
         for (const Disk::Volume &vol : disk->volumes) {
-            const bool selected = (!fs.isEmpty() && vol.block == fs);
+            const bool selected = (!fs.isEmpty() && vol.block == fs
+                                   && (expectedVolumeKey.isEmpty() || volumeKeyFor(vol) == expectedVolumeKey));
             const bool mountedHere = !clean.isEmpty() && std::any_of(vol.mounts.begin(), vol.mounts.end(), [&](const QString &m) { return QDir::cleanPath(m) == clean; });
             if (!selected && !mountedHere)
+                continue;
+            // A reused dm-* name must match the expected volume identity when provided.
+            if (!expectedVolumeKey.isEmpty() && volumeKeyFor(vol) != expectedVolumeKey)
                 continue;
             if (!vol.mounts.isEmpty()) {
                 if (const QString err = disks->unmount(vol.block); !err.isEmpty())
@@ -1038,13 +1043,12 @@ void Places::lock(const QString &path, const QString &identity, const QString &f
                     return disks->lock(vol.cryptoBacking);
                 return QString();
             }
+            return Places::tr("The drive was changed or removed.");
         }
-        // Fallback: lock any unlocked encrypted volume on the disk.
-        for (const QString &encrypted : disk->unlocked) {
-            if (const QString error = disks->lock(encrypted); !error.isEmpty())
-                return error;
-        }
-        return QString();
+        // If the caller targeted a specific volume, don't lock a sibling volume.
+        if (!fs.isEmpty() || !expectedVolumeKey.isEmpty())
+            return Places::tr("The drive was changed or removed.");
+        return Places::tr("The drive was changed or removed.");
     }));
 }
 
@@ -1064,10 +1068,10 @@ QString keyringKeyFor(const QString &volumeKey, const QString &identity, const Q
 }
 }
 
-void Places::requestUnlock(const QString &volume, const QString &expectedIdentity,
+bool Places::requestUnlock(const QString &volume, const QString &expectedIdentity,
                            const QString &expectedVolumeKey) {
     if (volume.isEmpty())
-        return;
+        return false;
     QVariantMap drive;
     for (const QVariant &d : m_devices) {
         const QVariantMap row = d.toMap();
@@ -1085,10 +1089,11 @@ void Places::requestUnlock(const QString &volume, const QString &expectedIdentit
     const QString saved = m_sessionPassphrases.value(key);
     if (!saved.isEmpty()) {
         unlockAndMount(volume, expectedIdentity, expectedVolumeKey, saved, 1);
-        return;
+        return false;
     }
     emit unlockPasswordNeeded(volume, identity.isEmpty() ? expectedIdentity : identity,
                               volumeKey.isEmpty() ? expectedVolumeKey : volumeKey, name);
+    return true;
 }
 
 void Places::unlockAndMount(const QString &volume, const QString &expectedIdentity,
@@ -1133,6 +1138,15 @@ void Places::unlockAndMount(const QString &volume, const QString &expectedIdenti
         return;
     }
 
+    const QString activityKey = drive.value("disk").toString().isEmpty() ? identity : drive.value("disk").toString();
+    // Serialize against exclusive disk writes (format / burn) on the same physical disk.
+    auto hold = std::make_shared<Disks::Hold>(Disks::acquire(activityKey, Disks::Activity::Mount));
+    if (!*hold) {
+        emit failed(tr("Couldn't unlock %1: %2").arg(name, Disks::tr("Something is still using it.")));
+        emit mounted(volume, {}, identity, volumeKey);
+        return;
+    }
+
     m_mounting.insert(volume, {identity, volumeKey});
     emit mountingChanged();
 
@@ -1140,8 +1154,9 @@ void Places::unlockAndMount(const QString &volume, const QString &expectedIdenti
     const auto disks = Disks::instance();
     auto *watcher = new QFutureWatcher<Result>(this);
     auto running = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, volume, identity, volumeKey, name, running, key, actualPassphrase, rememberMode] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, volume, identity, volumeKey, name, running, key, actualPassphrase, rememberMode, hold] {
         Q_UNUSED(running);
+        Q_UNUSED(hold);
         const Result result = watcher->result();
         watcher->deleteLater();
         m_mounting.remove(volume);
@@ -1176,6 +1191,18 @@ void Places::unlockAndMount(const QString &volume, const QString &expectedIdenti
             mountError = disks->mount(cleartext, &mountPoint);
             if (mountError.isEmpty())
                 return {QDir::cleanPath(mountPoint), {}};
+            // Retry only while the freshly unlocked cleartext object is not ready yet.
+            // Permission/busy errors must be returned immediately to avoid repeated prompts.
+            const auto encryptedMsg = QStringLiteral("This drive is encrypted. Unlock it to mount it.");
+            const auto goneMsg = QStringLiteral("The drive is gone.");
+            const bool notReady = mountError == encryptedMsg
+                || mountError == goneMsg
+                || mountError == Places::tr("This drive is encrypted. Unlock it to mount it.")
+                || mountError == Places::tr("The drive is gone.")
+                || mountError == QCoreApplication::translate("Disks", "This drive is encrypted. Unlock it to mount it.")
+                || mountError == QCoreApplication::translate("Disks", "The drive is gone.");
+            if (!notReady)
+                return {{}, mountError};
             QThread::msleep(150);
         }
         return {{}, mountError};

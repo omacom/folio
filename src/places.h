@@ -74,7 +74,8 @@ public:
     // Locks an unlocked LUKS cleartext volume (and unmounts it first if mounted),
     // then forgets any remembered session passphrase for the disk.
     Q_INVOKABLE void lock(const QString &path, const QString &identity,
-                          const QString &filesystem = {}, const QString &volume = {});
+                          const QString &filesystem = {}, const QString &volume = {},
+                          const QString &expectedVolumeKey = {});
     // Whatever shows a folder on the drive mounted at `root` leaves it,
     // before the drive is let go of or changed.
     Q_INVOKABLE void leave(const QString &root);
@@ -91,7 +92,8 @@ public:
                                     const QString &expectedVolumeKey = {}, const QString &passphrase = {},
                                     int rememberMode = 0);
     // Tries a saved/session passphrase; emits unlockPasswordNeeded if none is available.
-    Q_INVOKABLE void requestUnlock(const QString &volume, const QString &expectedIdentity = {},
+    // Returns true when a password prompt was requested.
+    Q_INVOKABLE bool requestUnlock(const QString &volume, const QString &expectedIdentity = {},
                                    const QString &expectedVolumeKey = {});
 
     struct Mount {

@@ -37,7 +37,7 @@ FolioMenu {
     FolioMenuItem {
         shown: menu.drive.encrypted === true && menu.drive.locked !== true
         text: qsTr("Lock")
-        onTriggered: places.lock(menu.drive.path || "", menu.drive.identity || "", menu.drive.filesystem || "", menu.drive.volume || "")
+        onTriggered: places.lock(menu.drive.path || "", menu.drive.identity || "", menu.drive.filesystem || "", menu.drive.volume || "", menu.drive.volumeKey || "")
     }
     MenuLine { shown: menu.disk.id !== undefined }
     FolioMenuItem {
