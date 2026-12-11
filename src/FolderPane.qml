@@ -78,13 +78,14 @@ FocusScope {
     // Whether a path is being typed in the pane's bar.
     readonly property bool editingPath: pathBar.editing
     // Whether a modal dialog or the shortcuts overlay covers the pane.
-    readonly property bool modalOpen: asking || (!!host && (!!host.helpVisible || !!host.chooserAsking))
+    readonly property bool settingsCovered: !!host && !!host.settingsAsking
+    readonly property bool modalOpen: asking || settingsCovered || (!!host && (!!host.helpVisible || !!host.chooserAsking))
     readonly property bool typing: modalOpen || pathBar.editing || pathBar.searchFocused || (!!host && !!host.chooserTyping)
     // Whether one of the pane's dialogs is up, waiting on an answer.
     readonly property bool asking: (!!dialogLoader.item && dialogLoader.item.visible)
                                 || !!fileOps.clash.name
                                 || backend.mounter.asking
-    onAskingChanged: if (!asking) focusView()
+    onAskingChanged: if (!asking && !settingsCovered) focusView()
     function showFileMenu(item, folder, anchor, at, openedWithShift) {
         fileMenuLoader.active = true
         fileMenuLoader.item.show(item, folder, anchor, at, openedWithShift === true)
@@ -237,10 +238,13 @@ FocusScope {
     Shortcut {
         sequence: "Escape"
         enabled: pane.keys && fileOps.busy.length === 0
-                 && (backend.message.length > 0 || backend.folder.selectedCount > 1
-                     || backend.folder.query.length > 0 || backend.folder.narrow.length > 0)
+                 && (pane.host?.privacyMessageVisible || backend.message.length > 0
+                     || backend.folder.selectedCount > 1 || backend.folder.query.length > 0
+                     || backend.folder.narrow.length > 0)
         onActivated: {
-            if (backend.message.length > 0)
+            if (pane.host?.privacyMessageVisible)
+                pane.host.dismissPrivacyMessage()
+            else if (backend.message.length > 0)
                 backend.dismissMessage()
             else if (backend.folder.selectedCount > 1)
                 backend.folder.selectOnly(view.item ? view.item.currentIndex : -1)
@@ -763,7 +767,7 @@ FocusScope {
         // at cold start.
         Loader {
             id: view
-            enabled: !pane.asking
+            enabled: !pane.asking && !pane.settingsCovered
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.leftMargin: pane.viewMode === "grid" ? 24 : pane.viewMode === "list" ? 20 : 0
@@ -977,9 +981,11 @@ FocusScope {
 
     // Dialogs are loaded lazily on first use so cold start and new panes skip
     // creating hidden dialog trees. Closing hands the keyboard back via onAskingChanged.
+    // Mount and file-operation prompts can arrive while window-wide Privacy
+    // owns the keyboard. Keep the request pending without letting it take focus.
     Loader {
         anchors.fill: parent
-        active: backend.mounter.asking
+        active: backend.mounter.asking && !pane.settingsCovered
         visible: active
         source: "MountPrompt.qml"
     }
@@ -992,7 +998,7 @@ FocusScope {
 
     Loader {
         anchors.fill: parent
-        active: !!fileOps.clash.name
+        active: !!fileOps.clash.name && !pane.settingsCovered
         visible: active
         source: "ClashDialog.qml"
     }

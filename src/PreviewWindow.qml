@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Folio
 import "Format.js" as Format
 
 // The large look at one file (Space in Folio, or `folio preview FILE`):
@@ -297,6 +298,14 @@ ApplicationWindow {
                 function onChanged() {
                     flick.loadStill()
                     flick.fit()
+                }
+            }
+            Connections {
+                target: Privacy
+                function onThumbnailEpochChanged() {
+                    if (headStart.running)
+                        flick.showStill()
+                    quick.source = ""
                 }
             }
 

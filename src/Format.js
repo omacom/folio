@@ -1,5 +1,6 @@
 .pragma library
 .import QtQml as QtQml
+.import Folio 1.0 as Folio
 
 // Sizes, dates, counts and thumbnail URLs as the views show them, in one
 // copy that every tile and row shares. A library can't see context
@@ -95,22 +96,26 @@ function summary(item, type, kind) {
 // The file's modified time is part of the URL: Qt keeps the images it has
 // shown by their URL, so a picture saved over would otherwise come back
 // with its old pixels.
+function thumbnailStamp(modified) {
+    // Also retire Qt's pixmap and any pending response when policy changes.
+    return (modified ? modified.getTime() : 0) + ":" + Folio.Privacy.thumbnailEpoch
+}
+
 function thumb(path, mime, px, modified) {
     if (mime === "inode/symlink")
         return ""
-    const changed = modified ? modified.getTime() : 0
-    return "image://thumb/" + px + "/" + changed + "/" + encodeURIComponent(mime) + "/" + encodeURIComponent(path)
+    return "image://thumb/" + px + "/" + thumbnailStamp(modified) + "/" + encodeURIComponent(mime) + "/" + encodeURIComponent(path)
 }
 
 function cachedPreview(path, modified, width, height) {
-    const changed = modified ? modified.getTime() : 0
-    return "image://thumb/cached/" + Math.floor(width) + "/" + Math.floor(height) + "/" + changed + "/" + encodeURIComponent(path)
+    if (!Folio.Privacy.reuseThumbnails)
+        return ""
+    return "image://thumb/cached/" + Math.floor(width) + "/" + Math.floor(height) + "/" + thumbnailStamp(modified) + "/" + encodeURIComponent(path)
 }
 
 // A picture as sharp as `px` pixels on its longest side, for the details.
 function sharp(path, mime, px, modified) {
-    const changed = modified ? modified.getTime() : 0
-    return "image://thumb/sharp/" + px + "/" + changed + "/" + encodeURIComponent(mime) + "/" + encodeURIComponent(path)
+    return "image://thumb/sharp/" + px + "/" + thumbnailStamp(modified) + "/" + encodeURIComponent(mime) + "/" + encodeURIComponent(path)
 }
 
 // A text file's first lines on a page in the theme's colors.

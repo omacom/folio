@@ -24,7 +24,8 @@ Item {
     readonly property bool hasKeyboard: nameField.activeFocus || cancelButton.activeFocus || answerButton.activeFocus
     // Something else in the window is asking a question: the bar waits
     // for it, rather than answering the app from under it.
-    readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
+    readonly property bool waiting: asking || (!!pane && pane.asking)
+                                    || (!!host && (!!host.helpVisible || !!host.settingsAsking))
     // The selection, or (outside directory mode) the item under the cursor.
     function picked() {
         if (!pane || pane.loadedPath !== pane.paneBackend.folder.path)

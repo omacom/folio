@@ -39,6 +39,7 @@
 #include "notifications.h"
 #include "places.h"
 #include "plugins.h"
+#include "privacy.h"
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"
@@ -677,6 +678,7 @@ protected:
     std::unique_ptr<QTemporaryDir> slotConfig;
     // Process-global state captured once in initTestCase() and restored in cleanupTestCase().
     QByteArray initialXdgConfigHome;
+    QByteArray initialXdgStateHome;
     QString initialConfigDir;
     QLocale initialLocale;
     Qt::LayoutDirection initialLayoutDirection = Qt::LeftToRight;
@@ -702,9 +704,11 @@ protected slots:
         qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
         qmlRegisterType<HeldDrag>("Folio", 1, 0, "HeldDrag");
         InputMode::registerQml();
-        // Capture host state once and isolate XDG_CONFIG_HOME before any test
-        // can construct Theme, Translator, or QSettings.
+        Privacy::registerQmlType();
+        // Isolate config and state before any test can construct the privacy
+        // singleton, Theme, Translator, or QSettings.
         initialXdgConfigHome = qgetenv("XDG_CONFIG_HOME");
+        initialXdgStateHome = qgetenv("XDG_STATE_HOME");
         initialConfigDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
         initialLocale = QLocale();
         initialLayoutDirection = QGuiApplication::layoutDirection();
@@ -714,6 +718,7 @@ protected slots:
         initialCwd = QDir::currentPath();
         QVERIFY(settings.isValid());
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+        qputenv("XDG_STATE_HOME", QFile::encodeName(settings.filePath("state")));
         setUserSettingsDir(settings.path());
         QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
@@ -729,6 +734,11 @@ protected slots:
 
     void init()
     {
+        // Privacy binds its config path for the life of this process. It
+        // cannot use a slot's temporary directory, which cleanup removes.
+        // PrivacyTests can still initialize it earlier in initTestCase().
+        QCOMPARE(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation), settings.path());
+        Privacy::instance();
         notes.clear();
         slotConfig = std::make_unique<QTemporaryDir>();
         QVERIFY(slotConfig->isValid());
@@ -769,6 +779,10 @@ protected slots:
             qunsetenv("XDG_CONFIG_HOME");
         else
             qputenv("XDG_CONFIG_HOME", initialXdgConfigHome);
+        if (initialXdgStateHome.isNull())
+            qunsetenv("XDG_STATE_HOME");
+        else
+            qputenv("XDG_STATE_HOME", initialXdgStateHome);
         setUserSettingsDir(initialConfigDir);
         QLocale::setDefault(initialLocale);
         QGuiApplication::setLayoutDirection(initialLayoutDirection);

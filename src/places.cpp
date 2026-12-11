@@ -2,6 +2,7 @@
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
+#include "privacy.h"
 
 #include <QCollator>
 #include <QDir>
@@ -147,6 +148,10 @@ Places::Places(const QString &home, QObject *parent)
     connect(&m_poll, &QTimer::timeout, this, &Places::refresh);
     if (m_realHome)
         m_poll.start();
+    connect(&Privacy::instance(), &Privacy::recentsAllowedChanged, this, [this] {
+        refreshViews();
+        emit changed();
+    });
     refresh();
 }
 
@@ -156,6 +161,7 @@ void Places::refresh() {
     const QVariantList places = m_places, pinned = m_pinned, views = m_views;
     refreshPlaces();
     refreshPinned();
+    refreshViews();
     refreshDevices();
     if (m_places != places || m_pinned != pinned || m_views != views)
         emit changed();
@@ -212,11 +218,15 @@ void Places::refreshPlaces() {
     }
 
     m_places = places;
+}
 
+void Places::refreshViews() {
     // Views: lists that aren't a folder of their own. The sidebar names
     // them, so a language switch renames them at once.
-    m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
-               QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
+    m_views.clear();
+    if (Privacy::recentsAllowed())
+        m_views << QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}};
+    m_views << QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}};
 }
 
 QString Places::configPath() const {

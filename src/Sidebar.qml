@@ -22,8 +22,8 @@ Rectangle {
     property var pane
     property var target: pane ? pane.paneBackend : backend
     readonly property var targetFileOps: pane && pane.paneFileOps ? pane.paneFileOps : fileOps
-    // Stand aside while the pane it acts on has a modal dialog open.
-    enabled: !(pane && pane.asking)
+    // Stand aside while a modal covers the pane or the whole window.
+    enabled: !(pane && pane.modalOpen)
     // A place picked here starts the columns at it, rather than at the folders above it.
     function go(path) {
         cancelPending(target)
@@ -138,11 +138,14 @@ Rectangle {
     Keys.onRightPressed: if (!LayoutMirroring.enabled) activate(cursor)
     Keys.onLeftPressed: if (LayoutMirroring.enabled) activate(cursor)
     Keys.onEscapePressed: finish()
-    // A pinned folder is unpinned, a plugin's item taken off the sidebar.
+    // Dismiss a row like its trailing ✕, without deleting files.
+    function hideRecents() { Privacy.setShowRecents(false, ApplicationWindow.window) }
     Keys.onDeletePressed: {
         const row = rows[cursor]
         if (cursor >= pinnedAt && cursor < viewsAt)
             places.unpin(row.path)
+        else if (row && cursor >= viewsAt && cursor < devicesAt && row.icon === "recent")
+            hideRecents()
         else if (row && row.forgettable)
             plugins.forget(row.plugin, row.id)
     }
@@ -618,6 +621,8 @@ Rectangle {
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
+                    dismissText: modelData.icon === "recent" ? qsTr("Hide Recents") : ""
+                    onDismissed: sidebar.hideRecents()
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         enabled: viewRow.modelData.icon === "recent"

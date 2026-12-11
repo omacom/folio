@@ -183,6 +183,7 @@ public:
     // The Recents view: a path that isn't a folder, listing recently used files.
     static QString recentPath() { return QStringLiteral("recent:"); }
     static QString recentFile();
+    static QString desktopRecentFile();
     // Record a file Folio successfully opened, in the app-owned Recents list.
     static bool recordRecent(const QString &path);
     // Same, queued off the UI thread and canceled if clearRecent() runs first.
@@ -259,8 +260,12 @@ signals:
     void expandFailed(const QString &message);
 
 private:
+    friend class PrivacyTests;
     void setLoading(bool loading);
     void loadPath();
+    bool blockPrivateRecents();
+    // True when the selected index or its file watch changed.
+    bool watchRecentFile();
     // A search of the folder and below, its matches shown as they're found.
     void searchHere(quint64 generation);
     // Matches just found, each put in its place in the folder's order.
@@ -276,6 +281,8 @@ private:
     void countFolders(quint64 generation, bool again = false);
 
     QString m_path;
+    // The index we intend to follow, even if its file watch is not armed.
+    QString m_recentWatchTarget;
     QVector<Entry> m_entries;
     mutable QHash<QString, int> m_pathIndex;
     mutable bool m_pathIndexDirty = true;

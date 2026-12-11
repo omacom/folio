@@ -20,6 +20,18 @@ static QStringList namesOf(const QVariantList &list)
     return names;
 }
 
+// Wrap a single row as a value so the outer list isn't copy-constructed
+// from the row itself.
+static QVariantList detailRow(const QString &label, const QString &value)
+{
+    return {QVariant(QVariantList{label, value})};
+}
+
+static QJsonArray jsonDetailRow(const QString &label, const QString &value)
+{
+    return {QJsonValue(QJsonArray{label, value})};
+}
+
 // One of the bundled plugins, read with PATH as it is.
 static Plugins::Manifest bundledPlugin(const QString &id)
 {
@@ -645,7 +657,7 @@ private slots:
         // inside its folders.
         describe("photo.png", "image/png", when);
         QTRY_COMPARE(answered, 5);
-        QCOMPARE(plugins.details(files.filePath("photo.png"), when), QVariantList({QVariantList{"First", "yes"}}));
+        QCOMPARE(plugins.details(files.filePath("photo.png"), when), detailRow("First", "yes"));
         QCOMPARE(asked().size(), 2);
 
         // One the selection has moved on from before its turn isn't run.
@@ -663,8 +675,8 @@ private slots:
         describe("broken.txt", "text/plain", when);
         QTRY_COMPARE_WITH_TIMEOUT(answered, 9, 4000);
         QVERIFY(clock.elapsed() < 4000);
-        QCOMPARE(plugins.details(files.filePath("slow.txt"), when), QVariantList({QVariantList{"First", "yes"}}));
-        QCOMPARE(plugins.details(files.filePath("broken.txt"), when), QVariantList({QVariantList{"First", "yes"}}));
+        QCOMPARE(plugins.details(files.filePath("slow.txt"), when), detailRow("First", "yes"));
+        QCOMPARE(plugins.details(files.filePath("broken.txt"), when), detailRow("First", "yes"));
         // Neither is asked again while it's as it was.
         describe("slow.txt", "text/plain", when);
         // Negative invariant: cached failed/timed-out entry is not re-run.
@@ -718,7 +730,7 @@ private slots:
         changed.clear();
         plugins.perform("pulse", "bump", {path}, {}, [](const Plugins::Result &) {});
         QVERIFY(changed.wait(3000));
-        QTRY_COMPARE(plugins.details(path, when), QVariantList({QVariantList{"Late", "yes"}}));
+        QTRY_COMPARE(plugins.details(path, when), detailRow("Late", "yes"));
         QFile asked(folder.filePath("notes/asked"));
         QVERIFY(asked.open(QIODevice::ReadOnly));
         QCOMPARE(asked.readAll().count('\n'), 1);
@@ -750,15 +762,15 @@ private slots:
         auto rows = [&] { return backend.details().value("plugins").toList(); };
 
         backend.describe(item("a.txt"));
-        QTRY_COMPARE(rows(), QVariantList({QVariantList{"State", "waiting"}}));
+        QTRY_COMPARE(rows(), detailRow("State", "waiting"));
 
         // An answer for an item the selection has moved on from is dropped.
         backend.describe(item("late.txt"));
         backend.describe(item("a.txt"));
-        QCOMPARE(rows(), QVariantList({QVariantList{"State", "waiting"}}));
+        QCOMPARE(rows(), detailRow("State", "waiting"));
         // Negative invariant: wait past late.txt's 1 s sleep to confirm stale reply is dropped.
         QTest::qWait(1500);
-        QCOMPARE(rows(), QVariantList({QVariantList{"State", "waiting"}}));
+        QCOMPARE(rows(), detailRow("State", "waiting"));
 
         // Neither trashed items nor plugins' own are asked about.
         backend.describe(item("a.txt"), true);
@@ -768,9 +780,9 @@ private slots:
 
         // A poll saying something new has the item asked about again.
         backend.describe(item("a.txt"));
-        QTRY_COMPARE(rows(), QVariantList({QVariantList{"State", "waiting"}}));
+        QTRY_COMPARE(rows(), detailRow("State", "waiting"));
         backend.perform("sync", "sync", {home.filePath("a.txt")});
-        QTRY_COMPARE(rows(), QVariantList({QVariantList{"State", "synced"}}));
+        QTRY_COMPARE(rows(), detailRow("State", "synced"));
 
         // A plugin that stops saying anything takes its rows with it.
         writePlugin(folder.path(), "sync", R"({"folio": 1})");
@@ -1087,7 +1099,7 @@ private slots:
         QCOMPARE(build.id, QString("build.example.ts.net"));
         QCOMPARE(build.icon, QString("peer"));
         QCOMPARE(build.subtitle.toString(), QString("Windows"));
-        QCOMPARE(build.details, QJsonArray({QJsonArray{"Host", "build.example.ts.net"}}));
+        QCOMPARE(build.details, jsonDetailRow("Host", "build.example.ts.net"));
         // Opened over SFTP as itself, its host key accepted: Tailscale has
         // already made sure who's on the other end.
         QCOMPARE(build.open.value("mount").toString(), QString("sftp://build.example.ts.net/"));
@@ -1296,8 +1308,8 @@ private slots:
             const Plugins::Run run = runBundled(plugin, plugin.details + QStringList{path}, programs, dir.path());
             return run.ok() ? QJsonDocument::fromJson(run.out).array() : QJsonArray{"failed"};
         };
-        QCOMPARE(rows("/home/me/Dropbox/a: b.pdf", bin), QJsonArray({QJsonArray{"Dropbox", "up to date"}}));
-        QCOMPARE(rows("/home/me/Dropbox/new.pdf", bin), QJsonArray({QJsonArray{"Dropbox", "syncing"}}));
+        QCOMPARE(rows("/home/me/Dropbox/a: b.pdf", bin), jsonDetailRow("Dropbox", "up to date"));
+        QCOMPARE(rows("/home/me/Dropbox/new.pdf", bin), jsonDetailRow("Dropbox", "syncing"));
         // Nothing when Dropbox isn't running, about what it doesn't watch,
         // or without dropbox-cli.
         QCOMPARE(rows("/home/me/Dropbox/stopped.pdf", bin), QJsonArray());
@@ -1681,7 +1693,7 @@ private slots:
         QVERIFY(plugins.describe(
             file, "text/plain", when, [] { return true; }, [&] { ++doneCount; }));
         QTRY_COMPARE(doneCount, 1);
-        QCOMPARE(plugins.details(file, when), QVariantList({QVariantList{"Mark", "v2"}}));
+        QCOMPARE(plugins.details(file, when), detailRow("Mark", "v2"));
 
         // Changing a plugin's details command on reload drops its stale cache
         // and serves the new command's answer. Also verify that an obsolete
@@ -1725,7 +1737,7 @@ private slots:
         QVERIFY(plugins.describe(
             file, "text/plain", when, [] { return true; }, [&] { ++doneCount; }));
         QTRY_COMPARE(doneCount, 2);
-        QCOMPARE(plugins.details(file, when), QVariantList({QVariantList{"Mark", "v3"}}));
+        QCOMPARE(plugins.details(file, when), detailRow("Mark", "v3"));
         QCoreApplication::processEvents();
         QVERIFY(!QFileInfo::exists(marker));
         QCOMPARE(staleDone, 0);
