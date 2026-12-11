@@ -5209,6 +5209,42 @@ private slots:
         QCOMPARE(QDir::currentPath(), QFileInfo(home.path()).canonicalFilePath());
         kept.navigate(work);
         QCOMPARE(QDir::currentPath(), QFileInfo(home.path()).canonicalFilePath());
+
+        // A file chooser never moves the process's working directory onto the
+        // folder it visits, so a lingering chooser cannot pin a removable drive.
+        Backend chooser(home.path());
+        chooser.setChoosing(true);
+        chooser.navigate(work);
+        chooser.keepWorkingDirectory();
+        QCOMPARE(QDir::currentPath(), QFileInfo(home.path()).canonicalFilePath());
+
+        // Closing the active pane returns the working directory home rather
+        // than leaving the process parked on its last folder.
+        {
+            Backend transient(home.path());
+            transient.navigate(work);
+            transient.keepWorkingDirectory();
+            QCOMPARE(QDir::currentPath(), work);
+        }
+        QCOMPARE(QDir::currentPath(), QFileInfo(home.path()).canonicalFilePath());
+
+        // Closing a pane whose folder still holds the process working directory
+        // returns home even if focus first moved to a pane showing a view (like
+        // closeSplit() activating a left pane on Recents).
+        other.navigate(FolderModel::recentPath());
+        QTRY_VERIFY(!other.folder()->loading());
+        {
+            Backend split(home.path());
+            split.navigate(work);
+            split.keepWorkingDirectory();
+            QCOMPARE(QDir::currentPath(), work);
+            other.keepWorkingDirectory();
+            QCOMPARE(QDir::currentPath(), work);
+        }
+        QCOMPARE(QDir::currentPath(), QFileInfo(home.path()).canonicalFilePath());
+        // The surviving pane still owns future navigation.
+        other.navigate(work);
+        QCOMPARE(QDir::currentPath(), work);
     }
 
     void backendShowItemSelectsTheFile()
