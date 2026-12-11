@@ -312,6 +312,19 @@ private slots:
         model.reload();
         QVERIFY(loaded.wait(3000));
         QCOMPARE(model.widestName(font.family(), 13), metrics.horizontalAdvance(longest));
+        // Nor among names whose accents are marks of their own.
+        QTemporaryDir marked;
+        const QString accented = QString::fromUtf8("é").repeated(12);
+        const QString plain = "a-plain-name-of-20ch";
+        for (int i = 0; i < 9; ++i)
+            write(marked.filePath(accented + QString::number(i)), "x");
+        write(marked.filePath(plain), "x");
+        FolderModel markedModel;
+        QSignalSpy markedLoaded(&markedModel, &FolderModel::loaded);
+        markedModel.setPath(marked.path());
+        QVERIFY(markedLoaded.wait(3000));
+        QVERIFY(metrics.horizontalAdvance(plain) > metrics.horizontalAdvance(accented + "0"));
+        QCOMPARE(markedModel.widestName(font.family(), 13), metrics.horizontalAdvance(plain));
     }
 
     void folderNarrowsToWhatsTyped()

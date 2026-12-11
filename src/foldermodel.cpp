@@ -2581,12 +2581,14 @@ int FolderModel::indexOfPath(const QString &path) const {
 qreal FolderModel::widestName(const QString &family, int pixelSize) const {
     // Measuring every name of a big folder takes too long, so only the few
     // that could be the widest are: the longest, counting twice what may be
-    // as wide as two letters (kana, hanzi, hangul, emoji and other symbols).
+    // as wide as two letters (kana, hanzi, hangul, emoji and other symbols),
+    // and not at all an accent written after its letter, as names from a Mac
+    // often have them.
     std::vector<std::pair<int, const QString *>> longest;
     for (const Entry &e : m_narrow.isEmpty() ? m_entries : m_listed) {
-        int length = e.name.size();
+        int length = 0;
         for (const QChar c : e.name)
-            length += c.unicode() >= 0x1100;
+            length += c.unicode() >= 0x300 && c.unicode() < 0x370 ? 0 : c.unicode() >= 0x1100 ? 2 : 1;
         if (longest.size() == 8 && length <= longest.back().first)
             continue;
         const auto at = std::find_if(longest.begin(), longest.end(), [&](const auto &l) { return l.first < length; });
