@@ -38,6 +38,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 
 static QString desktopRecentFile() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
@@ -49,7 +50,23 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
     // burst to settle instead of relisting on every event.
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(250);
-    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &dir) {
+        // A folder holding recent files changes for much else (a download,
+        // a shell's history): Recents are read again only when one of
+        // their files there did. A folder dropped from the watch can still
+        // have an event on its way.
+        if (m_path == recentPath() && dir != QFileInfo(recentFile()).absolutePath()) {
+            const auto it = m_recentFolders.constFind(dir);
+            if (it == m_recentFolders.cend())
+                return;
+            for (const QString &path : *it)
+                m_recentPending.insert(path);
+            // Not put off again by each event: a busy folder would never let
+            // the look happen.
+            if (!m_recentCheck.isActive())
+                m_recentCheck.start();
+            return;
+        }
         if (m_path == recentPath()) {
             const QString file = recentFile();
             // Ignore migration lock churn when Folio's file still doesn't exist.
@@ -62,6 +79,13 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
                 m_watcher.removePath(desktop);
         }
         m_debounce.start();
+    });
+    m_recentCheck.setSingleShot(true);
+    m_recentCheck.setInterval(250);
+    connect(&m_recentCheck, &QTimer::timeout, this, [this] {
+        const QStringList paths(m_recentPending.begin(), m_recentPending.end());
+        m_recentPending.clear();
+        checkRecent(paths);
     });
     // Recents' file is replaced atomically on update, so it's watched again
     // after each change.
@@ -126,6 +150,108 @@ void FolderModel::remember() {
         if (e.depth == 0)
             own->push_back(e);
     recentListings().insert(cacheKey(), own);
+}
+
+// Whether a recent file is there, to tell whether its folder's change was
+// it: the entry itself and, for a link on a watched drive, what it points
+// to. Only whether, not its size or time: a file being written to would
+// read Recents again and again.
+QString FolderModel::recentState(const QString &path, bool follow) {
+    const QByteArray name = QFile::encodeName(path);
+    struct stat st;
+    if (::lstat(name.constData(), &st) != 0)
+        return {};
+    if (S_ISDIR(st.st_mode))
+        return QStringLiteral("folder");
+    if (!S_ISLNK(st.st_mode))
+        return QStringLiteral("file");
+    if (!follow)
+        return QStringLiteral("link");
+    struct stat target;
+    return ::stat(name.constData(), &target) == 0 ? QStringLiteral("link -> there") : QStringLiteral("link -> gone");
+}
+
+// Recents watch the folders their files are in (as well as the list of
+// them), so a file trashed, renamed or brought back shows at once.
+void FolderModel::watchRecentFolders(const RecentWatch &watch) {
+    // The paths not watched for till now: an event for one, during the
+    // listing, went by. And those whose state the listing read differently:
+    // a look made meanwhile (an undo, say) compared against the old state,
+    // and may have found nothing changed that's changed now.
+    QSet<QString> fresh;
+    for (auto it = watch.states.begin(); it != watch.states.end(); ++it)
+        if (auto old = m_recentStates.constFind(it.key()); old == m_recentStates.cend() || *old != it.value())
+            fresh.insert(it.key());
+    m_recentFolders = watch.folders;
+    m_recentStates = watch.states;
+    const QStringList watchedList = m_watcher.directories();
+    const QSet<QString> watched(watchedList.begin(), watchedList.end());
+    // The folder of Recents' own list is watched for it, not for a file.
+    const QString own = QFileInfo(recentFile()).absolutePath();
+    QStringList gone, added;
+    for (const QString &dir : watched)
+        if (!watch.folders.contains(dir) && dir != own)
+            gone << dir;
+    for (auto it = watch.folders.begin(); it != watch.folders.end(); ++it)
+        if (!watched.contains(it.key()))
+            added << it.key();
+    if (!gone.isEmpty())
+        m_watcher.removePaths(gone);
+    // One that can't be watched (gone since, or no watches left) isn't
+    // tried again until a listing finds it anew.
+    if (!added.isEmpty())
+        for (const QString &failed : m_watcher.addPaths(added)) {
+            m_recentFolders.remove(failed);
+            added.removeAll(failed);
+        }
+    // The states were taken before the listing, and a folder only watched
+    // from now on told nothing done since: its files are looked at again,
+    // with those new to a folder watched before.
+    for (const QString &dir : std::as_const(added))
+        for (const QString &path : watch.folders.value(dir))
+            fresh.insert(path);
+    for (const QString &path : std::as_const(fresh))
+        m_recentPending.insert(path);
+    if (!m_recentPending.isEmpty() && !m_recentCheck.isActive())
+        m_recentCheck.start();
+}
+
+// Looks at `paths` off the window's thread (a link can point to a drive
+// that's stopped answering), and reads Recents again if any changed.
+void FolderModel::checkRecent(const QStringList &paths) {
+    // One look at a time: what's told meanwhile waits for it.
+    if (m_recentChecking) {
+        for (const QString &path : paths)
+            m_recentPending.insert(path);
+        return;
+    }
+    // A path no longer watched for (a listing since let it go) is passed over.
+    QHash<QString, QString> known;
+    for (const QString &path : paths)
+        if (const auto it = m_recentStates.constFind(path); it != m_recentStates.cend())
+            known.insert(path, *it);
+    if (known.isEmpty())
+        return;
+    const quint64 generation = m_generation;
+    m_recentChecking = true;
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
+        watcher->deleteLater();
+        m_recentChecking = false;
+        // A listing since took the states afresh.
+        if (watcher->result() && generation == m_generation && m_path == recentPath())
+            reload();
+        else if (!m_recentPending.isEmpty() && !m_recentCheck.isActive())
+            m_recentCheck.start();
+    });
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [known] {
+        // A link is followed only where it was when watched: on this
+        // machine's own drive.
+        for (auto it = known.begin(); it != known.end(); ++it)
+            if (recentState(it.key(), it.value().contains(QLatin1String(" -> "))) != it.value())
+                return true;
+        return false;
+    }));
 }
 
 bool FolderModel::sameListing(const QVector<Entry> &a, const QVector<Entry> &b) {
@@ -370,6 +496,10 @@ void FolderModel::setPath(const QString &path) {
         m_watcher.removePaths(m_watcher.files());
     m_path = clean;
     m_recountAll = false;
+    m_recentFolders.clear();
+    m_recentStates.clear();
+    m_recentPending.clear();
+    m_recentCheck.stop();
     m_expanded.clear();
     m_open.clear();
     // Narrowing is of one folder's items; going elsewhere ends it.
@@ -1619,6 +1749,127 @@ QString FolderModel::recentFile() {
         + QStringLiteral("/folio/recently-used.xbel");
 }
 
+// Only folders on drives known to be this machine's own are watched: a
+// network or FUSE drive (NFS, SMB, sshfs, GVfs, rclone) or an automount can
+// stop answering, and watching it would wait on the window's thread. Told
+// by the folder's own drive, not the list of every drive (reading which
+// looks at each, a dead one too).
+bool FolderModel::watchable(const QString &folder) {
+    struct statfs fs;
+    if (::statfs(QFile::encodeName(folder).constData(), &fs) != 0)
+        return false;
+    static const QList<unsigned long> local{
+        0xEF53,     // ext2, ext3, ext4
+        0x9123683E, // btrfs
+        0x58465342, // xfs
+        0xF2F52010, // f2fs
+        0x2FC12FC1, // zfs
+        0xCA451A4E, // bcachefs
+        0x3153464A, // jfs
+        0x52654973, // reiserfs
+        0x3434,     // nilfs2
+        0x01021994, // tmpfs
+        0x858458F6, // ramfs
+        0x794C7630, // overlay
+        0x4D44,     // vfat, msdos
+        0x2011BAB0, // exfat
+        0x5346544E, // ntfs
+        0x7366746E, // ntfs3
+        0x482B,     // hfsplus
+        0x4244,     // hfs
+        0xF15F,     // ecryptfs
+        0x73717368, // squashfs
+        0xE0F5E1E2, // erofs
+        0x9660,     // iso9660
+        0x15013346, // udf
+    };
+    return local.contains((unsigned long)(fs.f_type) & 0xFFFFFFFFul);
+}
+
+FolderModel::RecentWatch FolderModel::recentFolders(const QString &xbel, bool showHidden,
+                                                    const std::function<bool()> &stop, int limit, int missing) {
+    // The files Recents show (by listRecent's rules), and of those missing
+    // now (trashed) among them, which may be brought back, the most recent.
+    // Read as listRecent reads it: Folio's own list, or the desktop's until
+    // that's been taken in.
+    const QVector<RecentBookmark> used =
+        readRecentBookmarks(QFileInfo::exists(xbel) || xbel != recentFile() ? xbel : desktopRecentFile());
+    QHash<QString, bool> canWatch;
+    const auto watchable = [&](const QString &dir) {
+        auto it = canWatch.constFind(dir);
+        if (it == canWatch.cend())
+            it = canWatch.insert(dir, FolderModel::watchable(dir));
+        return *it;
+    };
+    QHash<QString, bool> follow; // Links whose targets are on a watched drive.
+    RecentWatch watch;
+    const auto watchFor = [&](const QString &dir, const QString &path) {
+        if (!watchable(dir))
+            return;
+        QStringList &paths = watch.folders[dir];
+        if (!paths.contains(path))
+            paths << path;
+        if (!watch.states.contains(path))
+            watch.states.insert(path, recentState(path, follow.value(path)));
+    };
+    // A file is watched for in its folder, and in the folder that's in, where
+    // trashing, moving or bringing back its folder is told. A folder that's
+    // gone is watched for through the nearest one still there, by the one
+    // below it that the file's folder would come back in.
+    const auto nearest = [](QString dir) {
+        while (dir != QLatin1String("/") && !QFileInfo(dir).isDir())
+            dir = QFileInfo(dir).absolutePath();
+        return dir;
+    };
+    const auto watchFolderOf = [&](const QString &folder, const QString &path) {
+        if (QFileInfo(folder).isDir()) {
+            watchFor(folder, path);
+            if (folder != QLatin1String("/"))
+                watchFor(QFileInfo(folder).absolutePath(), path);
+            return;
+        }
+        const QString dir = nearest(QFileInfo(folder).absolutePath());
+        QString below = folder;
+        while (QFileInfo(below).absolutePath() != dir)
+            below = QFileInfo(below).absolutePath();
+        watchFor(dir, path);
+        watchFor(dir, below);
+    };
+    QSet<QString> seen;
+    int shown = 0, gone = 0;
+    for (const RecentBookmark &u : used) {
+        // No further down the list than Recents are read: an old entry may
+        // be on a drive that's stopped answering.
+        if ((stop && stop()) || shown == limit)
+            break;
+        if (seen.contains(u.path))
+            continue;
+        seen.insert(u.path);
+        const QFileInfo info(u.path);
+        if (!showHidden && info.fileName().startsWith('.'))
+            continue;
+        int &count = info.exists() ? shown : gone;
+        if (count == (info.exists() ? limit : missing))
+            continue;
+        ++count;
+        // A link is also watched for where what it points to is, when
+        // that's on a watched drive (its state then takes in the target's).
+        // A target's folder that's gone is judged by the nearest still there,
+        // which is watched for it to come back.
+        QString targetFolder;
+        if (info.isSymLink())
+            if (const QString target = info.symLinkTarget(); !target.isEmpty())
+                if (watchable(nearest(QFileInfo(target).absolutePath()))) {
+                    targetFolder = QFileInfo(target).absolutePath();
+                    follow.insert(u.path, true);
+                }
+        watchFolderOf(info.absolutePath(), u.path);
+        if (!targetFolder.isEmpty())
+            watchFolderOf(targetFolder, u.path);
+    }
+    return watch;
+}
+
 static bool recordRecentLocked(const QString &target, const QDateTime &openedAt,
                                const QString &filePath, const QString &desktopSource,
                                std::optional<quint64> expectedGeneration = std::nullopt,
@@ -1971,13 +2222,13 @@ void FolderModel::reload() {
     }
     m_shownQuery.clear();
     const auto latest = m_latest;
-    auto *watcher = new QFutureWatcher<std::tuple<QVector<Entry>, QString, QStringList, QHash<QString, QVector<Entry>>, QHash<QString, QString>>>(this);
+    auto *watcher = new QFutureWatcher<std::tuple<QVector<Entry>, QString, QStringList, QHash<QString, QVector<Entry>>, QHash<QString, QString>, RecentWatch>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
         watcher->deleteLater();
         if (generation != m_generation)
             return; // A newer listing replaced this one while it ran.
         m_staleClear.stop();
-        const auto [listed, error, trashDirs, open, unread] = watcher->result();
+        const auto [listed, error, trashDirs, open, unread, recentWatch] = watcher->result();
         // The folders opened in place, each with its items under it, and
         // those that can no longer be read closed.
         for (auto it = open.begin(); it != open.end(); ++it)
@@ -1994,6 +2245,10 @@ void FolderModel::reload() {
         if (!same)
             setEntries(entries);
         pruneSelection();
+        // The list of recent files doesn't change when one of them is
+        // trashed, so their folders are watched too.
+        if (m_path == recentPath())
+            watchRecentFolders(recentWatch);
         // Every drive's trash is watched while the trash is shown, as the home one is.
         for (const QString &dir : trashDirs.mid(1))
             if (!m_watcher.directories().contains(dir + "/files"))
@@ -2014,6 +2269,11 @@ void FolderModel::reload() {
         // Finding the drives' trash looks over every mount, so it's done here,
         // off the window's thread.
         const QStringList trashDirs = isTrash(path) ? FileOps::trashDirs() : QStringList();
+        // The folders to watch while Recents are shown, and their files'
+        // states, found here (a drive can take long to answer) and before
+        // the listing, so nothing done while it runs is taken as known.
+        const RecentWatch recentWatch =
+            path == recentPath() ? recentFolders(recentXbel, showHidden, overtaken) : RecentWatch();
         auto entries = isPluginView(path) ? listItems(items, query)
                      : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter, foldersFirst)
                      : path == recentPath() ? listRecent(recentXbel, showHidden, 200, overtaken)
@@ -2038,7 +2298,7 @@ void FolderModel::reload() {
                 items.removeIf([&](const Entry &entry) { return !compiledFilter.matches(entry); });
             open.insert(folder, items);
         }
-        return std::make_tuple(entries, error, trashDirs, open, unread);
+        return std::make_tuple(entries, error, trashDirs, open, unread, recentWatch);
     }));
 }
 

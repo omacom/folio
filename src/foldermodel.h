@@ -192,6 +192,21 @@ public:
     static void clearRecentAsync(QObject *context, const std::function<void(bool)> &done);
     static QVector<Entry> listRecent(const QString &xbel, bool showHidden, int limit = 200,
                                      const std::function<bool()> &stop = {});
+    // The local folders to watch while Recents are shown: those of the files
+    // shown (the first `limit` there, by listRecent's rules) and of the
+    // first `missing` ones gone, each with the paths it's watched for and
+    // their states, taken here. A network or FUSE drive's isn't watched.
+    struct RecentWatch {
+        QHash<QString, QStringList> folders; // Each folder watched, with the paths it's watched for.
+        QHash<QString, QString> states;      // Each of those paths' recentState().
+    };
+    static RecentWatch recentFolders(const QString &xbel, bool showHidden, const std::function<bool()> &stop = {},
+                                     int limit = 200, int missing = 100);
+    // What's at `path` ("file", "folder", or a link and, followed, whether
+    // its target is there), or empty when nothing is.
+    static QString recentState(const QString &path, bool follow = true);
+    // Whether `folder` is on a drive of this machine's own, so it's watched.
+    static bool watchable(const QString &folder);
     // A plugin's view: plugin:<id>, listing `items` in the plugin's order,
     // each an item of the "item" kind at plugin:<id>/<item id>. The ones
     // whose names contain `query` (ignoring case), or all of them.
@@ -271,6 +286,16 @@ private:
     void clearEntries();
     QString cacheKey() const;
     void remember();
+    // Recents watch the local folders their files are in, so a file
+    // trashed, renamed or brought back shows at once.
+    void watchRecentFolders(const RecentWatch &watch);
+    void checkRecent(const QStringList &paths);
+    QHash<QString, QStringList> m_recentFolders;
+    QHash<QString, QString> m_recentStates;
+    // The paths whose folders told of a change, looked at together.
+    QSet<QString> m_recentPending;
+    QTimer m_recentCheck;
+    bool m_recentChecking = false;
     static bool sameListing(const QVector<Entry> &a, const QVector<Entry> &b);
     void setError(const QString &error);
     void countFolders(quint64 generation, bool again = false);
