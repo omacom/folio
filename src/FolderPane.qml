@@ -82,6 +82,7 @@ FocusScope {
     readonly property bool typing: modalOpen || pathBar.editing || pathBar.searchFocused || (!!host && !!host.chooserTyping)
     // Whether one of the pane's dialogs is up, waiting on an answer.
     readonly property bool asking: (!!dialogLoader.item && dialogLoader.item.visible)
+                                || (!!unlockPromptLoader.item && unlockPromptLoader.item.visible)
                                 || !!fileOps.clash.name
                                 || backend.mounter.asking
     onAskingChanged: if (!asking) focusView()
@@ -105,6 +106,10 @@ FocusScope {
     }
     function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
     function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
+    function openUnlock(volume, identity, volumeKey, name, accepted, cancelled) {
+        unlockPromptLoader.active = true
+        unlockPromptLoader.item.open(volume, identity, volumeKey, name, accepted, cancelled)
+    }
     // Other Application… in an item's Open With menu.
     function openOpenWith(path, mime) { openDialog("OpenWithDialog.qml", d => d.open(path, mime)) }
     // View and navigation shortcuts work from the path and search bars too,
@@ -982,6 +987,14 @@ FocusScope {
         active: backend.mounter.asking
         visible: active
         source: "MountPrompt.qml"
+    }
+
+    Loader {
+        id: unlockPromptLoader
+        anchors.fill: parent
+        active: !!item
+        visible: active
+        source: "UnlockPrompt.qml"
     }
 
     Loader {

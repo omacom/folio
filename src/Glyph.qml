@@ -76,6 +76,8 @@ Item {
         case "drive": return box(3, 6, 18, 12, r) + "M7 14h2"
         case "eject": return "M12 5l7 8H5zM5 18h14"
         case "mount": return "M12 14l7-8H5zM5 18h14"
+        case "lock": return box(6, 10, 12, 10, r / 2) + "M8 10V7a4 4 0 0 1 8 0v3"
+        case "unlock": return box(6, 10, 12, 10, r / 2) + "M8 10V7a4 4 0 0 1 7.5-1.5"
         case "peer": return box(4, 4, 16, 11, r) + "M9 20h6M12 15v5"
         // Machines joined to one another: a network of them.
         case "tailnet": return circle(12, 5, 2.5) + circle(5, 18, 2.5) + circle(19, 18, 2.5) + "M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"

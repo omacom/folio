@@ -3002,13 +3002,14 @@ private slots:
                                 {"Filesystem", {{"MountPoints", QStringList()}}}};
         objects[drv + "usb"] = {{"Drive", {{"Id", "SANDISK-1"}, {"Vendor", "SanDisk"}, {"Model", "Ultra"}, {"Removable", true}, {"CanPowerOff", true}, {"ConnectionBus", "usb"}}}};
 
-        // 4. LUKS stick: locked Encrypted skipped; unlocked unmounted Vault listed;
-        //    unlocked unmounted partition with HintIgnore backing skipped.
+        // 4. LUKS stick: locked Encrypted is listed (unlock/mount via udisks2 on click);
+        //    unlocked unmounted Vault listed by its cleartext filesystem; unlocked unmounted
+        //    partition with HintIgnore backing skipped.
         objects[at + "sdc"] = {{"Block", {{"Device", "/dev/sdc"}, {"Drive", drv + "luks"}, {"Size", 64'000'000'000LL}}}};
-        objects[at + "sdc1"] = {{"Block", {{"Device", "/dev/sdc1"}, {"Drive", drv + "luks"}, {"Size", 16'000'000'000LL}, {"IdUsage", "crypto"}}},
+        objects[at + "sdc1"] = {{"Block", {{"Device", "/dev/sdc1"}, {"Drive", drv + "luks"}, {"Size", 16'000'000'000LL}, {"IdUsage", "crypto"}, {"IdType", "crypto_LUKS"}, {"IdLabel", "LockedVault"}}},
                                 {"Partition", {{"Table", at + "sdc"}}},
                                 {"Encrypted", {}}};
-        objects[at + "sdc2"] = {{"Block", {{"Device", "/dev/sdc2"}, {"Drive", drv + "luks"}, {"Size", 32'000'000'000LL}, {"IdUsage", "crypto"}}},
+        objects[at + "sdc2"] = {{"Block", {{"Device", "/dev/sdc2"}, {"Drive", drv + "luks"}, {"Size", 32'000'000'000LL}, {"IdUsage", "crypto"}, {"IdType", "crypto_LUKS"}}},
                                 {"Partition", {{"Table", at + "sdc"}}},
                                 {"Encrypted", {}}};
         objects[at + "dm_2d2"] = {{"Block", {{"Device", "/dev/dm-2"}, {"Drive", "/"}, {"Size", 31'000'000'000LL}, {"IdUsage", "filesystem"}, {"IdLabel", "Vault"}, {"CryptoBackingDevice", at + "sdc2"}}},
@@ -3048,7 +3049,7 @@ private slots:
         };
 
         const QVariantList rows = Places::physicalDrives(Places::mountsForDisks(disks, mounted, "/dev/dm-0"));
-        QCOMPARE(rows.size(), 8);
+        QCOMPARE(rows.size(), 9);
 
         // Mounted rows first: LinuxD (unmount only on system NVMe), Photos (eject), Transition (extra mounted).
         QCOMPARE(rows.at(0).toMap().value("name").toString(), QString("LinuxD"));
@@ -3063,7 +3064,8 @@ private slots:
         QCOMPARE(rows.at(2).toMap().value("name").toString(), QString("Transition"));
         QCOMPARE(rows.at(2).toMap().value("path").toString(), QString("/run/media/me/Transition"));
 
-        // Unmounted rows follow: Windows (on system NVMe), sda1, sda2, SanDisk Ultra (sdb2), Vault (dm-2).
+        // Unmounted rows follow: Windows (on system NVMe), sda1, sda2, SanDisk Ultra (sdb2),
+        // Vault (unlocked cleartext), LockedVault (locked LUKS, unlock/mount on click).
         auto expectUnmounted = [&](int idx, const QString &name, const QString &volume) {
             const QVariantMap row = rows.at(idx).toMap();
             QCOMPARE(row.value("name").toString(), name);
@@ -3078,6 +3080,14 @@ private slots:
         expectUnmounted(5, "sda2", at + "sda2");
         expectUnmounted(6, "SanDisk Ultra", at + "sdb2");
         expectUnmounted(7, "Vault", at + "dm_2d2");
+        // Locked LUKS (no label) shows size + "Encrypted".
+        {
+            const QVariantMap row = rows.at(8).toMap();
+            QCOMPARE(row.value("name").toString(), QString("16 GB Encrypted"));
+            QCOMPARE(row.value("path").toString(), QString());
+            QCOMPARE(row.value("volume").toString(), at + "sdc1");
+            QCOMPARE(row.value("encrypted").toBool(), true);
+        }
 
         // physicalDrives also puts mounted rows before unmounted regardless of input order
         // and filters loop, zram, usb bus nodes, and duplicates.
@@ -3451,6 +3461,34 @@ private slots:
         QTRY_COMPARE(mountedSpy.count(), 1);
         QCOMPARE(mountedSpy.at(0).at(1).toString(), QString("/run/media/me/Fallback"));
         QCOMPARE(failedSpy.count(), 0);
+
+        // 5b. A locked LUKS volume is unlocked with a passphrase (via the unlock
+        //     prompt) then its cleartext filesystem is mounted and opened.
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+        Disk lockedDisk = stick;
+        lockedDisk.volumes = {
+            {at + "sdb1", "/dev/sdb1", "exfat", "Photos", "u1", {"/run/media/me/Photos"}, false},
+            {at + "sdb2", "/dev/sdb2", "crypto_LUKS", "Locked", "u2", {}, false},
+        };
+        fake->disks = {lockedDisk, sysDisk};
+        fake->during = nullptr;
+        fake->mountPoints.clear();
+        fake->encryptedVolumes = {at + "sdb2"};
+        fake->cleartextFor[at + "sdb2"] = at + "dm_2d9";
+        fake->mountPoints[at + "dm_2d9"] = "/run/media/me/Locked";
+        places.m_devices = Places::physicalDrives(Places::mountsForDisks({lockedDisk, sysDisk}, mounted));
+        fake->calls.clear();
+        mountedSpy.clear();
+        failedSpy.clear();
+        places.unlockAndMount(at + "sdb2", lockedDisk.identity, {}, QStringLiteral("secret"));
+        QTRY_COMPARE(mountedSpy.count(), 1);
+        QCOMPARE(mountedSpy.at(0).at(1).toString(), QString("/run/media/me/Locked"));
+        QCOMPARE(failedSpy.count(), 0);
+        QVERIFY(fake->calls.contains("unlock " + at + "sdb2"));
+        QVERIFY(fake->calls.contains("mount " + at + "dm_2d9"));
+        fake->encryptedVolumes.clear();
+        fake->cleartextFor.clear();
+        fake->disks = {stick, sysDisk};
 
         // 6. Refused mount emits failed("Couldn't mount Backup: ...") and mounted(vol, "").
         QTRY_VERIFY(!places.m_mounts.isRunning());
@@ -3831,7 +3869,7 @@ private slots:
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
         const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 4);
+        QCOMPARE(menuCount, 5);
         auto menuItem = [&](int index) -> QQuickItem * {
             QQuickItem *item = nullptr;
             QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
@@ -3839,12 +3877,14 @@ private slots:
         };
         QQuickItem *mountItem = menuItem(0);
         QQuickItem *releaseItem = menuItem(1);
-        QQuickItem *sepItem = menuItem(2);
-        QQuickItem *formatItem = menuItem(3);
-        QVERIFY(mountItem && releaseItem && sepItem && formatItem);
+        QQuickItem *lockItem = menuItem(2);
+        QQuickItem *sepItem = menuItem(3);
+        QQuickItem *formatItem = menuItem(4);
+        QVERIFY(mountItem && releaseItem && lockItem && sepItem && formatItem);
         QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
         QCOMPARE(mountItem->property("shown").toBool(), true);
         QCOMPARE(releaseItem->property("shown").toBool(), false);
+        QCOMPARE(lockItem->property("shown").toBool(), false);
         QCOMPARE(sepItem->property("shown").toBool(), false);
         QCOMPARE(formatItem->property("shown").toBool(), false);
 
