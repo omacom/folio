@@ -6142,6 +6142,68 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    // A folder's size is its files' sizes added up through every subfolder,
+    // hidden ones too, without following links: a link to a large file or
+    // to another folder adds nothing.
+    void folderSizeAddsUpFilesBelowWithoutFollowingLinks() {
+        QTemporaryDir dir;
+        QTemporaryDir outside;
+        QVERIFY(dir.isValid() && outside.isValid());
+        auto write = [](const QString &path, int bytes) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).path()));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(QByteArray(bytes, 'x')), qint64(bytes));
+        };
+        write(dir.filePath("a.txt"), 100);
+        write(dir.filePath("sub/b.bin"), 2000);
+        write(dir.filePath("sub/deeper/.hidden"), 30);
+        write(outside.filePath("big.bin"), 50000);
+        QVERIFY(QFile::link(outside.filePath("big.bin"), dir.filePath("link-to-file")));
+        QVERIFY(QFile::link(outside.path(), dir.filePath("link-to-folder")));
+
+        QCOMPARE(FolderSize::measure(dir.path(), [] { return false; }), qint64(2130));
+
+        std::atomic<qint64> running = 0;
+        QCOMPARE(FolderSize::measure(dir.path(), [] { return true; }, &running), qint64(-1));
+        QCOMPARE(running.load(), qint64(0));
+    }
+
+    // The QML side counts in the background, reports the total once done,
+    // and a new path starts over while an empty one clears it.
+    void folderSizeCountsInTheBackgroundAndStartsOverOnANewPath() {
+        QTemporaryDir first;
+        QTemporaryDir second;
+        QVERIFY(first.isValid() && second.isValid());
+        for (const auto &[path, bytes] : {std::pair{first.filePath("one"), 10}, std::pair{second.filePath("two"), 25}}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QByteArray(bytes, 'y'));
+        }
+
+        FolderSize size;
+        QCOMPARE(size.bytes(), qint64(-1));
+        QVERIFY(!size.counting());
+        size.setPath(first.path());
+        QVERIFY(size.counting());
+        QTRY_VERIFY(!size.counting());
+        QCOMPARE(size.bytes(), qint64(10));
+
+        size.setPath(second.path());
+        QCOMPARE(size.bytes(), qint64(-1));
+        QTRY_VERIFY(!size.counting());
+        QCOMPARE(size.bytes(), qint64(25));
+
+        size.setPath(QString());
+        QVERIFY(!size.counting());
+        QCOMPARE(size.bytes(), qint64(-1));
+
+        // A file is no folder to count.
+        size.setPath(second.filePath("two"));
+        QVERIFY(!size.counting());
+        QCOMPARE(size.bytes(), qint64(-1));
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

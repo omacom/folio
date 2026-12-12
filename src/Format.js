@@ -75,7 +75,9 @@ function count(n) {
 
 // What an item is and how big, under its name in the details and the
 // preview; for a plugin's item, its subtitle.
-function summary(item, type, kind) {
+// `folderBytes`, when given and not negative, is what a folder holds, shown
+// after its item count; `counting` marks it as a total still being added up.
+function summary(item, type, kind, folderBytes, counting) {
     if (!item || !item.path)
         return ""
     const k = kind || item.kind
@@ -87,8 +89,12 @@ function summary(item, type, kind) {
         return qsTr("Link loop")
     if (k === "unreadable")
         return qsTr("Unreadable link")
-    if (k === "folder" || (!kind && item.isDir))
-        return item.itemCount === 0 ? qsTr("Folder · Empty") : item.itemCount > 0 ? qsTr("Folder · %Ln items", "", item.itemCount) : qsTr("Folder")
+    if (k === "folder" || (!kind && item.isDir)) {
+        if (item.itemCount === 0)
+            return qsTr("Folder · Empty")
+        const folder = item.itemCount > 0 ? qsTr("Folder · %Ln items", "", item.itemCount) : qsTr("Folder")
+        return folderBytes >= 0 ? qsTr("%1 · %2").arg(folder).arg(size(folderBytes) + (counting ? "…" : "")) : folder
+    }
     return qsTr("%1 · %2").arg(type || item.mime).arg(size(item.size))
 }
 
