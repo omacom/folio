@@ -89,7 +89,20 @@ Item {
              : "transparent"
     }
 
+    // Whether a press at `x` (in the row) is on the item itself, its picture
+    // or its name, which drags it away; past the name, the row is open
+    // ground, where a drag draws a rubber band over rows instead.
+    function grabsAt(x) {
+        const textWidth = Math.min(nameText.contentWidth, nameText.width) + 8
+        const left = layout.x + nameText.x
+        return row.LayoutMirroring.enabled ? x >= left + nameText.width - textWidth
+                                           : x <= left + textWidth
+    }
+    // Where the pointer last was with no button held: where a press lands.
+    property real restX: 0
+
     RowLayout {
+        id: layout
         anchors.fill: parent
         // Each level is indented by half a picture and 10, which keeps an
         // open folder's arrows under its picture at any size.
@@ -172,6 +185,7 @@ Item {
         // mirrored: left as they are, they'd follow their own script, and a
         // Latin name would sit at the far end of a right-to-left row.
         FolioText {
+            id: nameText
             Layout.fillWidth: true
             Layout.minimumWidth: 120
             horizontalAlignment: Text.AlignLeft
@@ -223,6 +237,7 @@ Item {
     HoverHandler {
         id: hover
         onHoveredChanged: if (hovered) dragPicture.capture(row)
+        onPointChanged: if (point.pressedButtons === Qt.NoButton) row.restX = point.position.x
     }
     // Given another file by the list, a row still under the pointer stays
     // hovered: its picture is retaken, not kept from the file before.
@@ -238,11 +253,32 @@ Item {
         onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) row.activated()
     }
 
+    // Dragged from its open ground, past the name, a row draws its view's
+    // rubber band instead, over the rows the pointer goes across.
+    readonly property var band: ListView.view ? ListView.view.band : null
+    DragHandler {
+        id: groundDrag
+        target: null
+        enabled: !!row.band && (active || !row.grabsAt(row.restX))
+        readonly property point at: row.band ? row.band.mapFromItem(null, centroid.scenePosition) : Qt.point(0, 0)
+        onActiveChanged: {
+            if (!row.band)
+                return
+            if (active) {
+                row.band.begin(row.band.mapFromItem(null, centroid.scenePressPosition), centroid.modifiers)
+                row.band.drawTo(at, at.y - row.band.view.contentY)
+            } else {
+                row.band.finishFromRow()
+            }
+        }
+        onAtChanged: if (active) row.band.drawTo(at, at.y - row.band.view.contentY)
+    }
+
     // Like the tiles: dragged, a row is a file for the sidebar or another
     // app. The window carries the drag (see FileDrag).
     DragHandler {
         target: null
-        enabled: row.kind !== "item"
+        enabled: row.kind !== "item" && (active || row.grabsAt(row.restX))
         // Dragging a selected item takes the whole selection along. The list
         // is built as the drag starts, not again on every change of selection.
         // The pointer holds the picture by its icon and name, which are at
