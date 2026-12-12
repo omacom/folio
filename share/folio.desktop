@@ -1,9 +1,13 @@
 [Desktop Entry]
 Type=Application
 Name=Files
+Name[ru]=Файлы
 GenericName=File Manager
+GenericName[ru]=Файловый менеджер
 Comment=Browse, preview and open your files
+Comment[ru]=Просмотр и открытие файлов
 Keywords=folder;file manager;explorer;browse;folio;
+Keywords[ru]=папка;файлы;менеджер;
 Exec=folio %U
 Icon=folio
 Terminal=false
