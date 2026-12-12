@@ -1,7 +1,9 @@
 #include "places.h"
+#include "backend.h"
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
+#include "mounter.h"
 
 #include <QCollator>
 #include <QDir>
@@ -64,14 +66,55 @@ FolioBookmark parseBookmarkLine(const QString &line) {
     return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
 }
 
-// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
-// retained for plugins, but only local folders can be shown as pins today.
+// Another machine's address as it's pinned: the way GIO mounts it (see
+// Backend::serverAddress), without the slash a folder's can end in, so one
+// place written two ways is one pin. Empty for an address Folio doesn't
+// mount.
+QString serverPin(const QString &uri) {
+    QString address = Backend::serverAddress(uri);
+    // The third slash is the server's own top.
+    while (address.endsWith('/') && address.count('/') > 3)
+        address.chop(1);
+    return address;
+}
+
+// Whether a pin is another machine's address rather than a folder.
+bool isServerPin(const QString &pin) {
+    return !pin.startsWith('/') && !serverPin(pin).isEmpty();
+}
+
+// What a bookmark is pinned as: its folder, or another machine's address.
+QString pinOf(const FolioBookmark &entry) {
+    return entry.localPath.isEmpty() ? serverPin(entry.uri) : entry.localPath;
+}
+
+// What a pinned server goes by when its bookmark has no label: the folder
+// its address ends in, or else its host.
+QString serverPinName(const QString &address) {
+    const QUrl url(address);
+    const QString folder = url.path(QUrl::FullyDecoded).section('/', -1, -1, QString::SectionSkipEmpty);
+    return folder.isEmpty() ? url.host() : folder;
+}
+
+// Reads Folio-owned bookmarks into sidebar pins: local folders, and other
+// machines by their addresses. An address Folio doesn't mount is retained
+// for plugins.
 QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
     QVariantList pinned;
     QStringList seen;
     for (const FolioBookmark &entry : bookmarks) {
-        if (entry.localPath.isEmpty())
+        if (entry.localPath.isEmpty()) {
+            // Nothing is asked of the server to list it: whether it's
+            // there is found out when it's opened.
+            const QString address = serverPin(entry.uri);
+            if (address.isEmpty() || seen.contains(address))
+                continue;
+            seen << address;
+            const QString label = entry.label.trimmed();
+            pinned << QVariantMap{{"name", label.isEmpty() ? serverPinName(address) : label},
+                                  {"path", address}, {"icon", "server"}, {"remote", true}};
             continue;
+        }
         // Home's visible folders are already under Home; Omarchy also seeds
         // a few of those as bookmarks for the file dialogs.
         if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
@@ -447,20 +490,42 @@ void Places::refreshPinned() {
     m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
 }
 
-bool Places::isPinned(const QString &path) const {
-    const QString clean = QDir::cleanPath(path);
+QString Places::pinFor(const QString &path) const {
     for (const QVariant &p : m_pinned)
-        if (p.toMap().value("path").toString() == clean)
+        if (p.toMap().value("path").toString() == path)
+            return path;
+    if (!path.startsWith('/')) {
+        if (const QString address = serverPin(path); !address.isEmpty())
+            return address;
+    }
+    const QString clean = QDir::cleanPath(path);
+    if (clean.startsWith(Mounter::root() + '/')) {
+        if (const QString address = serverPin(Mounter::addressFor(clean)); !address.isEmpty())
+            return address;
+    }
+    return clean;
+}
+
+bool Places::isPinned(const QString &path) const {
+    // A folder on a mount pinned before addresses were is pinned as itself.
+    const QString pinned = pinFor(path), folder = path.startsWith('/') ? QDir::cleanPath(path) : pinned;
+    for (const QVariant &p : m_pinned) {
+        const QString row = p.toMap().value("path").toString();
+        if (row == pinned || row == folder)
             return true;
+    }
     return false;
 }
 
-QString Places::pin(const QString &path) {
-    const QString clean = QDir::cleanPath(path);
+QString Places::pin(const QString &path, const QString &name) {
+    const QString clean = pinFor(path);
+    // Another machine's address isn't asked after: it may be asleep, and
+    // is found out about when the pin is opened.
+    const bool server = isServerPin(clean);
     const QFileInfo info(clean);
-    if (!info.isDir())
+    if (!server && !info.isDir())
         return tr("Only folders can be pinned.");
-    if (listedUnderHome(clean, m_home, m_hidden))
+    if (!server && listedUnderHome(clean, m_home, m_hidden))
         return tr("%1 is already under Home.").arg(displayName(info.fileName()));
     if (isPinned(clean))
         return {};
@@ -468,7 +533,8 @@ QString Places::pin(const QString &path) {
     QList<FolioBookmark> bookmarks = readBookmarks(&readable);
     if (!readable)
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
-    bookmarks << FolioBookmark{QString::fromUtf8(QUrl::fromLocalFile(clean).toEncoded()), clean, {}};
+    bookmarks << (server ? FolioBookmark{clean, {}, name.trimmed()}
+                         : FolioBookmark{QString::fromUtf8(QUrl::fromLocalFile(clean).toEncoded()), clean, {}});
     if (!writeBookmarks(bookmarks))
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
     refreshPinned();
@@ -477,7 +543,7 @@ QString Places::pin(const QString &path) {
 }
 
 void Places::unpin(const QString &path) {
-    const QString clean = QDir::cleanPath(path);
+    const QString clean = pinFor(path), folder = path.startsWith('/') ? QDir::cleanPath(path) : clean;
     bool readable = false;
     QList<FolioBookmark> bookmarks = readBookmarks(&readable);
     if (!readable) {
@@ -486,7 +552,8 @@ void Places::unpin(const QString &path) {
     }
     const int before = bookmarks.size();
     bookmarks.erase(std::remove_if(bookmarks.begin(), bookmarks.end(), [&](const FolioBookmark &entry) {
-        return !entry.localPath.isEmpty() && entry.localPath == clean;
+        const QString pinned = pinOf(entry);
+        return !pinned.isEmpty() && (pinned == clean || pinned == folder);
     }), bookmarks.end());
     if (bookmarks.size() == before)
         return;
@@ -499,11 +566,14 @@ void Places::unpin(const QString &path) {
 }
 
 bool Places::movePin(const QString &path, const QString &destination) {
-    const QString fromPath = QDir::cleanPath(path);
-    const QString toPath = QDir::cleanPath(destination);
+    const QString fromPath = pinFor(path);
+    const QString toPath = pinFor(destination);
     auto isPin = [&](const QString &candidate) {
-        return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
+        // A server's address is a pin wherever it is; a folder has to be
+        // there, and not under Home already.
+        return !candidate.isEmpty()
+               && (isServerPin(candidate)
+                   || (!listedUnderHome(candidate, m_home, m_hidden) && QFileInfo(candidate).isDir()));
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
@@ -517,13 +587,13 @@ bool Places::movePin(const QString &path, const QString &destination) {
     QList<FolioBookmark> moved, kept;
     qsizetype fromFirst = -1, toFirst = -1, toInKept = -1;
     for (qsizetype i = 0; i < bookmarks.size(); ++i) {
-        const QString &localPath = bookmarks[i].localPath;
-        if (localPath == fromPath) {
+        const QString pinned = pinOf(bookmarks[i]);
+        if (pinned == fromPath) {
             if (fromFirst < 0)
                 fromFirst = i;
             moved << bookmarks[i];
         } else {
-            if (localPath == toPath && toFirst < 0) {
+            if (pinned == toPath && toFirst < 0) {
                 toFirst = i;
                 toInKept = kept.size();
             }

@@ -157,8 +157,8 @@ FocusScope {
     readonly property bool inNetwork: backend.path === "network:"
     readonly property string server: backend.path.startsWith("network:") ? backend.path.slice(8) : ""
     // Plugins' views and the network's list items, not files: there's
-    // nothing to copy, move, rename, make, pin or preview there, only items
-    // to open.
+    // nothing to copy, move, rename, make or preview there, only items to
+    // open (and, on the network, to pin).
     readonly property bool inView: backend.path.startsWith("plugin:") || backend.path.startsWith("network:")
     readonly property bool fileKeys: keys && !inView
     Binding {
@@ -216,12 +216,14 @@ FocusScope {
     function startAt(path) { if (view.item && view.item.startAt) view.item.startAt(path) }
 
     // Pins a folder to the sidebar, or unpins it when it's pinned already.
-    function togglePin(target) {
+    // A server found on the network, or a folder it shares, is pinned by the
+    // name it goes by there.
+    function togglePin(target, name) {
         if (places.isPinned(target)) {
             places.unpin(target)
             return
         }
-        const problem = places.pin(target)
+        const problem = places.pin(target, name || "")
         if (problem.length > 0)
             backend.showMessage(problem)
     }
@@ -278,7 +280,20 @@ FocusScope {
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
-    Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
+    // On the network it's the selected server that's pinned; in a server's
+    // view, the selected folder it shares, or else the server itself.
+    Shortcut {
+        sequence: "Ctrl+P"
+        enabled: pane.viewKeys && (!pane.inView || pane.server.length > 0 || (pane.inNetwork && !!pane.current.path))
+        onActivated: {
+            if (pane.inView && pane.current.path)
+                pane.togglePin(pane.current.path, pane.current.name)
+            else if (pane.server)
+                pane.togglePin(pane.server, backend.title)
+            else
+                pane.togglePin(pane.current.isDir ? pane.current.path : backend.path)
+        }
+    }
     Shortcut { sequence: "Ctrl+1"; enabled: pane.viewKeys; onActivated: pane.viewMode = "columns" }
     Shortcut { sequence: "Ctrl+2"; enabled: pane.viewKeys; onActivated: pane.viewMode = "list" }
     Shortcut { sequence: "Ctrl+3"; enabled: pane.viewKeys; onActivated: pane.viewMode = "grid" }
@@ -509,7 +524,7 @@ FocusScope {
         function onNewFolderRequested(folder) { pane.openNewFolder(folder) }
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
-        function onPinRequested(path) { pane.togglePin(path) }
+        function onPinRequested(path, name) { pane.togglePin(path, name) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
     }

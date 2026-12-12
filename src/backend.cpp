@@ -114,7 +114,20 @@ QString Backend::mountLabel(const QString &mountFolder) {
 
 QString Backend::mountName(const QString &mount) const {
     const QString name = m_plugins ? m_plugins->nameForMount(mount) : QString();
-    return name.isEmpty() ? mountLabel(QFileInfo(mount).fileName()) : name;
+    if (!name.isEmpty())
+        return name;
+    // A server that's pinned keeps the name it has there, which says more
+    // than the address it was opened by. A pin of a folder on it names that
+    // folder, not the server.
+    if (m_places) {
+        for (const QVariant &pinned : m_places->pinned()) {
+            const QVariantMap pin = pinned.toMap();
+            const QString address = pin.value("path").toString();
+            if (QUrl(address).path().size() <= 1 && Mounter::holds(address, mount))
+                return pin.value("name").toString();
+        }
+    }
+    return mountLabel(QFileInfo(mount).fileName());
 }
 
 QString Backend::shareHost(const QString &mount) const {
@@ -462,8 +475,8 @@ void Backend::open(const QString &path) {
         openItem(path);
         return;
     }
-    // A server (one found on the network) or a folder it shares is
-    // connected to, as its address typed in the path bar would be.
+    // A server (one found on the network, or pinned) or a folder it
+    // shares is connected to, as its address typed in the path bar would be.
     if (const QString address = path.startsWith('/') ? QString() : serverAddress(path); !address.isEmpty()) {
         if (!m_mounter.busy())
             mount(address, serverName(address), false);
@@ -592,7 +605,12 @@ void Backend::openItem(const QString &path) {
 QString Backend::serverName(const QString &address) const {
     // A folder a server shares is on that server, under its name.
     const QString host = hostOf(address);
-    const QString announced = m_network.nameOf(host.isEmpty() ? address : host);
+    const QString server = host.isEmpty() ? address : host;
+    if (m_places)
+        for (const QVariant &pinned : m_places->pinned())
+            if (const QVariantMap pin = pinned.toMap(); pin.value("path").toString() == server)
+                return pin.value("name").toString();
+    const QString announced = m_network.nameOf(server);
     return announced.isEmpty() ? QUrl(address).host() : announced;
 }
 
@@ -600,7 +618,7 @@ void Backend::mount(const QString &url, const QString &name, bool verified) {
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
     // Mounted already (by Folio or another app): straight there.
-    const QString folder = Mounter::destinationFor(url);
+    const QString folder = Mounter::alreadyAt(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {
         arrive(folder);
         return;

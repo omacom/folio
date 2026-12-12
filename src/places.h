@@ -48,7 +48,13 @@ public:
     // bookmarks are imported without changing the source. Returns an empty
     // string, or why it couldn't be pinned. Unpinning emits `failed` if Folio's
     // bookmark file couldn't be saved.
-    Q_INVOKABLE QString pin(const QString &path);
+    //
+    // Another machine is pinned by its address (smb://nas/media), which a
+    // row opens by connecting to it, and so is a folder on one, whose path
+    // under GVfs is only there while it's mounted. Such a pin's row says
+    // `remote`, and goes by `name` when it's pinned with one: a server
+    // found on the network by what it announces itself as.
+    Q_INVOKABLE QString pin(const QString &path, const QString &name = {});
     Q_INVOKABLE void unpin(const QString &path);
     Q_INVOKABLE bool isPinned(const QString &path) const;
     // Moves a pin to the row occupied by another pin.
@@ -134,6 +140,9 @@ private:
     static QList<Mount> readMounts();
     void mountsRead();
     void refreshPinned();
+    // What `path` is pinned as: a row's own path, a server's address, the
+    // address of a folder on a mount, or else the folder itself.
+    QString pinFor(const QString &path) const;
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;

@@ -100,13 +100,28 @@ Rectangle {
         const here = sidebar.target.path
         return root.length > 0 && (here === root || here.startsWith(root + "/"))
     }
+    // So is a pinned server's: in a Windows host's own view or any of its
+    // shares, or inside the share or folder its address names.
+    function onServer(pin) {
+        return sidebar.target.path === "network:" + pin.path || sidebar.target.mounter.holds(pin.path, sidebar.target.path)
+    }
+    // The pinned server that's lit: the one whose address says most of where
+    // this is, a share's pin before its host's.
+    readonly property string activeServer: {
+        let best = ""
+        for (const pin of places.pinned)
+            if (pin.remote === true && pin.path.length > best.length && onServer(pin))
+                best = pin.path
+        return best
+    }
 
     function focusSidebar() {
         // Start on the row for where we are (a plugin's item for anywhere
         // in what it opens), or the top.
         let at = 0
         for (let i = 0; i < rows.length; ++i)
-            if (rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
+            if (rows[i].remote ? rows[i].path === activeServer
+                : rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
                 at = i
         cursor = at
         forceActiveFocus()
@@ -115,7 +130,9 @@ Rectangle {
         const row = rows[i]
         if (!row)
             return
-        if (row.root !== undefined)
+        // A plugin's item and a pinned server are opened, which may connect
+        // to them first; the rest are folders to go to.
+        if (row.root !== undefined || row.remote)
             sidebar.target.open(row.path)
         else
             openDrive(row)
@@ -270,6 +287,9 @@ Rectangle {
                     best = p.path
             }
         }
+        // A pinned server's view is at its pin, rather than the network's row.
+        if (best === "network:" && here !== best && activeServer.length > 0)
+            return ""
         return best
     }
 
@@ -536,11 +556,13 @@ Rectangle {
                     required property var modelData
                     required property int index
                     rowIndex: sidebar.pinnedAt + index
-                    dropPath: modelData.path
+                    // A pinned server is an address, not a folder to drop
+                    // files into, and it's connected to rather than gone to.
+                    dropPath: modelData.remote ? "" : modelData.path
                     text: modelData.name
                     glyph: modelData.icon
-                    active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
+                    active: modelData.remote ? sidebar.activeServer === modelData.path : sidebar.activePath === modelData.path
+                    onClicked: modelData.remote ? sidebar.target.open(modelData.path) : sidebar.go(modelData.path)
                     dismissText: qsTr("Unpin")
                     onDismissed: places.unpin(pinRow.modelData.path)
 

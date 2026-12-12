@@ -69,6 +69,23 @@ public:
     // and its name there. Empty for a folder on any other mount, or none.
     static QString serverOf(const QString &path);
     static QString shareOf(const QString &path);
+    // Whether `path` is on what `url` names, so a pinned server's row is
+    // lit there: for a Windows host on its own, in any of its shares; for a
+    // share or a folder, inside it. A share's mount folder says its server
+    // and share whoever signed in, so it's read from the path alone, with
+    // nothing asked of GVfs.
+    Q_INVOKABLE static bool holds(const QString &url, const QString &path);
+    // Where `url` is mounted already, to go straight there. A Windows
+    // share's folder is named for who signed in as well, which its address
+    // doesn't say, so it's looked for among GVfs's mounts.
+    static QString alreadyAt(const QString &url);
+    // The Windows share `url` names, found among `mounts` (the names of the
+    // folders under root()), with the folder it names inside the share.
+    static QString shareAmong(const QString &url, const QStringList &mounts);
+    // The address of a folder on a mount, which is only at its path under
+    // root() while it's mounted: the address it was opened by this session,
+    // or else what GIO makes of the path. Empty for a folder on no mount.
+    static QString addressFor(const QString &path);
 
     // A shared folder a host lists: its name and the address it opens.
     struct Share {

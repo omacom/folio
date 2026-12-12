@@ -24,7 +24,9 @@ FolioMenu {
     signal newFolderRequested(string folder)
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
-    signal pinRequested(string path)
+    // `name` is what a server found on the network, or a folder it shares,
+    // is pinned as.
+    signal pinRequested(string path, string name)
     // A file, and its type (empty when the menu didn't read one), to open
     // in an app other than those that say they can.
     signal openWithRequested(string path, string mime)
@@ -39,6 +41,9 @@ FolioMenu {
     // onFolder beside the folder property never updated.
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
+    // A server found on the network: it opens, and can be kept as a pin,
+    // as a folder it shares can.
+    readonly property bool forServer: forItem && folder === "network:"
     // A folder a server shares, in the server's view: it opens, once it's
     // connected to, as the folder it is.
     readonly property bool forShare: forItem && folder.startsWith("network:") && folder.length > 8
@@ -168,10 +173,12 @@ FolioMenu {
         onTriggered: backend.togglePreview(fileMenu.target.path)
     }
     FolioMenuItem {
-        shown: fileMenu.forFolder
-        text: fileMenu.forFolder && places.isPinned(fileMenu.target.path) ? qsTr("Unpin") : qsTr("Pin")
+        readonly property bool pins: fileMenu.forFolder || fileMenu.forServer || fileMenu.forShare
+        shown: pins
+        text: pins && places.isPinned(fileMenu.target.path) ? qsTr("Unpin") : qsTr("Pin")
         keys: "Ctrl+P"
-        onTriggered: fileMenu.pinRequested(fileMenu.target.path)
+        onTriggered: fileMenu.pinRequested(fileMenu.target.path,
+                                           fileMenu.forServer || fileMenu.forShare ? fileMenu.target.name : "")
     }
     // A folder of home's hidden from its sidebar section goes back there.
     FolioMenuItem {

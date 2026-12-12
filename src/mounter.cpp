@@ -1,10 +1,12 @@
 #include "mounter.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QPointer>
 #include <QUrl>
 #include <algorithm>
+#include <dirent.h>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -228,6 +230,40 @@ QHash<QString, QString> shareSaid(const QString &path) {
     return said;
 }
 
+// The folders an address's path names, in order. It's read from the
+// server's top, where ".." goes no higher, as GVfs reads it. Joined first
+// and cleaned after, it would climb out of the mount to a local folder
+// ("sftp://nas/../../tmp"); QDir::cleanPath keeps a leading "..", so the
+// steps are taken here.
+QStringList pathSteps(const QString &url) {
+    QStringList parts;
+    for (const QString &part : QUrl(url).path().split('/', Qt::SkipEmptyParts)) {
+        if (part == "..") {
+            if (!parts.isEmpty())
+                parts.removeLast();
+        } else if (part != ".") {
+            parts << part;
+        }
+    }
+    return parts;
+}
+
+// Whether a mount's folder under root(), by its name, is the Windows share
+// `url` names, or any share of its host when it names none. GVfs writes
+// both names in lower case.
+bool isShareOf(const QString &mount, const QUrl &url, const QStringList &steps) {
+    const QHash<QString, QString> said = shareSaid(Mounter::root() + '/' + mount);
+    if (url.scheme() != "smb" || url.host().isEmpty() || said.isEmpty())
+        return false;
+    // Another port is another server, and a share signed in to as someone
+    // else isn't the one an address naming its user asks for.
+    if (said.value("server").compare(url.host(), Qt::CaseInsensitive) != 0
+        || said.value("port", "445").toInt() != url.port(445)
+        || (!url.userName().isEmpty() && said.contains("user") && said.value("user") != url.userName()))
+        return false;
+    return steps.isEmpty() || said.value("share").compare(steps.first(), Qt::CaseInsensitive) == 0;
+}
+
 } // namespace
 
 QString Mounter::serverOf(const QString &path) {
@@ -252,22 +288,88 @@ QString Mounter::destinationFor(const QString &url) {
     if (known().contains(url))
         return known().value(url);
     const QString mount = folderFor(url);
-    // The address's path is read from the server's top, where ".." goes no
-    // higher, as GVfs reads it. Joined first and cleaned after, it would
-    // climb out of the mount to a local folder ("sftp://nas/../../tmp");
-    // QDir::cleanPath keeps a leading "..", so the steps are taken here.
     if (mount.isEmpty())
         return {};
-    QStringList parts;
-    for (const QString &part : QUrl(url).path().split('/', Qt::SkipEmptyParts)) {
-        if (part == "..") {
-            if (!parts.isEmpty())
-                parts.removeLast();
-        } else if (part != ".") {
-            parts << part;
-        }
-    }
+    const QStringList parts = pathSteps(url);
     return parts.isEmpty() ? mount : mount + '/' + parts.join('/');
+}
+
+bool Mounter::holds(const QString &url, const QString &path) {
+    const QString top = root() + '/';
+    if (!path.startsWith(top))
+        return false;
+    QString folder;
+    if (const QUrl parsed(url); parsed.scheme() == "smb") {
+        const QStringList steps = pathSteps(url);
+        const QString mount = path.mid(top.size()).section('/', 0, 0);
+        if (!isShareOf(mount, parsed, steps))
+            return false;
+        // The share is the mount itself; what follows it is inside.
+        folder = top + mount + (steps.size() > 1 ? '/' + steps.mid(1).join('/') : QString());
+    } else {
+        folder = destinationFor(url);
+    }
+    return !folder.isEmpty() && (path == folder || path.startsWith(folder + '/'));
+}
+
+QString Mounter::shareAmong(const QString &url, const QStringList &mounts) {
+    const QUrl parsed(url);
+    const QStringList steps = pathSteps(url);
+    // A host on its own has no folder: each of its shares has one.
+    if (steps.isEmpty())
+        return {};
+    for (const QString &mount : mounts)
+        if (isShareOf(mount, parsed, steps))
+            return root() + '/' + mount + (steps.size() > 1 ? '/' + steps.mid(1).join('/') : QString());
+    return {};
+}
+
+QString Mounter::alreadyAt(const QString &url) {
+    if (const QString folder = destinationFor(url); !folder.isEmpty())
+        return folder;
+    if (QUrl(url).scheme() != "smb")
+        return {};
+    // Only the mounts' names are read: asking what each is would ask its
+    // server, which may have gone.
+    QStringList mounts;
+    if (DIR *dir = ::opendir(QFile::encodeName(root()).constData())) {
+        while (const dirent *entry = ::readdir(dir))
+            mounts << QFile::decodeName(entry->d_name);
+        ::closedir(dir);
+    }
+    return shareAmong(url, mounts);
+}
+
+QString Mounter::addressFor(const QString &path) {
+    if (!path.startsWith(root() + '/'))
+        return {};
+    // The address someone typed or picked is the one they know it by; the
+    // deepest folder opened this session that holds the path is nearest it.
+    QString address;
+    qsizetype deepest = 0;
+    for (auto it = known().cbegin(); it != known().cend(); ++it) {
+        const QString &folder = it.value();
+        if (folder.size() <= deepest || !(path == folder || path.startsWith(folder + '/')))
+            continue;
+        deepest = folder.size();
+        QUrl url(it.key());
+        QString top = url.path(QUrl::FullyDecoded);
+        while (top.endsWith('/'))
+            top.chop(1);
+        const QString whole = top + path.mid(folder.size());
+        url.setPath(whole.isEmpty() ? QStringLiteral("/") : whole, QUrl::DecodedMode);
+        address = url.toString(QUrl::FullyEncoded);
+    }
+    if (!address.isEmpty())
+        return address;
+    // Mounted by another app, or before Folio started: GIO knows which
+    // mount a path under GVfs's folder is on.
+    GFile *file = g_file_new_for_path(QFile::encodeName(path).constData());
+    char *uri = g_file_get_uri(file);
+    address = QString::fromUtf8(uri ? uri : "");
+    g_free(uri);
+    g_object_unref(file);
+    return address.startsWith("file:") ? QString() : address;
 }
 
 void Mounter::mount(const QString &uri, bool verified) {

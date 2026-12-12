@@ -214,8 +214,8 @@ private:
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.
     void openItem(const QString &path);
-    // What a server opened by its address is called while connecting: the
-    // name it announces on the network, or else its host.
+    // What a server opened by its address is called while connecting: its
+    // pin's name, the name it announces on the network, or else its host.
     QString serverName(const QString &address) const;
     // Mounts `url` through GVfs (a plugin's machine, or a server typed in
     // the path bar) and goes where it points once it's mounted.
@@ -232,13 +232,15 @@ private:
     void showPluginRows(bool keep);
     // Asks plugins about the item described; false when nothing's coming.
     bool askPlugins();
-    // A GVfs mount's name on screen: its plugin item's name, or its host.
+    // A GVfs mount's name on screen: its plugin item's name, the name its
+    // server is pinned by, or its host.
     QString mountName(const QString &mount) const;
     // The address of the Windows host whose share is mounted at `mount`,
     // which lists it among its folders. Empty for any other mount, and for
     // one a plugin names: that's its item's, not a folder of a server's.
     QString shareHost(const QString &mount) const;
     QString driveName(const QString &root) const;
+    friend class PlacesDisksTests;
 
     QString m_home;
     FolderModel m_folder;
