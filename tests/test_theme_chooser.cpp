@@ -2789,8 +2789,8 @@ private slots:
 
         // Resizing an open dialog shorter while a bottom button already has focus
         // keeps that focused button visible without moving focus.
-        mountWin->resize(434, 680);
-        QTRY_COMPARE(mountPrompt->height(), 680.0);
+        mountWin->resize(434, 740);
+        QTRY_COMPARE(mountPrompt->height(), 740.0);
         QTRY_COMPARE(dialogFlick->property("contentY").toReal(), 0.0);
         QVERIFY(connectBtn->hasActiveFocus());
         mountWin->resize(434, 340);

@@ -43,7 +43,16 @@ struct MounterCallbacks {
         g_signal_stop_emission_by_name(op, "ask-password");
         auto *self = static_cast<Mounter *>(data);
         self->m_prompt = QString::fromUtf8(message).trimmed();
-        self->m_user = QString::fromUtf8(user ? user : "");
+        // The user named in the address, or, on a second try, the one typed
+        // the last time (corrected, maybe); not the local user GVfs offers otherwise, which is rarely
+        // the one on another machine, and which GVfs falls back to anyway
+        // when it's left empty.
+        Q_UNUSED(user);
+        const QString named = QUrl(self->m_url).userName(QUrl::FullyDecoded);
+        self->m_user = self->m_answered || named.isEmpty() ? self->m_typedUser : named;
+        // GVfs asks on the same operation again when the server turned the
+        // last answer down.
+        self->m_retrying = self->m_answered;
         self->m_needsDomain = (flags & G_ASK_PASSWORD_NEED_DOMAIN) != 0;
         self->m_domain = QString::fromUtf8(domain ? domain : "");
         self->m_guestAllowed = (flags & G_ASK_PASSWORD_ANONYMOUS_SUPPORTED) != 0;
@@ -146,6 +155,9 @@ void Mounter::mount(const QString &uri, bool verified) {
         return;
     m_verified = verified;
     m_url = uri;
+    m_typedUser.clear();
+    m_answered = false;
+    m_retrying = false;
     GFile *file = g_file_new_for_uri(uri.toUtf8().constData());
     m_operation = g_mount_operation_new();
     g_signal_connect(m_operation, "ask-question", G_CALLBACK(MounterCallbacks::question), this);
@@ -169,6 +181,8 @@ void Mounter::providePassword(const QString &user, const QString &password,
     // domain cleared since then is set empty rather than left as it was.
     const bool setDomain = m_needsDomain;
     setAsking(false);
+    m_typedUser = user;
+    m_answered = true;
     g_mount_operation_set_anonymous(m_operation, FALSE);
     if (!user.isEmpty())
         g_mount_operation_set_username(m_operation, user.toUtf8().constData());

@@ -140,6 +140,21 @@ public:
     // one to a folder name.
     Q_INVOKABLE QString typedPath() const;
     Q_INVOKABLE bool goTyped(const QString &text);
+    // Connects to a server from Connect to Server, and keeps it in the
+    // sidebar under `name` once it's mounted (its own name when empty).
+    Q_INVOKABLE void connectTo(const QString &address, const QString &name = {});
+    // The address Connect to Server's fields make: `kind` is smb, nfs,
+    // sftp, dav or ftp (an NFS address has no user); `server` a host (with a port, if any), or a whole address
+    // pasted in, which wins over the rest. `scheme`, when it's one of the
+    // kind's (dav or davs, ftp or ftps), is the one the address had, kept
+    // as it was; otherwise WebDAV goes over HTTPS and FTP plain.
+    // {address} or {problem}.
+    Q_INVOKABLE static QVariantMap serverFromFields(const QString &kind, const QString &server,
+                                                     const QString &folder, const QString &user,
+                                                     const QString &scheme = {});
+    // The other way round: an address's {kind, scheme, server, folder,
+    // user} for those fields, or empty when it isn't one they make.
+    Q_INVOKABLE static QVariantMap fieldsFromAddress(const QString &address);
     Q_INVOKABLE QString completePath(const QString &text) const;
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.
@@ -173,7 +188,7 @@ public:
     // davs://, or \\server\share) as GIO mounts it, or empty when the text
     // isn't one. `problem` says why when it's an address that can't be
     // mounted as written.
-    static QString serverAddress(const QString &text, QString *problem = nullptr);
+    Q_INVOKABLE static QString serverAddress(const QString &text, QString *problem = nullptr);
 
 signals:
     void sortsChanged();
@@ -188,6 +203,8 @@ signals:
     void navigatingChanged();
     void historyChanged();
     void newWindowRequested(const QString &path);
+    // A server connected to by its address mounted: the sidebar keeps it.
+    void serverConnected(const QString &address, const QString &name);
     void chosen(const QString &path);
     void selectRequested(const QString &name);
     // The preview moved to `path`, in the folder shown or a folder opened in
@@ -212,7 +229,7 @@ private:
     void openItem(const QString &path);
     // Mounts `url` through GVfs (a plugin's machine, or a server typed in
     // the path bar) and goes where it points once it's mounted.
-    void mount(const QString &url, const QString &name, bool verified);
+    void mount(const QString &url, const QString &name, bool verified, bool keep = false, const QString &label = {});
     // Goes to `folder` on a mount: a bare server's to the folder at home's
     // path on it when there is one, a file's to its folder, selected.
     void arrive(const QString &folder);
@@ -249,6 +266,11 @@ private:
     // What's being connected to, as the window names it, and whether it's
     // a bare server, which lands in the matching home folder.
     QString m_mountName;
+    // Kept in the sidebar once mounted (a server typed or connected to, not
+    // a plugin's machine), under its own label, or its own name when empty.
+    bool m_mountKeep = false;
+    QString m_mountAddress;
+    QString m_mountLabel;
     bool m_mountBare = false;
     // The plugin actions running, each with its busy text, oldest first.
     QList<std::pair<int, QString>> m_runs;

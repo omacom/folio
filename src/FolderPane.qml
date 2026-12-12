@@ -105,6 +105,8 @@ FocusScope {
     }
     function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
     function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
+    // Add Server…, or a kept server's Edit…
+    function openConnect(server) { openDialog("ConnectDialog.qml", d => d.open(server)) }
     // Other Application… in an item's Open With menu.
     function openOpenWith(path, mime) { openDialog("OpenWithDialog.qml", d => d.open(path, mime)) }
     // View and navigation shortcuts work from the path and search bars too,
@@ -356,6 +358,12 @@ FocusScope {
         function onChanged() { backend.folder.reload() }
     }
 
+    // A server connected to by its address is kept in the sidebar once
+    // it's mounted.
+    Connections {
+        target: backend
+        function onServerConnected(address, name) { places.keepServer(address, name) }
+    }
     Connections {
         target: fileOps
         // A pinned folder's pin, or a folder hidden from Home, follows it

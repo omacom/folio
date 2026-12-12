@@ -76,6 +76,14 @@ Item {
         case "drive": return box(3, 6, 18, 12, r) + "M7 14h2"
         case "eject": return "M12 5l7 8H5zM5 18h14"
         case "mount": return "M12 14l7-8H5zM5 18h14"
+        // A server: two units in a rack, a light on each.
+        case "server": return box(3, 4, 18, 7, r) + box(3, 13, 18, 7, r) + "M7 7.5h.01M7 16.5h.01"
+        case "add": return "M12 5v14M5 12h14"
+        case "user": return circle(12, 8, 4) + "M4 21a8 7 0 0 1 16 0"
+        case "domain": return "M4 21V4h10v17M14 9h6v12M2 21h20M7.5 8h3M7.5 12h3M7.5 16h3M16.5 13h1M16.5 17h1"
+        case "tag": return "M3 4h8l10 10-7 7L4 11zM3 4v7" + circle(8, 9, 1.5)
+        case "eye": return "M2 12Q12 2 22 12Q12 22 2 12z" + circle(12, 12, 3)
+        case "eye-off": return "M2 12Q12 2 22 12Q12 22 2 12z" + circle(12, 12, 3) + "M4 4l16 16"
         case "peer": return box(4, 4, 16, 11, r) + "M9 20h6M12 15v5"
         // Machines joined to one another: a network of them.
         case "tailnet": return circle(12, 5, 2.5) + circle(5, 18, 2.5) + circle(19, 18, 2.5) + "M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"
