@@ -83,8 +83,13 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
-    readonly property int pinnedAt: places.places.length
+    // The system's drive first, then Home (its label) and its folders:
+    // however many those are, the way to the root stays at the top.
+    readonly property var rows: [].concat([places.system, { path: places.home }], places.places, places.pinned,
+                                          places.views, places.devices, pluginRows)
+    readonly property int homeLabelAt: 1
+    readonly property int homeAt: 2
+    readonly property int pinnedAt: homeAt + places.places.length
     readonly property int viewsAt: pinnedAt + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
@@ -104,7 +109,7 @@ Rectangle {
     function focusSidebar() {
         // Start on the row for where we are (a plugin's item for anywhere
         // in what it opens), or the top.
-        let at = 0
+        let at = sidebar.target.path === places.home ? homeLabelAt : 0
         for (let i = 0; i < rows.length; ++i)
             if (rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
                 at = i
@@ -154,7 +159,8 @@ Rectangle {
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
-                                    : cursor < pinnedAt ? homeRows.itemAt(cursor)
+                                    : cursor < homeAt ? null
+                                    : cursor < pinnedAt ? homeRows.itemAt(cursor - homeAt)
                                     : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
@@ -491,15 +497,51 @@ Rectangle {
             width: sidebar.width - 24
             spacing: 1
 
-            // The section's label is home itself: click it to go there.
+            // The system's drive, at the root of the filesystem, with what's
+            // free on it, as the drives below say theirs. Above Home, which
+            // lists every folder in home and can run long.
+            PlaceRow {
+                id: systemRow
+                objectName: "systemRow"
+                rowIndex: 0
+                text: qsTr("System")
+                glyph: places.system.icon
+                // Lit at the root itself: everything else is on this drive
+                // too, and lighting it there would say nothing.
+                active: sidebar.target.path === places.system.path
+                onClicked: sidebar.go(places.system.path)
+                detail: {
+                    translator.language // Re-read when the language (and so its digits) changes.
+                    return places.system.free < 0 ? "" : Format.free(places.system.free)
+                }
+            }
+
+            // The section's label is home itself: click it, or pick it with
+            // the keyboard, to go there.
             SectionLabel {
-                Layout.topMargin: 0
+                id: homeLabel
+                objectName: "homeLabel"
+                readonly property bool keyed: sidebar.activeFocus && sidebar.cursor === sidebar.homeLabelAt
+                onKeyedChanged: if (keyed) sidebar.reveal(this)
                 text: qsTr("Home")
                 color: sidebar.target.path === places.home ? theme.accent
                      : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
                 Accessible.role: Accessible.Button
                 HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: sidebar.go(places.home) }
+                // The keyboard's outline, the width of the rows below.
+                Rectangle {
+                    z: -1
+                    x: -homeLabel.Layout.leftMargin
+                    y: -5
+                    width: column.width
+                    height: parent.height + 10
+                    radius: Math.min(4, theme.radius)
+                    color: "transparent"
+                    visible: homeLabel.keyed
+                    border.width: 1
+                    border.color: theme.accent
+                }
             }
             Repeater {
                 id: homeRows
@@ -508,7 +550,7 @@ Rectangle {
                     id: homeRow
                     required property var modelData
                     required property int index
-                    rowIndex: index
+                    rowIndex: sidebar.homeAt + index
                     dropPath: modelData.path
                     text: modelData.name
                     glyph: modelData.icon
