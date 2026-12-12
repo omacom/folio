@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 QList<Backend *> &liveBackends() {
@@ -54,6 +55,7 @@ Backend::Backend(const QString &home, QObject *parent)
     });
     connect(&m_mounter, &Mounter::mounted, this, [this](const QString &folder) {
         setBusy({});
+        m_awaited = {};
         // The mount's folder is known now, so the plugin's row can light up.
         if (m_plugins)
             m_plugins->mountsChanged();
@@ -63,12 +65,20 @@ Backend::Backend(const QString &home, QObject *parent)
     // is listed in its view, which is gone to (or, reloaded, already shown).
     connect(&m_mounter, &Mounter::shared, this, [this](const QString &address, const QList<Mounter::Share> &shares) {
         setBusy({});
-        const QString host = hostOf(address);
+        const Awaited awaited = std::exchange(m_awaited, {});
+        const QString host = hostOf(address), view = FolderModel::serverPath(host);
         m_network.keep(host, shares);
-        go(FolderModel::serverPath(host), true);
+        // Arrived in as it was asked to be before the server answered: a
+        // share left for it is named as GVfs's folder is, in lower case,
+        // and listed now, goes by the server's spelling.
+        if (awaited.view == view)
+            go(view, true, awaited.arrival, Network::shareName(host, awaited.selection));
+        else
+            go(view, true);
     });
     connect(&m_mounter, &Mounter::failed, this, [this](const QString &error) {
         setBusy({});
+        m_awaited = {};
         // An empty error is the user cancelling the sign-in: nothing to report.
         if (!error.isEmpty())
             setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, error));
@@ -406,10 +416,15 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     // it's connected to: arriving waits for that, as the server may ask
     // who's there first, or not answer at all.
     if (const QString server = FolderModel::serverOf(clean); !server.isEmpty() && !Network::knows(server)) {
-        if (hostOf(server) != server)
+        if (hostOf(server) != server) {
             setMessage(tr("%1 doesn't exist.").arg(clean));
-        else if (!m_mounter.busy())
-            mount(server, serverName(server), false);
+        } else {
+            // However it was last asked for is how it's arrived in, whether
+            // or not this is the asking that started the connecting.
+            m_awaited = {clean, arrival, selection};
+            if (!m_mounter.busy())
+                mount(server, serverName(server), false);
+        }
         return false;
     }
     // A relative path (from a plugin) would be taken from wherever Folio

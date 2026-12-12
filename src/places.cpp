@@ -96,6 +96,25 @@ QString serverPinName(const QString &address) {
     return folder.isEmpty() ? url.host() : folder;
 }
 
+// Another machine's pinned address once the folder at `before` is named
+// `after`: an address ends as its folder's path on the mount does, so
+// that end is what's renamed. Empty for a pin of somewhere else, which is
+// found by the folder it's mounted at, as one folder has many addresses.
+QString renamedPin(const QString &address, const QString &before, const QString &after) {
+    const QString mount = Mounter::mountOf(before), folder = Mounter::alreadyAt(address);
+    if (mount.isEmpty() || Mounter::mountOf(after) != mount || !(folder == before || folder.startsWith(before + '/')))
+        return {};
+    const QString was = folder.mid(mount.size()), now = after.mid(mount.size()) + folder.mid(before.size());
+    QUrl url(address);
+    QString path = url.path(QUrl::FullyDecoded);
+    while (path.endsWith('/'))
+        path.chop(1);
+    if (!path.endsWith(was))
+        return {};
+    url.setPath(path.left(path.size() - was.size()) + now, QUrl::DecodedMode);
+    return serverPin(url.toString(QUrl::FullyEncoded));
+}
+
 // Reads Folio-owned bookmarks into sidebar pins: local folders, and other
 // machines by their addresses. An address Folio doesn't mount is retained
 // for plugins.
@@ -358,15 +377,27 @@ void Places::renamed(const QString &from, const QString &to) {
         if (!readable) {
             const auto affected = [&](const QVariant &pin) {
                 const QString path = pin.toMap().value("path").toString();
-                return path == before || path.startsWith(beforePrefix);
+                return path == before || path.startsWith(beforePrefix) || !renamedPin(path, before, after).isEmpty();
             };
             if (std::any_of(m_pinned.cbegin(), m_pinned.cend(), affected))
                 emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
         } else {
             bool moved = false;
             for (FolioBookmark &entry : bookmarks) {
-                if (entry.localPath.isEmpty())
+                // Another machine's folder is pinned by its address, which
+                // its name is part of. A label that was only that name
+                // goes, so the pin is called what the folder now is.
+                if (entry.localPath.isEmpty()) {
+                    const QString pinned = serverPin(entry.uri);
+                    const QString renamed = pinned.isEmpty() ? QString() : renamedPin(pinned, before, after);
+                    if (renamed.isEmpty())
+                        continue;
+                    if (entry.label == serverPinName(pinned))
+                        entry.label.clear();
+                    entry.uri = renamed;
+                    moved = true;
                     continue;
+                }
                 QString updated;
                 if (entry.localPath == before)
                     updated = after;

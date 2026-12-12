@@ -637,6 +637,72 @@ private slots:
         QCOMPARE(legacyFile.readAll(), legacyContents);
     }
 
+    void pinnedAddressesFollowTheirFoldersNames()
+    {
+        // Another machine's folder is pinned by its address, which its
+        // name, and the name of each folder above it, is part of.
+        QTemporaryDir home, gvfs;
+        Mounter::setRoot(gvfs.path());
+        const auto restore = qScopeGuard([] { Mounter::setRoot({}); });
+        const QString share = gvfs.filePath("smb-share:server=nas,share=media");
+        const QString studio = gvfs.filePath("sftp:host=studio");
+        QVERIFY(QDir().mkpath(share + "/Films/Kids"));
+        QVERIFY(QDir().mkpath(share + "/Music"));
+        QVERIFY(QDir().mkpath(studio + "/srv/Films"));
+        // Gone into this session, so a folder in it is known by address.
+        Mounter::known()["smb://nas/Media"] = share;
+        const auto forget = qScopeGuard([] { Mounter::known().remove("smb://nas/Media"); });
+        Places places(home.path());
+        // (The share as its server spells it, which GVfs's folder doesn't.)
+        QCOMPARE(places.pin("smb://nas/Media/Films", "Films"), QString());
+        QCOMPARE(places.pin("smb://nas/Media/Films/Kids", "Little ones"), QString());
+        QCOMPARE(places.pin("smb://nas/Media/Music", "Music"), QString());
+        QCOMPARE(places.pin("smb://nas/Media", "Media"), QString());
+        QCOMPARE(places.pin("sftp://studio/srv/Films", "Films"), QString());
+        const auto column = [&](const char *key) {
+            QStringList values;
+            for (const QVariant &pin : places.pinned())
+                values << pin.toMap().value(key).toString();
+            return values;
+        };
+
+        // The pin of a renamed folder, and of one inside it, lead where
+        // they did. A pin named after its folder takes the new name; one
+        // given a name of its own keeps it. Another machine's folder of
+        // the same name is none of this one's.
+        QVERIFY(QDir(share).rename("Films", "Our Films"));
+        places.renamed(share + "/Films", share + "/Our Films");
+        QCOMPARE(column("path"), QStringList({"smb://nas/Media/Our%20Films", "smb://nas/Media/Our%20Films/Kids",
+                                             "smb://nas/Media/Music", "smb://nas/Media", "sftp://studio/srv/Films"}));
+        QCOMPARE(column("name"), QStringList({"Our Films", "Little ones", "Music", "Media", "Films"}));
+        QVERIFY(places.isPinned(share + "/Our Films"));
+        QFile saved(home.filePath(".config/folio/bookmarks.json"));
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QByteArray kept = saved.readAll();
+        QVERIFY(kept.contains("smb://nas/Media/Our%20Films/Kids"));
+        QVERIFY(!kept.contains("smb://nas/Media/Films"));
+
+        // Undone, it's renamed back, and so are they.
+        QVERIFY(QDir(share).rename("Our Films", "Films"));
+        places.renamed(share + "/Our Films", share + "/Films");
+        QCOMPARE(column("path"), QStringList({"smb://nas/Media/Films", "smb://nas/Media/Films/Kids", "smb://nas/Media/Music",
+                                             "smb://nas/Media", "sftp://studio/srv/Films"}));
+        QCOMPARE(column("name"), QStringList({"Films", "Little ones", "Music", "Media", "Films"}));
+
+        // The same of a folder above the one pinned, on any mount.
+        QVERIFY(QDir(studio).rename("srv", "store"));
+        places.renamed(studio + "/srv", studio + "/store");
+        QCOMPARE(column("path").last(), QString("sftp://studio/store/Films"));
+        QCOMPARE(column("name").last(), QString("Films"));
+        QCOMPARE(column("path").first(), QString("smb://nas/Media/Films"));
+
+        // A file renamed changes no pin.
+        write(share + "/Music/notes.txt", "not a folder");
+        QVERIFY(QFile::rename(share + "/Music/notes.txt", share + "/Music/list.txt"));
+        places.renamed(share + "/Music/notes.txt", share + "/Music/list.txt");
+        QCOMPARE(column("path").at(2), QString("smb://nas/Media/Music"));
+    }
+
     void placesPinServersByTheirAddresses()
     {
         QTemporaryDir home;
@@ -1398,6 +1464,82 @@ private slots:
         f.backend->navigate("network:nonsense");
         QCOMPARE(f.backend->path(), QString("network:smb://192.168.1.20/"));
         QCOMPARE(f.backend->message(), QString("network:nonsense doesn't exist."));
+    }
+
+    void sharesWaitForTheirServerToSayWhatItShares()
+    {
+        // A share that's mounted already (a pin opened in a new window,
+        // say) is gone into without its server being asked what it shares,
+        // so until it is, there's no list of them.
+        QTemporaryDir home, gvfs;
+        Mounter::setRoot(gvfs.path());
+        const auto restore = qScopeGuard([] { Mounter::setRoot({}); });
+        const QString server = "smb://192.168.1.77/", view = "network:" + server;
+        const QString mount = gvfs.filePath("smb-share:server=192.168.1.77,share=media");
+        const QString other = "smb://192.168.1.78/";
+        const QString otherMount = gvfs.filePath("smb-share:server=192.168.1.78,share=media");
+        QVERIFY(QDir().mkpath(mount + "/Films"));
+        QVERIFY(QDir().mkpath(otherMount + "/Films"));
+        FolioWindowFixture f(home.path(), mount, QStringLiteral("list"), QSize(1100, 640), 1);
+        QVERIFY(f.ready);
+        const auto current = [&] { return f.pane->property("current").toMap().value("name").toString(); };
+        const auto row = [&](const QString &name) {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) {
+                return item->property("name").toString() == name && item->property("chevron").toBool();
+            });
+        };
+        // The columns before the one that's the folder itself.
+        const std::function<int(QQuickItem *)> columnsIn = [&](QQuickItem *item) {
+            int count = item->metaObject()->indexOfProperty("revealed") >= 0 ? 1 : 0;
+            for (QQuickItem *child : item->childItems())
+                count += columnsIn(child);
+            return count;
+        };
+        const auto columnsBefore = [&] { return columnsIn(f.pane); };
+        QCOMPARE(f.backend->crumbs().first().toMap().value("path").toString(), view);
+
+        // In columns, a server with nothing known of it has no column of
+        // its own to be empty: the share is the first.
+        f.window->setProperty("viewMode", "columns");
+        QTRY_VERIFY(row("Films") != nullptr);
+        QCOMPARE(columnsBefore(), 0);
+
+        // Up from the share is its server, which is connected to first
+        // (here it's as if that were under way, and nothing is asked of
+        // the network); once it answers, it's arrived in on the share
+        // that was left, by the name the server gives it.
+        f.backend->mounter()->m_listing = true;
+        f.backend->goUp();
+        QCOMPARE(f.backend->path(), mount);
+        emit f.backend->mounter()->shared(server, {{"Backups", "smb://192.168.1.77/backups"},
+                                                   {"Media", "smb://192.168.1.77/Media"}});
+        f.backend->mounter()->m_listing = false;
+        QTRY_COMPARE(f.backend->path(), view);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        QTRY_COMPARE(current(), QString("Media"));
+
+        // Heard from for some other reason, it's arrived in as usual.
+        emit f.backend->mounter()->shared(server, {{"Backups", "smb://192.168.1.77/backups"},
+                                                   {"Media", "smb://192.168.1.77/Media"}});
+        QCOMPARE(f.backend->path(), view);
+
+        // Its shares are a column now, the one gone into marked.
+        f.backend->navigate(mount);
+        QTRY_COMPARE(f.backend->path(), mount);
+        QTRY_COMPARE(columnsBefore(), 1);
+        QTRY_VERIFY(row("Media") != nullptr);
+        QVERIFY(row("Media")->property("trail").toBool());
+
+        // So they are when the server is heard from while inside a share
+        // of its, by another pane or window asking.
+        f.backend->navigate(otherMount);
+        QTRY_COMPARE(f.backend->path(), otherMount);
+        QTRY_COMPARE(columnsBefore(), 0);
+        f.backend->network()->keep(other, {{"Media", "smb://192.168.1.78/Media"}});
+        QTRY_COMPARE(columnsBefore(), 1);
+        QTRY_VERIFY(row("Media") != nullptr);
+        QVERIFY(row("Media")->property("trail").toBool());
+        QCOMPARE(f.backend->path(), otherMount);
     }
 
     void mountsGoByTheirServersName()

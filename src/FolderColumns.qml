@@ -133,8 +133,13 @@ FocusScope {
     function syncTrail() {
         syncingTrail = true
         const want = []
-        for (let i = 0; i + 1 < crumbs.length; ++i)
+        for (let i = 0; i + 1 < crumbs.length; ++i) {
+            // A server that hasn't said what it shares has nothing to put
+            // in a column: its share is the first, until it has.
+            if (crumbs[i].path.startsWith("network:") && !(crumbs[i].path.slice(8) in backend.network.shares))
+                continue
             want.push({ path: crumbs[i].path, next: crumbs[i + 1].name })
+        }
         let same = 0
         while (same < trail.count && same < want.length && trail.get(same).path === want[same].path)
             ++same
@@ -170,6 +175,10 @@ FocusScope {
     }
     onCrumbsChanged: syncTrail()
     Component.onCompleted: syncTrail()
+    Connections {
+        target: backend.network
+        function onSharesChanged() { view.syncTrail() }
+    }
     // Held steady while Backend::go() updates folder and breadcrumbs so
     // insideFolder and PreviewPane never flash on a transient row 0.
     property var selected: ({})

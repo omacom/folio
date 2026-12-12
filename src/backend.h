@@ -264,6 +264,13 @@ private:
     // a bare server, which lands in the matching home folder.
     QString m_mountName;
     bool m_mountBare = false;
+    // How a server's view was to be arrived in, asked while the server had
+    // yet to say what it shares: kept for when it has.
+    struct Awaited {
+        QString view;
+        Arrival arrival = Arrival::First;
+        QString selection;
+    } m_awaited;
     // The plugin actions running, each with its busy text, oldest first.
     QList<std::pair<int, QString>> m_runs;
     int m_lastRun = 0;
