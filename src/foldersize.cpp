@@ -20,7 +20,14 @@ FolderSize::~FolderSize() {
     ++*m_generation;
 }
 
-qint64 FolderSize::measure(const QString &path, const std::function<bool()> &cancelled, std::atomic<qint64> *running) {
+qint64 FolderSize::measure(const QString &path, const std::function<bool()> &cancelled, std::atomic<qint64> *running,
+                           bool *complete) {
+    if (complete)
+        *complete = true;
+    // Read here, off the UI thread: on a slow or gone mount even this waits.
+    const QFileInfo folder(path);
+    if (!folder.isDir() || !folder.isReadable() || !folder.isExecutable())
+        return -1;
     qint64 total = 0;
     QDirIterator it(path, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
                     QDirIterator::Subdirectories);
@@ -28,6 +35,10 @@ qint64 FolderSize::measure(const QString &path, const std::function<bool()> &can
         if (cancelled())
             return -1;
         const QFileInfo info = it.nextFileInfo();
+        // The iterator passes over a folder it can't list without a word,
+        // which would leave a total that looks whole.
+        if (complete && info.isDir() && !info.isSymLink() && (!info.isReadable() || !info.isExecutable()))
+            *complete = false;
         if (info.isFile() && !info.isSymLink()) {
             total += info.size();
             if (running)
@@ -46,7 +57,8 @@ void FolderSize::setPath(const QString &path) {
     m_progress.stop();
     m_running.reset();
     setBytes(-1);
-    if (path.isEmpty() || !QFileInfo(path).isDir()) {
+    setComplete(true);
+    if (path.isEmpty()) {
         setCounting(false);
         return;
     }
@@ -61,18 +73,22 @@ void FolderSize::setPath(const QString &path) {
     }();
     auto running = std::make_shared<std::atomic<qint64>>(0);
     m_running = running;
-    auto *watcher = new QFutureWatcher<qint64>(this);
+    auto *watcher = new QFutureWatcher<QPair<qint64, bool>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
         watcher->deleteLater();
         if (generation != *m_generation)
             return; // Another folder was chosen while this one was counted.
         m_progress.stop();
         m_running.reset();
-        setBytes(watcher->result());
+        const auto [bytes, complete] = watcher->result();
+        setBytes(bytes);
+        setComplete(complete);
         setCounting(false);
     });
     watcher->setFuture(QtConcurrent::run(pool, [path, running, latest = m_generation, generation] {
-        return measure(path, [&] { return latest->load() != generation; }, running.get());
+        bool complete = true;
+        const qint64 bytes = measure(path, [&] { return latest->load() != generation; }, running.get(), &complete);
+        return qMakePair(bytes, complete);
     }));
     m_progress.start();
 }
@@ -82,6 +98,13 @@ void FolderSize::setBytes(qint64 bytes) {
         return;
     m_bytes = bytes;
     emit bytesChanged();
+}
+
+void FolderSize::setComplete(bool complete) {
+    if (complete == m_complete)
+        return;
+    m_complete = complete;
+    emit completeChanged();
 }
 
 void FolderSize::setCounting(bool counting) {

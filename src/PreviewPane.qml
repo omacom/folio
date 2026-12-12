@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
-import Folio
 import "Format.js" as Format
 
 // A larger look at the selected file and the facts about it, with the one
@@ -51,13 +50,6 @@ Rectangle {
     readonly property string kind: (info.path === item.path && info.kind) || item.kind || ""
     readonly property bool invalidLink: hasItem && (kind === "broken" || kind === "loop" || kind === "unreadable")
     readonly property bool isDir: hasItem && (kind === "folder" || (!kind && !!item.isDir))
-    // What a real folder holds, added up in the background; not in the
-    // trash, where a folder's path is the trash's own copy.
-    FolderSize {
-        id: folderSize
-        path: pane.isDir && !pane.invalidLink && !(pane.folderPane && pane.folderPane.inTrash)
-              && String(pane.item.path).startsWith("/") ? pane.item.path : ""
-    }
     // Text files show their opening lines in a frame, archives the names inside.
     readonly property bool listed: hasItem && !invalidLink && (backend.readsAsText(kind, type) || backend.listsArchive(type))
     // Described once the folder's loaded has put the cursor back on its
@@ -311,7 +303,7 @@ Rectangle {
                 horizontalAlignment: Text.AlignLeft
                 text: {
                     translator.language // The type's name comes from the system, in the language of the moment.
-                    return Format.summary(pane.item, backend.typeName(pane.type), pane.kind, folderSize.bytes, folderSize.counting)
+                    return Format.summary(pane.item, backend.typeName(pane.type), pane.kind)
                 }
                 color: theme.secondaryForeground
                 size: 12

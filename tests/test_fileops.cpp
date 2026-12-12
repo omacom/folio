@@ -6168,6 +6168,46 @@ private slots:
         std::atomic<qint64> running = 0;
         QCOMPARE(FolderSize::measure(dir.path(), [] { return true; }, &running), qint64(-1));
         QCOMPARE(running.load(), qint64(0));
+
+        // A file, or nothing at all, is no folder to add up.
+        QCOMPARE(FolderSize::measure(dir.filePath("a.txt"), [] { return false; }), qint64(-1));
+        QCOMPARE(FolderSize::measure(dir.filePath("missing"), [] { return false; }), qint64(-1));
+    }
+
+    // A folder below that can't be read leaves the total short, and says so
+    // rather than passing it off as the whole size.
+    void folderSizeSaysWhenAFolderBelowCouldNotBeRead() {
+        if (::geteuid() == 0)
+            QSKIP("root reads every folder");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("open"));
+        QVERIFY(QDir(dir.path()).mkpath("closed"));
+        for (const QString &name : {QStringLiteral("open/a"), QStringLiteral("closed/b")}) {
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QByteArray(40, 'z'));
+        }
+        QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::Permissions()));
+        auto restore = qScopeGuard([&] {
+            QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+
+        bool complete = true;
+        QCOMPARE(FolderSize::measure(dir.path(), [] { return false; }, nullptr, &complete), qint64(40));
+        QVERIFY(!complete);
+
+        FolderSize size;
+        size.setPath(dir.path());
+        QTRY_VERIFY(!size.counting());
+        QCOMPARE(size.bytes(), qint64(40));
+        QVERIFY(!size.complete());
+
+        restore.dismiss();
+        QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        bool whole = false;
+        QCOMPARE(FolderSize::measure(dir.path(), [] { return false; }, nullptr, &whole), qint64(80));
+        QVERIFY(whole);
     }
 
     // The QML side counts in the background, reports the total once done,
@@ -6199,10 +6239,12 @@ private slots:
         QVERIFY(!size.counting());
         QCOMPARE(size.bytes(), qint64(-1));
 
-        // A file is no folder to count.
+        // A file is no folder to count; finding that out reads the disk, so
+        // it happens off the UI thread too.
         size.setPath(second.filePath("two"));
-        QVERIFY(!size.counting());
+        QTRY_VERIFY(!size.counting());
         QCOMPARE(size.bytes(), qint64(-1));
+        QVERIFY(size.complete());
     }
 };
 

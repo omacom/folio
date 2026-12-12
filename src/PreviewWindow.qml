@@ -135,7 +135,7 @@ ApplicationWindow {
                             horizontalAlignment: Text.AlignLeft
                             text: {
                                 translator.language // Re-read when the language (and so its units, digits, and type name) changes.
-                                return Format.summary(win.item, previewer.type, "", folderSize.bytes, folderSize.counting)
+                                return Format.summary(win.item, previewer.type, "", folderSize.bytes, folderSize.counting, !folderSize.complete)
                             }
                             color: theme.secondaryForeground
                             size: 12
