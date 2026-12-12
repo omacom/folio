@@ -1,8 +1,10 @@
 #include "mounter.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QPointer>
 #include <QUrl>
+#include <algorithm>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -75,10 +77,15 @@ struct MounterCallbacks {
                 if (local.startsWith(Mounter::root() + "/"))
                     Mounter::known()[self->m_url] = local;
                 self->finish();
-                if (local.isEmpty())
-                    emit self->failed(QObject::tr("GVfs gave no local folder for the mount"));
-                else
+                // A Windows host's browser (smb://nas) has no folder of its
+                // own: the folders it shares do, so those are listed.
+                const QUrl asked(self->m_url);
+                if (!local.isEmpty())
                     emit self->mounted(local);
+                else if (asked.scheme() == "smb" && asked.path().size() <= 1)
+                    self->browse(G_FILE(source));
+                else
+                    emit self->failed(QObject::tr("GVfs gave no local folder for the mount"));
             } else {
                 const bool cancelled = error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_FAILED_HANDLED);
                 const QString message = cancelled ? QString() : QString::fromUtf8(error ? error->message : "");
@@ -88,6 +95,76 @@ struct MounterCallbacks {
         }
         if (error)
             g_error_free(error);
+    }
+
+    // What a mount with no folder holds, read a batch at a time, so a slow
+    // server never holds up the window.
+    struct Listing {
+        QPointer<Mounter> mounter;
+        QList<Mounter::Share> shares;
+        QString error;
+    };
+
+    static void enumerated(GObject *source, GAsyncResult *result, gpointer data) {
+        auto *listing = static_cast<Listing *>(data);
+        GError *error = nullptr;
+        GFileEnumerator *enumerator = g_file_enumerate_children_finish(G_FILE(source), result, &error);
+        if (error) {
+            listing->error = QString::fromUtf8(error->message);
+            g_error_free(error);
+        }
+        if (!enumerator || !listing->mounter) {
+            done(listing);
+            if (enumerator)
+                g_object_unref(enumerator);
+            return;
+        }
+        g_file_enumerator_next_files_async(enumerator, 100, G_PRIORITY_DEFAULT, nullptr, MounterCallbacks::read,
+                                           listing);
+    }
+
+    static void read(GObject *source, GAsyncResult *result, gpointer data) {
+        auto *listing = static_cast<Listing *>(data);
+        auto *enumerator = G_FILE_ENUMERATOR(source);
+        GError *error = nullptr;
+        GList *infos = g_file_enumerator_next_files_finish(enumerator, result, &error);
+        // A server gone partway through isn't the end of its list: a list
+        // cut short would be shown as all it shares.
+        if (error) {
+            listing->error = QString::fromUtf8(error->message);
+            g_error_free(error);
+        }
+        for (GList *at = infos; at; at = at->next) {
+            auto *info = G_FILE_INFO(at->data);
+            // Only what opens elsewhere: GVfs's browser lists each share
+            // as a shortcut to its own address.
+            const char *target = g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_TARGET_URI);
+            if (target && *target) {
+                const char *name = g_file_info_get_display_name(info);
+                listing->shares.append({QString::fromUtf8(name ? name : g_file_info_get_name(info)),
+                                        QString::fromUtf8(target), bool(g_file_info_get_is_hidden(info))});
+            }
+        }
+        const bool more = infos && listing->mounter && listing->error.isEmpty();
+        g_list_free_full(infos, g_object_unref);
+        if (more) {
+            g_file_enumerator_next_files_async(enumerator, 100, G_PRIORITY_DEFAULT, nullptr, MounterCallbacks::read,
+                                               listing);
+            return;
+        }
+        g_object_unref(enumerator);
+        done(listing);
+    }
+
+    static void done(Listing *listing) {
+        if (Mounter *self = listing->mounter.data()) {
+            self->m_listing = false;
+            if (listing->error.isEmpty())
+                emit self->shared(self->m_url, Mounter::offered(listing->shares));
+            else
+                emit self->failed(listing->error);
+        }
+        delete listing;
     }
 };
 
@@ -101,8 +178,25 @@ Mounter::~Mounter() {
     finish();
 }
 
+namespace {
+QString &rootInstead() {
+    static QString root;
+    return root;
+}
+}
+
 QString Mounter::root() {
-    return QStringLiteral("/run/user/%1/gvfs").arg(getuid());
+    return rootInstead().isEmpty() ? QStringLiteral("/run/user/%1/gvfs").arg(getuid()) : rootInstead();
+}
+
+void Mounter::setRoot(const QString &root) {
+    rootInstead() = root;
+}
+
+QString Mounter::mountOf(const QString &path) {
+    const QString top = root() + '/';
+    const QString mount = path.startsWith(top) ? path.mid(top.size()).section('/', 0, 0) : QString();
+    return mount.isEmpty() ? QString() : top + mount;
 }
 
 QHash<QString, QString> &Mounter::known() {
@@ -113,10 +207,45 @@ QHash<QString, QString> &Mounter::known() {
 QString Mounter::folderFor(const QString &url) {
     const QUrl parsed(url);
     if (parsed.scheme() != "sftp" || parsed.host().isEmpty())
-        return known().value(url).section('/', 0, 5);
+        return mountOf(known().value(url));
     // GVfs keeps a mount's parts sorted by key: host, port, user.
     return root() + "/sftp:host=" + parsed.host() + (parsed.port() < 0 ? QString() : ",port=" + QString::number(parsed.port()))
            + (parsed.userName().isEmpty() ? QString() : ",user=" + parsed.userName());
+}
+
+namespace {
+
+// What GVfs's folder for a Windows share says of it
+// ("smb-share:server=nas,share=media", its values escaped as in an
+// address); nothing for any other mount's folder.
+QHash<QString, QString> shareSaid(const QString &path) {
+    const QString mount = QFileInfo(Mounter::mountOf(path)).fileName();
+    QHash<QString, QString> said;
+    if (mount.section(':', 0, 0) != "smb-share")
+        return said;
+    for (const QString &field : mount.section(':', 1).split(',', Qt::SkipEmptyParts))
+        said.insert(field.section('=', 0, 0), QUrl::fromPercentEncoding(field.section('=', 1).toUtf8()));
+    return said;
+}
+
+} // namespace
+
+QString Mounter::serverOf(const QString &path) {
+    const QHash<QString, QString> said = shareSaid(path);
+    if (said.value("server").isEmpty())
+        return {};
+    // As the host would be typed: whoever signed in isn't part of it.
+    QUrl url;
+    url.setScheme(QStringLiteral("smb"));
+    url.setHost(said.value("server"));
+    if (said.contains("port"))
+        url.setPort(said.value("port").toInt());
+    url.setPath(QStringLiteral("/"));
+    return url.toString(QUrl::FullyEncoded);
+}
+
+QString Mounter::shareOf(const QString &path) {
+    return shareSaid(path).value("share");
 }
 
 QString Mounter::destinationFor(const QString &url) {
@@ -158,6 +287,22 @@ void Mounter::mount(const QString &uri, bool verified) {
                                   MounterCallbacks::mounted, new QPointer<Mounter>(this));
     // The pending mount holds its own reference to the file.
     g_object_unref(file);
+}
+
+QList<Mounter::Share> Mounter::offered(QList<Share> shares) {
+    shares.removeIf([](const Share &share) { return share.hidden || share.name.endsWith('$'); });
+    std::sort(shares.begin(), shares.end(), [](const Share &a, const Share &b) {
+        return QString::localeAwareCompare(a.name, b.name) < 0;
+    });
+    return shares;
+}
+
+void Mounter::browse(GFile *location) {
+    m_listing = true;
+    const char *attributes = G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME
+                             "," G_FILE_ATTRIBUTE_STANDARD_TARGET_URI "," G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN;
+    g_file_enumerate_children_async(location, attributes, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, nullptr,
+                                    MounterCallbacks::enumerated, new MounterCallbacks::Listing{this, {}, {}});
 }
 
 void Mounter::providePassword(const QString &user, const QString &password,

@@ -8,8 +8,9 @@ import QtQuick
 // Trash. On empty space: Undo, Paste, New Folder,
 // Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
 // Delete…, without the entries that change files or plugins' actions. On a
-// plugin's item: Open, and nothing for files. Entries show their keys, so
-// the menu also teaches the shortcuts.
+// plugin's item, a server on the network or a folder it shares: Open, and
+// nothing for files. Entries show their keys, so the menu also teaches the
+// shortcuts.
 FolioMenu {
     id: fileMenu
     trackShift: true
@@ -31,13 +32,16 @@ FolioMenu {
     signal burnRequested(string path, var drive)
     // In the trash the menu is about getting things back, or letting go.
     readonly property bool trashView: fileOps.inTrash(folder)
-    // Plugins' views list items, which only open.
-    readonly property bool forFiles: !folder.startsWith("plugin:")
+    // Plugins' views and the network list items, which only open.
+    readonly property bool forFiles: !folder.startsWith("plugin:") && !folder.startsWith("network:")
 
     // Named for…, not on…: QML treats on… names as signal handlers, and an
     // onFolder beside the folder property never updated.
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
+    // A folder a server shares, in the server's view: it opens, once it's
+    // connected to, as the folder it is.
+    readonly property bool forShare: forItem && folder.startsWith("network:") && folder.length > 8
     // The item's type and its apps, resolved as the menu opens rather than on
     // a live binding to backend.details (so a closed menu never re-runs when
     // later selections change backend.details, and never falls back to
@@ -129,7 +133,8 @@ FolioMenu {
         // Names the app it opens in: "Open with Plain".
         readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.targetMime) : ""
         //: %1 is the name of the app the file opens in, like "Plain".
-        text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.extractsOnOpen ? qsTr("Extract")
+        text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.forShare ? qsTr("Open Share")
+              : fileMenu.extractsOnOpen ? qsTr("Extract")
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)

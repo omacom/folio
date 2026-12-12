@@ -496,6 +496,10 @@ FocusScope {
                             onLoaded: column.revealNext()
                             sourceComponent: FolderModel {
                                 path: ancestor.path
+                                // A share's first column is its server's
+                                // view: the folders the server shares.
+                                items: ancestor.path.startsWith("network:")
+                                       ? backend.network.shares[ancestor.path.slice(8)] || [] : []
                                 showHidden: backend.folder.showHidden
                                 sortMode: { backend.sortsRevision; return backend.sortOf(ancestor.path) }
                                 foldersFirst: backend.folder.foldersFirst
@@ -604,6 +608,9 @@ FocusScope {
                     visible: here.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
                     text: searching ? qsTr("Searching…")
                         : backend.folder.query || backend.folder.narrow ? qsTr("No matches")
+                        : backend.path === "network:"
+                          ? (backend.network.scanning ? qsTr("Looking for servers…") : qsTr("No servers found on this network"))
+                        : backend.path.startsWith("network:") ? qsTr("No shared folders")
                         : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("Empty")
                 }
             }

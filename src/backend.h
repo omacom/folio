@@ -9,6 +9,7 @@
 
 #include "foldermodel.h"
 #include "mounter.h"
+#include "network.h"
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
@@ -23,6 +24,8 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(FolderModel *folder READ folder CONSTANT)
     Q_PROPERTY(Mounter *mounter READ mounter CONSTANT)
+    // The servers on the local network, for the Network view.
+    Q_PROPERTY(Network *network READ network CONSTANT)
     Q_PROPERTY(QString path READ path NOTIFY pathChanged)
     // What the place is called: changes with the path, and with a plugin's
     // labels (a poll, a language switch) while its view is shown.
@@ -79,6 +82,7 @@ public:
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
+    Network *network() { return &m_network; }
     QString path() const { return m_folder.path(); }
     QString title() const;
     QVariantList crumbs() const;
@@ -210,6 +214,9 @@ private:
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.
     void openItem(const QString &path);
+    // What a server opened by its address is called while connecting: the
+    // name it announces on the network, or else its host.
+    QString serverName(const QString &address) const;
     // Mounts `url` through GVfs (a plugin's machine, or a server typed in
     // the path bar) and goes where it points once it's mounted.
     void mount(const QString &url, const QString &name, bool verified);
@@ -227,6 +234,10 @@ private:
     bool askPlugins();
     // A GVfs mount's name on screen: its plugin item's name, or its host.
     QString mountName(const QString &mount) const;
+    // The address of the Windows host whose share is mounted at `mount`,
+    // which lists it among its folders. Empty for any other mount, and for
+    // one a plugin names: that's its item's, not a folder of a server's.
+    QString shareHost(const QString &mount) const;
     QString driveName(const QString &root) const;
 
     QString m_home;
@@ -246,6 +257,7 @@ private:
     Places *m_places = nullptr;
     FileOps *m_fileOps = nullptr;
     Mounter m_mounter;
+    Network m_network;
     // What's being connected to, as the window names it, and whether it's
     // a bare server, which lands in the matching home folder.
     QString m_mountName;

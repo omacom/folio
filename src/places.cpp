@@ -216,6 +216,7 @@ void Places::refreshPlaces() {
     // Views: lists that aren't a folder of their own. The sidebar names
     // them, so a language switch renames them at once.
     m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
+               QVariantMap{{"path", FolderModel::networkPath()}, {"icon", "network"}},
                QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
 }
 

@@ -152,6 +152,83 @@ private slots:
         QVERIFY(!open.busy());
     }
 
+    void aHostListsItsSharedFolders()
+    {
+        // smb://nas lists the folders it shares, by name, leaving out the
+        // hidden and the administrative ones (C$, IPC$).
+        const auto shares = Mounter::offered({{"media", "smb://nas/media/"},
+                                              {"IPC$", "smb://nas/IPC$/"},
+                                              {"Backups", "smb://nas/backups/"},
+                                              {"secret", "smb://nas/secret/", true},
+                                              {"C$", "smb://nas/C$/"}});
+        QCOMPARE(shares.size(), 2);
+        QCOMPARE(shares[0].name, QString("Backups"));
+        QCOMPARE(shares[0].uri, QString("smb://nas/backups/"));
+        QCOMPARE(shares[1].name, QString("media"));
+        QVERIFY(Mounter::offered({{"ADMIN$", "smb://nas/ADMIN$/"}}).isEmpty());
+    }
+
+    void aSharesFolderSaysWhoseItIs()
+    {
+        // GVfs names a share's mount for its server and the share, both in
+        // lower case, and for whoever signed in, who isn't part of where
+        // it is: its host is the address someone would type.
+        const QString root = Mounter::root();
+        const QString films = root + "/smb-share:server=nas,share=media/Films/Old";
+        QCOMPARE(Mounter::mountOf(films), root + "/smb-share:server=nas,share=media");
+        QCOMPARE(Mounter::serverOf(films), QString("smb://nas/"));
+        QCOMPARE(Mounter::shareOf(films), QString("media"));
+        const QString work = root + "/smb-share:domain=WORK,port=1445,server=files.example.com,share=my%20files,user=me";
+        QCOMPARE(Mounter::serverOf(work), QString("smb://files.example.com:1445/"));
+        QCOMPARE(Mounter::shareOf(work), QString("my files"));
+        // Any other mount has no host that lists it, nor has a folder that
+        // only looks like one.
+        QVERIFY(Mounter::serverOf(root + "/sftp:host=nas,user=me/srv").isEmpty());
+        QVERIFY(Mounter::shareOf(root + "/sftp:host=nas,user=me/srv").isEmpty());
+        QVERIFY(Mounter::serverOf("/home/me/smb-share:server=nas,share=media").isEmpty());
+        QVERIFY(Mounter::mountOf("/home/me/smb-share:server=nas,share=media").isEmpty());
+        QVERIFY(Mounter::mountOf(root).isEmpty());
+    }
+
+    void networkKeepsWhatEachServerShares()
+    {
+        // What a server shares is listed once it's connected to, and kept
+        // for every window: its view's items, each opening its address.
+        Network network, other;
+        QSignalSpy told(&network, &Network::sharesChanged);
+        QSignalSpy toldOther(&other, &Network::sharesChanged);
+        QVERIFY(!Network::knows("smb://attic.local/"));
+        QVERIFY(!network.shares().contains("smb://attic.local/"));
+        network.keep("smb://attic.local/", {{"Backups", "smb://attic.local/backups/"},
+                                            {"My Films", "smb://attic.local/my%20films/"}});
+        QCOMPARE(told.count(), 1);
+        QCOMPARE(toldOther.count(), 1);
+        QVERIFY(Network::knows("smb://attic.local/"));
+        const QVariantList items = other.shares().value("smb://attic.local/").toList();
+        QCOMPARE(items.size(), 2);
+        const QVariantMap films = items.at(1).toMap();
+        QCOMPARE(films.value("name").toString(), QString("My Films"));
+        QCOMPARE(films.value("path").toString(), QString("smb://attic.local/my%20films/"));
+        QCOMPARE(films.value("icon").toString(), QString("share"));
+        QCOMPARE(films.value("details").toList().value(0).toList(),
+                 QVariantList({QString("Address"), QString("smb://attic.local/my%20films/")}));
+
+        // GVfs writes a share's name in lower case; the server's own
+        // spelling is the one shown, wherever it's known.
+        QCOMPARE(Network::shareName("smb://attic.local/", "my films"), QString("My Films"));
+        QCOMPARE(Network::shareName("smb://attic.local/", "scans"), QString("scans"));
+        QCOMPARE(Network::shareName("smb://cellar.local/", "backups"), QString("backups"));
+        QCOMPARE(Network::shareAt("smb://attic.local/backups/"), QString("Backups"));
+        QCOMPARE(Network::shareAt("smb://attic.local/backups"), QString("Backups"));
+        QVERIFY(Network::shareAt("smb://attic.local/scans/").isEmpty());
+        QVERIFY(Network::shareAt("smb://cellar.local/backups/").isEmpty());
+
+        // A server that shares nothing is still one that's been asked.
+        network.keep("smb://cellar.local/", {});
+        QVERIFY(Network::knows("smb://cellar.local/"));
+        QVERIFY(network.shares().value("smb://cellar.local/").toList().isEmpty());
+    }
+
     void mounterSendsTheDomainAsGiven()
     {
         // GVfs asks again on the same operation after a failed login; a
@@ -638,6 +715,402 @@ private slots:
         QVERIFY(backend.goTyped(" recent: "));
         QCOMPARE(backend.path(), FolderModel::recentPath());
         QTRY_VERIFY(!backend.folder()->loading());
+    }
+
+    void networkListsEachServerOnce()
+    {
+        // A server is heard once for each interface and each of IPv4 and
+        // IPv6 it announces itself on. It's listed once, by name as a person
+        // would sort them, at its IPv4 address when it has one.
+        const QList<Network::Server> found{
+            {"vault", "vault.local", "fe80::1c2d:3eff:fe4f:5a6b", 445},
+            {"Back Room", "back-room.local", "fd00::20", 445},
+            {"Back Room", "back-room.local", "192.168.1.234", 445},
+            {"Back Room", "back-room.local", "192.168.1.234", 445},
+            {"attic 10", "attic10.local", "192.168.1.10", 445},
+            {"Attic 9", "attic9.local", "192.168.1.9", 4450},
+            {"", "nameless.local", "192.168.1.99", 445},
+        };
+        const QList<Network::Server> servers = Network::listed(found);
+        QStringList names;
+        for (const Network::Server &server : servers)
+            names << server.name;
+        QCOMPARE(names, QStringList({"Attic 9", "attic 10", "Back Room", "vault"}));
+        QCOMPARE(servers[2].address, QString("192.168.1.234"));
+
+        // The address that opens each: the IPv4 one, with its port only
+        // when it isn't SMB's own; a server with only an IPv6 address by
+        // its host name, or by that address when it gave no name.
+        QCOMPARE(Network::addressOf(servers[0]), QString("smb://192.168.1.9:4450/"));
+        QCOMPARE(Network::addressOf(servers[2]), QString("smb://192.168.1.234/"));
+        QCOMPARE(Network::addressOf(servers[3]), QString("smb://vault.local/"));
+        QCOMPARE(Network::addressOf({"lone", "", "fd00::7", 445}), QString("smb://[fd00::7]/"));
+        // Whatever a server calls itself, its address is one the path bar
+        // would take as typed.
+        for (const Network::Server &server : {servers[0], servers[2], servers[3],
+                                              Network::Server{"Büro #1 (NAS); 100%", "buero.local", "10.0.0.7", 445},
+                                              Network::Server{"lone", "", "fd00::7", 445}}) {
+            const QString address = Network::addressOf(server);
+            QCOMPARE(Backend::serverAddress(address), address);
+        }
+    }
+
+    void networkAsksAvahiForServers()
+    {
+        FakeAvahi avahi;
+        QVERIFY(avahi.ready);
+        avahi.announced = {{"vault", "vault.local", "", "fe80::1c2d:3eff:fe4f:5a6b"},
+                           {"Back Room", "back-room.local", "192.168.1.234", "fd00::20"}};
+        Network network;
+        QSignalSpy failed(&network, &Network::failed);
+        QVERIFY(network.servers().isEmpty());
+        network.scan();
+        QVERIFY(network.scanning());
+        QTRY_VERIFY(!network.scanning());
+        QCOMPARE(failed.count(), 0);
+
+        QVariantList servers = network.servers();
+        QCOMPARE(servers.size(), 2);
+        const QVariantMap backRoom = servers[0].toMap(), vault = servers[1].toMap();
+        QCOMPARE(backRoom.value("name").toString(), QString("Back Room"));
+        QCOMPARE(backRoom.value("path").toString(), QString("smb://192.168.1.234/"));
+        QCOMPARE(backRoom.value("icon").toString(), QString("server"));
+        QCOMPARE(backRoom.value("subtitle").toString(), QString("192.168.1.234"));
+        QCOMPARE(backRoom.value("details").toList(),
+                 QVariantList({QVariantList{"Address", "192.168.1.234"}, QVariantList{"Host", "back-room.local"}}));
+        // With no IPv4 address to be had, whichever it has; it opens by name.
+        QCOMPARE(vault.value("path").toString(), QString("smb://vault.local/"));
+        QCOMPARE(vault.value("subtitle").toString(), QString("vault.local"));
+        QCOMPARE(network.nameOf("smb://192.168.1.234/"), QString("Back Room"));
+        QVERIFY(network.nameOf("smb://192.168.1.1/").isEmpty());
+
+        // Avahi was asked for Windows shares, for each server's IPv4
+        // address first, and nothing about another browser's news; its
+        // browser is let go of once it has told what it knows.
+        QCOMPARE(avahi.calls.first(), QString("browse _smb._tcp"));
+        QVERIFY(avahi.calls.contains("resolve Back Room ipv4"));
+        QVERIFY(!avahi.calls.contains("resolve Back Room any"));
+        QVERIFY(avahi.calls.indexOf("resolve vault ipv4") < avahi.calls.indexOf("resolve vault any"));
+        QVERIFY(!avahi.calls.join('\n').contains("Someone Else"));
+        QTRY_VERIFY(avahi.calls.contains("free /Client1/ServiceBrowser1"));
+
+        // Asked again straight away, what's listed is fresh enough.
+        network.scan();
+        QVERIFY(!network.scanning());
+        QCOMPARE(avahi.calls.count("browse _smb._tcp"), 1);
+
+        // Looked over again later, a server that has gone stays listed
+        // until the look is over, and a new one joins as it's found.
+        avahi.announced = {{"den", "den.local", "192.168.1.7", ""},
+                           {"Back Room", "back-room.local", "192.168.1.234", ""}};
+        network.m_scanned.invalidate();
+        QStringList during;
+        connect(&network, &Network::serversChanged, this, [&] {
+            if (!network.scanning())
+                return;
+            for (const QVariant &server : network.servers())
+                during << server.toMap().value("name").toString();
+        });
+        network.scan();
+        QTRY_VERIFY(!network.scanning());
+        QVERIFY(during.contains("vault"));
+        servers = network.servers();
+        QCOMPARE(servers.size(), 2);
+        QCOMPARE(servers[0].toMap().value("name").toString(), QString("Back Room"));
+        QCOMPARE(servers[1].toMap().value("name").toString(), QString("den"));
+        QTRY_VERIFY(avahi.calls.contains("free /Client1/ServiceBrowser2"));
+
+        // No one announcing anything is an answer too, not a failure.
+        avahi.announced.clear();
+        network.m_scanned.invalidate();
+        network.scan();
+        QTRY_VERIFY(!network.scanning());
+        QVERIFY(network.servers().isEmpty());
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void networkSaysWhenAvahiIsMissing()
+    {
+        // Without Avahi there's no one to ask, which is said rather than
+        // shown as a network with no servers on it.
+        Network network;
+        QSignalSpy failed(&network, &Network::failed);
+        network.scan();
+        QCOMPARE(failed.count(), 1);
+        const QString missing = failed.first().first().toString();
+        QVERIFY2(missing.contains("Avahi"), qPrintable(missing));
+        QVERIFY(!network.scanning());
+        QVERIFY(network.servers().isEmpty());
+
+        // The same when the bus is there and Avahi isn't on it; what Avahi
+        // itself refuses is passed on in its words.
+        FakeAvahi avahi;
+        QVERIFY(avahi.ready);
+        avahi.refuse = "org.freedesktop.DBus.Error.ServiceUnknown";
+        Network unanswered;
+        QSignalSpy unansweredFailed(&unanswered, &Network::failed);
+        unanswered.scan();
+        QTRY_COMPARE(unansweredFailed.count(), 1);
+        QCOMPARE(unansweredFailed.first().first().toString(), missing);
+        avahi.refuse = "org.freedesktop.Avahi.TooManyObjectsError";
+        Network refused;
+        QSignalSpy refusedFailed(&refused, &Network::failed);
+        refused.scan();
+        QTRY_COMPARE(refusedFailed.count(), 1);
+        QCOMPARE(refusedFailed.first().first().toString(), QString("Couldn't look for servers: refused"));
+
+        // The view says it where the servers would be listed, and going
+        // elsewhere takes it down.
+        QTemporaryDir home;
+        Backend backend(home.path());
+        backend.navigate(FolderModel::networkPath());
+        QCOMPARE(backend.path(), QString("network:"));
+        QCOMPARE(backend.title(), QString("Network"));
+        QCOMPARE(backend.crumbs().size(), 1);
+        QCOMPARE(backend.crumbs().first().toMap().value("name").toString(), QString("Network"));
+        QTRY_COMPARE(backend.message(), QString("Couldn't look for servers: refused"));
+        backend.goUp();
+        QCOMPARE(backend.path(), QString("network:"));
+        backend.navigate(home.path());
+        QVERIFY(backend.message().isEmpty());
+
+        // A look that fails once the view has been left says nothing.
+        Backend leaving(home.path());
+        leaving.navigate(FolderModel::networkPath());
+        QVERIFY(leaving.network()->scanning());
+        leaving.navigate(home.path());
+        QTRY_VERIFY(!leaving.network()->scanning());
+        QVERIFY(leaving.message().isEmpty());
+    }
+
+    void networkViewListsServersToOpen()
+    {
+        FakeAvahi avahi;
+        QVERIFY(avahi.ready);
+        avahi.announced = {{"vault", "vault.local", "192.168.1.20", ""},
+                           {"Back Room", "back-room.local", "192.168.1.234", "fd00::20"}};
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("Work"));
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1100, 640), 1);
+        QVERIFY(f.ready);
+        const auto sidebarRow = [&](const QString &text) {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *item) {
+                return item->property("text").toString() == text && item->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        const auto saying = [&](const QString &text) {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) { return item->property("text").toString() == text; });
+        };
+
+        // Nothing is asked of the network until its view is opened.
+        QVERIFY(avahi.calls.isEmpty());
+        QQuickItem *networkRow = sidebarRow("Network");
+        QVERIFY(networkRow);
+        QVERIFY(!networkRow->property("active").toBool());
+        clickItem(f.window, networkRow);
+        QTRY_COMPARE(f.backend->path(), QString("network:"));
+        QTRY_VERIFY(networkRow->property("active").toBool());
+        QTRY_COMPARE(avahi.calls.value(0), QString("browse _smb._tcp"));
+
+        // Each server is an item that opens, as a plugin's are, not a file
+        // to copy, rename or pin.
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        const QVariantMap backRoom = f.backend->folder()->get(0);
+        QCOMPARE(backRoom.value("name").toString(), QString("Back Room"));
+        QCOMPARE(backRoom.value("kind").toString(), QString("item"));
+        QCOMPARE(backRoom.value("path").toString(), QString("smb://192.168.1.234/"));
+        QCOMPARE(f.backend->folder()->get(1).value("name").toString(), QString("vault"));
+        QVERIFY(f.pane->property("inView").toBool());
+        QVERIFY(!f.pane->property("fileKeys").toBool());
+
+        // Narrowed like any view, by what's typed.
+        f.backend->folder()->setNarrow("vau");
+        QTRY_COMPARE(f.backend->folder()->count(), 1);
+        QCOMPARE(f.backend->folder()->get(0).value("name").toString(), QString("vault"));
+        f.backend->folder()->setNarrow({});
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+
+        // Opening one connects to it, and what it says it shares is its
+        // own view, inside the network's (see serversListTheFoldersTheyShare).
+        emit f.backend->mounter()->shared("smb://192.168.1.234/", {{"Media", "smb://192.168.1.234/media/"}});
+        QTRY_COMPARE(f.backend->path(), QString("network:smb://192.168.1.234/"));
+        QVERIFY(networkRow->property("active").toBool());
+
+        // Back in the view, reloading looks again: with no one left
+        // announcing anything, it says so in place of a list.
+        f.backend->back();
+        QTRY_COMPARE(f.backend->path(), QString("network:"));
+        QTRY_VERIFY(!f.backend->network()->scanning());
+        QCOMPARE(f.backend->folder()->count(), 2);
+        avahi.announced.clear();
+        f.backend->network()->m_scanned.invalidate();
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_F5);
+        QTRY_COMPARE(avahi.calls.count("browse _smb._tcp"), 2);
+        QTRY_COMPARE(f.backend->folder()->count(), 0);
+        QTRY_VERIFY(saying("No servers found on this network") != nullptr);
+        QVERIFY(f.backend->message().isEmpty());
+    }
+
+    void serversListTheFoldersTheyShare()
+    {
+        // A Windows host has no folder of its own: connected to, it's a
+        // view of the folders it shares, drawn and opened as folders are,
+        // and the first step on the way to anything inside them.
+        FakeAvahi avahi;
+        QVERIFY(avahi.ready);
+        avahi.announced = {{"Back Room", "back-room.local", "192.168.1.234", ""}};
+        QTemporaryDir home, gvfs;
+        Mounter::setRoot(gvfs.path());
+        const QString server = "smb://192.168.1.234/";
+        const QString view = "network:" + server;
+        const QString media = "smb://192.168.1.234/media/";
+        const QString mount = gvfs.filePath("smb-share:server=192.168.1.234,share=media");
+        QVERIFY(QDir().mkpath(mount + "/Films"));
+        Mounter::known()[media] = mount;
+        const auto restore = qScopeGuard([&] {
+            Mounter::known().remove(media);
+            Mounter::setRoot({});
+        });
+        QVERIFY(QDir(home.path()).mkpath("Work"));
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1100, 640), 1);
+        QVERIFY(f.ready);
+        const auto saying = [&](const QString &text) {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) { return item->property("text").toString() == text; });
+        };
+        const auto current = [&] { return f.pane->property("current").toMap().value("name").toString(); };
+        const auto crumbs = [&] {
+            QStringList said;
+            for (const QVariant &crumb : f.backend->crumbs())
+                said << crumb.toMap().value("name").toString() + " > " + crumb.toMap().value("path").toString();
+            return said;
+        };
+        // What the menu on the item under the cursor offers, with a line
+        // as "-".
+        QQuickItem *menuLoader = nullptr;
+        for (QQuickItem *child : f.pane->findChildren<QQuickItem *>())
+            if (child->property("source").toUrl().toString().endsWith("FileMenu.qml"))
+                menuLoader = child;
+        QVERIFY(menuLoader);
+        const auto offered = [&] {
+            QStringList entries;
+            QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+            if (!QTest::qWaitFor([&] { return menuLoader->property("active").toBool(); }))
+                return entries;
+            QObject *menu = menuLoader->property("item").value<QObject *>();
+            if (!menu || !QTest::qWaitFor([&] { return menu->property("opened").toBool(); }))
+                return entries;
+            for (int i = 0; i < menu->property("count").toInt(); ++i)
+                if (QQuickItem *entry = menuItemAt(menu, i); entry && entry->isVisible())
+                    entries << (entry->property("text").toString().isEmpty() ? QString("-")
+                                                                             : entry->property("text").toString());
+            QTest::keyClick(f.window, Qt::Key_Escape);
+            if (!QTest::qWaitFor([&] { return !menu->property("opened").toBool(); }))
+                entries << "still open";
+            return entries;
+        };
+
+        f.backend->navigate("network:");
+        QTRY_COMPARE(f.backend->folder()->count(), 1);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_Home);
+        QTRY_COMPARE(current(), QString("Back Room"));
+        QCOMPARE(offered(), QStringList({"Open"}));
+
+        // It says what it shares once it's connected to (and signed in to,
+        // where it asks), which is where opening it arrives.
+        emit f.backend->mounter()->shared(server, {{"Backups", "smb://192.168.1.234/backups/"}, {"Media", media}});
+        QTRY_COMPARE(f.backend->path(), view);
+        QCOMPARE(f.backend->title(), QString("Back Room"));
+        QCOMPARE(crumbs(), QStringList({"Back Room > " + view}));
+        // Typed, it's the server's address.
+        QCOMPARE(f.backend->typedPath(), server);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        const QVariantMap share = f.backend->folder()->get(1);
+        QCOMPARE(share.value("name").toString(), QString("Media"));
+        QCOMPARE(share.value("path").toString(), media);
+        QCOMPARE(share.value("kind").toString(), QString("item"));
+        QCOMPARE(share.value("icon").toString(), QString("share"));
+        // Not files: nothing here is copied, renamed or made.
+        QVERIFY(f.pane->property("inView").toBool());
+        QVERIFY(!f.pane->property("fileKeys").toBool());
+        // Listed as an item, each is drawn as the folder it opens as.
+        QQuickItem *row = findVisibleItem(f.pane, [&](QQuickItem *item) {
+            return item->property("name").toString() == "Media" && item->metaObject()->indexOfProperty("shared") >= 0;
+        });
+        QVERIFY(row);
+        QVERIFY(row->property("shared").toBool());
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_End);
+        QTRY_COMPARE(current(), QString("Media"));
+        QCOMPARE(offered(), QStringList({"Open Share"}));
+
+        // Opened, a share is mounted and gone into (here it's mounted
+        // already). It's a folder of its server's: named as the server
+        // spells it, with the server before it on the way there.
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), mount);
+        QCOMPARE(f.backend->title(), QString("Media"));
+        QCOMPARE(crumbs(), QStringList({"Back Room > " + view, "Media > " + mount}));
+        f.backend->navigate(mount + "/Films");
+        QTRY_COMPARE(f.backend->path(), mount + "/Films");
+        QCOMPARE(f.backend->title(), QString("Films"));
+        QCOMPARE(crumbs(), QStringList({"Back Room > " + view, "Media > " + mount, "Films > " + mount + "/Films"}));
+
+        // In columns, the server's shares are the first column, the one
+        // gone into marked, and one picked there is picked in the
+        // server's view.
+        f.backend->goUp();
+        QTRY_COMPARE(f.backend->path(), mount);
+        f.window->setProperty("viewMode", "columns");
+        QTRY_VERIFY(findVisibleItem(f.pane, [&](QQuickItem *item) {
+            return item->property("name").toString() == "Media" && item->property("trail").toBool();
+        }) != nullptr);
+        QQuickItem *backups = nullptr;
+        QTRY_VERIFY((backups = findVisibleItem(f.pane, [&](QQuickItem *item) {
+            return item->property("name").toString() == "Backups" && item->metaObject()->indexOfProperty("shared") >= 0;
+        })) != nullptr);
+        // Once the columns are laid out side by side, that is.
+        QQuickItem *films = nullptr;
+        QTRY_VERIFY((films = findVisibleItem(f.pane, [&](QQuickItem *item) {
+            return item->property("name").toString() == "Films" && item->metaObject()->indexOfProperty("shared") >= 0;
+        })) != nullptr);
+        QTRY_VERIFY(films->mapToScene(QPointF()).x() >= backups->mapToScene(QPointF()).x() + backups->width());
+        QVERIFY(backups->mapToScene(QPointF()).x() >= f.pane->mapToScene(QPointF()).x());
+        clickItem(f.window, backups);
+        QTRY_COMPARE(f.backend->path(), view);
+        QTRY_COMPARE(current(), QString("Backups"));
+        f.window->setProperty("viewMode", "list");
+
+        // Up from a share is its server, on the share; up from there is
+        // the network, on the server.
+        f.backend->navigate(mount + "/Films");
+        QTRY_COMPARE(f.backend->path(), mount + "/Films");
+        f.backend->goUp();
+        QTRY_COMPARE(f.backend->path(), mount);
+        f.backend->goUp();
+        QTRY_COMPARE(f.backend->path(), view);
+        QTRY_COMPARE(current(), QString("Media"));
+        f.backend->goUp();
+        QTRY_COMPARE(f.backend->path(), QString("network:"));
+        QTRY_COMPARE(current(), QString("Back Room"));
+        // And back is the way it came.
+        f.backend->back();
+        QTRY_COMPARE(f.backend->path(), view);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+
+        // A server that shares nothing says so in place of a list.
+        emit f.backend->mounter()->shared("smb://192.168.1.20/", {});
+        QTRY_COMPARE(f.backend->path(), QString("network:smb://192.168.1.20/"));
+        QCOMPARE(f.backend->title(), QString("192.168.1.20"));
+        QTRY_COMPARE(f.backend->folder()->count(), 0);
+        QTRY_VERIFY(saying("No shared folders") != nullptr);
+        QVERIFY(f.backend->message().isEmpty());
+
+        // Only a server has such a view.
+        f.backend->navigate("network:nonsense");
+        QCOMPARE(f.backend->path(), QString("network:smb://192.168.1.20/"));
+        QCOMPARE(f.backend->message(), QString("network:nonsense doesn't exist."));
     }
 
     void mountsGoByTheirServersName()

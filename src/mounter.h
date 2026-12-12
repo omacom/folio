@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 
+typedef struct _GFile GFile;
 typedef struct _GMountOperation GMountOperation;
 
 // Mounts other machines (sftp://, smb://, anything GVfs mounts) through GIO,
@@ -14,6 +15,10 @@ typedef struct _GMountOperation GMountOperation;
 // when keys aren't set up; a server's unknown key or certificate) goes to
 // the window to put to the user, instead of dying silently as it does under
 // `gio mount` with no terminal to ask in.
+//
+// A Windows share's host on its own (smb://nas) mounts GVfs's browser for
+// it, which has no local folder: the folders it shares are listed instead,
+// for the window to show as the host's own, each mounted as it's opened.
 class Mounter : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool asking READ asking NOTIFY askingChanged)
@@ -30,7 +35,7 @@ public:
     explicit Mounter(QObject *parent = nullptr);
     ~Mounter() override;
 
-    bool busy() const { return m_operation != nullptr; }
+    bool busy() const { return m_operation != nullptr || m_listing; }
     bool asking() const { return m_asking; }
     QString prompt() const { return m_prompt; }
     QString user() const { return m_user; }
@@ -40,20 +45,39 @@ public:
     bool canRemember() const { return m_canRemember; }
     QStringList choices() const { return m_choices; }
 
-    // Mounts the location; `mounted` carries its local GVfs path. A
-    // verified location's questions are answered here, with their first
-    // choice.
+    // Mounts the location; `mounted` carries its local GVfs path, or
+    // `shared` what a host with no folder of its own shares. A verified
+    // location's questions are answered here, with their first choice.
     void mount(const QString &uri, bool verified);
 
-    // Where GVfs keeps its mounts, and the mount `url` is in (its root,
-    // where its row is lit): worked out for SFTP, whose mount is named by
-    // the URL alone, and known for the rest once mounted; empty otherwise.
+    // Where GVfs keeps its mounts (tests keep theirs in a folder of their
+    // own), and the mount `url` is in (its root, where its row is lit):
+    // worked out for SFTP, whose mount is named by the URL alone, and known
+    // for the rest once mounted; empty otherwise.
     static QString root();
+    static void setRoot(const QString &root);
+    // The folder of the mount a path under root() is on; empty for a path
+    // anywhere else.
+    static QString mountOf(const QString &path);
     static QString folderFor(const QString &url);
     // The folder `url` itself opens, inside its mount; empty when unknown.
     static QString destinationFor(const QString &url);
     // Each address mounted this session and the folder GVfs opened for it.
     static QHash<QString, QString> &known();
+    // The Windows share a folder under root() is on, as GVfs's folder for
+    // its mount says (both in lower case): its host's address (smb://nas/),
+    // and its name there. Empty for a folder on any other mount, or none.
+    static QString serverOf(const QString &path);
+    static QString shareOf(const QString &path);
+
+    // A shared folder a host lists: its name and the address it opens.
+    struct Share {
+        QString name, uri;
+        bool hidden = false;
+    };
+    // The ones worth listing, by name: not hidden, nor an administrative
+    // share (C$, IPC$), whose name ends in $ and which only admins open.
+    static QList<Share> offered(QList<Share> shares);
 
     // The user's answer to a password request; remembered for this session,
     // or in the keyring when `remember` is asked for.
@@ -69,6 +93,8 @@ public:
 signals:
     void askingChanged();
     void mounted(const QString &path);
+    // The folders the host at `uri` shares; none, when it shares none.
+    void shared(const QString &uri, const QList<Mounter::Share> &shares);
     void failed(const QString &error);
 
 private:
@@ -77,6 +103,8 @@ private:
     friend class PlacesDisksTests;
     void setAsking(bool asking);
     void finish();
+    // Lists what the mount at `location` holds: a host's shares.
+    void browse(GFile *location);
 
     GMountOperation *m_operation = nullptr;
     bool m_verified = false;
@@ -89,4 +117,5 @@ private:
     bool m_guestAllowed = false;
     bool m_canRemember = false;
     QStringList m_choices;
+    bool m_listing = false;
 };

@@ -151,11 +151,26 @@ FocusScope {
     // Restore and Empty Trash. Nothing is renamed or made there: an item
     // without its note (or under another name) can't be restored.
     readonly property bool inTrash: fileOps.inTrash(backend.path)
-    // Plugins' views list items, not files: there's nothing to copy, move,
-    // rename, make, pin or preview there, only items to open.
-    readonly property bool inView: backend.path.startsWith("plugin:")
+    // The servers found on the local network, listed as a plugin's items
+    // are; and inside one of them (network:<its address>), the folders it
+    // shares, by `server`, its address.
+    readonly property bool inNetwork: backend.path === "network:"
+    readonly property string server: backend.path.startsWith("network:") ? backend.path.slice(8) : ""
+    // Plugins' views and the network's list items, not files: there's
+    // nothing to copy, move, rename, make, pin or preview there, only items
+    // to open.
+    readonly property bool inView: backend.path.startsWith("plugin:") || backend.path.startsWith("network:")
     readonly property bool fileKeys: keys && !inView
-    Binding { target: backend.folder; property: "items"; value: (plugins.views[backend.path] || {}).items || [] }
+    Binding {
+        target: backend.folder
+        property: "items"
+        value: {
+            translator.language // The servers' details are labelled in C++, which retranslating QML doesn't redo.
+            return pane.inNetwork ? backend.network.servers
+                 : pane.server ? backend.network.shares[pane.server] || []
+                 : (plugins.views[backend.path] || {}).items || []
+        }
+    }
     // In a file chooser, only the files that fit the app's filter.
     Binding { target: backend.folder; property: "filter"; value: chooser ? chooser.patterns : [] }
     function deleteSelected() {
@@ -282,7 +297,21 @@ FocusScope {
     Shortcut { sequence: "Ctrl+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(1) }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: pane.viewKeys; onActivated: pane.stepSort(-1) }
     Shortcut { sequence: "Ctrl+Alt+S"; enabled: pane.viewKeys; onActivated: pane.toggleFoldersFirst() }
-    Shortcut { sequences: ["F5", "Refresh"]; enabled: pane.viewKeys; onActivated: { backend.folder.reload(); places.refresh(); plugins.refresh() } }
+    Shortcut {
+        sequences: ["F5", "Refresh"]
+        enabled: pane.viewKeys
+        onActivated: {
+            backend.folder.reload()
+            places.refresh()
+            plugins.refresh()
+            // The network is only looked over when asked: here, and as its
+            // view opens. A server is asked again what it shares.
+            if (pane.inNetwork)
+                backend.network.scan()
+            else if (pane.server)
+                backend.open(pane.server)
+        }
+    }
     // A letter or a digit typed over the files narrows the folder to the
     // items whose names have what's typed (see PathBar.narrowBy). Whatever
     // the view leaves (it takes the arrows and paging) comes up to here.
@@ -810,6 +839,9 @@ FocusScope {
                 text: searching ? qsTr("Searching…")
                     : backend.folder.query || backend.folder.narrow
                       ? qsTr("Nothing matches “%1”").arg(backend.folder.query || backend.folder.narrow)
+                    : pane.inNetwork
+                      ? (backend.network.scanning ? qsTr("Looking for servers…") : qsTr("No servers found on this network"))
+                    : pane.server ? qsTr("No shared folders")
                     : plugins.views[backend.path] && plugins.views[backend.path].empty
                       ? plugins.views[backend.path].empty : qsTr("This folder is empty")
                 color: theme.secondaryForeground

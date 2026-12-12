@@ -263,7 +263,10 @@ Rectangle {
         for (const list of [places.places, places.pinned, places.views, places.devices,
                             plugins.sections.filter(section => section.view).map(section => section.view)]) {
             for (const p of list) {
-                if (p.path && p.path !== "/" && (here === p.path || here.startsWith(p.path + "/")) && p.path.length > best.length)
+                // A server's view (network:<its address>) is inside the
+                // network's, though it's no folder of it.
+                const within = p.path === "network:" ? here.startsWith(p.path) : here === p.path || here.startsWith(p.path + "/")
+                if (p.path && p.path !== "/" && within && p.path.length > best.length)
                     best = p.path
             }
         }
@@ -614,7 +617,8 @@ Rectangle {
                     required property int index
                     rowIndex: sidebar.viewsAt + index
                     dropTrashes: modelData.icon === "trash"
-                    text: modelData.icon === "trash" ? qsTr("Trash") : qsTr("Recents")
+                    text: modelData.icon === "trash" ? qsTr("Trash")
+                        : modelData.icon === "network" ? qsTr("Network") : qsTr("Recents")
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
