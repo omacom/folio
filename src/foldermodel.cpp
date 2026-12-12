@@ -2045,6 +2045,14 @@ void FolderModel::reload() {
 // Counts the folders shown over again: what a copy or a move put in one,
 // or took out of it, isn't a change to the folder that lists it.
 void FolderModel::recount() {
+    // Recents lists files from all over, and a file trashed, moved or
+    // brought back is a change to what it lists, not just to a count. Nothing
+    // watched tells it so on every drive (a network share, say), so it's read
+    // again instead.
+    if (m_path == recentPath()) {
+        reload();
+        return;
+    }
     // While a listing is under way, m_entries may still belong to the folder
     // left behind; defer the recount until the listing lands instead.
     if (m_loading) {
