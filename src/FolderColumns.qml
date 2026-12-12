@@ -443,8 +443,14 @@ FocusScope {
         flickDeceleration: 1800
         maximumFlickVelocity: 5000
         KineticScroll { target: flick; horizontal: true }
+        // The content width its handler last saw. Flickable pulls contentX
+        // back in bounds before telling of a new width; mirrored, that pull
+        // isn't a scroll, and the handler then keeps the offset instead.
+        property real seenContentWidth: 0
         onContentXChanged: {
             if (view.revealing || view.syncingTrail || backend.navigating)
+                return
+            if (view.LayoutMirroring.enabled && contentWidth !== seenContentWidth)
                 return
             view.lastPickedPath = ""
             const from = view.currentFrom()
@@ -457,6 +463,7 @@ FocusScope {
             view.loadColumns()
         }
         onContentWidthChanged: {
+            seenContentWidth = contentWidth
             // In RTL, growing or shrinking contentWidth shifts contentX = most - from;
             // keep the logical scroll offset steady instead of drifting.
             if (view.LayoutMirroring.enabled && !view.revealing && !view.syncingTrail && !backend.navigating)
