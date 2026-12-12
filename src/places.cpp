@@ -97,22 +97,22 @@ QString serverPinName(const QString &address) {
 }
 
 // Another machine's pinned address once the folder at `before` is named
-// `after`: an address ends as its folder's path on the mount does, so
-// that end is what's renamed. Empty for a pin of somewhere else, which is
-// found by the folder it's mounted at, as one folder has many addresses.
+// `after`; empty for a pin of somewhere else. A pin is found by the folder
+// it's mounted at, as one folder has many addresses (a share's name is in
+// any capitals); on a mount whose folder can't be told from an address
+// (WebDAV, FTP, NFS), by the address the renamed folder is known by.
 QString renamedPin(const QString &address, const QString &before, const QString &after) {
-    const QString mount = Mounter::mountOf(before), folder = Mounter::alreadyAt(address);
-    if (mount.isEmpty() || Mounter::mountOf(after) != mount || !(folder == before || folder.startsWith(before + '/')))
+    // Nothing is looked up for a rename that isn't on a mount.
+    if (Mounter::mountOf(before).isEmpty())
         return {};
-    const QString was = folder.mid(mount.size()), now = after.mid(mount.size()) + folder.mid(before.size());
-    QUrl url(address);
-    QString path = url.path(QUrl::FullyDecoded);
-    while (path.endsWith('/'))
-        path.chop(1);
-    if (!path.endsWith(was))
-        return {};
-    url.setPath(path.left(path.size() - was.size()) + now, QUrl::DecodedMode);
-    return serverPin(url.toString(QUrl::FullyEncoded));
+    QString folder = Mounter::alreadyAt(address);
+    if (folder != before && !folder.startsWith(before + '/')) {
+        const QString known = serverPin(Mounter::addressFor(before));
+        if (known.isEmpty() || (address != known && !address.startsWith(known + '/')))
+            return {};
+        folder = before + QUrl::fromPercentEncoding(address.mid(known.size()).toUtf8());
+    }
+    return serverPin(Mounter::addressAt(address, folder, after + folder.mid(before.size())));
 }
 
 // Reads Folio-owned bookmarks into sidebar pins: local folders, and other
@@ -412,6 +412,9 @@ void Places::renamed(const QString &from, const QString &to) {
             if (moved && !writeBookmarks(bookmarks))
                 emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
         }
+        // What was opened there this session is found by its new address,
+        // once the pins have been by the old one.
+        Mounter::renamed(before, after);
     }
     refreshPlaces();
     refreshPinned();

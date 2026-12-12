@@ -86,6 +86,13 @@ public:
     // root() while it's mounted: the address it was opened by this session,
     // or else what GIO makes of the path. Empty for a folder on no mount.
     static QString addressFor(const QString &path);
+    // An address of the folder at `from` as it is of the folder at `to` on
+    // the same mount: an address ends as its folder's path on the mount
+    // does, and that end is what differs. Empty for one that doesn't.
+    static QString addressAt(const QString &address, const QString &from, const QString &to);
+    // A folder on a mount has a new name: what was gone into at it, or
+    // inside it, this session is known by the address it has now.
+    static void renamed(const QString &before, const QString &after);
 
     // A shared folder a host lists: its name and the address it opens.
     struct Share {

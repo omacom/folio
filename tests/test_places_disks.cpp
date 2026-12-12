@@ -649,9 +649,12 @@ private slots:
         QVERIFY(QDir().mkpath(share + "/Films/Kids"));
         QVERIFY(QDir().mkpath(share + "/Music"));
         QVERIFY(QDir().mkpath(studio + "/srv/Films"));
-        // Gone into this session, so a folder in it is known by address.
+        // Gone into this session, so a folder in it is known by address;
+        // the other machine's pin was itself the way in.
+        const QHash<QString, QString> knownBefore = Mounter::known();
+        const auto forget = qScopeGuard([&] { Mounter::known() = knownBefore; });
         Mounter::known()["smb://nas/Media"] = share;
-        const auto forget = qScopeGuard([] { Mounter::known().remove("smb://nas/Media"); });
+        Mounter::known()["sftp://studio/srv/Films"] = studio + "/srv/Films";
         Places places(home.path());
         // (The share as its server spells it, which GVfs's folder doesn't.)
         QCOMPARE(places.pin("smb://nas/Media/Films", "Films"), QString());
@@ -695,12 +698,52 @@ private slots:
         QCOMPARE(column("path").last(), QString("sftp://studio/store/Films"));
         QCOMPARE(column("name").last(), QString("Films"));
         QCOMPARE(column("path").first(), QString("smb://nas/Media/Films"));
+        // What was gone into there is known by its new address, so the
+        // folder is still seen to be the one pinned.
+        QCOMPARE(Mounter::known().value("sftp://studio/store/Films"), studio + "/store/Films");
+        QVERIFY(!Mounter::known().contains("sftp://studio/srv/Films"));
+        QVERIFY(places.isPinned(studio + "/store/Films"));
 
         // A file renamed changes no pin.
         write(share + "/Music/notes.txt", "not a folder");
         QVERIFY(QFile::rename(share + "/Music/notes.txt", share + "/Music/list.txt"));
         places.renamed(share + "/Music/notes.txt", share + "/Music/list.txt");
         QCOMPARE(column("path").at(2), QString("smb://nas/Media/Music"));
+
+        // A mount whose folder's name doesn't say what its address is (a
+        // WebDAV one, or FTP, or NFS) is known by the address it was gone
+        // into at, and a pin on it is found by that.
+        const QString cloud = gvfs.filePath("dav:host=cloud.example.com,ssl=true,prefix=%2Fremote.php%2Fdav");
+        QVERIFY(QDir().mkpath(cloud + "/Docs/Taxes"));
+        Mounter::known()["davs://cloud.example.com/remote.php/dav"] = cloud;
+        QCOMPARE(places.pin(cloud + "/Docs/Taxes"), QString());
+        QCOMPARE(column("path").last(), QString("davs://cloud.example.com/remote.php/dav/Docs/Taxes"));
+        QVERIFY(QDir(cloud).rename("Docs", "My Papers"));
+        places.renamed(cloud + "/Docs", cloud + "/My Papers");
+        QCOMPARE(column("path").last(), QString("davs://cloud.example.com/remote.php/dav/My%20Papers/Taxes"));
+        QCOMPARE(column("name").last(), QString("Taxes"));
+        QVERIFY(places.isPinned(cloud + "/My Papers/Taxes"));
+        QVERIFY(QDir(cloud + "/My Papers").rename("Taxes", "Tax 2026"));
+        places.renamed(cloud + "/My Papers/Taxes", cloud + "/My Papers/Tax 2026");
+        QCOMPARE(column("path").last(), QString("davs://cloud.example.com/remote.php/dav/My%20Papers/Tax%202026"));
+        QCOMPARE(column("name").last(), QString("Tax 2026"));
+        QVERIFY(QDir(cloud).rename("My Papers", "Docs"));
+        places.renamed(cloud + "/My Papers", cloud + "/Docs");
+        QCOMPARE(column("path").last(), QString("davs://cloud.example.com/remote.php/dav/Docs/Tax%202026"));
+        QCOMPARE(column("path").first(), QString("smb://nas/Media/Films"));
+
+        // Gone into by its pin alone, it's that address that's followed,
+        // there and back.
+        Mounter::known().remove("davs://cloud.example.com/remote.php/dav");
+        Mounter::known()["davs://cloud.example.com/remote.php/dav/Docs/Tax%202026"] = cloud + "/Docs/Tax 2026";
+        QVERIFY(QDir(cloud).rename("Docs", "Files"));
+        places.renamed(cloud + "/Docs", cloud + "/Files");
+        QCOMPARE(column("path").last(), QString("davs://cloud.example.com/remote.php/dav/Files/Tax%202026"));
+        QVERIFY(places.isPinned(cloud + "/Files/Tax 2026"));
+        QVERIFY(QDir(cloud).rename("Files", "Docs"));
+        places.renamed(cloud + "/Files", cloud + "/Docs");
+        QCOMPARE(column("path").last(), QString("davs://cloud.example.com/remote.php/dav/Docs/Tax%202026"));
+        QVERIFY(places.isPinned(cloud + "/Docs/Tax 2026"));
     }
 
     void placesPinServersByTheirAddresses()

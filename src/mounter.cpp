@@ -372,6 +372,38 @@ QString Mounter::addressFor(const QString &path) {
     return address.startsWith("file:") ? QString() : address;
 }
 
+QString Mounter::addressAt(const QString &address, const QString &from, const QString &to) {
+    const QString mount = mountOf(from);
+    if (mount.isEmpty() || mountOf(to) != mount)
+        return {};
+    QUrl url(address);
+    QString path = url.path(QUrl::FullyDecoded);
+    while (path.endsWith('/'))
+        path.chop(1);
+    const QString was = from.mid(mount.size());
+    if (!path.endsWith(was))
+        return {};
+    url.setPath(path.left(path.size() - was.size()) + to.mid(mount.size()), QUrl::DecodedMode);
+    return url.toString(QUrl::FullyEncoded);
+}
+
+void Mounter::renamed(const QString &before, const QString &after) {
+    QHash<QString, QString> now;
+    for (auto it = known().cbegin(); it != known().cend(); ++it) {
+        const QString &folder = it.value();
+        if (folder != before && !folder.startsWith(before + '/')) {
+            now.insert(it.key(), folder);
+            continue;
+        }
+        // An address that can't be followed there is let go of: it leads
+        // nowhere now, and is asked after again if it's opened.
+        const QString moved = after + folder.mid(before.size());
+        if (const QString address = addressAt(it.key(), folder, moved); !address.isEmpty())
+            now.insert(address, moved);
+    }
+    known() = now;
+}
+
 void Mounter::mount(const QString &uri, bool verified) {
     if (m_operation)
         return;
