@@ -1485,7 +1485,7 @@ private slots:
         engine.rootContext()->setContextProperty("places", &places);
         engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
         QQmlComponent component(&engine);
-        // What shows, with a line as "-".
+        // What shows, with a line as "-" and the row of glyphs as "[Copy, …]".
         component.setData("import QtQuick\n"
                           "Window {\n"
                           "    width: 800; height: 600; visible: true\n"
@@ -1495,7 +1495,9 @@ private slots:
                           "        const shown = []\n"
                           "        for (let i = 0; i < menu.count; ++i) {\n"
                           "            const entry = menu.itemAt(i)\n"
-                          "            if (entry && entry.visible) shown.push(entry.text || (entry.subMenu ? entry.subMenu.title : '-'))\n"
+                          "            if (entry && entry.visible)\n"
+                          "                shown.push(entry.text || (entry.subMenu ? entry.subMenu.title\n"
+                          "                           : entry.showing ? '[' + entry.showing.map(b => b.text).join(', ') + ']' : '-'))\n"
                           "        }\n"
                           "        menu.close()\n"
                           "        return shown.join(' ')\n"
@@ -1512,10 +1514,12 @@ private slots:
                                       Q_ARG(QVariant, target), Q_ARG(QVariant, trash));
             return shown.toString();
         };
-        // A file and a folder in the trash: one line before Delete…, and no terminal.
+        // A file and a folder in the trash: only Copy and Copy Path in the
+        // row on top, one line before Delete…, and no terminal.
         for (const auto &[name, isDir] : {std::pair{QString("notes.txt"), false}, std::pair{QString("folder"), true}}) {
             const QString shown = entries(name, isDir);
-            QVERIFY2(shown.endsWith("Copy Path - Delete…") && !shown.contains("- -"), qPrintable(shown));
+            QVERIFY2(shown.startsWith("[Copy, Copy Path] Restore ") && shown.endsWith(" - Delete…")
+                     && shown.count(" - ") == 1, qPrintable(shown));
             QVERIFY2(!shown.contains("Open Terminal Here"), qPrintable(shown));
         }
     }
@@ -1578,6 +1582,226 @@ private slots:
         QCOMPARE(around("notes.txt", "text/plain"), QStringList({"Make Executable", "Copy Git Link", "Copy To"}));
         QCOMPARE(around("photo.png", "image/png"), QStringList({"Make Executable", "Copy To"}));
         QCOMPARE(around("notes.txt", "text/plain"), QStringList({"Make Executable", "Copy Git Link", "Copy To"}));
+    }
+
+    void fileMenuPutsRenameCopyCutAndCopyPathInARowOnTop_data()
+    {
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("left to right") << false;
+        QTest::newRow("mirrored") << true;
+    }
+
+    void fileMenuPutsRenameCopyCutAndCopyPathInARowOnTop()
+    {
+        // On an item, Rename, Copy, Cut and Copy Path are glyphs in one row
+        // at the top of the menu rather than four entries, each there when
+        // its entry was: in the trash, only Copy and Copy Path. Empty space
+        // keeps Copy Path as an entry. A click on a glyph, or Return on the
+        // one lit, does what its entry did and closes the menu; the arrow
+        // keys come to the row as to an entry, and Left and Right go along it.
+        // Mirrored, the row runs right to left, and so do Left and Right.
+        QFETCH(bool, mirrored);
+        QTemporaryDir home;
+        const QString file = home.filePath("notes.txt");
+        write(file, "x");
+        Theme theme(home.filePath("theme"));
+        Translator translator(home.filePath("language"), home.path());
+        // As the translator does for a right-to-left language (after this
+        // one has set English's), before the menu's made, as in the app.
+        const Qt::LayoutDirection savedDir = QGuiApplication::layoutDirection();
+        const auto restoreDir = qScopeGuard([savedDir] { QGuiApplication::setLayoutDirection(savedDir); });
+        QGuiApplication::setLayoutDirection(mirrored ? Qt::RightToLeft : Qt::LeftToRight);
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 480; visible: true
+                // As Main.qml mirrors the window for a right-to-left language.
+                LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+                LayoutMirroring.childrenInherit: true
+                // What the menu did, as [what, paths].
+                property var done: []
+                function did(what, paths) { done = done.concat([[what, paths]]) }
+                property QtObject backend: QtObject {
+                    property string path: ""
+                    property var details: ({})
+                    property var folder: ({ selectedCount: 0 })
+                }
+                property QtObject fileOps: QtObject {
+                    property string undoName: ""
+                    property bool canPaste: false
+                    function inTrash(p) { return p.startsWith("/trash") }
+                    function appsFor(p, m) { return [] }
+                    function canExtract(ps) { return false }
+                    function canBurn(p) { return false }
+                    function burnTargets(p) { return [] }
+                    function canSetExecutable(ps) { return false }
+                    function executable(ps) { return false }
+                    function defaultAppName(m) { return "" }
+                    function shiftHeld() { return false }
+                    function copy(ps) { win.did("copy", ps) }
+                    function cut(ps) { win.did("cut", ps) }
+                    function yank(ps) { win.did("yank", ps) }
+                }
+                property QtObject plugins: QtObject { function actionsFor(ps) { return [] } }
+                FileMenu {
+                    id: menu
+                    objectName: "menu"
+                    onRenameRequested: (target) => win.did("rename", [target.path])
+                }
+                function open(path, folder) {
+                    menu.show(path ? { path: path, name: path.split("/").pop(), isDir: false } : null,
+                              folder, null, Qt.point(20, 20))
+                }
+                // What shows, with the row as "[Copy, …]", and lines left out.
+                function entries() {
+                    const shown = []
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry.visible && (entry.text || entry.showing))
+                            shown.push(entry.text || "[" + entry.showing.map(b => b.text).join(", ") + "]")
+                    }
+                    return shown
+                }
+                function trigger(text) {
+                    for (let i = 0; i < menu.count; ++i)
+                        if (menu.itemAt(i).text === text)
+                            menu.itemAt(i).triggered()
+                }
+                // The row's button that's `index` among those shown.
+                function button(index) {
+                    return Array.from(menu.itemAt(0).contentItem.children).find(child => child.modelData && child.index === index)
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuRowTest.qml"), true),
+                 qPrintable(host.lastError));
+        QObject *root = host.root.get();
+        QQuickWindow *window = host.window;
+        auto *menu = root->findChild<QObject *>("menu");
+        QVERIFY(menu);
+        QQuickItem *row = nullptr;
+        QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, row), Q_ARG(int, 0));
+        QVERIFY(row);
+        const auto open = [&](const QString &path, const QString &folder) {
+            QMetaObject::invokeMethod(root, "open", Q_ARG(QVariant, path), Q_ARG(QVariant, folder));
+        };
+        const auto entries = [&] {
+            QVariant shown;
+            QMetaObject::invokeMethod(root, "entries", Q_RETURN_ARG(QVariant, shown));
+            return shown.toStringList();
+        };
+        const auto button = [&](int index) {
+            QVariant item;
+            QMetaObject::invokeMethod(root, "button", Q_RETURN_ARG(QVariant, item), Q_ARG(QVariant, index));
+            return qobject_cast<QQuickItem *>(item.value<QObject *>());
+        };
+        const auto center = [](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+        };
+        const auto last = [&] { return root->property("done").toList().constLast().toList(); };
+        const auto entryText = [&](int index) {
+            QQuickItem *entry = nullptr;
+            QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, entry), Q_ARG(int, index));
+            return entry ? entry->property("text").toString() : QString();
+        };
+
+        // A file: the row first, and none of its four as entries. Each
+        // button says its entry's label and keys.
+        QTest::mouseMove(window, QPoint(470, 470));
+        open(file, home.path());
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QStringList shown = entries();
+        QCOMPARE(shown.value(0), QString("[Rename…, Copy, Cut, Copy Path]"));
+        for (const char *moved : {"Rename…", "Copy", "Cut", "Copy Path"})
+            QVERIFY2(!shown.contains(moved), qPrintable(shown.join(" | ")));
+        QVERIFY2(shown.contains("Duplicate"), qPrintable(shown.join(" | ")));
+        QCOMPARE(button(0)->property("text").toString(), QString("Rename… (F2)"));
+        QCOMPARE(button(3)->property("text").toString(), QString("Copy Path (Ctrl + Shift + C)"));
+        // Rename first in the reading direction: leftmost, or mirrored, rightmost.
+        QCOMPARE(row->property("mirrored").toBool(), mirrored);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY2((center(button(i)).x() < center(button(i + 1)).x()) != mirrored, qPrintable(QString::number(i)));
+        // Along the row, and back: Right and Left, or mirrored, Left and Right.
+        const Qt::Key along = mirrored ? Qt::Key_Left : Qt::Key_Right;
+        const Qt::Key back = mirrored ? Qt::Key_Right : Qt::Key_Left;
+
+        // Down from the top comes to the row, its first button lit; Left
+        // and Right go along it, stopping at the ends; Down and Up leave and
+        // come back; Return runs the one lit and closes the menu.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
+        QVERIFY(row->property("highlighted").toBool());
+        QCOMPARE(row->property("current").toInt(), 0);
+        QVERIFY(button(0)->property("lit").toBool());
+        QTest::keyClick(window, back);
+        QCOMPARE(row->property("current").toInt(), 0);
+        for (int i = 0; i < 4; ++i)
+            QTest::keyClick(window, along);
+        QCOMPARE(row->property("current").toInt(), 3);
+        QTest::keyClick(window, back);
+        QCOMPARE(row->property("current").toInt(), 2);
+        QVERIFY(button(2)->property("lit").toBool() && !button(3)->property("lit").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(entryText(menu->property("currentIndex").toInt()), QString("Open"));
+        QVERIFY(!row->property("highlighted").toBool());
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(menu->property("currentIndex").toInt(), 0);
+        QCOMPARE(row->property("current").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(last(), QVariantList({"cut", QVariantList({file})}));
+
+        // Opened again, the first is lit; the pointer lights the one it's on.
+        open(file, home.path());
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QCOMPARE(row->property("current").toInt(), 0);
+        QTest::mouseMove(window, center(button(1)));
+        QTRY_VERIFY(row->property("highlighted").toBool());
+        QCOMPARE(row->property("current").toInt(), 1);
+        QVERIFY(button(1)->property("lit").toBool() && !button(0)->property("lit").toBool());
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // A click on each does what its entry did, to the item, and closes the menu.
+        const QList<QVariantList> clicked = {{"rename", QVariantList({file})}, {"copy", QVariantList({file})},
+                                             {"cut", QVariantList({file})}, {"yank", QVariantList({file})}};
+        for (int i = 0; i < clicked.size(); ++i) {
+            open(file, home.path());
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QTest::mouseClick(window, Qt::LeftButton, {}, center(button(i)));
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QCOMPARE(last(), clicked.at(i));
+        }
+
+        // In the trash, only Copy and Copy Path.
+        const QString trashed = "/trash/files/notes.txt";
+        open(trashed, "/trash/files");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        shown = entries();
+        QCOMPARE(shown.value(0), QString("[Copy, Copy Path]"));
+        QVERIFY2(!shown.contains("Rename…") && !shown.contains("Cut"), qPrintable(shown.join(" | ")));
+        QTest::mouseClick(window, Qt::LeftButton, {}, center(button(1)));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(last(), QVariantList({"yank", QVariantList({trashed})}));
+
+        // Empty space has no row, and Copy Path, for the folder, as an entry.
+        open(QString(), home.path());
+        QTRY_VERIFY(menu->property("opened").toBool());
+        shown = entries();
+        QVERIFY2(!row->isVisible() && shown.contains("Copy Path"), qPrintable(shown.join(" | ")));
+        QMetaObject::invokeMethod(root, "trigger", Q_ARG(QVariant, "Copy Path"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(last(), QVariantList({"yank", QVariantList({home.path()})}));
+
+        // A plugin's item gets none of them.
+        open("plugin:hosts/nas", "plugin:hosts");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(!row->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
     }
 
     void openWithDialogPicksAnyAppAndNarrowsByTyping()
@@ -4104,7 +4328,9 @@ private slots:
                               "        const shown = []\n"
                               "        for (let i = 0; i < menu.count; ++i) {\n"
                               "            const entry = menu.itemAt(i)\n"
-                              "            if (entry && entry.visible) shown.push(entry.text || (entry.subMenu ? entry.subMenu.title : '-'))\n"
+                              "            if (entry && entry.visible)\n"
+                              "                shown.push(entry.text || (entry.subMenu ? entry.subMenu.title\n"
+                              "                           : entry.showing ? '[' + entry.showing.map(b => b.text).join(', ') + ']' : '-'))\n"
                               "        }\n"
                               "        menu.close()\n"
                               "        return shown\n"
