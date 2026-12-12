@@ -162,14 +162,20 @@ public:
     // by `locale`'s alphabet; a background pass passes the one it was
     // started with, because the default locale may only be read on the
     // thread that sets it.
+    struct HiddenFileEvidence {
+        QSet<QString> omittedPaths;
+        bool parentHiddenInSearch = false;
+    };
     static QVector<Entry> list(const QString &path, bool showHidden, const QString &sort, QString *error,
                                const std::function<bool()> &stop = {}, const QLocale &locale = QLocale(),
-                               bool foldersFirst = false);
+                               bool foldersFirst = false, bool ignoreHiddenFile = false,
+                               HiddenFileEvidence *evidence = nullptr, const QString &searchRoot = {});
     static Entry entryFor(const QFileInfo &info, const QMimeDatabase &mimes);
     // An entry as QML reads it, by the names of its fields.
     static QVariantMap toMap(const Entry &entry);
     // A folder's item count and first pictures, for the preview window.
-    static void summarize(Entry &entry, bool showHidden);
+    static void summarize(Entry &entry, bool showHidden, bool ignoreHiddenFile = false,
+                          const std::function<bool()> &stop = {});
     // Only how many items a folder holds, for the folder counts, which have
     // no use for its pictures or their order. Stopped partway or unreadable,
     // it's -1 (unknown).
@@ -237,7 +243,7 @@ public:
                                  const std::function<bool()> &stop = {}, int limit = 1000,
                                  const QLocale &locale = QLocale(), const QStringList &filter = {},
                                  const std::function<void(const QVector<Entry> &)> &found = {},
-                                 bool foldersFirst = false);
+                                 bool foldersFirst = false, bool ignoreHiddenFile = false);
 
 signals:
     void pathChanged();
@@ -274,6 +280,7 @@ private:
     static bool sameListing(const QVector<Entry> &a, const QVector<Entry> &b);
     void setError(const QString &error);
     void countFolders(quint64 generation, bool again = false);
+    void watchHiddenFiles();
 
     QString m_path;
     QVector<Entry> m_entries;
@@ -318,6 +325,8 @@ private:
     std::shared_ptr<std::atomic<quint64>> m_latestCount = std::make_shared<std::atomic<quint64>>(0);
     // Whether a full recount is deferred (requested while loading) or under way.
     bool m_recountAll = false;
+    quint64 m_hiddenWatchGeneration = 0;
+    QSet<QString> m_hiddenWatches;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QTimer m_staleClear;
