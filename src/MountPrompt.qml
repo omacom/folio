@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtCore
 
 // GVfs's password request while connecting to another machine whose keys
 // aren't set up, or its question about a server it can't vouch for (a key
@@ -10,14 +9,11 @@ import QtCore
 FolioDialog {
     id: prompt
 
-    readonly property var mounter: backend.mounter
+    // GVfs's, or the kernel's for a Windows or Samba share mounted with it:
+    // both ask the same way.
+    readonly property var mounter: backend.kernelShares && backend.kernelShares.asking ? backend.kernelShares
+                                                                                         : backend.mounter
     readonly property bool question: mounter.choices.length > 0
-    property bool remember: false
-
-    Settings {
-        category: "connect"
-        property alias rememberPassword: prompt.remember
-    }
 
     title: question ? qsTr("Check the server") : qsTr("Sign in")
     cardWidth: 600
@@ -27,17 +23,24 @@ FolioDialog {
     // Each request starts fresh, whichever way the last one closed
     // (Connect, Cancel, Escape or GVfs giving up), so a password typed for
     // one machine is never offered to the next, nor kept once it's closed.
+    // Keeping the password is asked each time, never carried over from the
+    // last one, so none is kept that wasn't meant to be.
     // A question takes the keyboard with none of its answers picked, so Tab
-    // goes to them and nothing is answered by a stray Enter.
+    // goes to them and nothing is answered by a stray Enter. A password
+    // request starts at the user when there's none yet.
     function reset() {
         password.text = ""
+        password.revealed = false
         if (visible && question) {
             forceActiveFocus()
         } else if (visible) {
             user.text = mounter.user
             domain.text = mounter.domain
-            rememberBox.checked = prompt.remember
-            password.forceActiveFocus()
+            rememberBox.checked = false
+            if (user.text.length === 0)
+                user.forceActiveFocus()
+            else
+                password.forceActiveFocus()
         }
     }
 
@@ -46,8 +49,6 @@ FolioDialog {
     Component.onCompleted: if (visible) reset()
 
     function submit() {
-        if (prompt.mounter.canRemember)
-            prompt.remember = rememberBox.checked
         prompt.mounter.providePassword(user.text, password.text, domain.text, rememberBox.checked)
     }
 
@@ -64,18 +65,22 @@ FolioDialog {
         color: theme.foreground
         wrapMode: Text.Wrap
     }
-
     PlainField {
         id: user
         visible: !prompt.question
         Layout.fillWidth: true
         placeholderText: qsTr("User")
+        label: qsTr("user")
+        glyph: "user"
+        onAccepted: (domain.visible ? domain : password).forceActiveFocus()
     }
     PlainField {
         id: domain
         visible: !prompt.question && prompt.mounter.needsDomain
         Layout.fillWidth: true
         placeholderText: qsTr("Domain or workgroup")
+        label: qsTr("domain")
+        glyph: "domain"
         onAccepted: password.forceActiveFocus()
     }
     PlainField {
@@ -83,7 +88,9 @@ FolioDialog {
         visible: !prompt.question
         Layout.fillWidth: true
         placeholderText: qsTr("Password")
-        echoMode: TextInput.Password
+        label: qsTr("password")
+        revealable: true
+        echoMode: revealed ? TextInput.Normal : TextInput.Password
         onAccepted: prompt.submit()
     }
 
@@ -91,7 +98,23 @@ FolioDialog {
         id: rememberBox
         visible: !prompt.question && prompt.mounter.canRemember
         Layout.fillWidth: true
-        text: qsTr("Remember the password in the keyring")
+        // GVfs's, kept in the keyring, or the kernel's, kept by the system: from
+        // here, both mount the next time without asking.
+        text: qsTr("Remember credentials (auto mounts on first access)")
+    }
+    // GVfs asking again, after the server turned the last answer down: said
+    // above the buttons, ending where they end, in room kept for it so the
+    // card doesn't grow when it shows.
+    FolioText {
+        objectName: "retrying"
+        readonly property bool shown: !prompt.question && prompt.mounter.retrying === true
+        Layout.fillWidth: true
+        horizontalAlignment: Text.AlignRight
+        visible: !prompt.question
+        opacity: shown ? 1 : 0
+        text: qsTr("Wrong user name or password. Try again.")
+        color: theme.red
+        elide: Text.ElideRight
     }
 
     actions: [

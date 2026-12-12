@@ -35,9 +35,9 @@ place of `/usr/share/folio/plugins` (the user's folder still wins).
 ## A complete example
 
 This plugin lists the remote folders in Folio's bookmarks (the
-`sftp://` and `smb://` entries Folio's Pinned section leaves out) in a sidebar
-section called Servers, opens them through GVfs, and adds Share > Upload To
-with one entry per server.
+`sftp://` and `smb://` entries Folio's own Network section shows too) in a
+sidebar section called Servers, opens them through GVfs, and adds Share >
+Upload To with one entry per server.
 
 ```
 ~/.local/share/folio/plugins/servers/

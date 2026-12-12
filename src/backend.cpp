@@ -16,6 +16,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QStorageInfo>
+#include <QRegularExpression>
 #include <QUrl>
 #include <QtConcurrent>
 #include <cerrno>
@@ -42,10 +43,23 @@ Backend::Backend(const QString &home, QObject *parent)
     });
     connect(&m_mounter, &Mounter::mounted, this, [this](const QString &folder) {
         setBusy({});
+        if (m_mountKeep)
+            emit serverConnected(m_mountAddress, m_mountLabel, {});
         // The mount's folder is known now, so the plugin's row can light up.
         if (m_plugins)
             m_plugins->mountsChanged();
         arrive(folder);
+    });
+    connect(&m_kernelShares, &KernelShares::mounted, this, [this](const QString &address, const QString &folder) {
+        if (address != m_kernelAddress)
+            return;
+        emit serverConnected(address, m_kernelName, m_kernelOptions);
+        m_kernelAddress.clear();
+        openKernelFolder(folder, m_kernelName.isEmpty() ? QFileInfo(folder).fileName() : m_kernelName);
+    });
+    connect(&m_kernelShares, &KernelShares::failed, this, [this](const QString &error) {
+        m_kernelAddress.clear();
+        setMessage(error);
     });
     connect(&m_mounter, &Mounter::failed, this, [this](const QString &error) {
         setBusy({});
@@ -329,7 +343,49 @@ void Backend::navigate(const QString &path, bool selectFirst) {
     go(path, true, selectFirst ? Arrival::First : Arrival::Unselected);
 }
 
+void Backend::openKernelFolder(const QString &folder, const QString &name) {
+    stopOpeningKernel();
+    const quint64 ticket = ++*m_kernelOpening;
+    m_kernelOpeningPending = true;
+    setBusy(tr("Opening %1…").arg(name));
+    // Its own threads, not Qt's shared pool: one stuck on a server that's
+    // gone holds up nothing else, nor Folio's quitting.
+    static QThreadPool *const probes = [] {
+        auto *pool = new QThreadPool;
+        pool->setMaxThreadCount(4);
+        return pool;
+    }();
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, ticket, folder, name] {
+        watcher->deleteLater();
+        // Something else was opened meanwhile: that's where the user is.
+        if (ticket != m_kernelOpening->load())
+            return;
+        m_kernelOpeningPending = false;
+        setBusy({});
+        if (watcher->result())
+            navigate(folder);
+        else
+            setMessage(tr("Couldn't open %1: the server didn't answer.").arg(name));
+    });
+    watcher->setFuture(QtConcurrent::run(probes, [probe = m_kernelProbe, folder, latest = m_kernelOpening, ticket] {
+        // Gone past already, before its turn came.
+        if (latest->load() != ticket)
+            return false;
+        return probe(folder);
+    }));
+}
+
+void Backend::stopOpeningKernel() {
+    if (!m_kernelOpeningPending)
+        return;
+    ++*m_kernelOpening;
+    m_kernelOpeningPending = false;
+    setBusy({});
+}
+
 bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
+    stopOpeningKernel();
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
@@ -508,12 +564,17 @@ void Backend::openItem(const QString &path) {
     }
 }
 
-void Backend::mount(const QString &url, const QString &name, bool verified) {
+void Backend::mount(const QString &url, const QString &name, bool verified, bool keep, const QString &label) {
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
+    m_mountKeep = keep;
+    m_mountAddress = url;
+    m_mountLabel = label;
     // Mounted already (by Folio or another app): straight there.
     const QString folder = Mounter::destinationFor(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {
+        if (keep)
+            emit serverConnected(url, label, {});
         arrive(folder);
         return;
     }
@@ -531,6 +592,108 @@ void Backend::arrive(const QString &folder) {
         navigate(target.filePath());
     else
         showItem(target.filePath());
+}
+
+void Backend::connectTo(const QString &address, const QString &name) {
+    QString problem;
+    const QString url = serverAddress(address, &problem);
+    if (url.isEmpty()) {
+        setMessage(problem.isEmpty() ? tr("%1 isn't a server's address.").arg(address) : problem);
+        return;
+    }
+    if (!m_mounter.busy())
+        mount(url, name.trimmed().isEmpty() ? QUrl(url).host() : name.trimmed(), false, true, name.trimmed());
+}
+
+void Backend::connectKernel(const QString &address, const QVariantMap &options, const QString &name) {
+    QString problem;
+    const QString url = serverAddress(address, &problem);
+    if (url.isEmpty() || QUrl(url).scheme() != "smb") {
+        setMessage(problem.isEmpty() ? tr("%1 isn't a Windows or Samba share.").arg(address) : problem);
+        return;
+    }
+    // One at a time: the share being mounted keeps its place, so it still
+    // opens and is saved when it's done.
+    if (m_kernelShares.busy()) {
+        setMessage(tr("Wait for the share being mounted to finish."));
+        return;
+    }
+    m_kernelAddress = url;
+    m_kernelName = name.trimmed();
+    m_kernelOptions = options;
+    m_kernelShares.open(url, options);
+}
+
+QVariantMap Backend::serverFromFields(const QString &kind, const QString &server, const QString &folder,
+                                      const QString &user, const QString &scheme) {
+    const QString host = server.trimmed();
+    QString problem;
+    // A whole address pasted in (smb://nas/share, \\nas\share) is taken as it is.
+    if (host.contains("://") || host.startsWith("\\\\")) {
+        const QString address = serverAddress(host, &problem);
+        if (address.isEmpty())
+            return {{"problem", problem.isEmpty() ? tr("%1 isn't a server's address.").arg(host) : problem}};
+        return {{"address", address}};
+    }
+    if (host.isEmpty())
+        return {{"problem", tr("Enter the server's name or address.")}};
+    if (host.contains('/') || host.contains('@') || host.contains(QRegularExpression("\\s")))
+        return {{"problem", tr("Enter the server alone, as in nas.local or 192.168.1.10.")}};
+    static const QHash<QString, QString> schemes{{"smb", "smb"}, {"nfs", "nfs"}, {"sftp", "sftp"},
+                                                 {"dav", "davs"}, {"ftp", "ftp"}};
+    if (!schemes.contains(kind))
+        return {{"problem", tr("Choose what kind of server it is.")}};
+    // An address edited or pasted keeps its own: plain WebDAV stays plain,
+    // FTP over TLS stays over TLS.
+    static const QHash<QString, QString> kindOf{{"smb", "smb"}, {"nfs", "nfs"}, {"sftp", "sftp"}, {"dav", "dav"},
+                                               {"davs", "dav"}, {"ftp", "ftp"}, {"ftps", "ftp"}};
+    const QString wanted = kindOf.value(scheme) == kind ? scheme : schemes.value(kind);
+    QString path = folder.trimmed();
+    while (path.startsWith('/'))
+        path.remove(0, 1);
+    // A Windows or Samba server is mounted one shared folder at a time.
+    if (kind == "smb" && path.isEmpty())
+        return {{"problem", tr("Enter the shared folder, as in %1/share.").arg(host)}};
+    // An NFS server exports folders, with no list to pick one from, and
+    // lets in machines rather than users.
+    if (kind == "nfs" && path.isEmpty())
+        return {{"problem", tr("Enter the exported folder, as in /srv/share.")}};
+    QUrl url;
+    url.setScheme(wanted);
+    // A host with a port, or an IPv6 address in brackets, as QUrl reads it.
+    const QUrl parsed(wanted + "://" + host);
+    if (!parsed.isValid() || parsed.host().isEmpty())
+        return {{"problem", tr("%1 isn't a server's name or address.").arg(host)}};
+    url.setHost(parsed.host());
+    url.setPort(parsed.port());
+    if (!user.trimmed().isEmpty() && kind != "nfs")
+        url.setUserName(user.trimmed());
+    url.setPath("/" + path, QUrl::DecodedMode);
+    const QString address = serverAddress(url.toString(QUrl::FullyEncoded), &problem);
+    if (address.isEmpty())
+        return {{"problem", problem.isEmpty() ? tr("%1 isn't a server's name or address.").arg(host) : problem}};
+    return {{"address", address}};
+}
+
+QVariantMap Backend::fieldsFromAddress(const QString &text) {
+    const QString address = serverAddress(text);
+    if (address.isEmpty())
+        return {};
+    const QUrl url(address);
+    static const QHash<QString, QString> kinds{{"smb", "smb"}, {"nfs", "nfs"}, {"sftp", "sftp"}, {"dav", "dav"},
+                                               {"davs", "dav"}, {"ftp", "ftp"}, {"ftps", "ftp"}};
+    if (!kinds.contains(url.scheme()))
+        return {};
+    QString server = url.host().contains(':') ? "[" + url.host() + "]" : url.host();
+    if (url.port() >= 0)
+        server += ":" + QString::number(url.port());
+    QString folder = url.path(QUrl::FullyDecoded);
+    while (folder.startsWith('/'))
+        folder.remove(0, 1);
+    while (folder.endsWith('/'))
+        folder.chop(1);
+    return {{"kind", kinds.value(url.scheme())}, {"scheme", url.scheme()}, {"server", server}, {"folder", folder},
+            {"user", url.userName(QUrl::FullyDecoded)}};
 }
 
 QString Backend::serverAddress(const QString &text, QString *problem) {
@@ -896,6 +1059,8 @@ bool Backend::askPlugins() {
 }
 
 Backend::~Backend() {
+    // A share still being looked at is let be; its answer, dropped.
+    ++*m_kernelOpening;
     liveBackends().removeOne(this);
     // Cancel any queued details reads, archive listings, or plugin details
     // commands before they start work for a window that is going away.
@@ -944,7 +1109,7 @@ bool Backend::goTyped(const QString &text) {
     QString problem;
     if (const QString address = serverAddress(text, &problem); !address.isEmpty()) {
         if (!m_mounter.busy())
-            mount(address, QUrl(address).host(), false);
+            mount(address, QUrl(address).host(), false, true);
         return true;
     }
     if (!problem.isEmpty()) {

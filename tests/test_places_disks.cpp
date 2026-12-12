@@ -1,5 +1,6 @@
 #include "test_helpers.h"
 
+#include <QClipboard>
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -11,12 +12,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSemaphore>
 #include <QSignalSpy>
+#include <QTimer>
+#include <QUuid>
 
 #include <sys/stat.h>
+#include <functional>
 #include <thread>
 
 #include "mounter.h"
+#include "remotemounts.h"
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
 // keyword.
@@ -175,6 +181,46 @@ private slots:
         ask();
         mounter.providePassword("me", "right", "");
         QVERIFY(QString::fromUtf8(g_mount_operation_get_domain(operation)).isEmpty());
+    }
+
+    void mounterOffersOnlyTheUserAskedFor()
+    {
+        // GVfs offers the local user, rarely the one on another machine:
+        // the request starts empty, unless the address names one, or one
+        // was typed for this mount already (asked again after a wrong
+        // password).
+        QTemporaryDir dir;
+        Mounter mounter;
+        mounter.mount(QUrl::fromLocalFile(dir.path()).toString(), false);
+        GMountOperation *operation = mounter.m_operation;
+        QVERIFY(operation);
+        g_object_ref(operation);
+        const auto release = qScopeGuard([&] { g_object_unref(operation); });
+        const auto ask = [&] {
+            g_signal_emit_by_name(operation, "ask-password", "Sign in", "localme", "",
+                                  GAskPasswordFlags(G_ASK_PASSWORD_NEED_PASSWORD | G_ASK_PASSWORD_NEED_USERNAME));
+        };
+        ask();
+        QVERIFY(mounter.user().isEmpty());
+        mounter.providePassword("alice", "wrong");
+        ask();
+        QCOMPARE(mounter.user(), QString("alice"));
+        mounter.cancel();
+
+        Mounter named;
+        const QString address = "sftp://bob@" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".invalid/";
+        named.mount(address, false);
+        GMountOperation *second = named.m_operation;
+        QVERIFY(second);
+        g_signal_emit_by_name(second, "ask-password", "Sign in", "localme", "", G_ASK_PASSWORD_NEED_PASSWORD);
+        QCOMPARE(named.user(), QString("bob"));
+        // Corrected in the prompt and turned down: asked again, the
+        // correction stays.
+        named.providePassword("robert", "wrong");
+        g_signal_emit_by_name(second, "ask-password", "Sign in", "localme", "", G_ASK_PASSWORD_NEED_PASSWORD);
+        QCOMPARE(named.user(), QString("robert"));
+        QVERIFY(named.retrying());
+        named.cancel();
     }
 
     void placesListEveryFolderInHome()
@@ -2266,6 +2312,8 @@ private slots:
     void lazyMountPromptInitializesAndFocuses()
     {
         QTemporaryDir dir;
+        // Kept the last time once, as earlier Folio did: it's never carried
+        // over now.
         {
             QSettings s;
             s.setValue("connect/rememberPassword", true);
@@ -2303,13 +2351,17 @@ private slots:
             auto *userField = findChildProp(dialog, "placeholderText", QStringLiteral("User"));
             auto *domainField = findChildProp(dialog, "placeholderText", QStringLiteral("Domain or workgroup"));
             auto *passwordField = findChildProp(dialog, "placeholderText", QStringLiteral("Password"));
-            auto *rememberBox = findChildProp(dialog, "text", QStringLiteral("Remember the password in the keyring"), true);
+            auto *rememberBox = findChildProp(dialog, "text", QStringLiteral("Remember credentials (auto mounts on first access)"), true);
             QVERIFY(userField && domainField && passwordField && rememberBox);
             QCOMPARE(userField->property("text").toString(), user);
             QCOMPARE(domainField->property("text").toString(), domain);
             QCOMPARE(passwordField->property("text").toString(), QString());
-            QVERIFY(rememberBox->property("checked").toBool());
+            QVERIFY(!rememberBox->property("checked").toBool());
             QVERIFY(passwordField->hasActiveFocus());
+            // Filled in, each field says which it is.
+            auto *label = userField->findChild<QQuickItem *>("fieldLabel");
+            QVERIFY(label && label->isVisible());
+            QCOMPARE(label->property("text").toString(), QString("user"));
         };
 
         // 1) FolderPane.qml pattern: Loader { active: backend.mounter.asking; visible: active }.
@@ -2320,6 +2372,11 @@ private slots:
 
             askPassword(QStringLiteral("alice"), QStringLiteral("CORP"));
             checkOpen(host, QStringLiteral("alice"), QStringLiteral("CORP"));
+            // Kept in the keyring only when asked for, this time.
+            auto *remember = findChildProp(host.loader->property("item").value<QQuickItem *>(), "text",
+                                           QStringLiteral("Remember credentials (auto mounts on first access)"), true);
+            QVERIFY(remember);
+            remember->setProperty("checked", true);
             for (const char ch : QByteArrayLiteral("s3cr3t"))
                 QTest::keyClick(host.window, ch);
             QTest::keyClick(host.window, Qt::Key_Return);
@@ -2330,9 +2387,57 @@ private slots:
             QCOMPARE(g_mount_operation_get_password_save(op), G_PASSWORD_SAVE_PERMANENTLY);
             QTRY_VERIFY(host.fallback->hasActiveFocus());
 
+            // Turned down, GVfs asks again: the prompt says so, and the eye
+            // shows what's typed, hidden again on the next request.
+            {
+                mounter->m_retrying = true;
+                askPassword(QStringLiteral("alice"), QStringLiteral("CORP"));
+                checkOpen(host, QStringLiteral("alice"), QStringLiteral("CORP"));
+                auto *dialog = host.loader->property("item").value<QQuickItem *>();
+                auto *wrong = dialog->findChild<QQuickItem *>("retrying");
+                QVERIFY(wrong && wrong->isVisible() && wrong->opacity() == 1);
+                auto *passwordField = findChildProp(dialog, "placeholderText", QStringLiteral("Password"));
+                auto *reveal = passwordField->findChild<QQuickItem *>("reveal");
+                QVERIFY(reveal && reveal->isVisible());
+                QCOMPARE(passwordField->property("echoMode").toInt(), 2 /* Password */);
+                // The user and the domain say what goes in them with a
+                // glyph where the password has its eye.
+                for (const QString &hint : {QStringLiteral("User"), QStringLiteral("Domain or workgroup")}) {
+                    auto *glyph = findChildProp(dialog, "placeholderText", hint)->findChild<QQuickItem *>("fieldGlyph");
+                    QVERIFY(glyph && glyph->isVisible());
+                }
+                QVERIFY(!passwordField->findChild<QQuickItem *>("fieldGlyph")->isVisible());
+                // At the field's start, with what's typed after it.
+                QVERIFY(reveal->mapToItem(passwordField, QPointF(reveal->width(), 0)).x()
+                        <= passwordField->property("leftPadding").toReal());
+                QMetaObject::invokeMethod(reveal, "clicked");
+                QCOMPARE(passwordField->property("echoMode").toInt(), 0 /* Normal */);
+                // And from the keyboard: Tab from the password reaches it,
+                // Space and Enter turn it.
+                passwordField->forceActiveFocus();
+                QTest::keyClick(host.window, Qt::Key_Tab);
+                QTRY_VERIFY(reveal->hasActiveFocus());
+                QTest::keyClick(host.window, Qt::Key_Space);
+                QCOMPARE(passwordField->property("echoMode").toInt(), 2 /* Password */);
+                QTest::keyClick(host.window, Qt::Key_Return);
+                QCOMPARE(passwordField->property("echoMode").toInt(), 0 /* Normal */);
+                QVERIFY(mounter->asking());
+                QTest::keyClick(host.window, Qt::Key_Escape);
+                QTRY_VERIFY(!mounter->asking());
+                mounter->m_retrying = false;
+            }
+
             // Subsequent open starts fresh and cancels on Escape.
             askPassword(QStringLiteral("bob"), QStringLiteral("STUDIO"));
             checkOpen(host, QStringLiteral("bob"), QStringLiteral("STUDIO"));
+            {
+                auto *dialog = host.loader->property("item").value<QQuickItem *>();
+                // Its room is kept, empty.
+                auto *wrong = dialog->findChild<QQuickItem *>("retrying");
+                QVERIFY(wrong->isVisible() && wrong->opacity() == 0);
+                QCOMPARE(findChildProp(dialog, "placeholderText", QStringLiteral("Password"))->property("echoMode").toInt(),
+                         2 /* Password */);
+            }
             QTest::keyClick(host.window, Qt::Key_Escape);
             QTRY_VERIFY(!mounter->asking());
             QTRY_VERIFY(host.fallback->hasActiveFocus());
@@ -3503,6 +3608,886 @@ private slots:
         QTRY_VERIFY(places.m_releasingRoots.isEmpty());
         QCOMPARE(failedSpy.count(), 0);
         QCOMPARE(fake->calls, QStringList{"unmount " + at + "nvme0n1p4"});
+    }
+
+    void placesKeepsServersInTheNetworkSection()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath(".config/folio"));
+        QVERIFY(QDir(home.path()).mkpath("Elsewhere/Work"));
+        const QString bookmarks = home.filePath(".config/folio/bookmarks.json");
+        auto write = [&](const QJsonArray &entries) {
+            QFile file(bookmarks);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(entries).toJson());
+        };
+        const auto entry = [](const QString &uri, const QString &label = {}) {
+            return QJsonObject{{"uri", uri}, {"label", label}};
+        };
+        // A pinned folder, two servers (one written twice, a slash and a
+        // capital apart), and an address Folio can't mount, as Nautilus
+        // and earlier Folio left them.
+        write({entry(QUrl::fromLocalFile(home.filePath("Elsewhere/Work")).toString()),
+               entry("smb://nas/fotos/"), entry("smb://NAS/fotos"),
+               entry("sftp://me@server/", "Server"), entry("mailto:someone@example.com")});
+        Places places(home.path());
+        const auto names = [&] {
+            QStringList out;
+            for (const QVariant &row : places.network())
+                out << row.toMap().value("name").toString();
+            return out;
+        };
+        QCOMPARE(places.pinned().size(), 1);
+        QCOMPARE(names(), (QStringList{"fotos", "Server"}));
+        const QVariantMap fotos = places.network().first().toMap();
+        QCOMPARE(fotos.value("address").toString(), QString("smb://nas/fotos/"));
+        QCOMPARE(fotos.value("kind").toString(), QString("SMB"));
+        QCOMPARE(fotos.value("host").toString(), QString("nas"));
+        QCOMPARE(fotos.value("icon").toString(), QString("server"));
+        QVERIFY(fotos.value("mount").toString().isEmpty());
+        QCOMPARE(places.network().last().toMap().value("kind").toString(), QString("SFTP"));
+
+        // Kept once connected; again, it's the same one, only given a name.
+        QSignalSpy changed(&places, &Places::changed);
+        places.keepServer("davs://cloud.example.com/remote.php/dav/files/me/");
+        QCOMPARE(names(), (QStringList{"fotos", "Server", "me"}));
+        QCOMPARE(changed.count(), 1);
+        places.keepServer("smb://nas/fotos");
+        QCOMPARE(changed.count(), 1);
+        places.keepServer("smb://nas/fotos", "Photos");
+        QCOMPARE(names(), (QStringList{"Photos", "Server", "me"}));
+        // Not a server's address: nothing kept.
+        places.keepServer("file:///tmp");
+        places.keepServer("https://example.com/");
+        QCOMPARE(names(), (QStringList{"Photos", "Server", "me"}));
+
+        // Edited where it is: a new address and name, or its own name again,
+        // which is no name of its own.
+        places.editServer("sftp://me@server/", "sftp://me@server:2222/srv", "Server");
+        QCOMPARE(places.network().at(1).toMap().value("address").toString(), QString("sftp://me@server:2222/srv"));
+        places.editServer("smb://nas/fotos", "smb://nas/fotos", "fotos");
+        QCOMPARE(names(), (QStringList{"fotos", "Server", "me"}));
+        // Changed to the address of another one kept: one row, where the
+        // edited one was.
+        places.editServer("davs://cloud.example.com/remote.php/dav/files/me/", "smb://nas/fotos", "Both");
+        QCOMPARE(names(), (QStringList{"Server", "Both"}));
+
+        // Passwords are kept by host and kind of server, whatever the folder.
+        QVERIFY(Places::sameSignIn("smb://nas/fotos", "smb://NAS/backups/"));
+        QVERIFY(Places::sameSignIn("sftp://me@server:2222/srv", "sftp://you@server/home"));
+        QVERIFY(!Places::sameSignIn("sftp://me@server/srv", "sftp://me@other/srv"));
+        QVERIFY(!Places::sameSignIn("sftp://server/srv", "smb://server/srv"));
+        // As Connect to Server's Edit… asks it, through the object.
+        bool alike = false;
+        QVERIFY(QMetaObject::invokeMethod(&places, "sameSignIn", Q_RETURN_ARG(bool, alike),
+                                          Q_ARG(QString, "smb://nas/a"), Q_ARG(QString, "smb://nas/b")));
+        QVERIFY(alike);
+
+        // Removed, and the next Folio still has the rest, pins untouched.
+        places.removeServer("sftp://me@server:2222/srv");
+        QCOMPARE(names(), (QStringList{"Both"}));
+        Places again(home.path());
+        QCOMPARE(again.network().size(), 1);
+        QCOMPARE(again.pinned().size(), 1);
+
+        // A share the kernel mounts keeps its options, said in its row
+        // and read back by the next Folio; set again, they change; a name
+        // alone leaves them be.
+        const QVariantMap options{{"version", "3.0"}, {"seal", true}};
+        places.keepServer("smb://files/data", {}, options);
+        const auto row = [&](const Places &from, const QString &address) {
+            for (const QVariant &r : from.network())
+                if (r.toMap().value("address") == address)
+                    return r.toMap();
+            return QVariantMap();
+        };
+        QCOMPARE(row(places, "smb://files/data").value("kernel").toMap(), options);
+        QCOMPARE(row(places, "smb://files/data").value("kind").toString(), QString("SMB, kernel"));
+        // Not mounted, nor kept by the system: nothing to open yet.
+        QVERIFY(row(places, "smb://files/data").value("path").toString().isEmpty());
+        {
+            Places reread(home.path());
+            QCOMPARE(row(reread, "smb://files/data").value("kernel").toMap(), options);
+        }
+        const QVariantMap hard{{"version", "3.0"}, {"hard", true}};
+        places.keepServer("smb://files/data", {}, hard);
+        QCOMPARE(row(places, "smb://files/data").value("kernel").toMap(), hard);
+        places.keepServer("smb://files/data", "Data");
+        QCOMPARE(row(places, "smb://files/data").value("kernel").toMap(), hard);
+        // Edited to be mounted through GVfs again: no options left.
+        places.editServer("smb://files/data", "smb://files/data", "Data");
+        QVERIFY(row(places, "smb://files/data").value("kernel").toMap().isEmpty());
+        QCOMPARE(row(places, "smb://files/data").value("kind").toString(), QString("SMB"));
+        places.removeServer("smb://files/data");
+        QCOMPARE(names(), (QStringList{"Both"}));
+
+        // Named by the address alone: its last folder, else the host.
+        QCOMPARE(Places::serverName("smb://nas/My%20Photos/"), QString("My Photos"));
+        QCOMPARE(Places::serverName("smb://nas/share/2025"), QString("2025"));
+        QCOMPARE(Places::serverName("sftp://host/"), QString("host"));
+    }
+
+    void remoteMountsMatchAddressesWithOrWithoutTheUser()
+    {
+        const QString smb = QStringLiteral("smb:") + "//";
+        QVERIFY(RemoteMounts::covers(smb + "nas/share/", smb + "nas/share"));
+        QVERIFY(RemoteMounts::covers(smb + "nas/share/", smb + "nas/share/sub/dir"));
+        // Signed in as someone, kept without them, or the other way round.
+        QVERIFY(RemoteMounts::covers(smb + "me@nas/share/", smb + "nas/share/"));
+        QVERIFY(RemoteMounts::covers(smb + "nas/share/", smb + "me@nas/share"));
+        QVERIFY(RemoteMounts::covers(smb + "NAS/share/", smb + "nas/share"));
+        QVERIFY(!RemoteMounts::covers(smb + "nas/share/", smb + "nas/shared"));
+        QVERIFY(!RemoteMounts::covers(smb + "nas/share/", smb + "other/share"));
+        QVERIFY(!RemoteMounts::covers(smb + "nas/share/", QStringLiteral("sftp:") + "//nas/share"));
+        QVERIFY(RemoteMounts::covers(QStringLiteral("sftp:") + "//nas/", QStringLiteral("sftp:") + "//me@nas/srv"));
+        QVERIFY(!RemoteMounts::covers(QStringLiteral("sftp:") + "//nas:2222/", QStringLiteral("sftp:") + "//nas/srv"));
+        // Someone else's mount isn't ours, though one without a user is.
+        QVERIFY(!RemoteMounts::covers(QStringLiteral("sftp:") + "//alice@nas/", QStringLiteral("sftp:") + "//bob@nas/srv"));
+        QVERIFY(RemoteMounts::covers(QStringLiteral("sftp:") + "//alice@nas/", QStringLiteral("sftp:") + "//alice@nas/srv"));
+        // A Windows share is named in any case.
+        QVERIFY(RemoteMounts::covers(smb + "nas/projetos/", smb + "NAS/Projetos/Contas"));
+        QVERIFY(!RemoteMounts::covers(QStringLiteral("sftp:") + "//nas/srv/", QStringLiteral("sftp:") + "//nas/SRV"));
+        // ".." goes no further up than the server's top, and not out of a share.
+        QVERIFY(!RemoteMounts::covers(smb + "nas/share/", smb + "nas/share/../other"));
+        QVERIFY(RemoteMounts::covers(QStringLiteral("sftp:") + "//nas/", QStringLiteral("sftp:") + "//nas/../../tmp"));
+    }
+
+    void connectToServerMakesAddressesFromItsFields()
+    {
+        const auto address = [](const QString &kind, const QString &server, const QString &folder = {},
+                                const QString &user = {}) {
+            return Backend::serverFromFields(kind, server, folder, user).value("address").toString();
+        };
+        const auto problem = [](const QString &kind, const QString &server, const QString &folder = {}) {
+            return Backend::serverFromFields(kind, server, folder, {}).value("problem").toString();
+        };
+        QCOMPARE(address("smb", "nas.local", "fotos"), QString("smb://nas.local/fotos"));
+        QCOMPARE(address("smb", " nas ", "/My Photos/", "me"), QString("smb://me@nas/My%20Photos/"));
+        QCOMPARE(address("sftp", "server:2222", {}, "me"), QString("sftp://me@server:2222/"));
+        QCOMPARE(address("sftp", "[fe80::1]", "srv"), QString("sftp://[fe80::1]/srv"));
+        // WebDAV over HTTPS; a plain dav:// address has to be pasted whole.
+        QCOMPARE(address("dav", "cloud.example.com", "remote.php/dav"), QString("davs://cloud.example.com/remote.php/dav"));
+        QCOMPARE(address("ftp", "files.example.com"), QString("ftp://files.example.com/"));
+        // A whole address pasted in wins over the rest, a Windows one too.
+        QCOMPARE(address("sftp", "smb://nas/share", "ignored"), QString("smb://nas/share"));
+        QCOMPARE(address("smb", "\\\\nas\\share\\dir"), QString("smb://nas/share/dir"));
+
+        QVERIFY(!problem("smb", "").isEmpty());
+        QVERIFY(problem("smb", "nas").contains("shared folder"));
+        QVERIFY(!problem("smb", "nas/share").isEmpty());
+        QVERIFY(!problem("smb", "me@nas", "share").isEmpty());
+        QVERIFY(!problem("gopher", "nas", "share").isEmpty());
+        QVERIFY(!problem("sftp", "smb://me:secret@nas/share").isEmpty());
+
+        // And back, for editing a kept server.
+        QCOMPARE(Backend::fieldsFromAddress("smb://me@nas/My%20Photos/"),
+                 (QVariantMap{{"kind", "smb"}, {"scheme", "smb"}, {"server", "nas"}, {"folder", "My Photos"}, {"user", "me"}}));
+        // The scheme an address had is kept: FTP over TLS isn't made plain
+        // FTP, nor plain WebDAV made HTTPS.
+        const auto rebuilt = [](const QString &address) {
+            const QVariantMap f = Backend::fieldsFromAddress(address);
+            return Backend::serverFromFields(f.value("kind").toString(), f.value("server").toString(),
+                                             f.value("folder").toString(), f.value("user").toString(),
+                                             f.value("scheme").toString()).value("address").toString();
+        };
+        QCOMPARE(rebuilt("ftps://me@files.example/in"), QString("ftps://me@files.example/in"));
+        QCOMPARE(rebuilt("dav://intranet/docs"), QString("dav://intranet/docs"));
+        QCOMPARE(rebuilt("davs://cloud/dav"), QString("davs://cloud/dav"));
+        // A scheme of another kind is no hint.
+        QCOMPARE(Backend::serverFromFields("dav", "cloud", "x", {}, "ftps").value("address").toString(), QString("davs://cloud/x"));
+        // NFS: an exported folder, and no user.
+        QCOMPARE(rebuilt("nfs://store/srv/share"), QString("nfs://store/srv/share"));
+        QCOMPARE(Backend::serverFromFields("nfs", "store", "/srv/share", "me").value("address").toString(),
+                 QString("nfs://store/srv/share"));
+        QVERIFY(!Backend::serverFromFields("nfs", "store", "", {}).value("problem").toString().isEmpty());
+        QCOMPARE(Backend::fieldsFromAddress("davs://cloud:8443/dav").value("server").toString(), QString("cloud:8443"));
+        QCOMPARE(Backend::fieldsFromAddress("davs://cloud:8443/dav").value("kind").toString(), QString("dav"));
+        QCOMPARE(Backend::fieldsFromAddress("sftp://[fe80::1]/").value("server").toString(), QString("[fe80::1]"));
+        QVERIFY(Backend::fieldsFromAddress("/home/me").isEmpty());
+        QCOMPARE(Backend::fieldsFromAddress("nfs://host/export").value("kind").toString(), QString("nfs"));
+    }
+
+    void sidebarNetworkSectionConnectsAndDisconnects()
+    {
+        QTemporaryDir dir;
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"), dir.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 600; height: 560; visible: true
+                property var calls: []
+                function note(what) { win.calls = win.calls.concat([what]) }
+                property QtObject fileOps: QtObject {
+                    function driveAt(p) { return ({}) }
+                    function canDrop() { return false }
+                    function localPaths() { return [] }
+                }
+                property QtObject places: QtObject {
+                    signal failed(string message)
+                    signal mounted(string volume, string root, string identity, string volumeKey)
+                    property var mounting: ({})
+                    property string home: "/tmp/home"
+                    property var system: ({ path: "/", icon: "drive", free: -1 })
+                    property var places: []
+                    property var pinned: []
+                    property var network: [
+                        { name: "Photos", address: "photos-on-nas", kind: "SMB", host: "nas", icon: "server",
+                          mount: "/run/user/1000/gvfs/smb-share:server=nas,share=fotos",
+                          path: "/run/user/1000/gvfs/smb-share:server=nas,share=fotos" },
+                        { name: "Backups", address: "backups-over-sftp", kind: "SFTP", host: "backup", icon: "server",
+                          mount: "", path: "" }
+                    ]
+                    property var views: []
+                    property var devices: []
+                    function disconnectServer(address) { win.note("disconnect " + address) }
+                    function removeServer(address) { win.note("remove " + address) }
+                    function forgetServerPassword(address) { win.note("forget " + address) }
+                }
+                property QtObject plugins: QtObject {
+                    property var sections: []
+                    property var marks: ({})
+                }
+                QtObject {
+                    id: pane
+                    property string currentPath: "/etc"
+                    property var paneFileOps: win.fileOps
+                    property string viewMode: "list"
+                    property var currentSort: ({ glyph: "sort-name", tip: "Sorted by name" })
+                    property var sortOrders: []
+                    property QtObject paneBackend: QtObject {
+                        property string path: pane.currentPath
+                        function navigate(to) { pane.currentPath = to; win.note("navigate " + to) }
+                        function connectTo(address) { win.note("connect " + address) }
+                        function showMessage(m) {}
+                    }
+                    function startAt(to) {}
+                    function focusView() {}
+                    function openConnect(server) {
+                        const which = server ? server.address : "new"
+                        win.note("dialog " + which)
+                    }
+                }
+                property var backend: pane.paneBackend
+                Sidebar {
+                    id: sidebar
+                    objectName: "sidebar"
+                    width: 220; height: parent.height
+                    pane: pane
+                }
+                function serverMenu() {
+                    const loader = Array.from(sidebar.children).find(c => c.source && String(c.source).endsWith("ServerMenu.qml"))
+                    return loader ? loader.item : null
+                }
+                function rowNamed(label) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === label && item.clicked)
+                            return item
+                        for (let i = 0; i < item.children.length; ++i)
+                            stack.push(item.children[i])
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarNetworkTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *sidebar = root->findChild<QQuickItem *>("sidebar");
+        QVERIFY(sidebar);
+        const auto row = [&](const QString &name) {
+            QVariant result;
+            QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
+            return result.value<QQuickItem *>();
+        };
+        const auto calls = [&] { return root->property("calls").toStringList(); };
+        const auto click = [&](QQuickItem *item) {
+            const QPointF middle(item->width() / 2, item->height() / 2);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, item->mapToScene(middle).toPoint());
+        };
+        QQuickItem *photos = row("Photos");
+        QQuickItem *backups = row("Backups");
+        QQuickItem *connectRow = row("Add Server…");
+        QVERIFY(photos && backups && connectRow);
+        QCOMPARE(photos->property("detail").toString(), QString("SMB · nas"));
+        // Where the section starts, among the rows the keyboard goes through.
+        const int at = sidebar->property("networkAt").toInt();
+        QCOMPARE(sidebar->property("viewsAt").toInt(), at + 3);
+
+        // A mounted one opens its folder; one that isn't is connected to;
+        // the last row asks for a new one.
+        click(photos);
+        QTRY_COMPARE(calls().last(), QString("navigate /run/user/1000/gvfs/smb-share:server=nas,share=fotos"));
+        click(backups);
+        QTRY_COMPARE(calls().last(), QString("connect backups-over-sftp"));
+        click(connectRow);
+        QTRY_COMPARE(calls().last(), QString("dialog new"));
+
+        // (The addresses are only passed along, so the test's are names: a
+        // "//" in this QML would read to moc as a comment.)
+        // The keyboard does the same, Return on each row.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", at + 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(calls().last(), QString("connect backups-over-sftp"));
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", at + 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(calls().last(), QString("dialog new"));
+
+        // Only a mounted one shows the button that disconnects it, in place
+        // of its icon, while it has the keyboard.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", at + 1);
+        auto *backupsButton = backups->findChild<QQuickItem *>("disconnect");
+        QVERIFY(backupsButton && !backupsButton->isVisible());
+        sidebar->setProperty("cursor", at + 0);
+        auto *photosButton = photos->findChild<QQuickItem *>("disconnect");
+        QTRY_VERIFY(photosButton && photosButton->isVisible());
+        click(photosButton);
+        QTRY_COMPARE(calls().last(), QString("disconnect photos-on-nas"));
+
+        // Its menu, from the keyboard: Connect (it isn't), Edit…,
+        // Disconnect (only once it is), Forget Password, Remove.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", at + 1);
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        const auto serverMenu = [&] {
+            QVariant m;
+            QMetaObject::invokeMethod(root.get(), "serverMenu", Q_RETURN_ARG(QVariant, m));
+            return m.value<QObject *>();
+        };
+        QTRY_VERIFY(serverMenu() && serverMenu()->property("visible").toBool());
+        QObject *menu = serverMenu();
+        auto menuItem = [&](int index) -> QQuickItem * {
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
+            return item;
+        };
+        QCOMPARE(menuItem(0)->property("text").toString(), QString("Connect"));
+        QCOMPARE(menuItem(1)->property("text").toString(), QString("Edit…"));
+        QCOMPARE(menuItem(2)->property("text").toString(), QString("Disconnect"));
+        QVERIFY(!menuItem(2)->isEnabled());
+        QCOMPARE(menuItem(3)->property("text").toString(), QString("Forget Password"));
+        QCOMPARE(menuItem(5)->property("text").toString(), QString("Remove"));
+        QVERIFY(QMetaObject::invokeMethod(menuItem(1), "triggered"));
+        QTRY_COMPARE(calls().last(), QString("dialog backups-over-sftp"));
+        QVERIFY(QMetaObject::invokeMethod(menuItem(3), "triggered"));
+        QTRY_COMPARE(calls().last(), QString("forget backups-over-sftp"));
+        QVERIFY(QMetaObject::invokeMethod(menuItem(5), "triggered"));
+        QTRY_COMPARE(calls().last(), QString("remove backups-over-sftp"));
+    }
+
+    void serversConnectedToByAddressAreKept()
+    {
+        // Mounted already (as GVfs said this session), so it's gone to at
+        // once, and kept: from the path bar under its own name, from Connect
+        // to Server under the one given.
+        QTemporaryDir home;
+        Backend backend(home.path());
+        QSignalSpy kept(&backend, &Backend::serverConnected);
+        Mounter::known()["smb://nas/share"] = home.path();
+        QVERIFY(backend.goTyped("smb://nas/share"));
+        QCOMPARE(kept.count(), 1);
+        QCOMPARE(kept.last().at(0).toString(), QString("smb://nas/share"));
+        QVERIFY(kept.last().at(1).toString().isEmpty());
+        QTRY_COMPARE(backend.path(), home.path());
+        backend.connectTo("smb://nas/share", " Photos ");
+        QCOMPARE(kept.count(), 2);
+        QCOMPARE(kept.last().at(1).toString(), QString("Photos"));
+        // Not a server's address: said, nothing kept.
+        backend.connectTo("/tmp");
+        QCOMPARE(kept.count(), 2);
+        QVERIFY(!backend.message().isEmpty());
+        Mounter::known().remove("smb://nas/share");
+    }
+
+    void kernelSharesOpenWithoutHoldingUpTheWindow()
+    {
+        // A kept share is an automount: with its server away, looking at
+        // it waits out the mount's timeout. That's done off the window's
+        // thread, which goes on answering, and the folder opens once it
+        // answers.
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("share/sub"));
+        const QString share = home.filePath("share");
+        const QString other = home.filePath("share/sub");
+        Backend backend(home.path());
+        QSemaphore answer;
+        backend.m_kernelProbe = [&answer](const QString &folder) {
+            answer.acquire();
+            return QFileInfo(folder).isDir();
+        };
+        const auto release = qScopeGuard([&] { answer.release(8); });
+        QSignalSpy kept(&backend, &Backend::serverConnected);
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+
+        backend.m_kernelAddress = "smb://nas/data";
+        backend.m_kernelName = "Data";
+        emit backend.m_kernelShares.mounted("smb://nas/data", share);
+        QCOMPARE(kept.count(), 1);
+        QCOMPARE(backend.busy(), QString("Opening Data…"));
+        // The window goes on: a timer still fires, and it's still at home.
+        bool ticked = false;
+        QTimer::singleShot(10, [&] { ticked = true; });
+        QTRY_VERIFY(ticked);
+        QCOMPARE(backend.path(), home.path());
+        answer.release();
+        QTRY_COMPARE(backend.path(), share);
+        QVERIFY(backend.busy().isEmpty());
+
+        // Gone elsewhere meanwhile: that's where it stays.
+        backend.m_kernelAddress = "smb://nas/data";
+        emit backend.m_kernelShares.mounted("smb://nas/data", share);
+        QVERIFY(!backend.busy().isEmpty());
+        backend.navigate(other);
+        QTRY_COMPARE(backend.path(), other);
+        QVERIFY(backend.busy().isEmpty());
+        answer.release();
+        QTest::qWait(100);
+        QCOMPARE(backend.path(), other);
+
+        // Not answering as a folder: said, and nowhere gone.
+        backend.m_kernelProbe = [](const QString &) { return false; };
+        backend.m_kernelAddress = "smb://nas/data";
+        emit backend.m_kernelShares.mounted("smb://nas/data", share);
+        QTRY_VERIFY(backend.busy().isEmpty());
+        QCOMPARE(backend.path(), other);
+        QCOMPARE(backend.message(), QString("Couldn't open Data: the server didn't answer."));
+    }
+
+    void connectDialogMountsSharesWithTheKernelWhenAsked()
+    {
+        QTemporaryDir home;
+        Theme theme(home.filePath("theme"));
+        Translator translator(home.filePath("language"), home.path());
+        Backend realBackend(home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("realBackend", &realBackend);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 700; height: 700; visible: true
+                property var calls: []
+                function note(text) { calls = calls.concat([text]) }
+                // The real one's reading of fields, its connecting noted.
+                property QtObject backend: QtObject {
+                    function fieldsFromAddress(a) { return realBackend.fieldsFromAddress(a) }
+                    function serverFromFields(k, s, f, u, sc) { return realBackend.serverFromFields(k, s, f, u, sc) }
+                    function serverAddress(a) { return realBackend.serverAddress(a) }
+                    function connectTo(a, n) { win.note("gvfs " + a) }
+                    function connectKernel(a, o, n) { win.note("kernel " + a + " " + JSON.stringify(o)) }
+                }
+                property var letGo: null
+                property QtObject places: QtObject {
+                    function editServer(a, b, n, k) { win.note("edit " + b + " " + JSON.stringify(k)) }
+                    function disconnectServer(a, then) { win.note("disconnect " + a); win.letGo = then }
+                    function forgetServerPassword(a, then) { win.note("forget " + a); win.letGo = then }
+                    function sameSignIn(a, b) { return a.split("/")[2] === b.split("/")[2] }
+                }
+                function finishLetGo() { const then = letGo; letGo = null; if (then) then() }
+                ConnectDialog { id: dialog; objectName: "dialog"; anchors.fill: parent }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ConnectKernelTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *dialog = root->findChild<QQuickItem *>("dialog");
+        QVERIFY(dialog);
+        const auto item = [&](const QString &name) {
+            return findVisibleItem(dialog, [&](QQuickItem *i) { return i->objectName() == name; });
+        };
+        const auto calls = [&] { return root->property("calls").toStringList(); };
+
+        // Offered for Windows and Samba alone; its options once it's chosen.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, QVariant())));
+        QVERIFY(item("useKernel"));
+        QVERIFY(!item("seal") && !item("channels") && !item("hard") && !item("version-3.0"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "choose", Q_ARG(QVariant, QString("sftp"))));
+        QVERIFY(!item("useKernel"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "choose", Q_ARG(QVariant, QString("smb"))));
+        QVERIFY(QMetaObject::invokeMethod(item("useKernel"), "toggle"));
+        QVERIFY(QMetaObject::invokeMethod(item("useKernel"), "toggled"));
+        QTRY_VERIFY(item("seal") && item("channels") && item("hard") && item("version-3.0"));
+        // One connection unless more are asked for.
+        QCOMPARE(item("channels")->property("text").toString(), QString("1"));
+        // No more than 16 can be typed: what would go past it doesn't go in.
+        {
+            QQuickItem *channels = item("channels");
+            channels->setProperty("text", QString());
+            channels->forceActiveFocus();
+            QTRY_VERIFY(channels->hasActiveFocus());
+            for (const char c : QByteArray("20"))
+                QTest::keyClick(window, c);
+            QCOMPARE(channels->property("text").toString(), QString("2"));
+            channels->setProperty("text", QString());
+            // 0 and the 7 of 17 don't go in; the 1 and the 0 of 10 do.
+            for (const char c : QByteArray("0170"))
+                QTest::keyClick(window, c);
+            QCOMPARE(channels->property("text").toString(), QString("10"));
+            channels->setProperty("text", QString());
+            for (const char c : QByteArray("16"))
+                QTest::keyClick(window, c);
+            QCOMPARE(channels->property("text").toString(), QString("16"));
+            channels->setProperty("text", QString("1"));
+        }
+
+        // Connect: mounted by the kernel, with the options chosen.
+        dialog->findChild<QQuickItem *>("server")->setProperty("text", QString("nas"));
+        dialog->findChild<QQuickItem *>("folder")->setProperty("text", QString("data"));
+        QVERIFY(QMetaObject::invokeMethod(item("version-3.0"), "clicked"));
+        item("seal")->setProperty("checked", true);
+        item("channels")->setProperty("text", QString("4"));
+        QVERIFY(QMetaObject::invokeMethod(dialog->findChild<QQuickItem *>("connect"), "clicked"));
+        QCOMPARE(calls(), QStringList{R"(kernel smb://nas/data {"version":"3.0","seal":true,"channels":4,"hard":false})"});
+
+        // SMB 2.1 can't encrypt or use several channels: not asked of it.
+        root->setProperty("calls", QStringList());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, QVariant())));
+        dialog->findChild<QQuickItem *>("server")->setProperty("text", QString("nas"));
+        dialog->findChild<QQuickItem *>("folder")->setProperty("text", QString("data"));
+        dialog->setProperty("useKernel", true);
+        QTRY_VERIFY(item("version-2.1"));
+        QVERIFY(QMetaObject::invokeMethod(item("version-2.1"), "clicked"));
+        item("seal")->setProperty("checked", true);
+        item("channels")->setProperty("text", QString("8"));
+        QVERIFY(!item("seal")->isEnabled());
+        QVERIFY(!item("channels")->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(dialog->findChild<QQuickItem *>("connect"), "clicked"));
+        QCOMPARE(calls(), QStringList{R"(kernel smb://nas/data {"version":"2.1","seal":false,"channels":1,"hard":false})"});
+
+        // Edit…: its options as kept; changed, the old mount is forgotten
+        // (a kept one would otherwise be mounted from boot on as it was),
+        // then it's mounted again.
+        root->setProperty("calls", QStringList());
+        const QVariant kernelServer = QVariantMap{{"address", "smb://nas/data"}, {"name", "data"},
+                                                  {"kernel", QVariantMap{{"version", "3.0"}, {"seal", true}}}};
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, kernelServer)));
+        QVERIFY(dialog->property("useKernel").toBool());
+        QCOMPARE(dialog->property("version").toString(), QString("3.0"));
+        QVERIFY(item("seal")->property("checked").toBool());
+        item("hard")->setProperty("checked", true);
+        QVERIFY(QMetaObject::invokeMethod(dialog->findChild<QQuickItem *>("connect"), "clicked"));
+        const QString changed = R"({"version":"3.0","seal":true,"channels":1,"hard":true})";
+        QCOMPARE(calls(), QStringList{"forget smb://nas/data"});
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "finishLetGo"));
+        QCOMPARE(calls(), QStringList({"forget smb://nas/data", "edit smb://nas/data " + changed,
+                                       "kernel smb://nas/data " + changed}));
+
+        // Back to GVfs: forgotten by the kernel, connected through GVfs.
+        root->setProperty("calls", QStringList());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, kernelServer)));
+        item("useKernel")->setProperty("checked", false);
+        dialog->setProperty("useKernel", false);
+        QVERIFY(QMetaObject::invokeMethod(dialog->findChild<QQuickItem *>("connect"), "clicked"));
+        QCOMPARE(calls(), QStringList{"forget smb://nas/data"});
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "finishLetGo"));
+        QCOMPARE(calls(), QStringList({"forget smb://nas/data", "edit smb://nas/data {}", "gvfs smb://nas/data"}));
+
+        // From GVfs to the kernel: GVfs's password forgotten too, not left
+        // in the keyring to sign in with were it added through GVfs again.
+        root->setProperty("calls", QStringList());
+        const QVariant gvfsServer = QVariantMap{{"address", "smb://nas/data"}, {"name", "data"}};
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, gvfsServer)));
+        QVERIFY(!dialog->property("useKernel").toBool());
+        dialog->setProperty("useKernel", true);
+        QTRY_VERIFY(item("version-3.1.1"));
+        QVERIFY(QMetaObject::invokeMethod(dialog->findChild<QQuickItem *>("connect"), "clicked"));
+        QCOMPARE(calls(), QStringList{"forget smb://nas/data"});
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "finishLetGo"));
+        QCOMPARE(calls().size(), 3);
+        QVERIFY(calls().at(2).startsWith("kernel smb://nas/data "));
+
+        // A name alone is only saved, its options kept.
+        root->setProperty("calls", QStringList());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, kernelServer)));
+        dialog->findChild<QQuickItem *>("label")->setProperty("text", QString("Data"));
+        QVERIFY(QMetaObject::invokeMethod(dialog->findChild<QQuickItem *>("connect"), "clicked"));
+        QCOMPARE(calls(), QStringList{R"(edit smb://nas/data {"version":"3.0","seal":true,"channels":1,"hard":false})"});
+    }
+
+    void connectDialogFillsInAddressesAndConnects()
+    {
+        QTemporaryDir home;
+        Theme theme(home.filePath("theme"));
+        Translator translator(home.filePath("language"), home.path());
+        Backend realBackend(home.path());
+        QSignalSpy kept(&realBackend, &Backend::serverConnected);
+        Mounter::known()["smb://me@nas/My%20Photos"] = home.path();
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("realBackend", &realBackend);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 700; height: 600; visible: true
+                property var backend: realBackend
+                property var edits: []
+                property QtObject places: QtObject {
+                    function editServer(address, newAddress, name) {
+                        win.edits = win.edits.concat([address + " > " + newAddress + " > " + name])
+                    }
+                    function disconnectServer(address, then) {
+                        win.edits = win.edits.concat(["disconnect " + address])
+                        win.letGo = then
+                    }
+                    function forgetServerPassword(address, then) {
+                        win.edits = win.edits.concat(["forget " + address])
+                        win.letGo = then
+                    }
+                    function sameSignIn(a, b) {
+                        return new URL(a.replace(/^\w+:/, "http:")).hostname
+                            === new URL(b.replace(/^\w+:/, "http:")).hostname
+                    }
+                }
+                // What disconnectServer calls once the old mount is gone, or
+                // couldn't be let go of.
+                property var letGo: null
+                function finishLetGo() { const then = letGo; letGo = null; if (then) then() }
+                function failLetGo() { const then = letGo; letGo = null; if (then) then(false) }
+                ConnectDialog { id: dialog; objectName: "dialog"; anchors.fill: parent }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ConnectDialogTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *dialog = root->findChild<QQuickItem *>("dialog");
+        QVERIFY(dialog);
+        const auto field = [&](const char *name) { return dialog->findChild<QQuickItem *>(name); };
+        const auto type = [&](const QString &text) {
+            for (const QChar c : text)
+                QTest::keyClick(window, c.toLatin1());
+        };
+        QVERIFY(field("server") && field("folder") && field("user") && field("label") && field("connect"));
+        QVERIFY(!dialog->isVisible());
+
+        // New: Windows or Samba first, the server field has the keyboard.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, QVariant())));
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(dialog->property("kind").toString(), QString("smb"));
+        QTRY_VERIFY(field("server")->hasActiveFocus());
+        QCOMPARE(field("connect")->property("text").toString(), QString("Connect"));
+        // The kinds within the fields' width: side by side and stretched
+        // alike to it when they fit in the font in use, otherwise as wide
+        // as they need, the rest on the next line.
+        {
+            QQuickItem *server = field("server");
+            auto *row = dialog->findChild<QQuickItem *>("kindRow");
+            QVERIFY(row);
+            const qreal right = server->mapToScene(QPointF(server->width(), 0)).x();
+            const qreal spacing = row->property("spacing").toReal();
+            QList<QQuickItem *> buttons;
+            qreal needed = 0;
+            for (const char *kind : {"kind-smb", "kind-nfs", "kind-sftp", "kind-dav", "kind-ftp"}) {
+                QQuickItem *button = findVisibleItem(dialog, [&](QQuickItem *item) { return item->objectName() == kind; });
+                QVERIFY(button);
+                needed += button->implicitWidth() + (buttons.isEmpty() ? 0 : spacing);
+                buttons << button;
+            }
+            // The Flow places them again on the next frame, once they've
+            // been stretched.
+            const auto placed = [&] {
+                for (qsizetype i = 1; i < buttons.size(); ++i) {
+                    const QQuickItem *before = buttons.at(i - 1), *button = buttons.at(i);
+                    if (button->y() == before->y() && !qFuzzyCompare(button->x(), before->x() + before->width() + spacing))
+                        return false;
+                }
+                return true;
+            };
+            QTRY_VERIFY(placed());
+            for (QQuickItem *button : buttons)
+                QVERIFY(button->mapToScene(QPointF(button->width(), 0)).x() <= right + 0.5);
+            if (needed <= row->width()) {
+                for (QQuickItem *button : buttons)
+                    QCOMPARE(button->y(), buttons.first()->y());
+                // Stretched to within a pixel a button of the field's end.
+                QVERIFY(buttons.last()->mapToScene(QPointF(buttons.last()->width(), 0)).x() >= right - buttons.size());
+            } else {
+                QVERIFY(buttons.last()->y() > buttons.first()->y());
+                for (QQuickItem *button : buttons)
+                    QCOMPARE(button->width(), button->implicitWidth());
+            }
+        }
+        // Server, user, folder, name, top to bottom, each with a glyph
+        // saying what goes in it.
+        const QStringList order{"server", "user", "folder", "label"};
+        for (int i = 0; i < order.size(); ++i) {
+            QQuickItem *item = field(order[i].toUtf8().constData());
+            auto *glyph = item->findChild<QQuickItem *>("fieldGlyph");
+            QVERIFY(glyph && glyph->isVisible());
+            QVERIFY(glyph->mapToItem(item, QPointF(glyph->width(), 0)).x() <= item->property("leftPadding").toReal());
+            if (i > 0)
+                QVERIFY(item->y() > field(order[i - 1].toUtf8().constData())->y());
+        }
+
+        // A share's missing: said, and the dialog stays.
+        type("nas");
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(dialog->property("problem").toString().contains("shared folder"));
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(kept.count(), 0);
+
+        // A whole address typed in fills every field once it's left, not
+        // while it's being typed; pasted in, at once.
+        field("server")->setProperty("text", QString());
+        type("sftp://me@server:2222/srv");
+        QCOMPARE(field("server")->property("text").toString(), QString("sftp://me@server:2222/srv"));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(dialog->property("kind").toString(), QString("sftp"));
+        QCOMPARE(field("server")->property("text").toString(), QString("server:2222"));
+        dialog->setProperty("kind", QString("smb"));
+        field("server")->setProperty("text", QString());
+        field("server")->forceActiveFocus();
+        QGuiApplication::clipboard()->setText("sftp://me@server:2222/srv");
+        QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(dialog->property("kind").toString(), QString("sftp"));
+        QCOMPARE(field("server")->property("text").toString(), QString("server:2222"));
+        QCOMPARE(field("folder")->property("text").toString(), QString("srv"));
+        QCOMPARE(field("user")->property("text").toString(), QString("me"));
+
+        // Filled in, each field says which it is at its end; empty, its
+        // hint does.
+        const auto labelOf = [&](const char *name) {
+            auto *label = field(name)->findChild<QQuickItem *>("fieldLabel");
+            return label && label->isVisible() ? label->property("text").toString() : QString();
+        };
+        QCOMPARE(labelOf("server"), QString("server"));
+        QCOMPARE(labelOf("folder"), QString("folder"));
+        QCOMPARE(labelOf("user"), QString("user"));
+        QVERIFY(labelOf("label").isEmpty());
+
+        // Another kind of server starts empty: a folder on one isn't a
+        // share on the other.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "choose", Q_ARG(QVariant, QString("smb"))));
+        QCOMPARE(dialog->property("kind").toString(), QString("smb"));
+        for (const char *name : {"server", "folder", "user", "label"})
+            QVERIFY(field(name)->property("text").toString().isEmpty());
+
+        // Filled in by hand, then Connect: connected to and kept under the
+        // name given, and the dialog closes.
+        field("server")->setProperty("text", QString("nas"));
+        field("folder")->setProperty("text", QString("My Photos"));
+        field("user")->setProperty("text", QString("me"));
+        field("label")->setProperty("text", QString("Photos"));
+        QVERIFY(QMetaObject::invokeMethod(field("connect"), "clicked"));
+        QCOMPARE(kept.count(), 1);
+        QCOMPARE(kept.last().at(0).toString(), QString("smb://me@nas/My%20Photos"));
+        QCOMPARE(kept.last().at(1).toString(), QString("Photos"));
+        QVERIFY(!dialog->isVisible());
+
+        // Edit…: its fields, and Save changes it where it's kept.
+        const QVariant server = QVariantMap{{"address", "sftp://me@server:2222/srv"}, {"name", "Server"}};
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, server)));
+        QCOMPARE(dialog->property("kind").toString(), QString("sftp"));
+        QCOMPARE(field("server")->property("text").toString(), QString("server:2222"));
+        QCOMPARE(field("label")->property("text").toString(), QString("Server"));
+        QCOMPARE(field("connect")->property("text").toString(), QString("Save"));
+        // It's that server: only its own kind shows, to see, not to change.
+        // (A Repeater's buttons are the Flow's items, not its children.)
+        const std::function<QQuickItem *(QQuickItem *, const QString &)> kindButton =
+            [&](QQuickItem *item, const QString &id) -> QQuickItem * {
+            if (item->objectName() == "kind-" + id)
+                return item;
+            for (QQuickItem *child : item->childItems())
+                if (QQuickItem *found = kindButton(child, id))
+                    return found;
+            return nullptr;
+        };
+        for (const QString &id : {QStringLiteral("smb"), QStringLiteral("sftp"), QStringLiteral("dav"), QStringLiteral("ftp")}) {
+            QQuickItem *button = kindButton(dialog, id);
+            QVERIFY(button);
+            QCOMPARE(button->isVisible(), id == "sftp");
+        }
+        // A new name alone is only saved.
+        field("label")->setProperty("text", QString("Servers"));
+        QVERIFY(QMetaObject::invokeMethod(field("connect"), "clicked"));
+        QCOMPARE(root->property("edits").toStringList(),
+                 QStringList{"sftp://me@server:2222/srv > sftp://me@server:2222/srv > Servers"});
+        QCOMPARE(kept.count(), 1);
+        QVERIFY(!dialog->isVisible());
+
+        // A new address is another server: the old one is disconnected,
+        // and the new one connected to (and so asked for its password).
+        root->setProperty("edits", QStringList());
+        Mounter::known()["sftp://me@server:2222/data"] = home.path();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, server)));
+        field("folder")->setProperty("text", QString("data"));
+        QVERIFY(QMetaObject::invokeMethod(field("connect"), "clicked"));
+        // Let go of first, while its row still says where it's mounted (so
+        // the panes on it leave); changed and connected to only then.
+        QCOMPARE(root->property("edits").toStringList(), QStringList{"disconnect sftp://me@server:2222/srv"});
+        QCOMPARE(kept.count(), 1);
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "finishLetGo"));
+        QCOMPARE(root->property("edits").toStringList(),
+                 (QStringList{"disconnect sftp://me@server:2222/srv",
+                              "sftp://me@server:2222/srv > sftp://me@server:2222/data > Server"}));
+        QTRY_COMPARE(kept.count(), 2);
+        QCOMPARE(kept.last().at(0).toString(), QString("sftp://me@server:2222/data"));
+        QVERIFY(!dialog->isVisible());
+        Mounter::known().remove("sftp://me@server:2222/data");
+
+        // The user is part of the address: another user, connected again.
+        root->setProperty("edits", QStringList());
+        Mounter::known()["sftp://you@server:2222/srv"] = home.path();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, server)));
+        field("user")->setProperty("text", QString("you"));
+        QVERIFY(QMetaObject::invokeMethod(field("connect"), "clicked"));
+        QCOMPARE(root->property("edits").toStringList(), QStringList{"disconnect sftp://me@server:2222/srv"});
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "finishLetGo"));
+        QCOMPARE(root->property("edits").toStringList().last(),
+                 QString("sftp://me@server:2222/srv > sftp://you@server:2222/srv > Server"));
+        QTRY_COMPARE(kept.count(), 3);
+        QCOMPARE(kept.last().at(0).toString(), QString("sftp://you@server:2222/srv"));
+        Mounter::known().remove("sftp://you@server:2222/srv");
+
+        // Not let go of (in use, say): left as it was, neither changed nor
+        // connected to, as its old mount would open with the old options.
+        root->setProperty("edits", QStringList());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, server)));
+        field("folder")->setProperty("text", QString("data"));
+        QVERIFY(QMetaObject::invokeMethod(field("connect"), "clicked"));
+        QCOMPARE(root->property("edits").toStringList(), QStringList{"disconnect sftp://me@server:2222/srv"});
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "failLetGo"));
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("edits").toStringList(), QStringList{"disconnect sftp://me@server:2222/srv"});
+        QCOMPARE(kept.count(), 3);
+
+        // Moved to another server: the old one's password is forgotten,
+        // not left in the keyring, as Remove would.
+        root->setProperty("edits", QStringList());
+        Mounter::known()["sftp://me@backup:2222/srv"] = home.path();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, server)));
+        field("server")->setProperty("text", QString("backup:2222"));
+        QVERIFY(QMetaObject::invokeMethod(field("connect"), "clicked"));
+        QCOMPARE(root->property("edits").toStringList(), QStringList{"forget sftp://me@server:2222/srv"});
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "finishLetGo"));
+        QCOMPARE(root->property("edits").toStringList().last(),
+                 QString("sftp://me@server:2222/srv > sftp://me@backup:2222/srv > Server"));
+        QTRY_COMPARE(kept.count(), 4);
+        Mounter::known().remove("sftp://me@backup:2222/srv");
+        Mounter::known().remove("smb://me@nas/My%20Photos");
     }
 
     void sidebarUnmountedDriveMountingAndMenu()

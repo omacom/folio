@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include "mounttable.h"
 #include "disks.h"
 #include "foldermodel.h"
 #include "notifications.h"
@@ -1935,9 +1936,14 @@ QStringList FileOps::trashDirs() {
     QStringList dirs{homeTrash()};
     // Drives keep their own trash at the top, so deleting never copies
     // across disks: .Trash-<uid> (or .Trash/<uid>).
+    // Read from the mount table, an automount left as it is: looking into
+    // its folder would mount what's behind it.
     const QString uid = QString::number(getuid());
-    for (const QStorageInfo &volume : QStorageInfo::mountedVolumes()) {
-        for (const QString &dir : {volume.rootPath() + "/.Trash-" + uid, volume.rootPath() + "/.Trash/" + uid})
+    for (const MountEntry &volume : mountTable(true)) {
+        if (volume.type == "autofs")
+            continue;
+        const QString root = volume.root == "/" ? QString() : volume.root;
+        for (const QString &dir : {root + "/.Trash-" + uid, root + "/.Trash/" + uid})
             if (QFileInfo(dir + "/files").isDir() && !dirs.contains(dir))
                 dirs << dir;
     }

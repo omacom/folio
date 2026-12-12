@@ -37,6 +37,8 @@ find_package(ZLIB REQUIRED)
 # file in src/ needs no line here.
 file(GLOB folio_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM folio_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+# folio-cifs's rules: Folio names shares' folders and units by them too.
+list(APPEND folio_sources src/cifs/rules.cpp src/cifs/rules.h)
 add_library(folio_core STATIC ${folio_sources})
 target_include_directories(folio_core PUBLIC src)
 target_link_libraries(folio_core PUBLIC
@@ -87,6 +89,16 @@ qt_add_resources(folio_core "folio_assets"
 add_executable(folio src/main.cpp)
 target_link_libraries(folio PRIVATE folio_core)
 
+# folio-cifs, the small helper that mounts Windows and Samba shares with the
+# kernel's SMB client as root, through pkexec. Plain C++, no Qt: the less
+# that runs as root, the better. Its rules are in src/cifs/rules.h.
+add_executable(folio-cifs src/cifs/main.cpp src/cifs/rules.cpp src/cifs/process.cpp)
+# In lib/folio, where Arch keeps a package's own helpers (not libexec).
+set(FOLIO_CIFS_DIR "lib/folio" CACHE STRING "Where folio-cifs is installed, under the prefix")
+set(FOLIO_CIFS_PATH "${CMAKE_INSTALL_PREFIX}/${FOLIO_CIFS_DIR}/folio-cifs")
+configure_file(share/org.omarchy.folio.cifs.policy.in org.omarchy.folio.cifs.policy @ONLY)
+target_compile_definitions(folio_core PRIVATE FOLIO_CIFS="${FOLIO_CIFS_PATH}")
+
 # Where an installed Folio finds its bundled plugins: /usr/share/folio/plugins
 # for the usual -DCMAKE_INSTALL_PREFIX=/usr.
 target_compile_definitions(folio_core PRIVATE
@@ -118,12 +130,15 @@ if(BUILD_TESTING)
   folio_add_test(NAME test_theme_chooser SOURCES tests/test_theme_chooser.cpp)
   add_dependencies(test_theme_chooser folio)
   folio_add_test(NAME test_i18n SOURCES tests/test_i18n.cpp)
+  folio_add_test(NAME test_cifs SOURCES tests/test_cifs.cpp src/cifs/process.cpp)
 endif()
 
 # `cmake --install build` (with DESTDIR for a package) puts Folio where a
 # package does, so a packager needs no list of files of their own. Tests stay
 # out of it.
 install(TARGETS folio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS folio-cifs RUNTIME DESTINATION ${FOLIO_CIFS_DIR})
+install(FILES "${CMAKE_BINARY_DIR}/org.omarchy.folio.cifs.policy" DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
 install(FILES share/folio.desktop share/folio-chooser.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 # Other apps' Open and Save dialogs: `folio chooser` is an xdg-desktop-portal
 # FileChooser backend, which D-Bus starts on demand.
