@@ -11,7 +11,7 @@
   "PNG (Low)": "PNG (низкое)",
   "PNG (Medium)": "PNG (среднее)",
   "Transcode": "Перекодировать",
-  "Transcoded %1 files.": "Перекодировано %1 файлов.",
+  "Transcoded %1 files.": "Перекодировано файлов: %1.",
   "Transcoded.": "Перекодировано.",
   "Transcoding to %1…": "Перекодирование в %1…"
 }
