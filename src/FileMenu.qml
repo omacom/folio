@@ -21,6 +21,7 @@ FolioMenu {
 
     signal renameRequested(var target)
     signal newFolderRequested(string folder)
+    signal newFileRequested(string folder)
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
     signal pinRequested(string path)
@@ -217,6 +218,12 @@ FolioMenu {
         text: qsTr("New Folder")
         keys: "Ctrl+Shift+N"
         onTriggered: fileMenu.newFolderRequested(fileMenu.folder)
+    }
+    FolioMenuItem {
+        shown: !fileMenu.forItem && !fileMenu.trashView && fileMenu.folder.startsWith("/")
+        text: qsTr("New Text File")
+        keys: "F7"
+        onTriggered: fileMenu.newFileRequested(fileMenu.folder)
     }
     // In the trash nothing an item gets below shows, so no line opens it.
     MenuLine { shown: fileMenu.forFiles && !(fileMenu.forItem && fileMenu.trashView) }
