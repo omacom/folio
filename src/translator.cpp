@@ -28,14 +28,29 @@ namespace {
     QT_TR_NOOP("Could not open file"), QT_TR_NOOP("Could not find stream information for media file"),
 };
 
-// One registry code on the first line; anything else, or no file, is English.
-QString readLanguage(const QString &path) {
+// The system's language as a catalog code (ru_RU becomes ru-RU), or English
+// when the system is in the C locale or names no language.
+QString systemLanguage() {
+    const QLocale locale;
+    if (locale.language() == QLocale::C)
+        return QStringLiteral("en");
+    QString code = locale.name().section('_', 0, 1);
+    code.replace('_', '-');
+    static const QRegularExpression valid("^[a-z]{2,3}(-[A-Za-z]{2})?$");
+    return valid.match(code).hasMatch() ? code : QStringLiteral("en");
+}
+
+// One registry code on the first line; anything else, or no file, is the
+// system's language for the standard registry, and English for a file the
+// caller named itself.
+QString readLanguage(const QString &path, bool systemFallback) {
+    const QString fallback = systemFallback ? systemLanguage() : QStringLiteral("en");
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        return "en";
+        return fallback;
     const QString code = QString::fromUtf8(file.readLine()).trimmed();
     static const QRegularExpression valid("^[a-z]{2,3}(-[A-Za-z]{2})?$");
-    return valid.match(code).hasMatch() ? code : "en";
+    return valid.match(code).hasMatch() ? code : fallback;
 }
 
 // The locale Omarchy formats this language with, from its registry, so the
@@ -111,6 +126,7 @@ Translator::Translator(const QString &languageFile, const QString &catalogDirect
       m_languageFile(languageFile.isEmpty()
                          ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/omarchy/language"
                          : languageFile),
+      m_systemFallback(languageFile.isEmpty()),
       m_catalogDirectory(catalogDirectory) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
@@ -185,7 +201,7 @@ void Translator::reload() {
     armPathWatch(m_watcher, {QFileInfo(m_languageFile).absolutePath(), m_languageFile}, true);
 
     // Catalogs are compiled in, so only a different language needs a reload.
-    const QString language = readLanguage(m_languageFile);
+    const QString language = readLanguage(m_languageFile, m_systemFallback);
     if (language == this->language())
         return;
 

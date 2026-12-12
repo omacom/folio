@@ -14,7 +14,9 @@
 // qsTr("Save") and C++ keeps tr("Save"). A counted string,
 // qsTr("%Ln clips", "", count), maps to an object of plural forms keyed by
 // CLDR category ({"one": "%Ln klip", "other": "%Ln klip"}); %Ln rather than
-// %n writes the count in the language's own digits.
+// %n writes the count in the language's own digits. Without that registry
+// (no Omarchy), the language is the system locale's; a language file passed
+// to the constructor is read on its own, with nothing behind it.
 class Translator : public QTranslator {
     Q_OBJECT
     Q_PROPERTY(QString language READ language NOTIFY changed)
@@ -48,6 +50,9 @@ private:
     void reload();
 
     QString m_languageFile;
+    // The constructor was given no file: the standard registry, with the
+    // system's language behind it.
+    bool m_systemFallback;
     QString m_catalogDirectory;
     // Worker threads translate too (file names, errors), so the catalog is
     // swapped under a lock rather than freed beneath them.

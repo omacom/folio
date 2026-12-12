@@ -220,6 +220,23 @@ private slots:
         QVERIFY(translator.translate("Main", "Open").isNull());
     }
 
+    // With no registry file, the system's locale picks the language; the C
+    // locale, naming none, is English. An explicit file keeps its own answer,
+    // so the tests above stay fixed.
+    void translatorFollowsSystemLanguageWithoutRegistry()
+    {
+        QTemporaryDir config;
+        const auto configGuard = envGuard("XDG_CONFIG_HOME", config.path());
+
+        QLocale::setDefault(QLocale(QLocale::Russian, QLocale::Russia));
+        Translator russian;
+        QCOMPARE(russian.language(), QString("ru-RU"));
+
+        QLocale::setDefault(QLocale::c());
+        Translator c;
+        QCOMPARE(c.language(), QString("en"));
+    }
+
     void translatorPicksPluralForms()
     {
         QTemporaryDir dir;
