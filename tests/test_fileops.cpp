@@ -1036,6 +1036,63 @@ private slots:
     // still goes ahead; and the queue is said to be empty only once the
     // last of it has begun, so the banner never has nothing to show
     // between one and the next.
+    void pasteAsLinkLinksWhatWasCopiedNeverOverAnything()
+    {
+        QTemporaryDir data, dir;
+        const auto restore = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+        write(dir.filePath("notes.txt"), "mine");
+        QVERIFY(QDir(dir.path()).mkpath("Photos"));
+        QVERIFY(QDir(dir.path()).mkpath("dest"));
+        const QString dest = dir.filePath("dest");
+        write(dest + "/notes.txt", "already here");
+
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed), done(&ops, &FileOps::done), notice(&ops, &FileOps::notice);
+        // Cut or copied, the items stay where they are: a link only points.
+        ops.cut({dir.filePath("notes.txt"), dir.filePath("Photos")});
+        ops.pasteLinks(dest);
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.last().at(1).toString(), QString("Link to notes.txt"));
+        QVERIFY(QFile::exists(dir.filePath("notes.txt")));
+        QVERIFY(QFileInfo(dir.filePath("Photos")).isDir());
+        QVERIFY(ops.canPaste());
+
+        // A free name is the item's own; a taken one is never written over.
+        QVERIFY(QFileInfo(dest + "/Photos").isSymLink());
+        QCOMPARE(QFileInfo(dest + "/Photos").readSymLink(), dir.filePath("Photos"));
+        QVERIFY(QFileInfo(dest + "/Link to notes.txt").isSymLink());
+        QCOMPARE(QFileInfo(dest + "/Link to notes.txt").readSymLink(), dir.filePath("notes.txt"));
+        QFile kept(dest + "/notes.txt");
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("already here"));
+        QVERIFY(!QFileInfo(dest + "/notes.txt").isSymLink());
+
+        // Again, each takes the next free name.
+        ops.pasteLinks(dest);
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFileInfo(dest + "/Link 2 to notes.txt").isSymLink());
+        QVERIFY(QFileInfo(dest + "/Link to Photos").isSymLink());
+
+        // Undo takes the links away, and only them.
+        QCOMPARE(ops.undoName(), QString("Undo Paste as Link"));
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(notice.last().first().toString(), QString("Undid linking 2 items."));
+        QVERIFY(!QFileInfo(dest + "/Link 2 to notes.txt").isSymLink());
+        QVERIFY(!QFileInfo(dest + "/Link to Photos").isSymLink());
+        QVERIFY(QFileInfo(dest + "/Photos").isSymLink());
+        QVERIFY(QFile::exists(dir.filePath("notes.txt")));
+
+        // Not into the trash, nor anywhere that isn't a folder.
+        failed.clear();
+        ops.pasteLinks(dir.filePath("notes.txt"));
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.last().first().toString(), QString("Files can't be pasted here."));
+    }
+
     void pastesQueueAndCancelStopsOnlyTheWorkUnderWay()
     {
         QTemporaryDir dir;
@@ -5078,6 +5135,180 @@ private slots:
         QVERIFY(backend.canForward());
     }
 
+    void pathBarMarksSymlinkCrumbsAndTogglesTheRealPath()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("real/inner"));
+        QVERIFY(QFile::link(home.filePath("real"), home.filePath("workspaces")));
+        QVERIFY(QFile::link(home.filePath("real/inner"), home.filePath("real/inner-link")));
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.navigate(home.filePath("workspaces"));
+
+        // A link in the path is marked, and its crumb names the real folder.
+        auto crumbs = backend.crumbs();
+        QCOMPARE(crumbs.size(), 2);
+        QVERIFY(!crumbs.first().toMap().value("isSymlink").toBool());
+        const auto linkCrumb = crumbs.last().toMap();
+        QCOMPARE(linkCrumb.value("name").toString(), QString("workspaces"));
+        QVERIFY(linkCrumb.value("isSymlink").toBool());
+        QVERIFY(!linkCrumb.value("linkBroken").toBool());
+        QCOMPARE(linkCrumb.value("resolved").toString(), QString("~/real"));
+
+        // The swap is not a history entry: Back still leaves this folder.
+        QVERIFY(backend.canBack());
+        QVERIFY(!backend.canForward());
+        QVERIFY(backend.canToggleResolvedPath());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), QFileInfo(home.filePath("real")).canonicalFilePath());
+        crumbs = backend.crumbs();
+        QCOMPARE(crumbs.last().toMap().value("name").toString(), QString("real"));
+        QVERIFY(!crumbs.last().toMap().value("isSymlink").toBool());
+        QVERIFY(backend.canBack());
+        QVERIFY(!backend.canForward());
+
+        backend.back();
+        QCOMPARE(backend.path(), home.path());
+        backend.forward();
+        QCOMPARE(backend.path(), QFileInfo(home.filePath("real")).canonicalFilePath());
+        // The pairing survived back and forward, so the bar can switch back.
+        QVERIFY(backend.canToggleResolvedPath());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("workspaces"));
+
+        // A link inside a linked folder marks both segments.
+        backend.navigate(home.filePath("workspaces/inner-link"));
+        crumbs = backend.crumbs();
+        QCOMPARE(crumbs.size(), 3);
+        QVERIFY(crumbs.at(1).toMap().value("isSymlink").toBool());
+        QCOMPARE(crumbs.at(1).toMap().value("resolved").toString(), QString("~/real"));
+        QVERIFY(crumbs.last().toMap().value("isSymlink").toBool());
+        QCOMPARE(crumbs.last().toMap().value("resolved").toString(), QString("~/real/inner"));
+        QVERIFY(!crumbs.first().toMap().value("isSymlink").toBool());
+
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), QFileInfo(home.filePath("real/inner")).canonicalFilePath());
+        crumbs = backend.crumbs();
+        QVERIFY(!crumbs.at(1).toMap().value("isSymlink").toBool());
+        QVERIFY(!crumbs.last().toMap().value("isSymlink").toBool());
+        QCOMPARE(crumbs.last().toMap().value("name").toString(), QString("inner"));
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("workspaces/inner-link"));
+    }
+
+    void pathBarSwitchRefusesALinkPointedElsewhere()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("first/inner"));
+        QVERIFY(QDir(home.path()).mkpath("second"));
+        const auto relink = [&](const QString &target) {
+            QFile::remove(home.filePath("link"));
+            QVERIFY(QFile::link(home.filePath(target), home.filePath("link")));
+        };
+        relink("first");
+        const QString first = QFileInfo(home.filePath("first")).canonicalFilePath();
+        const QString second = QFileInfo(home.filePath("second")).canonicalFilePath();
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.navigate(home.filePath("link"));
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        QVERIFY(backend.canBack());
+
+        // The link now leads to another folder: the switch back would open
+        // that one, in this folder's place, so it isn't made. What is shown
+        // and the history stay as they were, and the bar says why.
+        relink("second");
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(backend.message().contains("link"));
+        QVERIFY(!backend.canToggleResolvedPath());
+        QVERIFY(backend.canBack());
+        QVERIFY(!backend.canForward());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        backend.back();
+        QCOMPARE(backend.path(), home.path());
+        backend.forward();
+        QCOMPARE(backend.path(), first);
+
+        // The same from the link's own name: its new target isn't the folder
+        // that was shown, so the first switch only says so, and the next
+        // goes where the link leads now.
+        backend.navigate(home.filePath("link"));
+        QCOMPARE(backend.path(), home.filePath("link"));
+        QVERIFY(backend.canToggleResolvedPath());
+        relink("first");
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("link"));
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(backend.canToggleResolvedPath());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), first);
+        QVERIFY(backend.message().isEmpty());
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), home.filePath("link"));
+        QVERIFY(second != first);
+    }
+
+    void pathBarSwitchKeepsTheSelectionAndOpenFolders()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("real/sub/deeper"));
+        write(home.filePath("real/a.txt"), "a");
+        write(home.filePath("real/b.txt"), "b");
+        write(home.filePath("real/sub/c.txt"), "c");
+        write(home.filePath("real/sub/deeper/d.txt"), "d");
+        QVERIFY(QFile::link(home.filePath("real"), home.filePath("link")));
+        const QString real = QFileInfo(home.filePath("real")).canonicalFilePath();
+        const QString link = home.filePath("link");
+
+        Backend backend(home.path());
+        backend.navigate(link);
+        FolderModel &model = *backend.folder();
+        QTRY_VERIFY(!model.loading() && model.rowCount() == 3);
+
+        // Two levels open, with items selected at the top and inside.
+        model.setExpanded(model.indexOf("sub"), true);
+        QTRY_VERIFY(model.indexOfPath(link + "/sub/deeper") >= 0);
+        model.setExpanded(model.indexOfPath(link + "/sub/deeper"), true);
+        QTRY_VERIFY(model.indexOfPath(link + "/sub/deeper/d.txt") >= 0);
+        model.selectRows({model.indexOfPath(link + "/b.txt"), model.indexOfPath(link + "/sub/c.txt"),
+                          model.indexOfPath(link + "/sub/deeper/d.txt")});
+        QCOMPARE(model.selectedCount(), 3);
+
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), real);
+        // The view is told this was a switch, and where its cursor's item is now.
+        QVERIFY(backend.swapped());
+        QCOMPARE(backend.swapRemap(link + "/sub/c.txt"), real + "/sub/c.txt");
+        QCOMPARE(backend.swapRemap(link), real);
+        QCOMPARE(backend.swapRemap("/elsewhere/x"), QString("/elsewhere/x"));
+        QTRY_VERIFY(!model.loading() && model.indexOfPath(real + "/sub/deeper/d.txt") >= 0);
+
+        QVERIFY(model.isExpanded(model.indexOfPath(real + "/sub")));
+        QVERIFY(model.isExpanded(model.indexOfPath(real + "/sub/deeper")));
+        QCOMPARE(model.selectedPaths(), QStringList({real + "/b.txt", real + "/sub/c.txt", real + "/sub/deeper/d.txt"}));
+        QVERIFY(!model.isSelected(model.indexOfPath(real + "/a.txt")));
+
+        // And back again, to the link's names, the same way.
+        backend.toggleResolvedPath();
+        QCOMPARE(backend.path(), link);
+        QTRY_VERIFY(!model.loading() && model.indexOfPath(link + "/sub/deeper/d.txt") >= 0);
+        QVERIFY(model.isExpanded(model.indexOfPath(link + "/sub/deeper")));
+        QCOMPARE(model.selectedPaths(), QStringList({link + "/b.txt", link + "/sub/c.txt", link + "/sub/deeper/d.txt"}));
+
+        // A switch that is refused, or any other move, carries nothing over.
+        backend.navigate(home.filePath("real/sub"));
+        QTRY_VERIFY(!model.loading());
+        QVERIFY(!backend.swapped());
+        QCOMPARE(model.selectedCount(), 0);
+        QVERIFY(model.expandedPaths().isEmpty());
+    }
+
     void backendStaysPutWhenTheHistoryIsGone()
     {
         QTemporaryDir home;
@@ -5660,6 +5891,117 @@ private slots:
         QVERIFY2(!said().contains("Open with"), qPrintable(said()));
         QVERIFY(!pane->property("listed").toBool());
     }
+
+    void symlinksAreMarkedWorkingOrNot()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("real.txt"), "hello");
+        QVERIFY(QDir(dir.path()).mkdir("real-folder"));
+        QVERIFY(QFile::link(dir.filePath("real.txt"), dir.filePath("file-link.txt")));
+        QVERIFY(QFile::link("real-folder", dir.filePath("folder-link")));
+        QVERIFY(QFile::link("/nonexistent/gone", dir.filePath("broken-link")));
+
+        const auto findEntry = [](const QVector<FolderModel::Entry> &entries, const QString &name) {
+            for (const auto &e : entries)
+                if (e.name == name)
+                    return e;
+            return FolderModel::Entry{};
+        };
+
+        // A link is marked as one, working or not, and still lists as what
+        // it leads to: a linked folder is a folder.
+        const auto entries = FolderModel::list(dir.path(), false, "name", nullptr);
+        QVERIFY(!findEntry(entries, "real.txt").isSymlink);
+        QVERIFY(!findEntry(entries, "real-folder").isSymlink);
+        const auto fileLink = findEntry(entries, "file-link.txt");
+        QVERIFY(fileLink.isSymlink);
+        QCOMPARE(fileLink.kind, QString("text"));
+        const auto folderLink = findEntry(entries, "folder-link");
+        QVERIFY(folderLink.isSymlink);
+        QVERIFY(folderLink.isDir);
+        QCOMPARE(folderLink.kind, QString("folder"));
+        const auto broken = findEntry(entries, "broken-link");
+        QVERIFY(broken.isSymlink);
+        QCOMPARE(broken.kind, QString("broken"));
+
+        // entryFor() and search() mark them the same way, and the model and
+        // its maps carry the mark.
+        const QMimeDatabase mimes;
+        QVERIFY(FolderModel::entryFor(QFileInfo(dir.filePath("folder-link")), mimes).isSymlink);
+        QVERIFY(FolderModel::entryFor(QFileInfo(dir.filePath("broken-link")), mimes).isSymlink);
+        QVERIFY(!FolderModel::entryFor(QFileInfo(dir.filePath("real-folder")), mimes).isSymlink);
+        const auto searched = FolderModel::search(dir.path(), "link", false, "name");
+        QCOMPARE(searched.size(), 3);
+        for (const auto &e : searched)
+            QVERIFY2(e.isSymlink, qPrintable(e.name));
+        QCOMPARE(FolderModel::toMap(folderLink).value("isSymlink").toBool(), true);
+        QVERIFY(FolderModel().roleNames().values().contains("isSymlink"));
+
+        // A working link's details say where it leads, as a broken one's do.
+        Backend backend(dir.path());
+        backend.describe(FolderModel::toMap(folderLink));
+        QTRY_COMPARE(backend.details().value("linkTarget").toString(), QString("real-folder"));
+        backend.describe(FolderModel::toMap(fileLink));
+        QTRY_COMPARE(backend.details().value("linkTarget").toString(), dir.filePath("real.txt"));
+        QVERIFY(backend.details().contains("permissions"));
+        backend.describe(FolderModel::toMap(findEntry(entries, "real.txt")));
+        QTRY_COMPARE(backend.details().value("path").toString(), dir.filePath("real.txt"));
+        QTRY_VERIFY(backend.details().contains("permissions"));
+        QVERIFY(!backend.details().contains("linkTarget"));
+
+        // Each view draws the mark on a link's picture, and only there.
+        Theme theme(dir.filePath("theme"));
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
+        for (const QString &view : {QString("FileTile"), QString("FileRow")}) {
+            QQmlComponent component(&engine);
+            component.setData(QString("import QtQuick\n%1 { width: 300; height: 160 }\n").arg(view).toUtf8(),
+                              QUrl::fromLocalFile(sourceFolder() + "/LinkBadgeTest.qml"));
+            for (const auto &e : {fileLink, folderLink, broken, findEntry(entries, "real.txt")}) {
+                QVariantMap props = FolderModel::toMap(e);
+                props.remove("details");
+                props.insert("index", 0);
+                props.insert("selected", false);
+                props.insert("expanded", false);
+                if (view == "FileTile") {
+                    props.remove("depth");
+                    props.remove("expanded");
+                }
+                std::unique_ptr<QObject> item(component.createWithInitialProperties(props));
+                QVERIFY2(item, qPrintable(component.errorString()));
+                auto *badge = item->findChild<QQuickItem *>("linkBadge");
+                QVERIFY2(badge, qPrintable(view + " " + e.name));
+                QCOMPARE(badge->isVisible(), e.isSymlink);
+                // A link that leads nowhere keeps its warning colour.
+                QCOMPARE(badge->property("invalid").toBool(), e.kind == "broken");
+                // The mark sits inside the picture, not hanging off it.
+                if (e.isSymlink) {
+                    auto *box = badge->parentItem();
+                    QVERIFY(box);
+                    QVERIFY2(badge->width() >= 4, qPrintable(view + " " + e.name));
+                    QVERIFY2(badge->x() >= -0.05, qPrintable(view + " " + e.name
+                        + QString(" x=%1").arg(badge->x())));
+                    QVERIFY2(badge->y() >= -0.05, qPrintable(view + " " + e.name
+                        + QString(" y=%1").arg(badge->y())));
+                    QVERIFY2(badge->x() + badge->width() <= box->width() + 0.05,
+                             qPrintable(view + " " + e.name
+                                 + QString(" right=%1 box=%2")
+                                       .arg(badge->x() + badge->width())
+                                       .arg(box->width())));
+                    QVERIFY2(badge->y() + badge->height() <= box->height() + 0.05,
+                             qPrintable(view + " " + e.name
+                                 + QString(" bottom=%1 box=%2")
+                                       .arg(badge->y() + badge->height())
+                                       .arg(box->height())));
+                }
+            }
+        }
+    }
+
 
     void danglingSymlinksHandledInFileOpsAndNavigation()
     {
