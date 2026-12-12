@@ -5599,7 +5599,7 @@ private slots:
         QCOMPARE(viewBtn->property("glyph").toString(), QStringLiteral("columns"));
         QCOMPARE(viewBtn->property("text").toString(), QStringLiteral("Show as list"));
         QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-name"));
-        QCOMPARE(sortBtn->property("text").toString(), QStringLiteral("Sorted by name"));
+        QCOMPARE(sortBtn->property("text").toString(), QStringLiteral("Sorted by name, A–Z"));
         QVERIFY(!sortBtn->property("active").toBool());
         QQuickItem *sortLoader = findSortMenuLoader(buttons);
         QVERIFY(sortLoader);
@@ -5953,7 +5953,7 @@ private slots:
         QVERIFY(sortBtn && sortLoader);
         QVERIFY(!sortLoader->property("active").toBool());
 
-        // 1. Opening SortMenu lazily populates all 5 sort orders + separator + Folders first
+        // 1. Opening SortMenu lazily populates all 7 sort orders + separator + Folders first
         //    and checks the active order (with Folders first unchecked by default).
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortLoader->property("active").toBool());
@@ -5961,16 +5961,16 @@ private slots:
         QVERIFY(sortMenu);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
         QVERIFY(sortBtn->property("active").toBool());
-        QCOMPARE(sortMenu->property("count").toInt(), 7);
+        QCOMPARE(sortMenu->property("count").toInt(), 9);
 
-        const QStringList expectedLabels{"Name", "Kind", "Newest", "Oldest", "Size"};
+        const QStringList expectedLabels{"Name, A–Z", "Name, Z–A", "Newest", "Oldest", "Largest", "Smallest", "Kind"};
         for (int i = 0; i < expectedLabels.size(); ++i) {
             QQuickItem *entry = menuItemAt(sortMenu, i);
             QVERIFY(entry);
             QCOMPARE(entry->property("text").toString(), expectedLabels.at(i));
             QCOMPARE(entry->property("checked").toBool(), i == 0);
         }
-        QQuickItem *foldersFirstItem = menuItemAt(sortMenu, 6);
+        QQuickItem *foldersFirstItem = menuItemAt(sortMenu, 8);
         QVERIFY(foldersFirstItem);
         QCOMPARE(foldersFirstItem->property("text").toString(), QStringLiteral("Folders first"));
         QVERIFY(!foldersFirstItem->property("checked").toBool());
@@ -6001,7 +6001,7 @@ private slots:
 
         // 2. Selecting each sort order updates sortMode, button glyph/tip, checked state,
         //    and reorders files and folders mixed together by default (macOS style).
-        chooseFromMenu(4, QStringLiteral("size"), QStringLiteral("sort-size"), QStringLiteral("Biggest first"));
+        chooseFromMenu(4, QStringLiteral("size"), QStringLiteral("sort-size"), QStringLiteral("Largest first"));
         QTRY_COMPARE(folderNames(), (QStringList{"gamma.txt", "beta.png", "alpha.txt", "zdir"}));
 
         // Re-open to verify active checked indicator moved to Size.
@@ -6020,7 +6020,7 @@ private slots:
 
         // Toggling "Folders first" in SortMenu moves zdir to the top in Newest order.
         clickItem(f.window, sortBtn);
-        clickMenuItem(f.window, sortMenu, 6);
+        clickMenuItem(f.window, sortMenu, 8);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_VERIFY(f.backend->foldersFirst());
         QTRY_COMPARE(folderNames(), (QStringList{"zdir", "beta.png", "gamma.txt", "alpha.txt"}));
@@ -6028,8 +6028,8 @@ private slots:
         // Toggling it back off restores mixed chronological ordering.
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
-        QVERIFY(menuItemAt(sortMenu, 6)->property("checked").toBool());
-        clickMenuItem(f.window, sortMenu, 6);
+        QVERIFY(menuItemAt(sortMenu, 8)->property("checked").toBool());
+        clickMenuItem(f.window, sortMenu, 8);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_VERIFY(!f.backend->foldersFirst());
         QTRY_COMPARE(folderNames(), (QStringList{"beta.png", "gamma.txt", "zdir", "alpha.txt"}));
@@ -6037,10 +6037,17 @@ private slots:
         chooseFromMenu(3, QStringLiteral("oldest"), QStringLiteral("sort-oldest"), QStringLiteral("Oldest first"));
         QTRY_COMPARE(folderNames(), (QStringList{"alpha.txt", "zdir", "gamma.txt", "beta.png"}));
 
-        chooseFromMenu(1, QStringLiteral("kind"), QStringLiteral("sort-kind"), QStringLiteral("Sorted by kind"));
+        chooseFromMenu(6, QStringLiteral("kind"), QStringLiteral("sort-kind"), QStringLiteral("Sorted by kind"));
         QTRY_COMPARE(folderNames(), (QStringList{"zdir", "beta.png", "alpha.txt", "gamma.txt"}));
 
-        chooseFromMenu(0, QStringLiteral("name"), QStringLiteral("sort-name"), QStringLiteral("Sorted by name"));
+        // The other ways round: Z to A, and smallest first (the folder, with
+        // no size of its own, still after the files).
+        chooseFromMenu(1, QStringLiteral("namedesc"), QStringLiteral("sort-name-desc"), QStringLiteral("Sorted by name, Z–A"));
+        QTRY_COMPARE(folderNames(), (QStringList{"zdir", "gamma.txt", "beta.png", "alpha.txt"}));
+        chooseFromMenu(5, QStringLiteral("smallest"), QStringLiteral("sort-smallest"), QStringLiteral("Smallest first"));
+        QTRY_COMPARE(folderNames(), (QStringList{"alpha.txt", "beta.png", "gamma.txt", "zdir"}));
+
+        chooseFromMenu(0, QStringLiteral("name"), QStringLiteral("sort-name"), QStringLiteral("Sorted by name, A–Z"));
         QTRY_COMPARE(folderNames(), (QStringList{"alpha.txt", "beta.png", "gamma.txt", "zdir"}));
 
         // What's picked from the menu is in sight there: nothing is said over the files.
@@ -6057,10 +6064,12 @@ private slots:
         QMetaObject::invokeMethod(f.pane, "focusView");
         QTRY_VERIFY(f.pane->property("keys").toBool());
         const QList<QPair<QString, QString>> cycle{
-            {QStringLiteral("kind"), QStringLiteral("sort-kind")},
+            {QStringLiteral("namedesc"), QStringLiteral("sort-name-desc")},
             {QStringLiteral("modified"), QStringLiteral("sort-newest")},
             {QStringLiteral("oldest"), QStringLiteral("sort-oldest")},
             {QStringLiteral("size"), QStringLiteral("sort-size")},
+            {QStringLiteral("smallest"), QStringLiteral("sort-smallest")},
+            {QStringLiteral("kind"), QStringLiteral("sort-kind")},
             {QStringLiteral("name"), QStringLiteral("sort-name")},
         };
         for (const auto &[mode, glyph] : cycle) {
@@ -6072,24 +6081,24 @@ private slots:
             QCOMPARE(said->property("text").toString(), sortBtn->property("text").toString());
         }
         QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("size"));
-        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-size"));
-        QCOMPARE(said->property("text").toString(), QStringLiteral("Biggest first"));
+        QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("kind"));
+        QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-kind"));
+        QCOMPARE(said->property("text").toString(), QStringLiteral("Sorted by kind"));
         // It goes by itself.
         QTRY_VERIFY_WITH_TIMEOUT(!said->isVisible(), 3000);
         // S alone is a letter like any other: it's typed, and narrows the folder.
         typeText(f.window, QStringLiteral("s"));
         QTRY_COMPARE(f.backend->folder()->narrow(), QStringLiteral("s"));
-        QCOMPARE(f.backend->folder()->sortMode(), QStringLiteral("size"));
+        QCOMPARE(f.backend->folder()->sortMode(), QStringLiteral("kind"));
         QVERIFY(!said->isVisible());
         // Ctrl+S still steps sort while the filter bar has focus (viewKeys).
         QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier);
         QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("name"));
         QVERIFY(said->isVisible());
-        QCOMPARE(said->property("text").toString(), QStringLiteral("Sorted by name"));
+        QCOMPARE(said->property("text").toString(), QStringLiteral("Sorted by name, A–Z"));
         QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("size"));
-        QCOMPARE(said->property("text").toString(), QStringLiteral("Biggest first"));
+        QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("kind"));
+        QCOMPARE(said->property("text").toString(), QStringLiteral("Sorted by kind"));
         QTest::keyClick(f.window, Qt::Key_Escape);
         QTRY_COMPARE(f.backend->folder()->narrow(), QString());
         QMetaObject::invokeMethod(f.pane, "focusView");
