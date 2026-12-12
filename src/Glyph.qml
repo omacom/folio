@@ -100,6 +100,8 @@ Item {
         case "audio": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
         case "check": return "M5 12l5 5 9-10"
         case "close": return "M6 6l12 12M18 6L6 18"
+        case "search": return circle(10.5, 10.5, 6.5) + "M15.5 15.5L20 20"
+        case "globe": return circle(12, 12, 9) + "M3 12h18M12 3a5.5 9 0 0 1 0 18M12 3a5.5 9 0 0 0 0 18"
         default: return page()
         }
     }

@@ -24,6 +24,7 @@ class Backend : public QObject {
     Q_PROPERTY(FolderModel *folder READ folder CONSTANT)
     Q_PROPERTY(Mounter *mounter READ mounter CONSTANT)
     Q_PROPERTY(QString path READ path NOTIFY pathChanged)
+    Q_PROPERTY(QString home READ home CONSTANT)
     // What the place is called: changes with the path, and with a plugin's
     // labels (a poll, a language switch) while its view is shown.
     Q_PROPERTY(QString title READ title NOTIFY placeChanged)
@@ -80,6 +81,7 @@ public:
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
     QString path() const { return m_folder.path(); }
+    QString home() const { return m_home; }
     QString title() const;
     QVariantList crumbs() const;
     int sortsRevision() const { return m_sortsRevision; }
