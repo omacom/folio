@@ -20,6 +20,28 @@
 
 #include "filemanager1.h"
 
+// GIO's headers use `signals` as a struct member, which Qt defines as a
+// keyword.
+#undef signals
+#include <gio/gio.h>
+#define signals Q_SIGNALS
+
+// Probes GIO directly for `access::can-trash == FALSE`, independent of
+// FileOps::canTrash(), so cross-drive tests only run when the other drive
+// genuinely lacks usable trash support on this host.
+static bool gioDeniesTrash(const QString &path)
+{
+    GFile *file = g_file_new_for_path(QFile::encodeName(path).constData());
+    GFileInfo *info = g_file_query_info(file, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH,
+                                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, nullptr, nullptr);
+    const bool denied = info && g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)
+                        && !g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH);
+    if (info)
+        g_object_unref(info);
+    g_object_unref(file);
+    return denied;
+}
+
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
 static int lastWindowClosed()
@@ -6141,6 +6163,363 @@ private slots:
         QCOMPARE(otherFailed.last().first().toString(), QString("Try again once the work under way is done."));
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
+    }
+
+    void trashUnsupportedAsksInsteadOfSilentlyDeleting()
+    {
+        QTemporaryDir data, dir;
+        QVERIFY(data.isValid() && dir.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        const QString a = dir.filePath("a.txt");
+        const QString b = dir.filePath("b.txt");
+        write(a, "alpha");
+        write(b, "beta");
+
+        {
+            FileOps::drivesRefuseTrash = true;
+            const auto resetFlag = qScopeGuard([] { FileOps::drivesRefuseTrash = false; });
+
+            QVERIFY(!FileOps::canTrash(dir.path()));
+            QVERIFY(!FileOps::canTrash(a));
+
+            QString error;
+            bool unsupported = false;
+            QVERIFY(FileOps::trashOne(a, &error, &unsupported).isEmpty());
+            QVERIFY(unsupported);
+            QVERIFY(!error.isEmpty());
+            QVERIFY(QFile::exists(a));
+
+            // Trashing on a no-trash drive emits trashUnsupported and never
+            // silently deletes the files.
+            FileOps ops;
+            QSignalSpy failed(&ops, &FileOps::failed);
+            QSignalSpy noTrash(&ops, &FileOps::trashUnsupported);
+            ops.trash({a, b});
+            QTRY_COMPARE(noTrash.count(), 1);
+            QTRY_VERIFY(ops.busy().isEmpty());
+            QCOMPARE(failed.count(), 0);
+            QCOMPARE(noTrash.first().first().toStringList(), QStringList({a, b}));
+            QVERIFY(QFile::exists(a));
+            QVERIFY(QFile::exists(b));
+            QCOMPARE(ops.undoName(), QString());
+
+            // Missing files still report an error instead of asking to delete.
+            ops.trash({dir.filePath("gone.txt")});
+            QTRY_COMPARE(failed.count(), 1);
+            QTRY_VERIFY(ops.busy().isEmpty());
+            QCOMPARE(noTrash.count(), 1);
+        }
+
+        // Real permission errors on a local trash-capable drive still fail as
+        // errors rather than falling back to permanent delete.
+        if (::geteuid() != 0) {
+            QVERIFY(QDir(dir.path()).mkdir("locked"));
+            const QString lockedFile = dir.filePath("locked/secret.txt");
+            write(lockedFile, "keep");
+            QVERIFY(QFile::setPermissions(dir.filePath("locked"), QFile::ReadOwner | QFile::ExeOwner));
+            const auto unlock = qScopeGuard([&] {
+                QFile::setPermissions(dir.filePath("locked"),
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            });
+            QString error;
+            bool unsupported = true;
+            QVERIFY(FileOps::trashOne(lockedFile, &error, &unsupported).isEmpty());
+            QVERIFY(!unsupported);
+            QVERIFY(!error.isEmpty());
+
+            FileOps ops;
+            QSignalSpy failed(&ops, &FileOps::failed);
+            QSignalSpy noTrash(&ops, &FileOps::trashUnsupported);
+            ops.trash({lockedFile});
+            QTRY_COMPARE(failed.count(), 1);
+            QTRY_VERIFY(ops.busy().isEmpty());
+            QCOMPARE(noTrash.count(), 0);
+            QVERIFY(QFile::exists(lockedFile));
+        }
+
+        // Normal local trash behavior is completely unchanged.
+        QVERIFY(FileOps::canTrash(a));
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QSignalSpy noTrash(&ops, &FileOps::trashUnsupported);
+        ops.trash({a});
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(noTrash.count(), 0);
+        QVERIFY(!QFile::exists(a));
+        QCOMPARE(contents(data.filePath("Trash/files/a.txt")), QByteArray("alpha"));
+        QCOMPARE(ops.undoName(), QString("Undo Delete"));
+
+        // Exercise real GIO NOT_SUPPORTED when another drive exists and GIO
+        // confirms `dir`'s filesystem has no usable trash (e.g. /tmp tmpfs vs
+        // a different filesystem for XDG_DATA_HOME). Skip cleanly on hosts
+        // where the temporary filesystem supports per-drive trash.
+        if (const auto other = elsewhere()) {
+            const auto otherData = dataHomeAt(other->path());
+            if (gioDeniesTrash(b) && gioDeniesTrash(dir.path())) {
+                QVERIFY(!FileOps::canTrash(b));
+                QVERIFY(!FileOps::canTrash(dir.path()));
+                QString error;
+                bool unsupported = false;
+                QVERIFY(FileOps::trashOne(b, &error, &unsupported).isEmpty());
+                QVERIFY(unsupported);
+                QVERIFY(QFile::exists(b));
+
+                // A local symlink on the home-trash drive pointing to a folder
+                // on the no-trash drive must follow the link in canTrash(),
+                // warn in the clash dialog, and succeed when replacing through
+                // the link.
+                const QString linkToNoTrash = other->filePath("remote-link");
+                QVERIFY(QFile::link(dir.path(), linkToNoTrash));
+                QVERIFY(!FileOps::canTrash(linkToNoTrash));
+
+                // A symlink to a regular file on the no-trash drive still lives
+                // on the home-trash drive itself and can be trashed.
+                const QString linkToFile = other->filePath("file-link");
+                QVERIFY(QFile::link(b, linkToFile));
+                QVERIFY(FileOps::canTrash(linkToFile));
+
+                const QString src = other->filePath("b.txt");
+                write(src, "replacement-through-link");
+                FileOps linkOps;
+                QSignalSpy linkFailed(&linkOps, &FileOps::failed);
+                QSignalSpy linkDone(&linkOps, &FileOps::done);
+                linkOps.copy({src});
+                linkOps.paste(linkToNoTrash);
+                QCOMPARE(linkOps.clash().value("name").toString(), QString("b.txt"));
+                QCOMPARE(linkOps.clash().value("canTrash").toBool(), false);
+                linkOps.answerClash("replace", false);
+                QTRY_COMPARE(linkDone.count(), 1);
+                QTRY_VERIFY(linkOps.busy().isEmpty());
+                QCOMPARE(linkFailed.count(), 0);
+                QCOMPARE(contents(b), QByteArray("replacement-through-link"));
+                QVERIFY(QDir(dir.path()).entryList({".replacing-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+            }
+        }
+    }
+
+    void replaceAndMergeFallBackSafelyWhenDriveHasNoTrash()
+    {
+        QTemporaryDir data, from, to;
+        QVERIFY(data.isValid() && from.isValid() && to.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        FileOps::drivesRefuseTrash = true;
+        FileOps::drivesRefuseNoReplace = true;
+        const auto resetFlags = qScopeGuard([] {
+            FileOps::drivesRefuseTrash = false;
+            FileOps::drivesRefuseNoReplace = false;
+        });
+
+        auto hasStagingDirs = [](const QString &folder) {
+            return !QDir(folder).entryList({".replacing-*"}, QDir::Dirs | QDir::Hidden).isEmpty();
+        };
+
+        // 1. Copy-replace over an existing file succeeds via staging fallback,
+        // reports canTrash=false in clash metadata, leaves no staging dirs, and
+        // does not push an undoable entry (while clearing stale redos).
+        write(from.filePath("seed.txt"), "seed");
+        FileOps ops;
+        QCOMPARE(ops.rename(from.filePath("seed.txt"), "seed2.txt"), QString());
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        write(from.filePath("a.txt"), "new-a");
+        write(to.filePath("a.txt"), "old-a");
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QSignalSpy done(&ops, &FileOps::done);
+        ops.copy({from.filePath("a.txt")});
+        ops.paste(to.path());
+        QCOMPARE(ops.clash().value("name").toString(), QString("a.txt"));
+        QCOMPARE(ops.clash().value("canTrash").toBool(), false);
+        ops.answerClash("replace", false);
+        QTRY_COMPARE(done.count(), 1);
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(contents(to.filePath("a.txt")), QByteArray("new-a"));
+        QVERIFY(!hasStagingDirs(to.path()));
+        QCOMPARE(ops.undoName(), QString());
+        // Redo from before the permanent replace was cleared.
+        QSignalSpy notice(&ops, &FileOps::notice);
+        ops.redo();
+        QCOMPARE(notice.last().first().toString(), QString("There's nothing to redo."));
+
+        // 2. Replacing without explicit allowPermanentReplace refuses to
+        // permanently delete the existing target.
+        write(from.filePath("refused.txt"), "new-refused");
+        write(to.filePath("refused.txt"), "old-refused");
+        QString error;
+        QList<FileOps::Step> steps;
+        bool permanent = false;
+        QVERIFY(FileOps::transfer({from.filePath("refused.txt")}, to.path(), FileOps::Copy, &error,
+                                  {{from.filePath("refused.txt"), FileOps::Replace}}, nullptr, &steps, &permanent,
+                                  false)
+                    .isEmpty());
+        QVERIFY2(error.startsWith("Couldn't move refused.txt to the trash to replace it:"), qPrintable(error));
+        QVERIFY(!permanent);
+        QVERIFY(steps.isEmpty());
+        QCOMPARE(contents(to.filePath("refused.txt")), QByteArray("old-refused"));
+        QVERIFY(!hasStagingDirs(to.path()));
+
+        // 3. Move-replace over an existing file succeeds even when the mount
+        // also refuses RENAME_NOREPLACE (matching GVfs SFTP).
+        write(from.filePath("m.txt"), "moved");
+        write(to.filePath("m.txt"), "old-m");
+        error.clear();
+        steps.clear();
+        permanent = false;
+        QCOMPARE(FileOps::transfer({from.filePath("m.txt")}, to.path(), FileOps::Move, &error,
+                                   {{from.filePath("m.txt"), FileOps::Replace}}, nullptr, &steps, &permanent, true),
+                 QStringList({"m.txt"}));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(permanent);
+        QVERIFY(steps.isEmpty());
+        QVERIFY(!QFile::exists(from.filePath("m.txt")));
+        QCOMPARE(contents(to.filePath("m.txt")), QByteArray("moved"));
+        QVERIFY(!hasStagingDirs(to.path()));
+
+        // 4. Replacing a symlink leaves its target untouched.
+        write(to.filePath("target.txt"), "keep-target");
+        QVERIFY(QFile::link(to.filePath("target.txt"), to.filePath("link.txt")));
+        write(from.filePath("link.txt"), "real-file");
+        permanent = false;
+        QCOMPARE(FileOps::transfer({from.filePath("link.txt")}, to.path(), FileOps::Copy, &error,
+                                   {{from.filePath("link.txt"), FileOps::Replace}}, nullptr, &steps, &permanent, true),
+                 QStringList({"link.txt"}));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(permanent);
+        QVERIFY(!QFileInfo(to.filePath("link.txt")).isSymLink());
+        QCOMPARE(contents(to.filePath("link.txt")), QByteArray("real-file"));
+        QCOMPARE(contents(to.filePath("target.txt")), QByteArray("keep-target"));
+        QVERIFY(!hasStagingDirs(to.path()));
+
+        // 5. Folder merge replaces clashing inner files and preserves others.
+        QVERIFY(QDir(from.path()).mkpath("album/sub"));
+        QVERIFY(QDir(to.path()).mkpath("album/sub"));
+        write(from.filePath("album/a.jpg"), "new-jpg");
+        write(from.filePath("album/sub/c.jpg"), "c");
+        write(to.filePath("album/a.jpg"), "old-jpg");
+        write(to.filePath("album/keep.jpg"), "keep");
+        permanent = false;
+        QCOMPARE(FileOps::transfer({from.filePath("album")}, to.path(), FileOps::Copy, &error,
+                                   {{from.filePath("album"), FileOps::Replace}}, nullptr, &steps, &permanent, true),
+                 QStringList({"album"}));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(permanent);
+        QVERIFY(steps.isEmpty());
+        QCOMPARE(contents(to.filePath("album/a.jpg")), QByteArray("new-jpg"));
+        QCOMPARE(contents(to.filePath("album/keep.jpg")), QByteArray("keep"));
+        QCOMPARE(contents(to.filePath("album/sub/c.jpg")), QByteArray("c"));
+        QVERIFY(!hasStagingDirs(to.filePath("album")));
+
+        // 6. Failure during copy NEVER deletes or loses the existing target.
+        if (::geteuid() != 0) {
+            write(from.filePath("unreadable.txt"), "new-secret");
+            write(to.filePath("unreadable.txt"), "precious-old");
+            QVERIFY(QFile::setPermissions(from.filePath("unreadable.txt"), QFile::Permissions()));
+            const auto restorePerms = qScopeGuard([&] {
+                QFile::setPermissions(from.filePath("unreadable.txt"), QFile::ReadOwner | QFile::WriteOwner);
+            });
+            error.clear();
+            steps.clear();
+            permanent = false;
+            QVERIFY(FileOps::transfer({from.filePath("unreadable.txt")}, to.path(), FileOps::Copy, &error,
+                                      {{from.filePath("unreadable.txt"), FileOps::Replace}}, nullptr, &steps,
+                                      &permanent, true)
+                        .isEmpty());
+            QCOMPARE(error, QString("Couldn't copy unreadable.txt."));
+            QVERIFY(!permanent);
+            QVERIFY(steps.isEmpty());
+            QCOMPARE(contents(to.filePath("unreadable.txt")), QByteArray("precious-old"));
+            QVERIFY(!hasStagingDirs(to.path()));
+        }
+
+        // 7. Cancelling a file copy mid-flight NEVER deletes or loses the target.
+        const QString fifoPath = from.filePath("stream.bin");
+        QVERIFY(mkfifo(QFile::encodeName(fifoPath).constData(), 0600) == 0);
+        write(to.filePath("stream.bin"), "original-stream");
+        FileOps::Job job;
+        QFuture<QStringList> fut = QtConcurrent::run([&] {
+            QString cancelError;
+            bool cancelPermanent = false;
+            return FileOps::transfer({fifoPath}, to.path(), FileOps::Copy, &cancelError,
+                                     {{fifoPath, FileOps::Replace}}, &job, nullptr, &cancelPermanent, true);
+        });
+        int writer = -1;
+        QVERIFY(QTest::qWaitFor([&] {
+            return (writer = ::open(QFile::encodeName(fifoPath).constData(), O_WRONLY | O_NONBLOCK)) >= 0;
+        }));
+        const auto closeWriter = qScopeGuard([&] {
+            if (writer >= 0)
+                ::close(writer);
+        });
+        QVERIFY(::write(writer, "part", 4) == 4);
+        QTRY_VERIFY(job.bytes.load() >= 4);
+        job.cancelled = true;
+        QTRY_VERIFY(fut.isFinished());
+        QVERIFY(fut.result().isEmpty());
+        QCOMPARE(contents(to.filePath("stream.bin")), QByteArray("original-stream"));
+        QVERIFY(!hasStagingDirs(to.path()));
+
+        // 8. Replacing an existing file with a folder that is cancelled mid-copy
+        // (so `to` is already occupied by the partial folder) NEVER destroys the
+        // staged original: it stays in `.replacing-*` and the error names it.
+        const QString folderSrc = from.filePath("replace-with-dir");
+        QVERIFY(QDir().mkpath(folderSrc));
+        const QString innerFifo = folderSrc + "/pipe";
+        QVERIFY(mkfifo(QFile::encodeName(innerFifo).constData(), 0600) == 0);
+        write(to.filePath("replace-with-dir"), "precious-file-content");
+
+        FileOps::Job dirJob;
+        QString dirCancelError;
+        bool dirCancelPermanent = true;
+        QFuture<QStringList> dirFut = QtConcurrent::run([&] {
+            return FileOps::transfer({folderSrc}, to.path(), FileOps::Copy, &dirCancelError,
+                                     {{folderSrc, FileOps::Replace}}, &dirJob, nullptr, &dirCancelPermanent, true);
+        });
+        int dirWriter = -1;
+        QVERIFY(QTest::qWaitFor([&] {
+            return (dirWriter = ::open(QFile::encodeName(innerFifo).constData(), O_WRONLY | O_NONBLOCK)) >= 0;
+        }));
+        const auto closeDirWriter = qScopeGuard([&] {
+            if (dirWriter >= 0)
+                ::close(dirWriter);
+        });
+        QVERIFY(::write(dirWriter, "part", 4) == 4);
+        QTRY_VERIFY(dirJob.bytes.load() >= 4);
+        dirJob.cancelled = true;
+        QTRY_VERIFY(dirFut.isFinished());
+
+        QVERIFY(QFileInfo(to.filePath("replace-with-dir")).isDir());
+        QVERIFY(!dirCancelPermanent);
+        const QStringList keptDirs = QDir(to.path()).entryList({".replacing-*"}, QDir::Dirs | QDir::Hidden);
+        QCOMPARE(keptDirs.size(), 1);
+        const QString keptFile = to.filePath(keptDirs.first() + "/replace-with-dir");
+        QCOMPARE(contents(keptFile), QByteArray("precious-file-content"));
+        QCOMPARE(dirCancelError, QString("The one that was there is kept in %1.").arg(keptFile));
+
+        // 9. Pasting and replacing through a symlinked destination folder
+        // reports canTrash=false and replaces the target cleanly.
+        const QString destLink = from.filePath("dest-link");
+        QVERIFY(QFile::link(to.path(), destLink));
+        write(from.filePath("via-link.txt"), "new-via-link");
+        write(to.filePath("via-link.txt"), "old-via-link");
+        FileOps linkOps;
+        QSignalSpy linkFailed(&linkOps, &FileOps::failed);
+        QSignalSpy linkDone(&linkOps, &FileOps::done);
+        linkOps.copy({from.filePath("via-link.txt")});
+        linkOps.paste(destLink);
+        QCOMPARE(linkOps.clash().value("name").toString(), QString("via-link.txt"));
+        QCOMPARE(linkOps.clash().value("canTrash").toBool(), false);
+        linkOps.answerClash("replace", false);
+        QTRY_COMPARE(linkDone.count(), 1);
+        QTRY_VERIFY(linkOps.busy().isEmpty());
+        QCOMPARE(linkFailed.count(), 0);
+        QCOMPARE(contents(to.filePath("via-link.txt")), QByteArray("new-via-link"));
+        QCOMPARE(QDir(to.path()).entryList({".replacing-*"}, QDir::Dirs | QDir::Hidden), keptDirs);
     }
 };
 

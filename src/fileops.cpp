@@ -59,6 +59,14 @@ static void tellEveryone() {
         emit ops->historyChanged();
 }
 
+// Deleting for good can't be undone, and what's deleted can't be redone
+// either, so the redos go. The undos stay: those that need what's gone say
+// so when they're tried.
+static void forgetRedos() {
+    s_redo.clear();
+    tellEveryone();
+}
+
 FileOps::FileOps(QObject *parent) : QObject(parent) {
     if (auto *clipboard = QGuiApplication::clipboard()) {
         const auto readCut = [this, clipboard] {
@@ -652,18 +660,42 @@ static bool sameAsLeft(const FileOps::Step &step, const QString &path) {
 }
 
 // Puts `from` at `to`, first sending what's there to the trash when
-// replacing it. When nothing arrives in its place (a file that can't be
-// read, a full drive, a cancel), what was there is put back, so a replace
-// that fails never leaves the place empty.
+// replacing it (or staging it aside to delete permanently once the
+// replacement finishes, when `allowPermanentReplace` was confirmed on a drive
+// with no trash). When the replacement doesn't finish, what was there is put
+// back if `to` is free, or kept on disk in its staging folder so nothing is
+// ever lost.
 static bool putReplacing(const QString &from, const QString &to, bool move, bool replacing, QString *error,
-                         FileOps::Job *job, QList<FileOps::Step> *steps, bool *made = nullptr, bool measured = true) {
+                         FileOps::Job *job, QList<FileOps::Step> *steps, bool *made = nullptr, bool measured = true,
+                         bool *replacedPermanently = nullptr, bool allowPermanentReplace = false) {
     QString trashed;
+    std::optional<QTemporaryDir> staging;
+    QString staged;
     if (replacing) {
         QString why;
-        trashed = FileOps::trashOne(to, &why);
+        bool unsupported = false;
+        trashed = FileOps::trashOne(to, &why, &unsupported);
         if (trashed.isEmpty() && !why.isEmpty()) {
-            *error = QObject::tr("Couldn't move %1 to the trash to replace it: %2").arg(QFileInfo(to).fileName(), why);
-            return false;
+            if (!unsupported || !allowPermanentReplace) {
+                *error = QObject::tr("Couldn't move %1 to the trash to replace it: %2").arg(QFileInfo(to).fileName(), why);
+                return false;
+            }
+            // The drive has no trash, and the user confirmed permanent
+            // replacement. Move the existing item into a hidden sibling folder
+            // first so it stays intact if copying or moving doesn't finish.
+            const QFileInfo targetInfo(to);
+            staging.emplace(QDir(targetInfo.absolutePath()).filePath(".replacing-XXXXXX"));
+            if (!staging->isValid()) {
+                *error = QObject::tr("Couldn't replace %1: %2").arg(targetInfo.fileName(), staging->errorString());
+                return false;
+            }
+            staged = staging->filePath(targetInfo.fileName());
+            if (::rename(QFile::encodeName(to).constData(), QFile::encodeName(staged).constData()) != 0) {
+                const int err = errno;
+                *error = QObject::tr("Couldn't replace %1: %2")
+                             .arg(targetInfo.fileName(), QString::fromLocal8Bit(strerror(err)));
+                return false;
+            }
         }
         // In the trash, but not found there, it can't be brought back by undo.
         if (!trashed.isEmpty() && steps)
@@ -690,6 +722,20 @@ static bool putReplacing(const QString &from, const QString &to, bool move, bool
         if (!FileOps::restoreOne(trashed, &why).isEmpty() && steps)
             steps->removeLast();
     }
+    if (!staged.isEmpty()) {
+        if (finished) {
+            if (replacedPermanently)
+                *replacedPermanently = true;
+        } else if (taken(to)
+                   || ::rename(QFile::encodeName(staged).constData(), QFile::encodeName(to).constData()) != 0) {
+            // Never erase the staged original when the replacement didn't
+            // finish: keep it on disk and tell the user where it is.
+            staging->setAutoRemove(false);
+            const QString kept = QObject::tr("The one that was there is kept in %1.").arg(staged);
+            if (error)
+                *error = error->isEmpty() ? kept : *error + ' ' + kept;
+        }
+    }
     return finished;
 }
 
@@ -699,7 +745,8 @@ static bool putReplacing(const QString &from, const QString &to, bool move, bool
 // folder goes once it's empty, noted with its permissions and modified time
 // from before anything left it, for undo to make it again as it was.
 static bool merge(const QString &from, const QString &to, bool move, QString *error, FileOps::Job *job,
-                  QList<FileOps::Step> *steps, bool measured = true) {
+                  QList<FileOps::Step> *steps, bool measured = true, bool *replacedPermanently = nullptr,
+                  bool allowPermanentReplace = false) {
     if (!QFileInfo(from).isReadable()) {
         *error = QObject::tr("Couldn't read %1.").arg(QFileInfo(from).fileName());
         return false;
@@ -713,11 +760,13 @@ static bool merge(const QString &from, const QString &to, bool move, QString *er
         const QString there = QDir(to).filePath(entry.fileName());
         const bool occupied = taken(there);
         if (occupied && isFolder(entry.filePath()) && isFolder(there)) {
-            if (!merge(entry.filePath(), there, move, error, job, steps, measured))
+            if (!merge(entry.filePath(), there, move, error, job, steps, measured, replacedPermanently,
+                       allowPermanentReplace))
                 return false;
             continue;
         }
-        if (!putReplacing(entry.filePath(), there, move, occupied, error, job, steps, nullptr, measured))
+        if (!putReplacing(entry.filePath(), there, move, occupied, error, job, steps, nullptr, measured,
+                          replacedPermanently, allowPermanentReplace))
             return false;
     }
     if (move && QDir().rmdir(from) && steps && known) {
@@ -770,8 +819,12 @@ QStringList FileOps::clashes(const QStringList &paths, const QString &folder) {
 }
 
 QStringList FileOps::transfer(const QStringList &paths, const QString &folder, Mode mode, QString *error,
-                              const QHash<QString, Choice> &choices, Job *job, QList<Step> *steps) {
+                              const QHash<QString, Choice> &choices, Job *job, QList<Step> *steps,
+                              bool *replacedPermanently, bool allowPermanentReplace) {
     QStringList made;
+    bool permanent = false;
+    if (replacedPermanently)
+        *replacedPermanently = false;
     const QString target = QDir::cleanPath(folder);
     const QStringList outer = outermost(paths);
     QSet<QString> measuredPaths;
@@ -847,7 +900,8 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
                 continue;
             }
             if (choice == Replace && isFolder(path) && isFolder(there)) {
-                const bool merged = merge(path, there, move, error, job, steps, measured);
+                const bool merged = merge(path, there, move, error, job, steps, measured, &permanent,
+                                          allowPermanentReplace);
                 made << name;
                 if (!merged)
                     break;
@@ -865,7 +919,8 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
         if (job && outer.size() == 1 && isFolder(path))
             job->countIn = QDir::cleanPath(path);
         bool arrived = false;
-        const bool finished = putReplacing(path, destination, move, replacing, error, job, steps, &arrived, measured);
+        const bool finished = putReplacing(path, destination, move, replacing, error, job, steps, &arrived, measured,
+                                           &permanent, allowPermanentReplace);
         if (!finished) {
             // What arrived of a move is now the only copy of it, and what was
             // copied before a cancel stays: either is shown.
@@ -876,6 +931,15 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
         made << name;
         if (job && job->countIn.isEmpty())
             ++job->done;
+    }
+    if (permanent) {
+        // Intentionally clear undo for the whole batch: any item permanently
+        // replaced can't be restored, so offering Undo for the batch would be
+        // misleading.
+        if (steps)
+            steps->clear();
+        if (replacedPermanently)
+            *replacedPermanently = true;
     }
     return made;
 }
@@ -1169,9 +1233,9 @@ void FileOps::transferInBackground(const QStringList &paths, const QString &fold
     // last answer starts it.
     const QStringList clashing = clashes(paths, folder);
     if (!clashing.isEmpty()) {
-        Pending pending{{}, {}, [=, this](const QHash<QString, Choice> &choices) {
-                            startTransfer(paths, folder, mode, releaseClipboard, choices);
-                        }, transferPaths(paths, folder)};
+        Pending pending{{}, {}, {}, [=, this](const QHash<QString, Choice> &choices, const QSet<QString> &permanent) {
+                            startTransfer(paths, folder, mode, releaseClipboard, choices, false, !permanent.isEmpty());
+                        }, transferPaths(paths, folder), {{folder, canTrash(folder)}}};
         for (const QString &path : clashing)
             pending.clashing << std::pair{path, folder};
         m_pending = std::move(pending);
@@ -1269,6 +1333,7 @@ QVariantMap FileOps::clash() const {
     return {{"name", QFileInfo(path).fileName()},
             {"folder", folder.isEmpty() ? into : folder},
             {"merge", isFolder(path) && isFolder(there)},
+            {"canTrash", m_pending->trashable.value(into, true)},
             {"others", m_pending->clashing.size() - m_pending->choices.size() - 1}};
 }
 
@@ -1277,9 +1342,16 @@ void FileOps::answerClash(const QString &choice, bool forAll) {
         return;
     Pending &pending = *m_pending;
     const Choice answer = choice == "replace" ? Replace : choice == "skip" ? Skip : KeepBoth;
-    do
-        pending.choices.insert(pending.clashing.at(pending.choices.size()).first, answer);
-    while (forAll && pending.choices.size() < pending.clashing.size());
+    // Only authorize permanent replacement when the prompt on screen warned
+    // that the drive has no trash: applying `forAll` from a trash-capable
+    // prompt must never silently delete items on another drive that lacks trash.
+    const bool warnedPermanent = !pending.trashable.value(pending.clashing.at(pending.choices.size()).second, true);
+    do {
+        const auto &[path, into] = pending.clashing.at(pending.choices.size());
+        pending.choices.insert(path, answer);
+        if (answer == Replace && warnedPermanent && !pending.trashable.value(into, true))
+            pending.permanentReplace.insert(path);
+    } while (forAll && pending.choices.size() < pending.clashing.size());
     if (pending.choices.size() < pending.clashing.size()) {
         emit clashChanged();
         return;
@@ -1287,7 +1359,7 @@ void FileOps::answerClash(const QString &choice, bool forAll) {
     const Pending ready = std::move(pending);
     m_pending.reset();
     emit clashChanged();
-    ready.then(ready.choices);
+    ready.then(ready.choices, ready.permanentReplace);
     wakeQueues();
 }
 
@@ -1306,14 +1378,16 @@ struct Outcome {
     QStringList made;
     QString error;
     QStringList failures;
+    QStringList untrashable;
     QList<FileOps::Step> steps;
     // Undoing, how many changes are left that weren't undone.
     qsizetype left = 0;
+    bool deletedPermanently = false;
 };
 }
 
 void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard,
-                            const QHash<QString, Choice> &choices, bool duplicating) {
+                            const QHash<QString, Choice> &choices, bool duplicating, bool allowPermanentReplace) {
     // A drop says what its first item does; each is moved or copied by its
     // own drive.
     const bool moving = mode == Move || (mode == Drop && sameDrive(paths.first(), folder));
@@ -1342,9 +1416,10 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
             return moving ? counting(job, tr("Moving %L1 of %Ln items…", "", job.total), one)
                           : counting(job, tr("Copying %L1 of %Ln items…", "", job.total), one);
         },
-        [paths, folder, mode, choices](Job &job) {
+        [paths, folder, mode, choices, allowPermanentReplace](Job &job) {
             Outcome result;
-            result.made = transfer(paths, folder, mode, &result.error, choices, &job, &result.steps);
+            result.made = transfer(paths, folder, mode, &result.error, choices, &job, &result.steps,
+                                   &result.deletedPermanently, allowPermanentReplace);
             return result;
         },
         [this, paths, folder, releaseClipboard, duplicating, moving, name](const Outcome &result, const Job &job) {
@@ -1354,6 +1429,8 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
             if (releaseClipboard && result.error.isEmpty() && !job.cancelled
                 && pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut) == paths && cut)
                 QGuiApplication::clipboard()->clear();
+            if (result.deletedPermanently)
+                forgetRedos();
             if (!result.steps.isEmpty())
                 remember({duplicating ? Duplicating : moving ? Moving : Copying, name, int(result.made.size()),
                           result.steps});
@@ -1744,20 +1821,29 @@ void FileOps::extract(const QStringList &archives) {
             // that's there goes through all of it, and it can be stopped.
             // The hidden folders go once what's in them is placed, with
             // whatever was skipped or stopped, or once the clash is dropped.
-            const auto place = [this, items, from, hidden, name, count](const QHash<QString, Choice> &choices) {
+            const auto place = [this, items, from, hidden, name, count](const QHash<QString, Choice> &choices,
+                                                                        const QSet<QString> &permanentReplace) {
                 inBackground(
                     [name, count](const Job &) {
                         return count > 1 ? tr("Extracting %Ln archives…", "", count) : tr("Extracting %1…").arg(name);
                     },
-                    [items, choices](Job &job) {
+                    [items, choices, permanentReplace](Job &job) {
                         Outcome result;
                         for (const auto &[item, into] : items) {
-                            const QStringList names = transfer({item}, into, Move, &result.error, choices, &job, &result.steps);
+                            bool permanent = false;
+                            const QStringList names = transfer({item}, into, Move, &result.error, choices, &job,
+                                                               &result.steps, &permanent,
+                                                               permanentReplace.contains(item));
+                            result.deletedPermanently |= permanent;
                             if (result.made.isEmpty() && !names.isEmpty())
                                 result.made = {into, names.first()};
                             if (!result.error.isEmpty() || job.cancelled)
                                 break;
                         }
+                        if (result.deletedPermanently)
+                            // Same as transfer(): clear undo for the batch
+                            // when any item was permanently replaced.
+                            result.steps.clear();
                         return result;
                     },
                     [this, from, hidden, name, count](const Outcome &result, const Job &job) {
@@ -1775,6 +1861,8 @@ void FileOps::extract(const QStringList &archives) {
                             }
                         for (const auto &folder : hidden)
                             folder->remove();
+                        if (result.deletedPermanently)
+                            forgetRedos();
                         if (!steps.isEmpty())
                             remember({Extracting, from.first(), int(from.size()), steps});
                         if (!result.error.isEmpty())
@@ -1790,10 +1878,14 @@ void FileOps::extract(const QStringList &archives) {
                     });
             };
             if (clashing.isEmpty()) {
-                place({});
+                place({}, {});
                 return;
             }
-            m_pending = Pending{clashing, {}, place, QStringList(placed.begin(), placed.end())};
+            QHash<QString, bool> trashable;
+            for (const auto &[item, into] : clashing)
+                if (!trashable.contains(into))
+                    trashable.insert(into, canTrash(into));
+            m_pending = Pending{clashing, {}, {}, place, QStringList(placed.begin(), placed.end()), std::move(trashable)};
             emit clashChanged();
         },
         Lane::Files, archives);
@@ -1805,12 +1897,28 @@ void FileOps::trash(const QStringList &paths) {
     const int count = paths.size();
     auto work = [paths](Job &job) {
         Outcome result;
+        // Once a folder's drive is known to lack trash support, skip
+        // repeating the same failing GIO call for every sibling item.
+        QHash<QString, dev_t> noTrashFolders;
         eachOutermost(paths, job, [&](const QString &path) {
+            const QString parent = QFileInfo(path).absolutePath();
+            struct stat st{};
+            if (const auto it = noTrashFolders.constFind(parent);
+                it != noTrashFolders.cend() && ::lstat(QFile::encodeName(path).constData(), &st) == 0
+                && st.st_dev == *it) {
+                result.untrashable << path;
+                return;
+            }
             QString why;
+            bool unsupported = false;
             // In the trash, but not found there, it can't be undone.
-            if (const QString trashed = trashOne(path, &why); !trashed.isEmpty())
+            if (const QString trashed = trashOne(path, &why, &unsupported); !trashed.isEmpty())
                 result.steps << identified({true, path, trashed});
-            else if (!why.isEmpty())
+            else if (unsupported) {
+                result.untrashable << path;
+                if (::lstat(QFile::encodeName(path).constData(), &st) == 0)
+                    noTrashFolders.insert(parent, st.st_dev);
+            } else if (!why.isEmpty())
                 result.failures << tr("%1 (%2)").arg(QFileInfo(path).fileName(), why);
         });
         return result;
@@ -1822,6 +1930,8 @@ void FileOps::trash(const QStringList &paths) {
             emit failed(tr("Couldn't move to the trash: %1").arg(QLocale().createSeparatedList(result.failures)));
         else if (job.cancelled)
             sayStopped(job);
+        if (!result.untrashable.isEmpty() && !job.cancelled)
+            emit trashUnsupported(result.untrashable);
     };
     if (!m_busy.isEmpty()) {
         runBeside(paths, std::move(work), std::move(done));
@@ -1867,17 +1977,64 @@ QString FileOps::trashedSince(const QString &original, const QStringList &before
     return found;
 }
 
+static bool gioReportsNoTrash(GFile *file) {
+    GFileInfo *info = g_file_query_info(file, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH,
+                                        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, nullptr, nullptr);
+    if (!info)
+        return false;
+    const bool unsupported = g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH)
+                             && !g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH);
+    g_object_unref(info);
+    return unsupported;
+}
+
+bool FileOps::canTrash(const QString &path) {
+    if (drivesRefuseTrash)
+        return false;
+    QString trashBase = homeTrash();
+    while (!trashBase.isEmpty() && !QFileInfo::exists(trashBase)) {
+        const QString parent = QFileInfo(trashBase).path();
+        if (parent == trashBase)
+            break;
+        trashBase = parent;
+    }
+    const QFileInfo info(path);
+    // Destination folders may be symlinks to another drive (such as a local
+    // link to a remote mount), so follow directory links before checking their
+    // drive and GIO trash capability.
+    const QString target = info.isDir() && !info.canonicalFilePath().isEmpty() ? info.canonicalFilePath() : path;
+    struct stat itemSt{}, trashSt{};
+    const int statRc = info.isDir() ? ::stat(QFile::encodeName(target).constData(), &itemSt)
+                                    : ::lstat(QFile::encodeName(target).constData(), &itemSt);
+    if (statRc == 0
+        && ::stat(QFile::encodeName(trashBase).constData(), &trashSt) == 0
+        && itemSt.st_dev == trashSt.st_dev)
+        return true;
+    GFile *file = g_file_new_for_path(QFile::encodeName(target).constData());
+    const bool noTrash = gioReportsNoTrash(file);
+    g_object_unref(file);
+    return !noTrash;
+}
+
 // The home trash is filled here rather than by GIO, which doesn't say where
 // in the trash an item went, and undo needs to know that to bring it back.
 // Each item gets its note first, under a name no other item can take at
 // the same time, then goes in, as the freedesktop Trash spec has it. Other
 // drives' trash folders, with their own rules, are GIO's to fill, and the
 // item is looked for there once it's gone.
-QString FileOps::trashOne(const QString &path, QString *error) {
+QString FileOps::trashOne(const QString &path, QString *error, bool *unsupported) {
+    if (unsupported)
+        *unsupported = false;
     const QFileInfo item(path);
     const QString trash = homeTrash();
     if (!taken(path)) {
         *error = QString::fromLocal8Bit(strerror(ENOENT));
+        return {};
+    }
+    if (drivesRefuseTrash) {
+        if (unsupported)
+            *unsupported = true;
+        *error = QStringLiteral("Operation not supported");
         return {};
     }
     const auto owner = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
@@ -1913,13 +2070,27 @@ QString FileOps::trashOne(const QString &path, QString *error) {
     GFile *file = g_file_new_for_path(QFile::encodeName(path).constData());
     GError *problem = nullptr;
     const bool trashed = g_file_trash(file, nullptr, &problem);
-    g_object_unref(file);
     if (!trashed) {
+        if (unsupported && problem) {
+            // GIO reports NOT_SUPPORTED on mounts without trash (GVfs SFTP,
+            // SMB, system mounts), or PERMISSION_DENIED when creating
+            // .Trash-<uid> fails on a FUSE/remote mount root. Require the
+            // item's own parent folder to be writable plus access::can-trash
+            // == false so a read-only parent on a trash-capable drive still
+            // surfaces as a real permission error.
+            if (g_error_matches(problem, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)
+                || (g_error_matches(problem, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED)
+                    && ::access(QFile::encodeName(item.absolutePath()).constData(), W_OK) == 0
+                    && gioReportsNoTrash(file)))
+                *unsupported = true;
+        }
         *error = problem ? QString::fromUtf8(problem->message) : QString();
         if (problem)
             g_error_free(problem);
+        g_object_unref(file);
         return {};
     }
+    g_object_unref(file);
     return trashedSince(item.absoluteFilePath(), before);
 }
 
@@ -2113,14 +2284,6 @@ void FileOps::restore(const QStringList &paths) {
                                        : tr("Restored %Ln items.", "", count));
             }
         });
-}
-
-// Deleting for good can't be undone, and what's deleted can't be redone
-// either, so the redos go. The undos stay: those that need what's gone say
-// so when they're tried.
-static void forgetRedos() {
-    s_redo.clear();
-    tellEveryone();
 }
 
 void FileOps::deleteForever(const QStringList &paths) {
