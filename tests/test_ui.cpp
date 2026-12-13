@@ -6766,6 +6766,46 @@ private slots:
         QVERIFY(!listFor(beta));
     }
 
+    void hoveringAFolderInAScrolledColumnSelectsThatFolder()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A folder long enough to scroll, with folders at its end.
+        for (int i = 0; i < 25; ++i)
+            write(dir.filePath(QStringLiteral("file%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+        for (const char *d : {"gamma/a", "golf/b", "hotel/c", "india/d"})
+            QVERIFY(QDir(dir.path()).mkpath(QString::fromLatin1(d)));
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1200, 640), 29);
+        QVERIFY(f.ready);
+        QQuickWindow *window = f.window;
+        QQuickItem *list = nullptr;
+        QTRY_VERIFY((list = findVisibleItem(f.pane, [&](QQuickItem *item) {
+            return item->inherits("QQuickListView") && findVisibleItem(item, [&](QQuickItem *r) {
+                return r->property("path").toString() == dir.filePath("file00.txt");
+            });
+        })) != nullptr);
+        QMetaObject::invokeMethod(list, "positionViewAtEnd");
+        QTest::qWait(200);
+        QVERIFY(list->property("contentY").toReal() > 0);
+        // A folder's row on screen in that list (recycled rows can linger off it).
+        const auto rowFor = [&](const QString &path) {
+            const QRectF shown = list->mapRectToScene(QRectF(0, 0, list->width(), list->height()));
+            return findVisibleItem(list, [&](QQuickItem *item) {
+                return item->property("path").toString() == path && item->height() > 0
+                    && shown.contains(item->mapToScene(QPointF(item->width() / 2, item->height() / 2)));
+            });
+        };
+        for (const char *name : {"india", "gamma", "hotel", "golf"}) {
+            const QString path = dir.filePath(QString::fromLatin1(name));
+            QQuickItem *row = nullptr;
+            QTRY_VERIFY2((row = rowFor(path)) != nullptr, name);
+            const QPoint at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint();
+            QTest::mouseMove(window, at + QPoint(-20, 0));
+            QTest::mouseMove(window, at);
+            QTRY_COMPARE_WITH_TIMEOUT(f.backend->folder()->selectedPaths(), QStringList{path}, 2000);
+        }
+    }
+
     void hoveringAColumnMakesItsFolderTheWindowsFolder()
     {
         QTemporaryDir dir;

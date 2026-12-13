@@ -363,14 +363,18 @@ FocusScope {
     // After the window's folder changes, the pointer has to move a little
     // before the next change, so columns sliding under a still pointer don't
     // carry it off folder after folder.
-    function hoverColumn(kind, folder, next, items, position, scenePos) {
+    function hoverColumn(kind, folder, next, items, scenePos) {
         const host = view.Window.window
         if (!host || !host.hoverOpen || !host.active || backend.navigating || !folder)
             return
         host.hoverOpenMoved(scenePos.x, scenePos.y)
         if (!host.hoverOpenAllowed())
             return
-        const index = items.indexAt(position.x + items.contentX, position.y + items.contentY)
+        // The handler sits in the list's content, which scrolls: the pointer
+        // is placed from where it is in the window, not offset by the scroll
+        // a second time (that picked rows further down once the list scrolled).
+        const at = items.contentItem.mapFromItem(null, scenePos.x, scenePos.y)
+        const index = items.indexAt(at.x, at.y)
         const item = index >= 0 && items.model ? items.model.get(index) : null
         const moves = folder !== backend.path
         if (item && item.isDir === true) {
@@ -403,7 +407,7 @@ FocusScope {
                 // Not while a button is held: a press there starts a rubber
                 // band or a drag, which the window's folder mustn't move under.
                 if (h.hovered && !fileOps.mouseHeld())
-                    view.hoverColumn(h.kind, h.folder, h.next, h.items, h.point.position, h.point.scenePosition)
+                    view.hoverColumn(h.kind, h.folder, h.next, h.items, h.point.scenePosition)
             }
         }
         onHoveredChanged: hovered ? rest.restart() : rest.stop()
