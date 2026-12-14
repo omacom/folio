@@ -969,7 +969,7 @@ private slots:
                 entries << QString("still open");
             return entries;
         };
-        QCOMPARE(offered(0), QStringList({"Unpin", "Move Up", "Move Down", "on 1"}));
+        QCOMPARE(offered(0), QStringList({"Unpin", "Move Up", "Move Down", "on 2"}));
         QCOMPARE(offered(1), QStringList({"Rename…", "Unpin", "Move Up", "Move Down", "-", "Trash", "on 0"}));
 
         // Delete on its row unpins it, as it does a folder.

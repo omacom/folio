@@ -78,6 +78,9 @@ public:
     // Whatever shows a folder on the drive mounted at `root` leaves it,
     // before the drive is let go of or changed.
     Q_INVOKABLE void leave(const QString &root);
+    // Unmounts a pinned server, after whatever shows a folder on it has
+    // left; the pin stays.
+    Q_INVOKABLE void unmountServer(const QString &address);
     // Mounts the drive that's listed but not mounted yet (its row's "volume",
     // its udisks filesystem object path). Off the UI thread, through UDisks,
     // which asks polkit for a password when the drive needs one; `mounted`

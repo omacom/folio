@@ -10,6 +10,7 @@
 #include <QEventLoopLocker>
 #include <QFile>
 #include <QJsonArray>
+#include <QPointer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
@@ -130,8 +131,12 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
                 continue;
             seen << address;
             const QString label = entry.label.trimmed();
+            // While it's mounted, where it opens (lit while inside, and
+            // taking drops) and the mount's root (left before unmounting).
+            const Mounter::ServerMount mount = Mounter::mountFor(address);
             pinned << QVariantMap{{"name", label.isEmpty() ? serverPinName(address) : label},
-                                  {"path", address}, {"icon", "server"}, {"remote", true}};
+                                  {"path", address}, {"icon", "server"}, {"remote", true},
+                                  {"folder", mount.folder}, {"root", mount.root}};
             continue;
         }
         // Home's visible folders are already under Home; Omarchy also seeds
@@ -209,6 +214,13 @@ Places::Places(const QString &home, QObject *parent)
     connect(&m_poll, &QTimer::timeout, this, &Places::refresh);
     if (m_realHome)
         m_poll.start();
+    // A server pin shows whether it's mounted, whichever app mounted it.
+    Mounter::watchMounts(this, [this] {
+        const QVariantList before = m_pinned;
+        refreshPinned();
+        if (m_pinned != before)
+            emit changed();
+    });
     refresh();
 }
 
@@ -905,6 +917,25 @@ void Places::mountsRead() {
     }
     if (std::exchange(m_rereadMounts, false))
         refreshDevices();
+}
+
+void Places::unmountServer(const QString &address) {
+    QString name = address, root;
+    for (const QVariant &p : m_pinned) {
+        const QVariantMap pin = p.toMap();
+        if (pin.value("path").toString() == address) {
+            name = pin.value("name").toString();
+            root = pin.value("root").toString();
+        }
+    }
+    if (root.isEmpty())
+        return;
+    leave(root);
+    QPointer<Places> self(this);
+    Mounter::unmount(address, this, [self, name](const QString &problem) {
+        if (self && !problem.isEmpty())
+            emit self->failed(tr("Couldn't unmount %1: %2").arg(name, problem));
+    });
 }
 
 void Places::leave(const QString &root) {

@@ -7,6 +7,7 @@
 #include <QUrl>
 #include <algorithm>
 #include <dirent.h>
+#include <memory>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -199,6 +200,104 @@ QString Mounter::mountOf(const QString &path) {
     const QString top = root() + '/';
     const QString mount = path.startsWith(top) ? path.mid(top.size()).section('/', 0, 0) : QString();
     return mount.isEmpty() ? QString() : top + mount;
+}
+
+namespace {
+// The mount the server address is on, from the volume monitor's list (a
+// new reference), or null. g_file_find_enclosing_mount() isn't asked: it
+// keeps answering with a mount for a while after it's gone.
+GMount *serverMount(const QString &address) {
+    const QString withSlash = address.endsWith('/') ? address : address + '/';
+    GVolumeMonitor *monitor = g_volume_monitor_get();
+    GList *mounts = g_volume_monitor_get_mounts(monitor);
+    GMount *found = nullptr;
+    for (GList *m = mounts; m; m = m->next) {
+        GFile *top = g_mount_get_root(G_MOUNT(m->data));
+        char *uri = g_file_get_uri(top);
+        QString root = QString::fromUtf8(uri);
+        g_free(uri);
+        g_object_unref(top);
+        if (!root.endsWith('/'))
+            root += '/';
+        if (!found && withSlash.startsWith(root))
+            found = G_MOUNT(g_object_ref(m->data));
+    }
+    g_list_free_full(mounts, g_object_unref);
+    g_object_unref(monitor);
+    return found;
+}
+} // namespace
+
+Mounter::ServerMount Mounter::mountFor(const QString &address) {
+    GMount *mount = serverMount(address);
+    GFile *file = g_file_new_for_uri(address.toUtf8().constData());
+    ServerMount found;
+    if (mount) {
+        GFile *top = g_mount_get_root(mount);
+        char *root = g_file_get_path(top);
+        char *folder = g_file_get_path(file);
+        if (root && folder)
+            found = {QString::fromUtf8(folder), QString::fromUtf8(root)};
+        g_free(root);
+        g_free(folder);
+        g_object_unref(top);
+        g_object_unref(mount);
+    }
+    g_object_unref(file);
+    return found;
+}
+
+namespace {
+struct Unmounting {
+    QPointer<QObject> context;
+    std::function<void(const QString &)> done;
+};
+
+void unmounted(GObject *source, GAsyncResult *result, gpointer data) {
+    std::unique_ptr<Unmounting> job(static_cast<Unmounting *>(data));
+    GError *error = nullptr;
+    g_mount_unmount_with_operation_finish(G_MOUNT(source), result, &error);
+    const QString problem = error ? QString::fromUtf8(error->message) : QString();
+    if (error)
+        g_error_free(error);
+    if (job->context)
+        job->done(problem);
+}
+
+struct Watching {
+    QPointer<QObject> context;
+    std::function<void()> changed;
+};
+
+void mountsChanged(GVolumeMonitor *, GMount *, gpointer data) {
+    auto *watch = static_cast<Watching *>(data);
+    if (watch->context)
+        watch->changed();
+}
+} // namespace
+
+void Mounter::unmount(const QString &address, QObject *context, std::function<void(const QString &)> done) {
+    GMount *mount = serverMount(address);
+    // Gone already is as good as unmounted.
+    if (!mount) {
+        done({});
+        return;
+    }
+    g_mount_unmount_with_operation(mount, G_MOUNT_UNMOUNT_NONE, nullptr, nullptr, unmounted,
+                                   new Unmounting{context, std::move(done)});
+    g_object_unref(mount);
+}
+
+void Mounter::watchMounts(QObject *context, std::function<void()> changed) {
+    GVolumeMonitor *monitor = g_volume_monitor_get();
+    auto *watch = new Watching{context, std::move(changed)};
+    for (const char *signal : {"mount-added", "mount-removed", "mount-changed"})
+        g_signal_connect(monitor, signal, G_CALLBACK(mountsChanged), watch);
+    QObject::connect(context, &QObject::destroyed, [monitor, watch] {
+        g_signal_handlers_disconnect_by_data(monitor, watch);
+        g_object_unref(monitor);
+        delete watch;
+    });
 }
 
 QHash<QString, QString> &Mounter::known() {

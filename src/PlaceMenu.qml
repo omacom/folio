@@ -3,8 +3,9 @@ import QtQuick
 // The menu of a folder in the sidebar's Home or Pinned section: Rename…,
 // Hide (taking it out of Home, until Show in Home in its own menu puts it
 // back) or Unpin, and Trash, which with Shift held becomes Delete… (for
-// good, after asking). A pinned server is an address, not a folder: it can
-// be unpinned and moved among the pins, and nothing is done to its files.
+// good, after asking). A pinned server is an address, not a folder: it has
+// Unmount, while it's mounted, Unpin and the moves, and nothing is done to
+// its files.
 FolioMenu {
     id: menu
     trackShift: true
@@ -30,13 +31,18 @@ FolioMenu {
         pinned = isPinned
         syncShift(ignoreInitialShift)
         openAt(near, at)
-        currentIndex = server ? 1 : 0
+        currentIndex = !server ? 0 : place.folder ? 1 : 2
     }
 
     FolioMenuItem {
         shown: !menu.server
         text: qsTr("Rename…")
         onTriggered: menu.renameRequested(menu.place.path)
+    }
+    FolioMenuItem {
+        shown: menu.server && !!menu.place.folder
+        text: qsTr("Unmount")
+        onTriggered: places.unmountServer(menu.place.path)
     }
     FolioMenuItem {
         text: menu.pinned ? qsTr("Unpin") : qsTr("Hide")

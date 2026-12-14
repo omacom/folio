@@ -556,13 +556,18 @@ Rectangle {
                     required property var modelData
                     required property int index
                     rowIndex: sidebar.pinnedAt + index
-                    // A pinned server is an address, not a folder to drop
-                    // files into, and it's connected to rather than gone to.
-                    dropPath: modelData.remote ? "" : modelData.path
+                    // A server is dimmed until it's mounted, then takes drops
+                    // and is lit while inside it, and its icon becomes the
+                    // button that unmounts it, as a drive's does. It's an
+                    // address, connected to rather than gone to.
+                    readonly property bool server: modelData.remote === true
+                    readonly property bool serverMounted: server && !!modelData.folder
+                    dropPath: server ? modelData.folder : modelData.path
                     text: modelData.name
-                    glyph: modelData.icon
-                    active: modelData.remote ? sidebar.activeServer === modelData.path : sidebar.activePath === modelData.path
-                    onClicked: modelData.remote ? sidebar.target.open(modelData.path) : sidebar.go(modelData.path)
+                    glyph: unmountPin.visible ? "" : modelData.icon
+                    dimmed: server && !serverMounted
+                    active: server ? sidebar.activeServer === modelData.path : sidebar.activePath === modelData.path
+                    onClicked: server ? sidebar.target.open(modelData.path) : sidebar.go(modelData.path)
                     dismissText: qsTr("Unpin")
                     onDismissed: places.unpin(pinRow.modelData.path)
 
@@ -595,6 +600,19 @@ Rectangle {
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
+                    }
+                    IconButton {
+                        id: unmountPin
+                        anchors.left: parent.left
+                        anchors.leftMargin: pinRow.leftPadding + Math.round(9 * theme.textScale) - width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: Math.round(28 * theme.textScale)
+                        implicitHeight: Math.round(28 * theme.textScale)
+                        visible: pinRow.serverMounted && !pinDrag.active
+                                 && (pinRow.pointerHovered || pointerHovered || pinRow.keyed)
+                        glyph: "eject"
+                        text: qsTr("Unmount")
+                        onClicked: places.unmountServer(pinRow.modelData.path)
                     }
                 }
             }

@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
+
 typedef struct _GFile GFile;
 typedef struct _GMountOperation GMountOperation;
 
@@ -102,6 +104,19 @@ public:
     // The ones worth listing, by name: not hidden, nor an administrative
     // share (C$, IPC$), whose name ends in $ and which only admins open.
     static QList<Share> offered(QList<Share> shares);
+    // While GVfs has the server at `address` mounted: the folder the
+    // address opens and the root of its mount. Both empty otherwise.
+    struct ServerMount {
+        QString folder;
+        QString root;
+    };
+    static ServerMount mountFor(const QString &address);
+    // Unmounts the server at `address`; `done` gets GVfs's complaint, or
+    // nothing when it went. Not called once `context` is gone.
+    static void unmount(const QString &address, QObject *context, std::function<void(const QString &)> done);
+    // Calls `changed` whenever GVfs mounts or unmounts anything, until
+    // `context` is gone.
+    static void watchMounts(QObject *context, std::function<void()> changed);
 
     // The user's answer to a password request; remembered for this session,
     // or in the keyring when `remember` is asked for.
