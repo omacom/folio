@@ -1031,6 +1031,41 @@ private slots:
         QVERIFY(failed.first().first().toString().contains("h.txt"));
     }
 
+    // Other apps may name a folder with a trailing slash, as Java's
+    // File.toURI does. It goes in under its own name: not as a clash without
+    // a name, which no dialog asks about and the queue would wait on forever.
+    void takesFoldersNamedWithATrailingSlash()
+    {
+        QTemporaryDir dir;
+        for (const QString &name : {"uris/a", "gnome/b", "dropped/c", "target"})
+            QVERIFY(QDir(dir.path()).mkpath(name));
+        const auto slashed = [&](const QString &name) { return QUrl::fromLocalFile(dir.filePath(name) + '/'); };
+        const QString target = dir.filePath("target");
+
+        FileOps ops;
+        auto *uris = new QMimeData;
+        uris->setUrls({slashed("uris/a")});
+        QGuiApplication::clipboard()->setMimeData(uris);
+        ops.paste(target);
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(target + "/a").isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        auto *gnome = new QMimeData;
+        gnome->setData("x-special/gnome-copied-files", "copy\n" + slashed("gnome/b").toEncoded());
+        QGuiApplication::clipboard()->setMimeData(gnome);
+        ops.paste(target);
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(target + "/b").isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        ops.dropInto({slashed("dropped/c")}, target);
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(target + "/c").isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(ops.queued(), 0);
+    }
+
     // A paste queues as a drop does, copying or moving as the clipboard
     // says; Cancel stops the work under way only, and what waits behind it
     // still goes ahead; and the queue is said to be empty only once the

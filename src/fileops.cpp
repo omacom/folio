@@ -146,6 +146,12 @@ QMimeData *FileOps::mimeDataFor(const QStringList &paths, bool cut) {
     return data;
 }
 
+// A folder's URL may end in a slash, as Java apps write it. Left on, the
+// folder has no name to go in under.
+static QString localPath(const QUrl &url) {
+    return QDir::cleanPath(url.toLocalFile());
+}
+
 QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
     if (cut)
         *cut = false;
@@ -159,13 +165,13 @@ QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
         for (int i = 1; i < lines.size(); ++i) {
             const QUrl url = QUrl::fromEncoded(lines[i].trimmed());
             if (url.isLocalFile())
-                paths << url.toLocalFile();
+                paths << localPath(url);
         }
         return paths;
     }
     for (const QUrl &url : data->urls())
         if (url.isLocalFile())
-            paths << url.toLocalFile();
+            paths << localPath(url);
     return paths;
 }
 
@@ -910,7 +916,7 @@ bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
     for (const QUrl &url : urls) {
         if (!url.isLocalFile())
             continue;
-        const QString path = QDir::cleanPath(url.toLocalFile());
+        const QString path = localPath(url);
         // Not onto itself or inside itself.
         if (path == target || inside(target, path))
             return false;
@@ -1022,7 +1028,7 @@ QStringList FileOps::localPaths(const QList<QUrl> &urls) const {
     QStringList paths;
     for (const QUrl &url : urls)
         if (url.isLocalFile())
-            paths << url.toLocalFile();
+            paths << localPath(url);
     return paths;
 }
 
