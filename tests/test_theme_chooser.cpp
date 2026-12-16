@@ -3,6 +3,7 @@
 #include <QDBusConnection>
 #include <QDBusMetaType>
 #include <QDBusServer>
+#include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QImage>
 #include <QJsonArray>
@@ -12,11 +13,15 @@
 #include <QLocalSocket>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
+#include <QThread>
 
+#include <atomic>
+#include <cerrno>
 #include <cmath>
 
 #include "chooser.h"
 #include "foreignparent.h"
+#include "mounter.h"
 #include "openfolders.h"
 #include "previewer.h"
 
@@ -812,6 +817,23 @@ private slots:
         QHash<QString, qint64> used;
         for (const OpenFolder &folder : OpenFolders::terminals("/home/me", proc.path(), pts.path()))
             used.insert(folder.path, folder.used);
+        // A container's, in a mount namespace of its own: its program's
+        // folder isn't one here, but its shell's is when that's outside.
+        QVERIFY(QDir().mkpath(proc.filePath("self/ns")));
+        QVERIFY(QFile::link("mnt:[1]", proc.filePath("self/ns/mnt")));
+        process(700, "sh", 700, pts0 + 4, 700, "/app");
+        process(800, "bash", 800, pts0 + 5, 801, "/srv/outside");
+        process(801, "sandboxed", 800, pts0 + 5, 801, "/inside");
+        for (const auto &[pid, space] : {std::pair{"700", "mnt:[2]"}, {"800", "mnt:[1]"}, {"801", "mnt:[2]"}}) {
+            QVERIFY(QDir().mkpath(proc.filePath(QString(pid) + "/ns")));
+            QVERIFY(QFile::link(space, proc.filePath(QString(pid) + "/ns/mnt")));
+        }
+        QStringList apart;
+        for (const OpenFolder &folder : OpenFolders::terminals("/home/me", proc.path(), pts.path()))
+            apart << folder.path;
+        apart.sort();
+        QCOMPARE(apart, QStringList({"/srv/outside", "/srv/plans", "/srv/project"}));
+
         QCOMPARE(used.size(), 2);
         QVERIFY(used.value("/srv/project") > 0);
         QCOMPARE(used.value("/srv/plans", -1), 0);
@@ -914,6 +936,11 @@ private slots:
         QTRY_COMPARE(listed(first), QStringList{"second"});
         mine->offer("windows", false);
         QTRY_COMPARE(listed(first), QStringList());
+        // Nor are they told to anyone who asks.
+        OpenFoldersService service(&windows, &windows);
+        QStringList names;
+        QList<qlonglong> used;
+        QCOMPARE(service.Folders(names, used), QStringList());
         QVERIFY(label->isVisible());
         QVERIFY(sidebar->findChild<QQuickItem *>("openFoldersChoice")->isVisible());
         theirs->refresh();
@@ -936,6 +963,43 @@ private slots:
         QVERIFY(!sidebar->findChild<QQuickItem *>("openFoldersChoice")->isVisible());
         mine->offer("terminals", true);
         QTRY_COMPARE(listed(first), QStringList({"second", "shell"}));
+
+        // A folder of Home's that's open elsewhere too is found in Home.
+        second->navigate(home.filePath("first"));
+        mine->refresh();
+        QTRY_COMPARE(listed(first), QStringList({"first", "shell"}));
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        const int cursor = sidebar->property("cursor").toInt();
+        QVERIFY2(cursor < sidebar->property("openAt").toInt(), qPrintable(QString::number(cursor)));
+        QCOMPARE(sidebar->property("rows").toList().at(cursor).toMap().value("path").toString(), home.filePath("first"));
+        second->navigate(home.filePath("second"));
+        mine->refresh();
+        QTRY_COMPARE(listed(first), QStringList({"second", "shell"}));
+
+        // One on a server that's gone is looked for without waiting here,
+        // and given up on by going anywhere else.
+        static std::atomic<int> looks;
+        looks = 0;
+        Mounter::setLooker([](const QString &) { ++looks; QThread::msleep(300); return EIO; });
+        const auto look = qScopeGuard([] { Mounter::setLooker({}); });
+        const QString gone = Mounter::root() + "/smb-share:server=nowhere.invalid,share=x/y";
+        QElapsedTimer timer;
+        timer.start();
+        first->visit(gone);
+        first->visit(gone);
+        QVERIFY2(timer.elapsed() < 250, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(first->busy().contains("nowhere.invalid"));
+        QTRY_VERIFY(first->message().contains("nowhere.invalid"));
+        QVERIFY(first->busy().isEmpty());
+        QCOMPARE(first->path(), home.filePath("first"));
+        QCOMPARE(looks.load(), 1);
+        first->visit(gone);
+        first->navigate(home.filePath("split"));
+        QVERIFY(first->busy().isEmpty());
+        QTest::qWait(450);
+        QCOMPARE(first->path(), home.filePath("split"));
+        QVERIFY(first->message().isEmpty());
+        first->navigate(home.filePath("first"));
 
         // Without a bus, what doesn't need one is listed all the same.
         OpenFolders alone(QDBusConnection("nowhere"));

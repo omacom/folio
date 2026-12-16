@@ -45,6 +45,9 @@ bool OpenFoldersService::registerOn(Windows *windows, QDBusConnection bus) {
 
 QStringList OpenFoldersService::Folders(QStringList &names, QList<qlonglong> &used) {
     QStringList paths;
+    // Turned off, they aren't told either.
+    if (!QSettings().value("openFolders/windows", true).toBool())
+        return paths;
     for (const OpenFolder &folder : m_windows->openFolders()) {
         paths << folder.path;
         names << folder.name;
@@ -136,6 +139,7 @@ static QString pointsTo(const QString &link) {
 
 QList<OpenFolder> OpenFolders::terminals(const QString &home, const QString &proc, const QString &pts) {
     QList<OpenFolder> found;
+    const QString here = pointsTo(proc + "/self/ns/mnt");
     const QStringList processes = QDir(proc).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QString &pid : processes) {
         if (!pid.at(0).isDigit())
@@ -156,9 +160,14 @@ QList<OpenFolder> OpenFolders::terminals(const QString &home, const QString &pro
         if (session != pid.toLatin1() || major < 136 || major > 143)
             continue;
         // Someone else's say nothing. A folder deleted since says so in its name.
-        QString path = pointsTo(proc + '/' + QString::fromLatin1(foreground) + "/cwd");
+        // Nor does a container's, whose folders aren't the ones here.
+        const auto folderOf = [&](const QString &process) {
+            const QString space = pointsTo(proc + '/' + process + "/ns/mnt");
+            return space.isEmpty() || here.isEmpty() || space == here ? pointsTo(proc + '/' + process + "/cwd") : QString();
+        };
+        QString path = folderOf(QString::fromLatin1(foreground));
         if (path.isEmpty())
-            path = pointsTo(proc + '/' + pid + "/cwd");
+            path = folderOf(pid);
         if (!path.startsWith('/') || path == "/" || path == home || path.endsWith(" (deleted)"))
             continue;
         struct stat device;

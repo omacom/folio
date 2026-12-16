@@ -93,6 +93,10 @@ public:
     bool previewing() const { return m_preview.state() != QProcess::NotRunning; }
 
     Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
+    // navigate(), for a folder listed without being looked for: on a server's
+    // mount it's looked for first, off the window's thread, as the server
+    // may be gone.
+    Q_INVOKABLE void visit(const QString &path);
     Q_INVOKABLE void open(const QString &path);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
@@ -246,6 +250,10 @@ private:
     Places *m_places = nullptr;
     FileOps *m_fileOps = nullptr;
     Mounter m_mounter;
+    // The folder visit() is looking for, until it goes there or somewhere
+    // else is gone to.
+    QString m_visiting;
+    int m_visits = 0;
     // What's being connected to, as the window names it, and whether it's
     // a bare server, which lands in the matching home folder.
     QString m_mountName;
