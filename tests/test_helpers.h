@@ -41,6 +41,7 @@
 #include "helddrag.h"
 #include "inputmode.h"
 #include "kineticscroll.h"
+#include "mounter.h"
 #include "network.h"
 #include "notifications.h"
 #include "places.h"
@@ -874,6 +875,14 @@ protected slots:
         QGuiApplication::setLayoutDirection(Qt::LeftToRight);
         QGuiApplication::setFont(initialFont);
         QDir::setCurrent(initialCwd);
+        // Nor does what a test asks of Mounter reach GVfs's real mounts:
+        // nothing is mounted but what a test puts in a folder of its own,
+        // nothing is unmounted but by its own means, and GVfs's monitor
+        // is never found. Set before each, since a test that stands in
+        // its own puts none back.
+        Mounter::setRoot(settings.filePath("gvfs"));
+        Mounter::setUnmounter([](const QString &, std::function<void(const QString &)> done) { done({}); });
+        Mounter::setWatcher([](QObject *, std::function<void()>) {});
     }
 
     void cleanup()
@@ -905,5 +914,8 @@ protected slots:
         QCoreApplication::setOrganizationName(initialOrgName);
         QCoreApplication::setOrganizationDomain(initialOrgDomain);
         QDir::setCurrent(initialCwd);
+        Mounter::setRoot({});
+        Mounter::setUnmounter({});
+        Mounter::setWatcher({});
     }
 };

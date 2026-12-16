@@ -203,51 +203,35 @@ QString Mounter::mountOf(const QString &path) {
 }
 
 namespace {
-// The mount the server address is on, from the volume monitor's list (a
+// GVfs's mount with its folder at `root`, from the volume monitor's list (a
 // new reference), or null. g_file_find_enclosing_mount() isn't asked: it
-// keeps answering with a mount for a while after it's gone.
-GMount *serverMount(const QString &address) {
-    const QString withSlash = address.endsWith('/') ? address : address + '/';
+// answers with what GIO remembers of a mount, long after it's gone. A
+// mount is found by its folder rather than by an address, which is in any
+// capitals, and needn't name the user or the port the mount does. The
+// first there is the one mounted last: the list can keep a mount that went
+// with a GVfs that was restarted, after the one made since.
+GMount *mountAt(const QString &root) {
     GVolumeMonitor *monitor = g_volume_monitor_get();
     GList *mounts = g_volume_monitor_get_mounts(monitor);
     GMount *found = nullptr;
     for (GList *m = mounts; m; m = m->next) {
         GFile *top = g_mount_get_root(G_MOUNT(m->data));
-        char *uri = g_file_get_uri(top);
-        QString root = QString::fromUtf8(uri);
-        g_free(uri);
-        g_object_unref(top);
-        if (!root.endsWith('/'))
-            root += '/';
-        if (!found && withSlash.startsWith(root))
+        char *path = g_file_get_path(top);
+        if (!found && path && QDir::cleanPath(QFile::decodeName(path)) == root)
             found = G_MOUNT(g_object_ref(m->data));
+        g_free(path);
+        g_object_unref(top);
     }
     g_list_free_full(mounts, g_object_unref);
     g_object_unref(monitor);
     return found;
 }
-} // namespace
 
-Mounter::ServerMount Mounter::mountFor(const QString &address) {
-    GMount *mount = serverMount(address);
-    GFile *file = g_file_new_for_uri(address.toUtf8().constData());
-    ServerMount found;
-    if (mount) {
-        GFile *top = g_mount_get_root(mount);
-        char *root = g_file_get_path(top);
-        char *folder = g_file_get_path(file);
-        if (root && folder)
-            found = {QString::fromUtf8(folder), QString::fromUtf8(root)};
-        g_free(root);
-        g_free(folder);
-        g_object_unref(top);
-        g_object_unref(mount);
-    }
-    g_object_unref(file);
-    return found;
+Mounter::Unmounter &unmounterInstead() {
+    static Mounter::Unmounter unmounter;
+    return unmounter;
 }
 
-namespace {
 struct Unmounting {
     QPointer<QObject> context;
     std::function<void(const QString &)> done;
@@ -276,8 +260,19 @@ void mountsChanged(GVolumeMonitor *, GMount *, gpointer data) {
 }
 } // namespace
 
-void Mounter::unmount(const QString &address, QObject *context, std::function<void(const QString &)> done) {
-    GMount *mount = serverMount(address);
+void Mounter::setUnmounter(Unmounter unmounter) {
+    unmounterInstead() = std::move(unmounter);
+}
+
+void Mounter::unmount(const QString &root, QObject *context, std::function<void(const QString &)> done) {
+    if (unmounterInstead()) {
+        unmounterInstead()(root, [guard = QPointer<QObject>(context), done = std::move(done)](const QString &problem) {
+            if (guard)
+                done(problem);
+        });
+        return;
+    }
+    GMount *mount = mountAt(root);
     // Gone already is as good as unmounted.
     if (!mount) {
         done({});
@@ -288,7 +283,22 @@ void Mounter::unmount(const QString &address, QObject *context, std::function<vo
     g_object_unref(mount);
 }
 
+namespace {
+Mounter::Watcher &watcherInstead() {
+    static Mounter::Watcher watcher;
+    return watcher;
+}
+} // namespace
+
+void Mounter::setWatcher(Watcher watcher) {
+    watcherInstead() = std::move(watcher);
+}
+
 void Mounter::watchMounts(QObject *context, std::function<void()> changed) {
+    if (watcherInstead()) {
+        watcherInstead()(context, std::move(changed));
+        return;
+    }
     GVolumeMonitor *monitor = g_volume_monitor_get();
     auto *watch = new Watching{context, std::move(changed)};
     for (const char *signal : {"mount-added", "mount-removed", "mount-changed"})
@@ -316,17 +326,25 @@ QString Mounter::folderFor(const QString &url) {
 
 namespace {
 
-// What GVfs's folder for a Windows share says of it
-// ("smb-share:server=nas,share=media", its values escaped as in an
-// address); nothing for any other mount's folder.
-QHash<QString, QString> shareSaid(const QString &path) {
-    const QString mount = QFileInfo(Mounter::mountOf(path)).fileName();
+// What the name of GVfs's folder for a mount says of it
+// ("smb-share:server=nas,share=media", "dav:host=cloud,ssl=true,prefix=%2Fdav"):
+// its `type`, and each of its parts, escaped there as in an address.
+QHash<QString, QString> mountSaid(const QString &mount) {
     QHash<QString, QString> said;
-    if (mount.section(':', 0, 0) != "smb-share")
+    const qsizetype colon = mount.indexOf(':');
+    if (colon <= 0)
         return said;
-    for (const QString &field : mount.section(':', 1).split(',', Qt::SkipEmptyParts))
+    said.insert("type", mount.left(colon));
+    for (const QString &field : mount.mid(colon + 1).split(',', Qt::SkipEmptyParts))
         said.insert(field.section('=', 0, 0), QUrl::fromPercentEncoding(field.section('=', 1).toUtf8()));
     return said;
+}
+
+// What GVfs's folder for a Windows share says of it; nothing for any
+// other mount's folder.
+QHash<QString, QString> shareSaid(const QString &path) {
+    const QHash<QString, QString> said = mountSaid(QFileInfo(Mounter::mountOf(path)).fileName());
+    return said.value("type") == "smb-share" ? said : QHash<QString, QString>();
 }
 
 // The folders an address's path names, in order. It's read from the
@@ -361,6 +379,34 @@ bool isShareOf(const QString &mount, const QUrl &url, const QStringList &steps) 
         || (!url.userName().isEmpty() && said.contains("user") && said.value("user") != url.userName()))
         return false;
     return steps.isEmpty() || said.value("share").compare(steps.first(), Qt::CaseInsensitive) == 0;
+}
+
+// Whether a mount's folder under root(), by its name, is the one any other
+// server's address is on: the mount that opening the address makes, or
+// finds made. GVfs leaves a scheme's own port out of the name, names the
+// user only when the address did, and says where on the server the mount
+// starts (a WebDAV folder, an NFS export), which the address is at or
+// under.
+bool isMountOf(const QString &mount, const QUrl &url, const QStringList &steps) {
+    static const QHash<QString, int> ports{{"sftp", 22}, {"ftp", 21}, {"ftps", 21}, {"dav", 80}, {"davs", 443}};
+    const QHash<QString, QString> said = mountSaid(mount);
+    const QString scheme = url.scheme();
+    // WebDAV's are all "dav", told apart by whether they're encrypted.
+    const bool dav = scheme == "dav" || scheme == "davs";
+    if (url.host().isEmpty() || said.value("type") != (dav ? QStringLiteral("dav") : scheme)
+        || (dav && (said.value("ssl") == "true") != (scheme == "davs")))
+        return false;
+    // An address in IPv6 may be in its brackets there.
+    QString host = said.value("host");
+    if (host.startsWith('[') && host.endsWith(']'))
+        host = host.mid(1, host.size() - 2);
+    const int usual = ports.value(scheme, -1);
+    if (host.compare(url.host(), Qt::CaseInsensitive) != 0
+        || said.value("port", QString::number(usual)).toInt() != url.port(usual)
+        || said.value("user") != url.userName())
+        return false;
+    const QStringList top = said.value("prefix").split('/', Qt::SkipEmptyParts);
+    return steps.mid(0, top.size()) == top;
 }
 
 } // namespace
@@ -423,20 +469,44 @@ QString Mounter::shareAmong(const QString &url, const QStringList &mounts) {
     return {};
 }
 
-QString Mounter::alreadyAt(const QString &url) {
-    if (const QString folder = destinationFor(url); !folder.isEmpty())
-        return folder;
-    if (QUrl(url).scheme() != "smb")
-        return {};
-    // Only the mounts' names are read: asking what each is would ask its
-    // server, which may have gone.
+QStringList Mounter::mounts() {
     QStringList mounts;
     if (DIR *dir = ::opendir(QFile::encodeName(root()).constData())) {
         while (const dirent *entry = ::readdir(dir))
             mounts << QFile::decodeName(entry->d_name);
         ::closedir(dir);
     }
+    return mounts;
+}
+
+QString Mounter::alreadyAt(const QString &url) {
+    // Where it's worked out or known to be, unless GVfs has no folder for
+    // that mount any more: unmounted since, here or by another app, though
+    // the folder can still seem to be there for a moment.
+    const QStringList mounts = Mounter::mounts();
+    if (const QString folder = destinationFor(url); !folder.isEmpty()) {
+        const QString mount = mountOf(folder);
+        if (mount.isEmpty() || mounts.contains(QFileInfo(mount).fileName()))
+            return folder;
+    }
+    if (QUrl(url).scheme() != "smb")
+        return {};
     return shareAmong(url, mounts);
+}
+
+QStringList Mounter::serverRoots(const QString &address, const QStringList &mounts) {
+    const QUrl url(address);
+    const QStringList steps = pathSteps(address);
+    QStringList roots;
+    for (const QString &mount : mounts)
+        if (url.scheme() == "smb" ? isShareOf(mount, url, steps) : isMountOf(mount, url, steps))
+            roots << root() + '/' + mount;
+    // And where it was opened this session, should GVfs name that mount
+    // some other way than its address does.
+    if (const QString mount = mountOf(known().value(address));
+        !mount.isEmpty() && !roots.contains(mount) && mounts.contains(QFileInfo(mount).fileName()))
+        roots << mount;
+    return roots;
 }
 
 QString Mounter::addressFor(const QString &path) {

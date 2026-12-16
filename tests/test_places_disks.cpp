@@ -915,6 +915,9 @@ private slots:
         QCOMPARE(folderRow->property("dropPath").toString(), home.filePath("Work/folio"));
         QVERIFY(serverRow->property("dropPath").toString().isEmpty());
         QVERIFY(!serverRow->property("active").toBool());
+        // Only a server is dimmed for not being mounted: a folder never is.
+        QVERIFY(serverRow->property("dimmed").toBool());
+        QVERIFY(!folderRow->property("dimmed").toBool());
 
         // Clicked, it's connected to rather than gone to as a folder is:
         // here it's mounted already, which goes straight to its folder.
@@ -978,6 +981,764 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Delete);
         QTRY_VERIFY(!f.places.isPinned("smb://192.168.1.234/"));
         QCOMPARE(f.places.pinned().size(), 1);
+    }
+
+    void pinnedServersSayWhileTheyreMounted()
+    {
+        // GVfs's folders for its mounts, as a pin reads them: a share, one
+        // mounted by an address that names who signs in, another host's
+        // share of the same name, a machine over SSH, and a WebDAV server.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const QHash<QString, QString> knownBefore = Mounter::known();
+        const auto restore = qScopeGuard([&] {
+            Mounter::known() = knownBefore;
+            Mounter::setRoot({});
+        });
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        const QString backups = gvfs.filePath("smb-share:domain=WORK,server=nas,share=backups,user=me");
+        const QString attic = gvfs.filePath("smb-share:server=attic,share=media");
+        const QString studio = gvfs.filePath("sftp:host=studio");
+        // As GVfs names them: a WebDAV server by the folder it was mounted
+        // at, an NFS one by what it exports, an address in IPv6 and a user
+        // with their signs escaped, a scheme's own port left out.
+        const QString cloud = gvfs.filePath("dav:host=cloud.example.com,ssl=true,prefix=%2Fdav");
+        const QString plain = gvfs.filePath("dav:host=cloud.example.com,ssl=false,port=8080");
+        const QString files = gvfs.filePath("ftp:host=files.example.com,user=me");
+        const QString vault = gvfs.filePath("nfs:host=vault,prefix=%2Fexport%2Fhome");
+        const QString six = gvfs.filePath("sftp:host=fd7a%3A%3A1,port=2222,user=me%40corp");
+        for (const QString &mount : {media, backups, attic, studio, cloud, plain, files, vault, six})
+            QVERIFY(QDir().mkpath(mount));
+        const auto sorted = [](QStringList list) {
+            list.sort();
+            return list;
+        };
+        const auto roots = [](const char *address) { return Mounter::serverRoots(address, Mounter::mounts()); };
+
+        // A Windows host on its own is on each of its shares that's
+        // mounted.
+        QCOMPARE(sorted(roots("smb://nas/")), sorted({media, backups}));
+        // A share is on its own mount, however its address spells it, and
+        // so is a folder in one.
+        QCOMPARE(roots("smb://NAS/Media"), QStringList{media});
+        QCOMPARE(roots("smb://nas/backups/2026/Old%20Laptop"), QStringList{backups});
+        // Any other server is on the mount its address makes, whichever
+        // app made it: nothing of them is known here.
+        QCOMPARE(roots("sftp://studio/srv/www"), QStringList{studio});
+        QCOMPARE(roots("sftp://Studio:22/"), QStringList{studio});
+        QCOMPARE(roots("sftp://me%40corp@[fd7a::1]:2222/srv"), QStringList{six});
+        QCOMPARE(roots("davs://cloud.example.com/dav"), QStringList{cloud});
+        QCOMPARE(roots("davs://cloud.example.com:443/dav/Documents"), QStringList{cloud});
+        QCOMPARE(roots("dav://cloud.example.com:8080/"), QStringList{plain});
+        QCOMPARE(roots("ftp://me@files.example.com/pub"), QStringList{files});
+        QCOMPARE(roots("nfs://vault/export/home/me"), QStringList{vault});
+        // Not on a mount signed in to as someone else, on another port,
+        // encrypted or not as the address isn't, starting deeper than the
+        // address or beside it, nor on one that isn't there.
+        for (const char *address : {"smb://you@nas/backups", "smb://nas/music", "smb://vault/", "smb://nas:1445/media",
+                                    "sftp://elsewhere/srv", "sftp://me@studio/srv", "sftp://studio:2222/srv",
+                                    "sftp://[fd7a::1]:2222/srv", "dav://cloud.example.com/dav",
+                                    "davs://cloud.example.com/", "davs://cloud.example.com/davenport",
+                                    "davs://cloud.example.com:8443/dav", "ftp://files.example.com/pub",
+                                    "ftps://me@files.example.com/pub", "nfs://vault/export", "nfs://vault/export/homes",
+                                    "ssh://studio/srv", "not an address", ""})
+            QVERIFY2(roots(address).isEmpty(), address);
+        // One GVfs names some other way than its address does is on the
+        // mount it was opened on this session, while that's there.
+        const QString odd = gvfs.filePath("dav:host=cdn.example.com,ssl=true,prefix=%2Fv2");
+        Mounter::known()["davs://cloud.example.com/moved"] = odd + "/moved";
+        QVERIFY(roots("davs://cloud.example.com/moved").isEmpty());
+        QVERIFY(QDir().mkpath(odd));
+        QCOMPARE(roots("davs://cloud.example.com/moved"), QStringList{odd});
+
+        // Each pinned server's row says whether it's mounted; a folder's
+        // doesn't.
+        QVERIFY(QDir(home.path()).mkpath("Work/folio"));
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "smb://nas/ back-room\n"
+                         "smb://nas/media\n"
+                         "smb://nas/music\n"
+                         "sftp://studio/srv/www\n"
+                         "davs://cloud.example.com/dav Cloud\n"
+                         + QUrl::fromLocalFile(home.filePath("Work/folio")).toEncoded() + "\n");
+        Places places(home.path());
+        const auto mounted = [&] {
+            QStringList values;
+            for (const QVariant &pin : places.pinned())
+                values << pin.toMap().value("mounted").toString();
+            return values;
+        };
+        QCOMPARE(mounted(), QStringList({"true", "true", "false", "true", "true", ""}));
+        // Where one opens isn't said: its row takes no drops.
+        for (const QVariant &pin : places.pinned())
+            QVERIFY(!pin.toMap().contains("folder"));
+
+        // A mount that's gone, by whichever app, is known to have been
+        // there and isn't any more: its pin says so once GVfs has, its
+        // host's is mounted while another share is, and it isn't gone
+        // straight to when it's opened next.
+        Mounter::known()["davs://cloud.example.com/dav"] = cloud;
+        QCOMPARE(Mounter::alreadyAt("davs://cloud.example.com/dav"), cloud);
+        QSignalSpy changed(&places, &Places::changed);
+        QVERIFY(QDir(cloud).removeRecursively());
+        QVERIFY(QDir(media).removeRecursively());
+        QCOMPARE(mounted(), QStringList({"true", "true", "false", "true", "true", ""}));
+        places.mountsChanged();
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(mounted(), QStringList({"true", "false", "false", "true", "false", ""}));
+        QVERIFY(Mounter::alreadyAt("davs://cloud.example.com/dav").isEmpty());
+        // So is one whose folder is told from its address: gone straight
+        // to while it's mounted, and connected to when it isn't.
+        QCOMPARE(Mounter::alreadyAt("sftp://studio/srv/www"), studio + "/srv/www");
+        QVERIFY(Mounter::alreadyAt("sftp://elsewhere/srv").isEmpty());
+        // Told again with nothing changed, nobody's told.
+        places.mountsChanged();
+        QCOMPARE(changed.count(), 1);
+        // Mounted again under another folder (by an address naming who
+        // signs in), it's found there rather than where it was.
+        Mounter::known()["smb://nas/media"] = media;
+        QVERIFY(Mounter::alreadyAt("smb://nas/media").isEmpty());
+        const QString asMe = gvfs.filePath("smb-share:server=nas,share=media,user=me");
+        QVERIFY(QDir().mkpath(asMe));
+        QCOMPARE(Mounter::alreadyAt("smb://nas/media"), asMe);
+        places.mountsChanged();
+        QCOMPARE(mounted().at(1), QString("true"));
+        // Mounted both ways, it's on both mounts.
+        QVERIFY(QDir().mkpath(media));
+        QCOMPARE(sorted(roots("smb://nas/media")), sorted({media, asMe}));
+    }
+
+    void placesUnmountPinnedServers()
+    {
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        const QString backups = gvfs.filePath("smb-share:server=nas,share=backups");
+        const QString studio = gvfs.filePath("sftp:host=studio");
+        for (const QString &mount : {media, backups, studio})
+            QVERIFY(QDir().mkpath(mount));
+        // GVfs stood in for: what's done in order, each mount going (its
+        // folder with it) as GVfs answers, at once or `later`, unless it's
+        // `refused`.
+        QStringList did;
+        QList<std::function<void()>> pending;
+        QString refused;
+        bool later = false;
+        Mounter::setUnmounter([&](const QString &root, std::function<void(const QString &)> done) {
+            did << "unmount " + QFileInfo(root).fileName();
+            const auto answer = [&, root, done] {
+                if (refused.isEmpty())
+                    QDir(root).removeRecursively();
+                done(refused);
+            };
+            if (later)
+                pending << answer;
+            else
+                answer();
+        });
+        const auto restore = qScopeGuard([] {
+            Mounter::setUnmounter({});
+            Mounter::setRoot({});
+        });
+
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "smb://nas/ back-room\n"
+                         "smb://nas/media\n"
+                         "sftp://studio/srv Studio\n");
+        Places places(home.path());
+        connect(&places, &Places::releasing, &places, [&](const QString &root) {
+            did << "leave " + QFileInfo(root).fileName();
+        });
+        QSignalSpy failed(&places, &Places::failed), changed(&places, &Places::changed);
+        const auto mounted = [&] {
+            QStringList values;
+            for (const QVariant &pin : places.pinned())
+                values << pin.toMap().value("mounted").toString();
+            return values;
+        };
+        QCOMPARE(mounted(), QStringList({"true", "true", "true"}));
+
+        // A share's pin lets go of its mount once whatever shows a folder
+        // on it has left. The pin stays, and its host's is mounted while
+        // another of its shares is.
+        // The working directory, which follows the folder shown and would
+        // be on the mount too, leaves with them.
+        QVERIFY(QDir::setCurrent(media));
+        places.unmountServer("smb://nas/media");
+        QCOMPARE(QDir::currentPath(), home.path());
+        // Once it's gone they're told to leave again: one may have gone
+        // back in while GVfs was at it.
+        QCOMPARE(did, QStringList({"leave smb-share:server=nas,share=media", "unmount smb-share:server=nas,share=media",
+                                   "leave smb-share:server=nas,share=media"}));
+        QCOMPARE(mounted(), QStringList({"true", "false", "true"}));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(places.pinned().size(), 3);
+        // With nothing mounted there's nothing to let go of.
+        did.clear();
+        places.unmountServer("smb://nas/media");
+        places.unmountServer("smb://nowhere/");
+        QVERIFY(did.isEmpty());
+
+        // Nor is there once it's gone behind the pins' back, by another
+        // app's doing: its row says so at once.
+        QVERIFY(QDir().mkpath(media));
+        places.mountsChanged();
+        QCOMPARE(mounted(), QStringList({"true", "true", "true"}));
+        QVERIFY(QDir(media).removeRecursively());
+        changed.clear();
+        places.unmountServer("smb://nas/media");
+        QVERIFY(did.isEmpty());
+        QCOMPARE(mounted(), QStringList({"true", "false", "true"}));
+        QCOMPARE(changed.count(), 1);
+
+        // A Windows host on its own is let go of share by share: each of
+        // its shares that's mounted, left before it's unmounted.
+        QVERIFY(QDir().mkpath(media));
+        places.mountsChanged();
+        QCOMPARE(mounted(), QStringList({"true", "true", "true"}));
+        places.unmountServer("smb://nas/");
+        QCOMPARE(did.size(), 6);
+        for (const char *share : {"media", "backups"}) {
+            const QString mount = QString("smb-share:server=nas,share=%1").arg(share);
+            QVERIFY2(did.indexOf("leave " + mount) >= 0, share);
+            QVERIFY2(did.indexOf("leave " + mount) < did.indexOf("unmount " + mount), share);
+        }
+        QCOMPARE(mounted(), QStringList({"false", "false", "true"}));
+        QVERIFY(failed.isEmpty());
+
+        // GVfs may refuse, while something is being read from the mount or
+        // written to it: said under the pin's name. It stays mounted, to
+        // be let go of later, and nobody's told to leave it again.
+        refused = "File system is busy";
+        did.clear();
+        places.unmountServer("sftp://studio/srv");
+        QCOMPARE(did, QStringList({"leave sftp:host=studio", "unmount sftp:host=studio"}));
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.last().first().toString(), QString("Couldn't unmount Studio: File system is busy"));
+        QCOMPARE(mounted(), QStringList({"false", "false", "true"}));
+
+        // While GVfs takes its time it's asked once, however often the
+        // button is clicked.
+        refused.clear();
+        later = true;
+        did.clear();
+        places.unmountServer("sftp://studio/srv");
+        places.unmountServer("sftp://studio/srv");
+        QCOMPARE(did, QStringList({"leave sftp:host=studio", "unmount sftp:host=studio"}));
+        QCOMPARE(mounted(), QStringList({"false", "false", "true"}));
+        QCOMPARE(pending.size(), 1);
+        pending.takeFirst()();
+        QCOMPARE(did.last(), QString("leave sftp:host=studio"));
+        QCOMPARE(mounted(), QStringList({"false", "false", "false"}));
+        QCOMPARE(failed.count(), 1);
+
+        // A host's pin asked for while one of its shares is already being
+        // let go of asks for the rest, whichever of them is found first.
+        for (const QString &first : {media, backups}) {
+            QVERIFY(QDir().mkpath(media) && QDir().mkpath(backups));
+            did.clear();
+            places.unmountServer(first == media ? "smb://nas/media" : "smb://nas/backups");
+            QCOMPARE(did.size(), 2);
+            places.unmountServer("smb://nas/");
+            QCOMPARE(did.size(), 4);
+            QCOMPARE(pending.size(), 2);
+            while (!pending.isEmpty())
+                pending.takeFirst()();
+            QVERIFY(!QFileInfo::exists(media) && !QFileInfo::exists(backups));
+        }
+
+        // An answer that comes once the sidebar's places are gone has
+        // nobody to tell.
+        QVERIFY(QDir().mkpath(studio));
+        {
+            Places closing(home.path());
+            QSignalSpy told(&closing, &Places::changed);
+            closing.unmountServer("sftp://studio/srv");
+            QCOMPARE(pending.size(), 1);
+            QVERIFY(told.isEmpty());
+        }
+        pending.takeFirst()();
+        QVERIFY(!QFileInfo::exists(studio));
+        // Nor is anyone else who asked and has gone since, as
+        // Mounter::unmount() promises whoever calls it.
+        QVERIFY(QDir().mkpath(studio));
+        bool answered = false;
+        auto *asker = new QObject;
+        Mounter::unmount(studio, asker, [&](const QString &) { answered = true; });
+        QCOMPARE(pending.size(), 1);
+        delete asker;
+        pending.takeFirst()();
+        QVERIFY(!answered);
+        QVERIFY(!QFileInfo::exists(studio));
+
+        // A host's share that won't go is said by its own name, its pin's
+        // being its host's.
+        QVERIFY(QDir().mkpath(media));
+        QVERIFY(QDir().mkpath(backups));
+        places.mountsChanged();
+        later = false;
+        refused = "File system is busy";
+        failed.clear();
+        places.unmountServer("smb://nas/");
+        QStringList said;
+        for (const QList<QVariant> &told : failed)
+            said << told.first().toString();
+        said.sort();
+        QCOMPARE(said, QStringList({"Couldn't unmount backups: File system is busy",
+                                    "Couldn't unmount media: File system is busy"}));
+        QCOMPARE(mounted(), QStringList({"true", "true", "false"}));
+    }
+
+    void sidebarUnmountsPinnedServersFromTheirPins()
+    {
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        QVERIFY(QDir().mkpath(media + "/Films"));
+        QStringList unmounted;
+        Mounter::setUnmounter([&](const QString &root, std::function<void(const QString &)> done) {
+            unmounted << root;
+            QDir(root).removeRecursively();
+            done({});
+        });
+        const auto restore = qScopeGuard([] {
+            Mounter::setUnmounter({});
+            Mounter::setRoot({});
+        });
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "smb://nas/ back-room\n"
+                         "smb://nas/media\n"
+                         "smb://nas/music\n");
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1100, 640), 0);
+        QVERIFY(f.ready);
+        // Rows are made again whenever the pins change.
+        const auto sidebarRow = [&](const QString &text) {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *item) {
+                return item->property("text").toString() == text && item->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        const auto unmountButton = [&](const QString &text) {
+            return findVisibleItem(sidebarRow(text), [](QQuickItem *item) {
+                return item->property("glyph").toString() == "eject";
+            });
+        };
+        QVERIFY(sidebarRow("back-room") && sidebarRow("media") && sidebarRow("music"));
+
+        // A server that isn't mounted is dimmed, as a drive that isn't is:
+        // a host on its own is mounted while a share of its is. Mounted or
+        // not, it's an address, and takes no drops.
+        QVERIFY(!sidebarRow("back-room")->property("dimmed").toBool());
+        QVERIFY(!sidebarRow("media")->property("dimmed").toBool());
+        QVERIFY(sidebarRow("music")->property("dimmed").toBool());
+        for (const char *row : {"back-room", "media", "music"})
+            QVERIFY2(sidebarRow(row)->property("dropPath").toString().isEmpty(), row);
+
+        // With the keyboard on a mounted server's row, its icon becomes
+        // the button that unmounts it; one that isn't mounted keeps its
+        // icon.
+        for (const char *row : {"back-room", "media", "music"}) {
+            QVERIFY2(!unmountButton(row), row);
+            QCOMPARE(sidebarRow(row)->property("glyph").toString(), QString("server"));
+        }
+        QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+        f.sidebar->setProperty("cursor", f.sidebar->property("pinnedAt").toInt());
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_VERIFY(sidebarRow("media")->property("keyed").toBool());
+        QTRY_VERIFY(unmountButton("media"));
+        QCOMPARE(unmountButton("media")->property("text").toString(), QString("Unmount"));
+        QVERIFY(sidebarRow("media")->property("glyph").toString().isEmpty());
+        QVERIFY(!unmountButton("back-room"));
+        // A host's row too, mounted while a share of its is.
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(sidebarRow("back-room")->property("keyed").toBool());
+        QTRY_VERIFY(unmountButton("back-room"));
+        QVERIFY(sidebarRow("back-room")->property("glyph").toString().isEmpty());
+        QTRY_VERIFY(!unmountButton("media"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_VERIFY(unmountButton("media"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_VERIFY(sidebarRow("music")->property("keyed").toBool());
+        QVERIFY(!unmountButton("music"));
+        QCOMPARE(sidebarRow("music")->property("glyph").toString(), QString("server"));
+        QTRY_VERIFY(!unmountButton("media"));
+
+        // Its menu has Unmount first while it's mounted.
+        QQuickItem *menuLoader = nullptr;
+        for (QQuickItem *child : f.sidebar->findChildren<QQuickItem *>())
+            if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml"))
+                menuLoader = child;
+        QVERIFY(menuLoader);
+        QObject *menu = nullptr;
+        const auto openMenu = [&](int pin) {
+            QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+            f.sidebar->setProperty("cursor", f.sidebar->property("pinnedAt").toInt() + pin);
+            QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+            if (!QTest::qWaitFor([&] { return menuLoader->property("active").toBool(); }))
+                return QStringList{"no menu"};
+            menu = menuLoader->property("item").value<QObject *>();
+            if (!menu || !QTest::qWaitFor([&] { return menu->property("opened").toBool(); }))
+                return QStringList{"not open"};
+            QStringList entries;
+            for (int i = 0; i < menu->property("count").toInt(); ++i)
+                if (QQuickItem *entry = menuItemAt(menu, i); entry && entry->property("shown").toBool())
+                    entries << entry->property("text").toString();
+            entries << QString("on %1").arg(menu->property("currentIndex").toInt());
+            return entries;
+        };
+        const auto closeMenu = [&] {
+            QMetaObject::invokeMethod(menu, "close");
+            return QTest::qWaitFor([&] { return !menu->property("visible").toBool(); });
+        };
+        QCOMPARE(openMenu(2), QStringList({"Unpin", "Move Up", "Move Down", "on 2"}));
+        QVERIFY(closeMenu());
+        QCOMPARE(openMenu(0), QStringList({"Unmount", "Unpin", "Move Up", "Move Down", "on 1"}));
+        QVERIFY(closeMenu());
+
+        // Under the pointer too, and clicked, the button lets go of the
+        // mount: the pane showing a folder on it goes home first, and the
+        // pin stays, dimmed now, as its host's is with none of its shares
+        // left mounted.
+        f.backend->navigate(media + "/Films");
+        QTRY_COMPARE(f.backend->path(), media + "/Films");
+        QTRY_VERIFY(sidebarRow("media")->property("active").toBool());
+        // The pointer moves onto its row: one that hasn't moved since the
+        // keyboard was last used shows no button under it.
+        QQuickItem *row = sidebarRow("media");
+        const QPoint onRow = row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, onRow + QPoint(20, 0));
+        QTest::mouseMove(f.window, onRow);
+        QTRY_VERIFY(unmountButton("media"));
+        // Held and dragged among the pins, it's the pin that's moved: its
+        // icon isn't a button meanwhile. (Not far: the pointer stays on
+        // its row, which stays hovered.)
+        QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, onRow);
+        QTest::mouseMove(f.window, onRow + QPoint(6, 0));
+        QTest::mouseMove(f.window, onRow + QPoint(14, 0));
+        QTest::mouseMove(f.window, onRow + QPoint(22, 0));
+        QTRY_VERIFY(f.sidebar->property("draggedPin").value<QQuickItem *>());
+        QVERIFY(sidebarRow("media")->property("pointerHovered").toBool());
+        QVERIFY(!unmountButton("media"));
+        QTest::mouseMove(f.window, onRow);
+        QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, onRow);
+        QTRY_VERIFY(!f.sidebar->property("draggedPin").value<QQuickItem *>());
+        QCOMPARE(f.backend->path(), media + "/Films");
+        QTRY_VERIFY(unmountButton("media"));
+        clickItem(f.window, unmountButton("media"));
+        QTRY_COMPARE(unmounted, QStringList{media});
+        QTRY_COMPARE(f.backend->path(), home.path());
+        QTRY_VERIFY(sidebarRow("media") && sidebarRow("media")->property("dimmed").toBool());
+        QVERIFY(sidebarRow("back-room")->property("dimmed").toBool());
+        QVERIFY(!unmountButton("media"));
+        QVERIFY(f.places.isPinned("smb://nas/media"));
+        QCOMPARE(f.places.pinned().size(), 3);
+
+        // From its menu too: mounted again (by any app), it's let go of
+        // by Unmount, under the keyboard as the menu opens.
+        QVERIFY(QDir().mkpath(media));
+        f.places.mountsChanged();
+        QTRY_VERIFY(sidebarRow("media") && !sidebarRow("media")->property("dimmed").toBool());
+        QCOMPARE(openMenu(1), QStringList({"Unmount", "Unpin", "Move Up", "Move Down", "on 1"}));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(unmounted, QStringList({media, media}));
+        QTRY_VERIFY(sidebarRow("media") && sidebarRow("media")->property("dimmed").toBool());
+        QVERIFY(f.places.isPinned("smb://nas/media"));
+
+        // A host's row is lit in the view of what it shares, with none of
+        // it mounted: lit, it isn't dimmed, and has nothing to unmount.
+        QVERIFY(sidebarRow("back-room")->property("dimmed").toBool());
+        emit f.backend->mounter()->shared("smb://nas/", {{"Media", "smb://nas/media/"}});
+        QTRY_COMPARE(f.backend->path(), QString("network:smb://nas/"));
+        QTRY_VERIFY(sidebarRow("back-room")->property("active").toBool());
+        QVERIFY(!sidebarRow("back-room")->property("dimmed").toBool());
+        QVERIFY(sidebarRow("media")->property("dimmed").toBool());
+        QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+        QTRY_VERIFY(sidebarRow("back-room")->property("keyed").toBool());
+        QVERIFY(!unmountButton("back-room"));
+
+        // The button is on the icon it stands in for, at the row's start:
+        // mirrored too, where the room for Unpin is at the row's left.
+        QVERIFY(QDir().mkpath(media));
+        f.places.mountsChanged();
+        QTRY_VERIFY(sidebarRow("media") && !sidebarRow("media")->property("dimmed").toBool());
+        for (const Qt::LayoutDirection direction : {Qt::LeftToRight, Qt::RightToLeft}) {
+            QGuiApplication::setLayoutDirection(direction);
+            QTRY_COMPARE(sidebarRow("media")->property("mirrored").toBool(), direction == Qt::RightToLeft);
+            row = sidebarRow("media");
+            QQuickItem *icon = findVisibleItem(row, [](QQuickItem *item) {
+                return item->property("name").toString() == "server";
+            });
+            QVERIFY(icon);
+            // (Nowhere near, for a button that isn't there.)
+            const auto middle = [&](QQuickItem *item) {
+                return item ? item->mapToItem(row, QPointF(item->width() / 2, item->height() / 2)).x() : -1000;
+            };
+            // Onto the row where it has settled: the rows were just made
+            // again, or mirrored.
+            QTRY_VERIFY(([&] {
+                const QPoint over = row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint();
+                QTest::mouseMove(f.window, over + QPoint(20, 0));
+                QTest::mouseMove(f.window, over);
+                return unmountButton("media") != nullptr;
+            }()));
+            // (Once the row has been laid out the other way round.)
+            QTRY_VERIFY2(qAbs(middle(unmountButton("media")) - middle(icon)) <= 1,
+                         qPrintable(QString("%1: button at %2, icon at %3")
+                                        .arg(direction == Qt::RightToLeft ? "mirrored" : "left to right")
+                                        .arg(middle(unmountButton("media"))).arg(middle(icon))));
+            // Back to the keyboard, for the next way round.
+            QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+            QTest::keyClick(f.window, Qt::Key_Up);
+            QTRY_VERIFY(!unmountButton("media"));
+        }
+    }
+
+    void sidebarKeepsTheKeyboardsPinAsItsRowsAreMadeAgain()
+    {
+        // The pins' rows are all made again when a server's mount comes or
+        // goes, with the keyboard where it was: its row's menu still opens
+        // from there, and a long sidebar stays where it was scrolled to.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        const QString music = gvfs.filePath("smb-share:server=nas,share=music");
+        QVERIFY(QDir().mkpath(media));
+        // GVfs answers later, once the menu that asked has closed.
+        QList<std::function<void()>> pending;
+        Mounter::setUnmounter([&](const QString &root, std::function<void(const QString &)> done) {
+            pending << [root, done] {
+                QDir(root).removeRecursively();
+                done({});
+            };
+        });
+        const auto restore = qScopeGuard([] {
+            Mounter::setUnmounter({});
+            Mounter::setRoot({});
+        });
+        // Enough folders in Home that the pins are scrolled down to.
+        for (int i = 0; i < 30; ++i)
+            QVERIFY(QDir(home.path()).mkpath(QString("Folder %1").arg(i, 2, 10, QChar('0'))));
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "smb://nas/media\n"
+                         "smb://nas/music\n");
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1100, 640), 30);
+        QVERIFY(f.ready);
+        const auto sidebarRow = [&](const QString &text) {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *item) {
+                return item->property("text").toString() == text && item->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        QQuickItem *flick = findVisibleItem(f.sidebar, [](QQuickItem *item) { return item->inherits("QQuickFlickable"); });
+        QQuickItem *menuLoader = nullptr;
+        for (QQuickItem *child : f.sidebar->findChildren<QQuickItem *>())
+            if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml"))
+                menuLoader = child;
+        QVERIFY(flick && menuLoader);
+        QObject *menu = nullptr;
+        const auto menuOpens = [&] {
+            QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+            if (!QTest::qWaitFor([&] { return menuLoader->property("active").toBool(); }, 2000))
+                return false;
+            menu = menuLoader->property("item").value<QObject *>();
+            return menu && QTest::qWaitFor([&] { return menu->property("opened").toBool(); }, 2000);
+        };
+        const auto keyed = [&] { return sidebarRow("media") && sidebarRow("media")->property("keyed").toBool(); };
+
+        QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+        f.sidebar->setProperty("cursor", f.sidebar->property("pinnedAt").toInt() + 1);
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(keyed());
+        QTRY_VERIFY(flick->property("contentY").toReal() > 0);
+        const qreal scrolled = flick->property("contentY").toReal();
+
+        // Another app mounts another of the pins.
+        QVERIFY(QDir().mkpath(music));
+        f.places.mountsChanged();
+        QTRY_VERIFY(sidebarRow("music") && !sidebarRow("music")->property("dimmed").toBool());
+        QTRY_VERIFY(keyed());
+        QTest::qWait(100);
+        QCOMPARE(flick->property("contentY").toReal(), scrolled);
+        QVERIFY(menuOpens());
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+
+        // Unmount, from the menu: answered once it has closed.
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(pending.size(), 1);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(f.sidebar->property("activeFocus").toBool());
+        pending.takeFirst()();
+        QTRY_VERIFY(sidebarRow("media") && sidebarRow("media")->property("dimmed").toBool());
+        QTRY_VERIFY(keyed());
+        QTest::qWait(100);
+        QCOMPARE(flick->property("contentY").toReal(), scrolled);
+        // (Mounted again by another app: were the pin opened instead of
+        // its menu, it would be gone straight to, with nothing asked.)
+        QVERIFY(QDir().mkpath(media));
+        f.places.mountsChanged();
+        QTRY_VERIFY(sidebarRow("media") && !sidebarRow("media")->property("dimmed").toBool());
+        QVERIFY(menuOpens());
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QCOMPARE(f.backend->path(), home.path());
+        QVERIFY(f.sidebar->property("activeFocus").toBool() || menu->property("visible").toBool());
+        QMetaObject::invokeMethod(menu, "close");
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(flick->property("contentY").toReal(), scrolled);
+    }
+
+    void pinnedServersAreReadAgainOnceGvfsFoldersSettle()
+    {
+        // GVfs's folders follow what it says of its mounts by a moment (or
+        // lead it): the pins are read as it says so, and once more when
+        // the folders have caught up.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const auto restore = qScopeGuard([] { Mounter::setRoot({}); });
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        QVERIFY(QDir().mkpath(media));
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "smb://nas/media\n");
+        Places places(home.path());
+        const auto mounted = [&] { return places.pinned().first().toMap().value("mounted").toBool(); };
+        QVERIFY(mounted());
+        // What the pin says each time anyone's told (the drives, read
+        // off this thread, may tell too).
+        QList<bool> told;
+        connect(&places, &Places::changed, &places, [&] { told << mounted(); });
+        // Said to have gone while its folder's still there.
+        places.mountsChanged();
+        QVERIFY(mounted());
+        QVERIFY(told.isEmpty());
+        QVERIFY(QDir(media).removeRecursively());
+        QVERIFY(mounted());
+        QTRY_VERIFY_WITH_TIMEOUT(told.contains(false), 2000);
+        QVERIFY(!mounted());
+        // Read once more, not again and again.
+        QVERIFY(QDir().mkpath(media));
+        QTest::qWait(600);
+        QVERIFY(!mounted());
+    }
+
+    void pinnedServersSayTheyreMountedOnceFolioMountsThem()
+    {
+        // A pin Folio itself connects to says it's mounted as the pane
+        // arrives in it, with nothing heard from GVfs's monitor.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const auto restore = qScopeGuard([] { Mounter::setRoot({}); });
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "sftp://studio/srv Studio\n");
+        Places places(home.path());
+        Backend backend(home.path());
+        backend.setPlaces(&places);
+        const auto pin = [&] { return places.pinned().first().toMap(); };
+        QVERIFY(!pin().value("mounted").toBool());
+        const QString studio = gvfs.filePath("sftp:host=studio");
+        QVERIFY(QDir().mkpath(studio + "/srv"));
+        QSignalSpy changed(&places, &Places::changed);
+        emit backend.mounter()->mounted(studio + "/srv");
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(pin().value("mounted").toBool());
+        QTRY_COMPARE(backend.path(), studio + "/srv");
+    }
+
+    void placesUnmountWhatsMountedNowWhateverThePinsLastSaid()
+    {
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        QStringList did;
+        Mounter::setUnmounter([&](const QString &root, std::function<void(const QString &)> done) {
+            did << "unmount " + QFileInfo(root).fileName();
+            QDir(root).removeRecursively();
+            done({});
+        });
+        const auto restore = qScopeGuard([] {
+            Mounter::setUnmounter({});
+            Mounter::setRoot({});
+        });
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "smb://nas/media\n");
+        Places places(home.path());
+        connect(&places, &Places::releasing, &places, [&](const QString &root) {
+            did << "leave " + QFileInfo(root).fileName();
+        });
+        const auto mounted = [&] { return places.pinned().first().toMap().value("mounted").toBool(); };
+        QVERIFY(!mounted());
+
+        // Mounted since the pins were read, by another app and with GVfs
+        // not heard from yet: its row doesn't know, and it's let go of.
+        QVERIFY(QDir().mkpath(media));
+        QVERIFY(!mounted());
+        places.unmountServer("smb://nas/media");
+        QCOMPARE(did.mid(0, 2), QStringList({"leave smb-share:server=nas,share=media", "unmount smb-share:server=nas,share=media"}));
+        QVERIFY(!QFileInfo::exists(media));
+
+        // Gone since, though its row still says it's mounted: nothing is
+        // left, and nothing unmounted.
+        QVERIFY(QDir().mkpath(media));
+        places.mountsChanged();
+        QVERIFY(mounted());
+        QVERIFY(QDir(media).removeRecursively());
+        did.clear();
+        places.unmountServer("smb://nas/media");
+        QVERIFY(did.isEmpty());
+    }
+
+    void pinnedServersListenToGvfsFromTheFirstPollWithAServerPinned()
+    {
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        // GVfs's monitor stood in for: how often it's found, and what it
+        // would call when a mount comes or goes.
+        int listening = 0;
+        std::function<void()> gvfsSays;
+        Mounter::setWatcher([&](QObject *, std::function<void()> changed) {
+            ++listening;
+            gvfsSays = std::move(changed);
+        });
+        const auto restore = qScopeGuard([] {
+            Mounter::setWatcher({});
+            Mounter::setRoot({});
+        });
+        QVERIFY(QDir(home.path()).mkpath("Work/folio"));
+        Places places(home.path());
+        QCOMPARE(places.pin(home.filePath("Work/folio")), QString());
+        // The poll, as it ticks in the app: it isn't started for a home
+        // that's a test's.
+        QVERIFY(!places.m_poll.isActive());
+        const auto tick = [&] { QVERIFY(QMetaObject::invokeMethod(&places.m_poll, "timeout")); };
+
+        // Not as the window comes up, nor with only folders pinned: finding
+        // the monitor asks GVfs, on this thread.
+        QCOMPARE(listening, 0);
+        tick();
+        QCOMPARE(listening, 0);
+        // From the first poll with a server pinned, and once.
+        QCOMPARE(places.pin("smb://nas/media"), QString());
+        QCOMPARE(listening, 0);
+        tick();
+        QCOMPARE(listening, 1);
+        tick();
+        QCOMPARE(listening, 1);
+
+        // What GVfs says is read at once, and once more when its folders
+        // have caught up with it.
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        const auto mounted = [&] { return places.pinned().last().toMap().value("mounted").toBool(); };
+        QVERIFY(QDir().mkpath(media));
+        QVERIFY(!mounted());
+        gvfsSays();
+        QVERIFY(mounted());
+        gvfsSays();
+        QVERIFY(QDir(media).removeRecursively());
+        QVERIFY(mounted());
+        QTRY_VERIFY_WITH_TIMEOUT(!mounted(), 2000);
     }
 
     // Hide in a Home folder's sidebar menu takes it out of Home; Show in

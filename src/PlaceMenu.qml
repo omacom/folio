@@ -31,7 +31,7 @@ FolioMenu {
         pinned = isPinned
         syncShift(ignoreInitialShift)
         openAt(near, at)
-        currentIndex = !server ? 0 : place.folder ? 1 : 2
+        currentIndex = !server ? 0 : place.mounted ? 1 : 2
     }
 
     FolioMenuItem {
@@ -40,7 +40,7 @@ FolioMenu {
         onTriggered: menu.renameRequested(menu.place.path)
     }
     FolioMenuItem {
-        shown: menu.server && !!menu.place.folder
+        shown: menu.server && menu.place.mounted === true
         text: qsTr("Unmount")
         onTriggered: places.unmountServer(menu.place.path)
     }

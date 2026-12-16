@@ -10,7 +10,6 @@
 #include <QEventLoopLocker>
 #include <QFile>
 #include <QJsonArray>
-#include <QPointer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
@@ -22,6 +21,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
+#include <optional>
 
 namespace {
 
@@ -122,6 +122,8 @@ QString renamedPin(const QString &address, const QString &before, const QString 
 QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
     QVariantList pinned;
     QStringList seen;
+    // GVfs's mounts, read once, and only with a server among the pins.
+    std::optional<QStringList> mounts;
     for (const FolioBookmark &entry : bookmarks) {
         if (entry.localPath.isEmpty()) {
             // Nothing is asked of the server to list it: whether it's
@@ -131,12 +133,13 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
                 continue;
             seen << address;
             const QString label = entry.label.trimmed();
-            // While it's mounted, where it opens (lit while inside, and
-            // taking drops) and the mount's root (left before unmounting).
-            const Mounter::ServerMount mount = Mounter::mountFor(address);
+            // Whether it's mounted, when its icon offers to unmount it: a
+            // Windows host on its own is while a share of its is.
+            if (!mounts)
+                mounts = Mounter::mounts();
             pinned << QVariantMap{{"name", label.isEmpty() ? serverPinName(address) : label},
                                   {"path", address}, {"icon", "server"}, {"remote", true},
-                                  {"folder", mount.folder}, {"root", mount.root}};
+                                  {"mounted", !Mounter::serverRoots(address, *mounts).isEmpty()}};
             continue;
         }
         // Home's visible folders are already under Home; Omarchy also seeds
@@ -215,13 +218,37 @@ Places::Places(const QString &home, QObject *parent)
     if (m_realHome)
         m_poll.start();
     // A server pin shows whether it's mounted, whichever app mounted it.
-    Mounter::watchMounts(this, [this] {
-        const QVariantList before = m_pinned;
-        refreshPinned();
-        if (m_pinned != before)
-            emit changed();
+    // GVfs is listened to from the first poll with a server pinned, rather
+    // than as the window comes up: finding its monitor asks GVfs, and the
+    // volume monitors it starts, on this thread. The poll goes on telling
+    // too, as it does of drives: GVfs doesn't say which mounts went when
+    // it was restarted.
+    connect(&m_poll, &QTimer::timeout, this, [this] {
+        const bool server = std::any_of(m_pinned.cbegin(), m_pinned.cend(),
+                                        [](const QVariant &pin) { return pin.toMap().value("remote").toBool(); });
+        if (!server || std::exchange(m_watchingMounts, true))
+            return;
+        Mounter::watchMounts(this, [this] { mountsChanged(); });
     });
+    // What's mounted is read from GVfs's folders, which another process
+    // of GVfs's keeps, told of a mount as this one is: they may not show
+    // it yet. Read at once, and once more a moment later.
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(250);
+    connect(&m_settle, &QTimer::timeout, this, &Places::readMounted);
     refresh();
+}
+
+void Places::mountsChanged() {
+    readMounted();
+    m_settle.start();
+}
+
+void Places::readMounted() {
+    const QVariantList before = m_pinned;
+    refreshPinned();
+    if (m_pinned != before)
+        emit changed();
 }
 
 void Places::refresh() {
@@ -920,28 +947,44 @@ void Places::mountsRead() {
 }
 
 void Places::unmountServer(const QString &address) {
-    QString name = address, root;
+    QString name = address;
     for (const QVariant &p : m_pinned) {
         const QVariantMap pin = p.toMap();
-        if (pin.value("path").toString() == address) {
+        if (pin.value("path").toString() == address)
             name = pin.value("name").toString();
-            root = pin.value("root").toString();
-        }
     }
-    if (root.isEmpty())
-        return;
-    leave(root);
-    QPointer<Places> self(this);
-    Mounter::unmount(address, this, [self, name](const QString &problem) {
-        if (self && !problem.isEmpty())
-            emit self->failed(tr("Couldn't unmount %1: %2").arg(name, problem));
-    });
+    // What's mounted now, rather than when the pins were last read. A
+    // Windows host on its own is let go of share by share, and each is
+    // asked once, however often its button is clicked meanwhile.
+    const QStringList roots = Mounter::serverRoots(address, Mounter::mounts());
+    const QString path = QUrl(address).path();
+    const bool host = path.isEmpty() || path == "/";
+    for (const QString &root : roots) {
+        if (m_releasingRoots.contains(root))
+            continue;
+        m_releasingRoots.insert(root);
+        leave(root);
+        // A host's share that won't go is said by its own name.
+        const QString share = host ? Mounter::shareOf(root) : QString();
+        Mounter::unmount(root, this, [this, root, said = share.isEmpty() ? name : share](const QString &problem) {
+            m_releasingRoots.remove(root);
+            // Whatever went back in while GVfs was at it leaves too.
+            if (problem.isEmpty())
+                leave(root);
+            mountsChanged();
+            if (!problem.isEmpty())
+                emit failed(tr("Couldn't unmount %1: %2").arg(said, problem));
+        });
+    }
+    // Gone already, since the pins were last read: its row says so now.
+    if (roots.isEmpty())
+        readMounted();
 }
 
 void Places::leave(const QString &root) {
     emit releasing(root);
     // The process's own working directory follows the folder shown, and
-    // would hold the drive too.
+    // would hold the drive or the mount too.
     if (const QString here = QDir::currentPath(); here == root || here.startsWith(root + "/"))
         QDir::setCurrent(m_home);
 }

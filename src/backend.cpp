@@ -56,9 +56,12 @@ Backend::Backend(const QString &home, QObject *parent)
     connect(&m_mounter, &Mounter::mounted, this, [this](const QString &folder) {
         setBusy({});
         m_awaited = {};
-        // The mount's folder is known now, so the plugin's row can light up.
+        // The mount's folder is known now, so the plugin's row can light up,
+        // and a pinned server's shows that it's mounted.
         if (m_plugins)
             m_plugins->mountsChanged();
+        if (m_places)
+            m_places->mountsChanged();
         arrive(folder);
     });
     // A Windows host has no folder of its own to arrive in: what it shares

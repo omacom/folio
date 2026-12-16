@@ -339,8 +339,8 @@ FocusScope {
         }
     }
 
-    // A drive being ejected can't be in use: a pane showing a folder on it
-    // goes home, and its preview closes.
+    // A drive being ejected, or a server unmounted, can't be in use: a
+    // pane showing a folder on it goes home, and its preview closes.
     Connections {
         target: places
         function onReleasing(root) {

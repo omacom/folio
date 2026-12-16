@@ -77,6 +77,10 @@ public:
     // and share whoever signed in, so it's read from the path alone, with
     // nothing asked of GVfs.
     Q_INVOKABLE static bool holds(const QString &url, const QString &path);
+    // The names of the folders GVfs has its mounts at, under root(). Only
+    // the names are read: asking what each is would ask its server, which
+    // may have gone.
+    static QStringList mounts();
     // Where `url` is mounted already, to go straight there. A Windows
     // share's folder is named for who signed in as well, which its address
     // doesn't say, so it's looked for among GVfs's mounts.
@@ -104,19 +108,30 @@ public:
     // The ones worth listing, by name: not hidden, nor an administrative
     // share (C$, IPC$), whose name ends in $ and which only admins open.
     static QList<Share> offered(QList<Share> shares);
-    // While GVfs has the server at `address` mounted: the folder the
-    // address opens and the root of its mount. Both empty otherwise.
-    struct ServerMount {
-        QString folder;
-        QString root;
-    };
-    static ServerMount mountFor(const QString &address);
-    // Unmounts the server at `address`; `done` gets GVfs's complaint, or
-    // nothing when it went. Not called once `context` is gone.
-    static void unmount(const QString &address, QObject *context, std::function<void(const QString &)> done);
-    // Calls `changed` whenever GVfs mounts or unmounts anything, until
-    // `context` is gone.
+    // The roots of the mounts GVfs has the server at `address` on, going
+    // by `mounts` (the names mounts() reads), whichever app mounted them;
+    // none while it isn't mounted. A Windows host on its own is on each of
+    // its shares that's mounted (GVfs's browser for the host has no
+    // folder); a share is on each mount of it, one for each user it's
+    // signed in to as when its address names none; any other server is on
+    // the mount its address makes. Nothing is asked of GVfs or the server.
+    static QStringList serverRoots(const QString &address, const QStringList &mounts);
+    // Unmounts what GVfs has at `root`, one of serverRoots()'s; `done`
+    // gets GVfs's complaint, or nothing when it went (or had gone
+    // already). Not called once `context` is gone.
+    static void unmount(const QString &root, QObject *context, std::function<void(const QString &)> done);
+    // How a mount is let go of, instead of through GVfs: tests, whose
+    // mounts are folders of their own, unmount them by their own means.
+    using Unmounter = std::function<void(const QString &root, std::function<void(const QString &)> done)>;
+    static void setUnmounter(Unmounter unmounter);
+    // Calls `changed` when GIO says a mount came, went or changed (a
+    // drive's as much as one of GVfs's), until `context` is gone. A mount
+    // that goes with a GVfs that's restarted isn't said.
     static void watchMounts(QObject *context, std::function<void()> changed);
+    // How GVfs is listened to, instead of through its monitor: tests say
+    // when their own mounts change, and no monitor is ever found.
+    using Watcher = std::function<void(QObject *context, std::function<void()> changed)>;
+    static void setWatcher(Watcher watcher);
 
     // The user's answer to a password request; remembered for this session,
     // or in the keyring when `remember` is asked for.
