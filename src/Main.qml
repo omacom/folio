@@ -172,7 +172,7 @@ ApplicationWindow {
         Rectangle {
             width: parent.width
             height: parent.barHeight
-            color: theme.background
+            color: theme.toolbarBackground
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
         }
 

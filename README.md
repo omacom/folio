@@ -57,6 +57,19 @@ o.window("folio-chooser", { tag = "+floating-window" })
 
 Two things it leaves out. Some apps add their own choices to a dialog (an encoding, say); those aren't shown, and the app keeps its defaults. And the dialog isn't attached to the app's window: it opens as a window of its own, not over the app.
 
+## Theming
+
+Files follows the active Omarchy theme (`colors.toml`), display text size (`shell.toml`) and Hyprland's window rounding live. A theme's `shell.toml` and `~/.config/omarchy/shell.toml` (which wins per key) can also style its chrome with an optional `[folio]` section:
+
+| Key | Value |
+| --- | --- |
+| `sidebar-background`, `sidebar-background-alpha` | `#rrggbb` or a `colors.toml` key, alpha `0` to `1` |
+| `toolbar-background`, `toolbar-background-alpha` | `#rrggbb` or a `colors.toml` key, alpha `0` to `1` |
+| `selected-background`, `selected-background-alpha` | `#rrggbb` or a `colors.toml` key, alpha `0` to `1` (selected rows and menu items) |
+| `selected-foreground` | `#rrggbb` or a `colors.toml` key |
+| `control-radius` | Integer px for rows, buttons, fields and menu items |
+
+## Building
 
 Files is C++ and Qt Quick. `bin/build` compiles it into `build/folio`, and `bin/test` runs the tests. Omarchy installs it from [omarchy-pkgs](https://github.com/omacom/omarchy-pkgs).
 

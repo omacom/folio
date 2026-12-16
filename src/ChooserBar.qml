@@ -126,7 +126,7 @@ Item {
         // As tall as the bar across the top, with the buttons inset evenly
         // from the window's bottom and side edges.
         height: Math.max(Math.round(60 * theme.textScale), Math.ceil(barRow.implicitHeight) + 16)
-        color: theme.background
+        color: theme.toolbarBackground
         enabled: !root.waiting
         Rectangle { width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
 

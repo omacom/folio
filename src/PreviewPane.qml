@@ -507,7 +507,7 @@ Rectangle {
             Accessible.name: text
             onClicked: pane.trashed ? pane.folderPane.paneFileOps.restore([pane.item.path]) : pane.folderPane.paneBackend.open(pane.item.path)
             background: Rectangle {
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: openButton.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
             }
             contentItem: RowLayout {

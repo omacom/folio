@@ -99,7 +99,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: Math.max(Math.round(60 * theme.textScale), Math.ceil(headerRow.implicitHeight) + 12)
-                color: theme.background
+                color: theme.toolbarBackground
 
                 RowLayout {
                     id: headerRow
