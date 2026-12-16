@@ -9,6 +9,7 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
+#include <memory>
 #include <utility>
 
 #include "backend.h"
@@ -159,10 +160,15 @@ void Windows::showHere(const QString &folder, const QString &select, Asked asked
     }
     auto *wait = new QTimer(this);
     wait->setSingleShot(true);
-    const auto arrived = [this, wait, folder, select, asked, done = std::move(done)](bool late) {
+    // Disconnecting doesn't take back what's queued already.
+    const auto arrived = [this, wait, folder, select, asked, done = std::move(done),
+                          answered = std::make_shared<bool>(false)](bool late) {
+        if (*answered)
+            return;
         const Window *w = here(asked.focus);
         if (!w && !late)
             return;
+        *answered = true;
         wait->disconnect();
         qGuiApp->disconnect(wait);
         wait->deleteLater();

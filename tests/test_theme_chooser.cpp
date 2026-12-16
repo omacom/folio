@@ -941,6 +941,22 @@ private slots:
         QTRY_VERIFY(!left->property("modalOpen").toBool());
         QVERIFY(QMetaObject::invokeMethod(window, "closeSplit"));
 
+        // The keyboard can be said to move twice before the first is heard
+        // of; it's answered once, or two windows would open.
+        int answers = 0;
+        windowOf(first)->setProperty("helpVisible", true);
+        other.requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(&other));
+        windows.showHere(home.filePath("second"), {}, {}, [&](bool shown) { ++answers; went = shown; });
+        windowOf(first)->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), windowOf(first));
+        emit qGuiApp->focusWindowChanged(windowOf(first));
+        emit qGuiApp->focusWindowChanged(windowOf(first));
+        QTest::qWait(50);
+        QCOMPARE(went, 0);
+        QCOMPARE(answers, 1);
+        windowOf(first)->setProperty("helpVisible", false);
+
         // With the shortcuts (or a dialog) up, it isn't taken elsewhere.
         windowOf(first)->setProperty("helpVisible", true);
         went = -1;
