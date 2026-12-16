@@ -84,6 +84,7 @@ signals:
     void sourcesChanged();
 
 private:
+    void askOthers();
     void ask(const QString &service);
     void arrived();
     void readSources();

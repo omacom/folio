@@ -116,9 +116,9 @@ QString Backend::title() const {
         return tr("Computer");
     if (QFileInfo(p).absolutePath() == gvfsRoot())
         return mountName(p);
-    if (driveRoot(p) == p)
-        return driveName(p);
-    return QFileInfo(p).fileName();
+    // A drive by its name, as listed: nothing is asked of the disk, which
+    // may not be answering, as other windows ask for this too.
+    return driveName(p);
 }
 
 QVariantList Backend::crumbs() const {

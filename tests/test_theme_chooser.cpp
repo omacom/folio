@@ -915,14 +915,34 @@ private slots:
         mine->offer("windows", false);
         QTRY_COMPARE(listed(first), QStringList());
         QVERIFY(label->isVisible());
+        QVERIFY(sidebar->findChild<QQuickItem *>("openFoldersChoice")->isVisible());
         theirs->refresh();
         QTRY_COMPARE(listed(second), QStringList());
         QCOMPARE(theirs->sources(), QStringList());
-        QVERIFY(QMetaObject::invokeMethod(sidebar, "showOpenFoldersMenu", Q_ARG(QVariant, QVariant::fromValue(label)), Q_ARG(QVariant, QVariant())));
+        // With the keyboard alone: down to the last row, into its menu, and
+        // the first thing there.
+        QVERIFY(QTest::qWaitForWindowFocused(windowOf(first)));
+        QTRY_VERIFY(windowOf(first)->property("settled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QTRY_VERIFY(sidebar->hasActiveFocus());
+        QCOMPARE(sidebar->property("rows").toList().size(), at + 1);
+        for (int i = 0; i <= at; ++i)
+            QTest::keyClick(windowOf(first), Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), at);
+        QTest::keyClick(windowOf(first), Qt::Key_Return);
+        QTRY_VERIFY(!sidebar->hasActiveFocus());
         QTest::keyClick(windowOf(first), Qt::Key_Return);
         QTRY_COMPARE(listed(first), QStringList{"second"});
+        QVERIFY(!sidebar->findChild<QQuickItem *>("openFoldersChoice")->isVisible());
         mine->offer("terminals", true);
         QTRY_COMPARE(listed(first), QStringList({"second", "shell"}));
+
+        // Without a bus, what doesn't need one is listed all the same.
+        OpenFolders alone(QDBusConnection("nowhere"));
+        alone.setProc(proc.path());
+        alone.setOthers([&] { return windows.openFolders(first); });
+        alone.refresh();
+        QTRY_COMPARE(alone.folders().size(), 2);
         const QString path = sidebar->property("rows").toList().at(at).toMap().value("path").toString();
         QVERIFY(QMetaObject::invokeMethod(sidebar, "activate", Q_ARG(QVariant, at)));
         QCOMPARE(first->path(), path);

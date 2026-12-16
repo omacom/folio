@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFutureWatcher>
 #include <QHash>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
 #include <QtConcurrent>
@@ -82,29 +83,19 @@ void OpenFolders::refresh() {
         m_again = true;
         return;
     }
-    if (!m_bus.isConnected())
-        return;
     readSources();
     m_found.clear();
     // What's asked for is settled now, whatever's picked meanwhile.
     const bool windows = m_sources.contains("windows");
     if (m_others && windows)
         m_found << m_others();
+    // Held until everything's been asked for.
     ++m_waiting;
-    const QDBusMessage list = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
-        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("ListNames"));
-    auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(list, patience), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, windows] {
-        watcher->deleteLater();
-        const QDBusPendingReply<QStringList> reply = *watcher;
-        if (windows && !reply.isError())
-            for (const QString &name : reply.value())
-                if (name.startsWith(servicePrefix) && (!m_others || name != ownService()))
-                    ask(name);
-        arrived();
-    });
-    if (m_proc.isEmpty())
+    const auto asked = qScopeGuard([this] { arrived(); });
+    // Without a bus there's no asking the others, but the rest is known.
+    if (windows && m_bus.isConnected())
+        askOthers();
+    if (m_proc.isEmpty() || !m_sources.contains("terminals"))
         return;
     // Off the window's thread: there can be hundreds of processes.
     ++m_waiting;
@@ -114,9 +105,26 @@ void OpenFolders::refresh() {
         m_found << terminals->result();
         arrived();
     });
-    terminals->setFuture(QtConcurrent::run([proc = m_proc, home = QDir::homePath(), asked = m_sources.contains("terminals")] {
-        return asked ? OpenFolders::terminals(home, proc) : QList<OpenFolder>();
+    terminals->setFuture(QtConcurrent::run([proc = m_proc, home = QDir::homePath()] {
+        return OpenFolders::terminals(home, proc);
     }));
+}
+
+void OpenFolders::askOthers() {
+    ++m_waiting;
+    const QDBusMessage list = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("ListNames"));
+    auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(list, patience), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        const QDBusPendingReply<QStringList> reply = *watcher;
+        if (!reply.isError())
+            for (const QString &name : reply.value())
+                if (name.startsWith(servicePrefix) && (!m_others || name != ownService()))
+                    ask(name);
+        arrived();
+    });
 }
 
 // Where `link` points, without looking at what's there.
