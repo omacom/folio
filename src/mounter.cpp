@@ -445,6 +445,23 @@ QString Mounter::serverOf(const QString &path) {
     return url.toString(QUrl::FullyEncoded);
 }
 
+QString Mounter::shareAddress(const QString &path) {
+    const QHash<QString, QString> said = shareSaid(path);
+    if (said.value("server").isEmpty() || said.value("share").isEmpty())
+        return {};
+    QUrl url;
+    url.setScheme(QStringLiteral("smb"));
+    url.setHost(said.value("server"));
+    if (said.contains("port"))
+        url.setPort(said.value("port").toInt());
+    // Two accounts' mounts of a share are two folders, so who signed in is
+    // part of which one this is. A domain isn't: GVfs asks for it again.
+    if (said.contains("user"))
+        url.setUserName(said.value("user"), QUrl::DecodedMode);
+    url.setPath('/' + said.value("share") + path.mid(mountOf(path).size()), QUrl::DecodedMode);
+    return url.isValid() ? url.toString(QUrl::FullyEncoded) : QString();
+}
+
 QString Mounter::shareOf(const QString &path) {
     return shareSaid(path).value("share");
 }
@@ -558,7 +575,8 @@ QString Mounter::addressFor(const QString &path) {
     address = QString::fromUtf8(uri ? uri : "");
     g_free(uri);
     g_object_unref(file);
-    return address.startsWith("file:") ? QString() : address;
+    // Nor does GIO know a share that isn't mounted, whose folder still says.
+    return address.startsWith("file:") ? shareAddress(path) : address;
 }
 
 QString Mounter::addressAt(const QString &address, const QString &from, const QString &to) {

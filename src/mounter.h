@@ -71,6 +71,10 @@ public:
     // and its name there. Empty for a folder on any other mount, or none.
     static QString serverOf(const QString &path);
     static QString shareOf(const QString &path);
+    // The address of a folder on a Windows share, from the name of GVfs's
+    // folder for it alone, so it's known whether or not it's mounted; empty
+    // for any other folder.
+    static QString shareAddress(const QString &path);
     // Whether `path` is on what `url` names, so a pinned server's row is
     // lit there: for a Windows host on its own, in any of its shares; for a
     // share or a folder, inside it. A share's mount folder says its server

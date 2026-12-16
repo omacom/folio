@@ -983,6 +983,62 @@ private slots:
         QCOMPARE(f.places.pinned().size(), 1);
     }
 
+    void pinsOfSharesByPathBecomeTheirAddresses()
+    {
+        // Pinned by the path GVfs mounted it at, as Folio did before pins
+        // had addresses, a share's folder was gone from the sidebar
+        // whenever the share wasn't mounted.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const auto restore = qScopeGuard([] { Mounter::setRoot({}); });
+        const QString tools = gvfs.filePath("smb-share:server=192.168.1.20,share=media/Tools");
+        const QString asMe = gvfs.filePath("smb-share:domain=WORK,port=1445,server=nas,share=my media,user=me/Été 100%");
+        const QString studio = gvfs.filePath("sftp:host=studio/srv");
+        QCOMPARE(Mounter::shareAddress(tools), QString("smb://192.168.1.20/media/Tools"));
+        QCOMPARE(QUrl(Mounter::shareAddress(asMe)), QUrl("smb://me@nas:1445/my%20media/%C3%89t%C3%A9%20100%25"));
+        QCOMPARE(Mounter::shareAddress(studio), QString());
+        QCOMPARE(Mounter::shareAddress(home.path()), QString());
+
+        const auto bookmark = [](const QString &path, const QString &label) {
+            return QJsonObject{{"uri", QString::fromLatin1(QUrl::fromLocalFile(path).toEncoded())}, {"label", label}};
+        };
+        const QString file = home.filePath(".config/folio/bookmarks.json");
+        QVERIFY(QDir().mkpath(QFileInfo(file).absolutePath()));
+        QVERIFY(QDir().mkpath(home.filePath("Work/hype")));
+        write(file, QJsonDocument(QJsonArray{
+            bookmark(tools, ""), bookmark(home.filePath("Work/hype"), "Slides"), bookmark(asMe, "Summer"),
+            // The same place, pinned by its address since.
+            QJsonObject{{"uri", "smb://192.168.1.20/media/Tools"}, {"label", "Again"}}}).toJson());
+
+        // Nothing is mounted, and each is there, in its place.
+        Places places(home.path());
+        QStringList names, paths;
+        for (const QVariant &pin : places.pinned()) {
+            names << pin.toMap().value("name").toString();
+            paths << pin.toMap().value("path").toString();
+        }
+        QCOMPARE(names, QStringList({"Tools", "Slides", "Summer"}));
+        QCOMPARE(paths.first(), QString("smb://192.168.1.20/media/Tools"));
+        QVERIFY(!places.pinned().first().toMap().value("mounted").toBool());
+        QVERIFY(places.isPinned(tools));
+
+        // Mounted, by whichever app, it says so.
+        QVERIFY(QDir().mkpath(tools));
+        QVERIFY(QDir().mkpath(asMe));
+        places.refresh();
+        QVERIFY(places.pinned().first().toMap().value("mounted").toBool());
+        QVERIFY(places.pinned().last().toMap().value("mounted").toBool());
+
+        // The next change to the pins keeps the addresses, and unpinning
+        // takes both ways the place was written.
+        places.unpin(tools);
+        QFile saved(file);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QJsonArray entries = QJsonDocument::fromJson(saved.readAll()).array();
+        QCOMPARE(entries.size(), 2);
+        QVERIFY(entries.last().toObject().value("uri").toString().startsWith("smb://me@nas:1445/"));
+    }
+
     void pinnedServersSayWhileTheyreMounted()
     {
         // GVfs's folders for its mounts, as a pin reads them: a share, one

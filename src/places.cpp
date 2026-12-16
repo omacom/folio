@@ -53,7 +53,12 @@ FolioBookmark makeBookmark(const QString &uri, const QString &label) {
     const QUrl url(uri);
     if (!url.isValid() || url.scheme().isEmpty())
         return {};
-    return {uri, url.isLocalFile() ? QDir::cleanPath(url.toLocalFile()) : QString(), label};
+    const QString local = url.isLocalFile() ? QDir::cleanPath(url.toLocalFile()) : QString();
+    // A folder on a Windows share, pinned by its path before addresses were:
+    // the path goes when the share is unmounted, and its address doesn't.
+    if (const QString address = Mounter::shareAddress(local); !address.isEmpty())
+        return {address, {}, label};
+    return {uri, local, label};
 }
 
 FolioBookmark parseBookmarkLine(const QString &line) {
