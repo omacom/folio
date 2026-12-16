@@ -42,6 +42,7 @@ Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *
     engine->rootContext()->setContextProperty("windows", this);
     // Only a file chooser's windows have one.
     engine->rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+    engine->rootContext()->setContextProperty("openElsewhere", static_cast<QObject *>(nullptr));
 }
 
 Windows::~Windows() {
@@ -79,6 +80,12 @@ Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, Q
     if (chooser) {
         pane.context->setContextProperty("chooser", chooser);
         pane.backend->setChoosing(true);
+    } else if (m_bus && &component == &m_component) {
+        // A split's right pane is in the window's context, and its list.
+        auto *elsewhere = new OpenFolders(*m_bus, pane.backend);
+        elsewhere->setProc(m_proc);
+        elsewhere->setOthers([this, backend = pane.backend] { return openFolders(backend); });
+        pane.context->setContextProperty("openElsewhere", elsewhere);
     }
     pane.item = component.create(pane.context);
     if (!pane.item) {
@@ -121,9 +128,16 @@ Backend *Windows::latest() const {
     return m_windows.isEmpty() ? nullptr : m_windows.first().main.backend;
 }
 
-QList<OpenFolder> Windows::openFolders() const {
+void Windows::listOpenFolders(const QDBusConnection &bus, const QString &proc) {
+    m_bus = bus;
+    m_proc = proc;
+}
+
+QList<OpenFolder> Windows::openFolders(const Backend *except) const {
     QList<OpenFolder> folders;
     for (const Window &w : m_windows) {
+        if (except && w.main.backend == except)
+            continue;
         for (const Pane &pane : {w.main, w.split}) {
             if (!pane.backend || pane.backend->choosing())
                 continue;

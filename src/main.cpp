@@ -378,6 +378,7 @@ int main(int argc, char *argv[]) {
     }
 
     Windows *windows = ensureSession();
+    windows->listOpenFolders();
     // D-Bus activation already has a FileManager1 request waiting; let that
     // request open the first window instead of opening Home before it arrives.
     if (fileManagerService) {

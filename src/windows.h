@@ -1,9 +1,12 @@
 #pragma once
 
 #include <QList>
+#include <QDBusConnection>
 #include <QObject>
 #include <QPointer>
 #include <QQmlComponent>
+#include <functional>
+#include <optional>
 
 class Backend;
 class FileOps;
@@ -42,7 +45,14 @@ public:
 
     // The folder each pane shows, for file choosers to offer. Not the trash,
     // nor the views: no file can be opened from or saved to those by path.
-    QList<OpenFolder> openFolders() const;
+    // Those of the window `except` is the backend of are left out.
+    QList<OpenFolder> openFolders(const Backend *except = nullptr) const;
+
+    // Has the windows opened from now on list, at the foot of the sidebar,
+    // the folders open in others and in the terminals read from `proc`. A
+    // file chooser's window has its own list.
+    void listOpenFolders(const QDBusConnection &bus = QDBusConnection::sessionBus(),
+                         const QString &proc = QStringLiteral("/proc"));
 
     // Splits a window: a second folder pane, with its own folder, history
     // and selection, starting at `folder`. Returns the pane, for Main.qml to
@@ -73,6 +83,8 @@ private:
     QQmlEngine *m_engine;
     Plugins *m_plugins;
     Places *m_places;
+    std::optional<QDBusConnection> m_bus;
+    QString m_proc;
     QQmlComponent m_component;
     QQmlComponent m_pane;
     // Most recently used first.

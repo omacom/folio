@@ -817,6 +817,96 @@ private slots:
         QCOMPARE(used.value("/srv/plans", -1), 0);
     }
 
+    void windowsListTheFoldersOpenElsewhere()
+    {
+        const QString daemon = QStandardPaths::findExecutable("dbus-daemon");
+        if (daemon.isEmpty())
+            QSKIP("dbus-daemon isn't installed");
+        QTemporaryDir home, plugins, socket, proc;
+        write(socket.filePath("bus.conf"),
+              "<busconfig><type>session</type><listen>unix:dir=" + QFile::encodeName(socket.path()) + "</listen>"
+              "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/>"
+              "<allow own=\"*\"/></policy></busconfig>");
+        QProcess process;
+        process.start(daemon, {"--nofork", "--print-address", "--config-file=" + socket.filePath("bus.conf")});
+        QVERIFY(process.waitForReadyRead());
+        const QString address = QString::fromUtf8(process.readLine()).trimmed();
+        const auto stop = qScopeGuard([&] {
+            QDBusConnection::disconnectFromBus("listing");
+            process.kill();
+            process.waitForFinished();
+        });
+        for (const char *name : {"first", "second", "split", "shell"})
+            QVERIFY(QDir(home.path()).mkpath(name));
+        // A terminal, its shell in a folder.
+        QVERIFY(QDir(proc.path()).mkpath("77"));
+        write(proc.filePath("77/stat"), "77 (bash) S 1 77 77 34817 77 0");
+        QVERIFY(QFile::link(home.filePath("shell"), proc.filePath("77/cwd")));
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        Windows windows(&engine, &plugged, &places);
+        QDBusConnection bus = QDBusConnection::connectToBus(address, "listing");
+        QVERIFY(bus.isConnected());
+        QVERIFY(OpenFoldersService::registerOn(&windows, bus));
+        windows.listOpenFolders(bus, proc.path());
+
+        const auto windowOf = [](Backend *backend) -> QQuickWindow * {
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (qmlContext(each) && qmlContext(each)->contextProperty("backend").value<Backend *>() == backend)
+                    return qobject_cast<QQuickWindow *>(each);
+            return nullptr;
+        };
+        const auto listed = [&](Backend *backend) {
+            QStringList names;
+            auto *folders = qmlContext(windowOf(backend))->contextProperty("openElsewhere").value<OpenFolders *>();
+            for (const QVariant &folder : folders->folders())
+                names << folder.toMap().value("name").toString();
+            names.sort();
+            return names;
+        };
+        // Alone, with a terminal: not the window's own folder.
+        Backend *first = windows.open(home.filePath("first"));
+        QVERIFY(first);
+        QTRY_COMPARE(listed(first), QStringList{"shell"});
+        QVERIFY(windows.openSplit(windowOf(first), home.filePath("split")));
+
+        // Another sees both panes of the first, and is seen on coming back.
+        Backend *second = windows.open(home.filePath("second"));
+        QVERIFY(second);
+        QTRY_COMPARE(listed(second), QStringList({"first", "shell", "split"}));
+        QVERIFY(QTest::qWaitForWindowFocused(windowOf(second)));
+        windowOf(first)->requestActivate();
+        QTRY_COMPARE(listed(first), QStringList({"second", "shell"}));
+
+        // And the rows are there, after the rest.
+        QQuickItem *sidebar = nullptr;
+        const std::function<void(QQuickItem *)> find = [&](QQuickItem *item) {
+            if (!sidebar && item->property("pinnedAt").isValid())
+                sidebar = item;
+            for (QQuickItem *child : item->childItems())
+                find(child);
+        };
+        find(windowOf(first)->contentItem());
+        QVERIFY(sidebar);
+        const int at = sidebar->property("openAt").toInt();
+        QCOMPARE(sidebar->property("rows").toList().size(), at + 2);
+        const QString path = sidebar->property("rows").toList().at(at).toMap().value("path").toString();
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "activate", Q_ARG(QVariant, at)));
+        QCOMPARE(first->path(), path);
+    }
+
     void chooserOffersTheFoldersOpenInOtherWindows()
     {
         // A bus of the test's own, so no Folio running here is asked.

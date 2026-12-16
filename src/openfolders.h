@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <functional>
 
 class Windows;
 
@@ -39,7 +40,7 @@ private:
     Windows *m_windows;
 };
 
-// The folders open elsewhere, for a file chooser's sidebar: asked of every
+// The folders open elsewhere, for a window's sidebar: asked of every
 // running Folio, without waiting on any of them, and those the terminals
 // are in, whichever app they're in.
 class OpenFolders : public QObject {
@@ -65,6 +66,9 @@ public:
                                        const QString &pts = QStringLiteral("/dev/pts"));
     // Where the terminals are read from; empty leaves them out.
     void setProc(const QString &proc) { m_proc = proc; }
+    // What this process's other windows show, for a window's own list: it's
+    // had from here, as over the bus the window itself would be in it.
+    void setOthers(std::function<QList<OpenFolder>()> others) { m_others = std::move(others); }
 
     // The rows for what's open: each folder once, most recent first.
     static QVariantList rows(QList<OpenFolder> open, const QString &home);
@@ -80,6 +84,7 @@ private:
     QVariantList m_folders;
     QList<OpenFolder> m_found;
     QString m_proc = QStringLiteral("/proc");
+    std::function<QList<OpenFolder>()> m_others;
     // Answers still to come; a refresh asked for meanwhile waits for them.
     int m_waiting = 0;
     bool m_again = false;
