@@ -10,6 +10,7 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <QSet>
+#include <QSettings>
 #include <QtConcurrent>
 #include <algorithm>
 #include <sys/stat.h>
@@ -51,7 +52,30 @@ QStringList OpenFoldersService::Folders(QStringList &names, QList<qlonglong> &us
     return paths;
 }
 
-OpenFolders::OpenFolders(const QDBusConnection &bus, QObject *parent) : QObject(parent), m_bus(bus) {}
+OpenFolders::OpenFolders(const QDBusConnection &bus, QObject *parent) : QObject(parent), m_bus(bus) {
+    readSources();
+}
+
+void OpenFolders::readSources() {
+    QSettings settings;
+    QStringList sources;
+    for (const char *source : {"windows", "terminals"})
+        if (settings.value(QStringLiteral("openFolders/") + source, true).toBool())
+            sources << source;
+    if (sources == m_sources)
+        return;
+    m_sources = sources;
+    emit sourcesChanged();
+}
+
+void OpenFolders::offer(const QString &source, bool on) {
+    {
+        QSettings settings;
+        settings.setValue("openFolders/" + source, on);
+    }
+    readSources();
+    refresh();
+}
 
 void OpenFolders::refresh() {
     if (m_waiting > 0) {
@@ -60,18 +84,21 @@ void OpenFolders::refresh() {
     }
     if (!m_bus.isConnected())
         return;
+    readSources();
     m_found.clear();
-    if (m_others)
+    // What's asked for is settled now, whatever's picked meanwhile.
+    const bool windows = m_sources.contains("windows");
+    if (m_others && windows)
         m_found << m_others();
     ++m_waiting;
     const QDBusMessage list = QDBusMessage::createMethodCall(
         QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
         QStringLiteral("org.freedesktop.DBus"), QStringLiteral("ListNames"));
     auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(list, patience), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, windows] {
         watcher->deleteLater();
         const QDBusPendingReply<QStringList> reply = *watcher;
-        if (!reply.isError())
+        if (windows && !reply.isError())
             for (const QString &name : reply.value())
                 if (name.startsWith(servicePrefix) && (!m_others || name != ownService()))
                     ask(name);
@@ -87,8 +114,8 @@ void OpenFolders::refresh() {
         m_found << terminals->result();
         arrived();
     });
-    terminals->setFuture(QtConcurrent::run([proc = m_proc, home = QDir::homePath()] {
-        return OpenFolders::terminals(home, proc);
+    terminals->setFuture(QtConcurrent::run([proc = m_proc, home = QDir::homePath(), asked = m_sources.contains("terminals")] {
+        return asked ? OpenFolders::terminals(home, proc) : QList<OpenFolder>();
     }));
 }
 

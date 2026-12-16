@@ -902,6 +902,27 @@ private slots:
         QVERIFY(sidebar);
         const int at = sidebar->property("openAt").toInt();
         QCOMPARE(sidebar->property("rows").toList().size(), at + 2);
+
+        // Each source can be turned off, for every window, and back on from
+        // the label, which stays for that.
+        const auto forget = qScopeGuard([] { QSettings().remove("openFolders"); });
+        auto *label = sidebar->findChild<QQuickItem *>("openFoldersLabel");
+        QVERIFY(label);
+        auto *mine = qmlContext(windowOf(first))->contextProperty("openElsewhere").value<OpenFolders *>();
+        auto *theirs = qmlContext(windowOf(second))->contextProperty("openElsewhere").value<OpenFolders *>();
+        mine->offer("terminals", false);
+        QTRY_COMPARE(listed(first), QStringList{"second"});
+        mine->offer("windows", false);
+        QTRY_COMPARE(listed(first), QStringList());
+        QVERIFY(label->isVisible());
+        theirs->refresh();
+        QTRY_COMPARE(listed(second), QStringList());
+        QCOMPARE(theirs->sources(), QStringList());
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "showOpenFoldersMenu", Q_ARG(QVariant, QVariant::fromValue(label)), Q_ARG(QVariant, QVariant())));
+        QTest::keyClick(windowOf(first), Qt::Key_Return);
+        QTRY_COMPARE(listed(first), QStringList{"second"});
+        mine->offer("terminals", true);
+        QTRY_COMPARE(listed(first), QStringList({"second", "shell"}));
         const QString path = sidebar->property("rows").toList().at(at).toMap().value("path").toString();
         QVERIFY(QMetaObject::invokeMethod(sidebar, "activate", Q_ARG(QVariant, at)));
         QCOMPARE(first->path(), path);

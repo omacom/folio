@@ -168,13 +168,16 @@ Rectangle {
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
+    // Looked up as the key arrives: these rows change as the list is asked
+    // for again, and a binding would go on holding the old one.
+    function keyedOpen() { return activeFocus && cursor >= openAt ? openRepeater.itemAt(cursor - openAt) : null }
     function menuKey(event) {
         return ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier))
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
         (keyedDrive !== null || keyedPlace !== null ||
-         (keyedView !== null && keyedView.modelData.icon === "recent"))
+         keyedOpen() !== null || (keyedView !== null && keyedView.modelData.icon === "recent"))
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
@@ -195,9 +198,16 @@ Rectangle {
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
             showRecentMenu(keyedView)
+        else if (keyedOpen())
+            showOpenFoldersMenu(keyedOpen())
         else
             return false
         return true
+    }
+    function showOpenFoldersMenu(near, at) {
+        openFoldersMenuLoader.active = true
+        openFoldersMenuLoader.item.openFolders = openFolders
+        openFoldersMenuLoader.item.show(near, at)
     }
     function showRecentMenu(near, at) {
         recentMenuLoader.active = true
@@ -251,6 +261,13 @@ Rectangle {
     Connections {
         target: recentMenuLoader.item
         function onClearRequested() { sidebar.target.clearRecents() }
+    }
+
+    Loader {
+        id: openFoldersMenuLoader
+        active: false
+        visible: false
+        source: "OpenFoldersMenu.qml"
     }
 
     Loader {
@@ -745,8 +762,19 @@ Rectangle {
 
             // The folders open in other windows and in terminals: what's
             // being worked on, opened or saved is often in one of them.
-            SectionLabel { text: qsTr("Open Folders"); visible: sidebar.openRows.length > 0 }
+            // Right-clicked, it has a menu of where they're from, so it stays
+            // while something there is turned off.
+            SectionLabel {
+                objectName: "openFoldersLabel"
+                text: qsTr("Open Folders")
+                visible: sidebar.openRows.length > 0 || (!!sidebar.openFolders && sidebar.openFolders.sources.length < 2)
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (point) => sidebar.showOpenFoldersMenu(null, point.scenePosition)
+                }
+            }
             Repeater {
+                id: openRepeater
                 model: sidebar.openRows
                 PlaceRow {
                     required property var modelData
@@ -760,6 +788,10 @@ Rectangle {
                     glyph: modelData.icon
                     active: sidebar.target.path === modelData.path
                     onClicked: sidebar.go(modelData.path)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => sidebar.showOpenFoldersMenu(null, point.scenePosition)
+                    }
                 }
             }
         }

@@ -48,6 +48,8 @@ class OpenFolders : public QObject {
     // Each {name, path, icon, detail}, the one used last first. `detail` is
     // the folder it's in, for two of the same name.
     Q_PROPERTY(QVariantList folders READ folders NOTIFY changed)
+    // Which of "windows" and "terminals" are asked.
+    Q_PROPERTY(QStringList sources READ sources NOTIFY sourcesChanged)
 
 public:
     static constexpr int most = 8;
@@ -58,6 +60,10 @@ public:
 
     QVariantList folders() const { return m_folders; }
     Q_INVOKABLE void refresh();
+    QStringList sources() const { return m_sources; }
+    // Has `source` asked or not from now on, in every window: it's kept in
+    // folio.conf, which each reads as it refreshes.
+    Q_INVOKABLE void offer(const QString &source, bool on);
 
     // The folder each terminal is in, read from `proc`: that of the program
     // running in it, or else of its shell, used when the terminal last took
@@ -75,13 +81,16 @@ public:
 
 signals:
     void changed();
+    void sourcesChanged();
 
 private:
     void ask(const QString &service);
     void arrived();
+    void readSources();
 
     QDBusConnection m_bus;
     QVariantList m_folders;
+    QStringList m_sources;
     QList<OpenFolder> m_found;
     QString m_proc = QStringLiteral("/proc");
     std::function<QList<OpenFolder>()> m_others;
