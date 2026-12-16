@@ -538,6 +538,10 @@ void Backend::openItem(const QString &path) {
 void Backend::mount(const QString &url, const QString &name, bool verified) {
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
+    // A folder still looked for is given up on: what's said from now on is
+    // about this one.
+    if (!std::exchange(m_visiting, {}).isEmpty())
+        setBusy({});
     // Mounted already (by Folio or another app): straight there.
     const QString folder = Mounter::destinationFor(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {

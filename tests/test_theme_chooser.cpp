@@ -1000,6 +1000,14 @@ private slots:
         QCOMPARE(first->path(), home.filePath("split"));
         QVERIFY(first->message().isEmpty());
         first->navigate(home.filePath("first"));
+        // So does connecting to another server, whose word it is from then.
+        first->visit(gone);
+        QStringList said;
+        const auto listen = connect(first, &Backend::messageChanged, first, [&] { said << first->message(); });
+        first->goTyped("sftp://elsewhere.invalid/");
+        QTest::qWait(450);
+        disconnect(listen);
+        QVERIFY2(!said.join('\n').contains("nowhere.invalid"), qPrintable(said.join('\n')));
 
         // Without a bus, what doesn't need one is listed all the same.
         OpenFolders alone(QDBusConnection("nowhere"));
