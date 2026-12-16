@@ -40,7 +40,8 @@ private:
 };
 
 // The folders open elsewhere, for a file chooser's sidebar: asked of every
-// running Folio, without waiting on any of them.
+// running Folio, without waiting on any of them, and those the terminals
+// are in, whichever app they're in.
 class OpenFolders : public QObject {
     Q_OBJECT
     // Each {name, path, icon, detail}, the one used last first. `detail` is
@@ -57,6 +58,14 @@ public:
     QVariantList folders() const { return m_folders; }
     Q_INVOKABLE void refresh();
 
+    // The folder each terminal is in, read from `proc`: that of the program
+    // running in it, or else of its shell, used when the terminal last took
+    // a key. Not home, where every terminal starts, nor the root.
+    static QList<OpenFolder> terminals(const QString &home, const QString &proc = QStringLiteral("/proc"),
+                                       const QString &pts = QStringLiteral("/dev/pts"));
+    // Where the terminals are read from; empty leaves them out.
+    void setProc(const QString &proc) { m_proc = proc; }
+
     // The rows for what's open: each folder once, most recent first.
     static QVariantList rows(QList<OpenFolder> open, const QString &home);
 
@@ -70,6 +79,7 @@ private:
     QDBusConnection m_bus;
     QVariantList m_folders;
     QList<OpenFolder> m_found;
+    QString m_proc = QStringLiteral("/proc");
     // Answers still to come; a refresh asked for meanwhile waits for them.
     int m_waiting = 0;
     bool m_again = false;

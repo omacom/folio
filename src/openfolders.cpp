@@ -6,9 +6,14 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDir>
+#include <QFile>
+#include <QFutureWatcher>
 #include <QHash>
 #include <QSet>
+#include <QtConcurrent>
 #include <algorithm>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 #include "windows.h"
@@ -66,6 +71,63 @@ void OpenFolders::refresh() {
                     ask(name);
         arrived();
     });
+    if (m_proc.isEmpty())
+        return;
+    // Off the window's thread: there can be hundreds of processes.
+    ++m_waiting;
+    auto *terminals = new QFutureWatcher<QList<OpenFolder>>(this);
+    connect(terminals, &QFutureWatcherBase::finished, this, [this, terminals] {
+        terminals->deleteLater();
+        m_found << terminals->result();
+        arrived();
+    });
+    terminals->setFuture(QtConcurrent::run([proc = m_proc, home = QDir::homePath()] {
+        return OpenFolders::terminals(home, proc);
+    }));
+}
+
+// Where `link` points, without looking at what's there.
+static QString pointsTo(const QString &link) {
+    char target[4096];
+    const ssize_t size = readlink(QFile::encodeName(link).constData(), target, sizeof target);
+    return size > 0 && size < ssize_t(sizeof target) ? QFile::decodeName(QByteArray(target, size)) : QString();
+}
+
+QList<OpenFolder> OpenFolders::terminals(const QString &home, const QString &proc, const QString &pts) {
+    QList<OpenFolder> found;
+    const QStringList processes = QDir(proc).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &pid : processes) {
+        if (!pid.at(0).isDigit())
+            continue;
+        QFile file(proc + '/' + pid + "/stat");
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        // Its name, in parentheses, can hold anything, parentheses too.
+        const QByteArray stat = file.readAll();
+        const QList<QByteArray> fields = stat.mid(stat.lastIndexOf(')') + 2).split(' ');
+        if (fields.size() < 6)
+            continue;
+        // Each terminal has one shell (or whatever was started in its
+        // place) leading its session.
+        const QByteArray session = fields.at(3), foreground = fields.at(5);
+        const uint tty = fields.at(4).toUInt();
+        const uint major = (tty >> 8) & 0xfff, minor = (tty & 0xff) | ((tty >> 12) & 0xfff00);
+        if (session != pid.toLatin1() || major < 136 || major > 143)
+            continue;
+        // Someone else's say nothing. A folder deleted since says so in its name.
+        QString path = pointsTo(proc + '/' + QString::fromLatin1(foreground) + "/cwd");
+        if (path.isEmpty())
+            path = pointsTo(proc + '/' + pid + "/cwd");
+        if (!path.startsWith('/') || path == "/" || path == home || path.endsWith(" (deleted)"))
+            continue;
+        struct stat device;
+        qint64 used = 0;
+        const QString terminal = pts + '/' + QString::number((major - 136) * 256 + minor);
+        if (::stat(QFile::encodeName(terminal).constData(), &device) == 0)
+            used = qint64(device.st_atim.tv_sec) * 1000 + device.st_atim.tv_nsec / 1000000;
+        found << OpenFolder{path, {}, used};
+    }
+    return found;
 }
 
 void OpenFolders::ask(const QString &service) {

@@ -780,6 +780,43 @@ private slots:
         QCOMPARE(rows.first().toMap().value("name").toString(), QString("19"));
     }
 
+    void openFoldersReadTheTerminals()
+    {
+        // /proc stood in for: processes, each with its session, terminal and
+        // the program in front there.
+        QTemporaryDir proc, pts;
+        const auto process = [&](int pid, const QByteArray &name, int session, int tty, int front, const QString &cwd) {
+            const QString dir = proc.filePath(QString::number(pid));
+            QDir().mkpath(dir);
+            write(dir + "/stat", QByteArray::number(pid) + " (" + name + ") S 1 " + QByteArray::number(pid) + ' '
+                                     + QByteArray::number(session) + ' ' + QByteArray::number(tty) + ' '
+                                     + QByteArray::number(front) + " 4194304 0 0\n");
+            if (!cwd.isEmpty())
+                QVERIFY(QFile::link(cwd, dir + "/cwd"));
+        };
+        const int pts0 = 136 << 8, pts1 = pts0 + 1;
+        // A shell with a program in front, which is where the terminal is.
+        process(100, "bash", 100, pts0, 101, "/srv/shell");
+        process(101, "odd) S 1 (name", 100, pts0, 101, "/srv/project");
+        // One whose program won't say (another user's) is where its shell is.
+        process(200, "zsh", 200, pts1, 201, "/srv/plans");
+        process(201, "sudo", 200, pts1, 201, {});
+        // At home, in a folder gone since, on a console, with no terminal.
+        process(300, "bash", 300, pts0 + 2, 300, "/home/me");
+        process(400, "bash", 400, pts0 + 3, 400, "/srv/gone (deleted)");
+        process(500, "bash", 500, (4 << 8) + 1, 500, "/srv/console");
+        process(600, "daemon", 600, 0, -1, "/srv/daemon");
+        QDir().mkpath(proc.filePath("sys"));
+        write(pts.filePath("0"), "");
+
+        QHash<QString, qint64> used;
+        for (const OpenFolder &folder : OpenFolders::terminals("/home/me", proc.path(), pts.path()))
+            used.insert(folder.path, folder.used);
+        QCOMPARE(used.size(), 2);
+        QVERIFY(used.value("/srv/project") > 0);
+        QCOMPARE(used.value("/srv/plans", -1), 0);
+    }
+
     void chooserOffersTheFoldersOpenInOtherWindows()
     {
         // A bus of the test's own, so no Folio running here is asked.
@@ -853,6 +890,8 @@ private slots:
         request.folder = home.path();
         auto *dialog = new ChooserDialog(request, ":1.1", [](uint, const QVariantMap &) {});
         auto *folders = new OpenFolders(QDBusConnection::connectToBus(address, "chooser"));
+        // Nor are the terminals open here.
+        folders->setProc({});
         dialog->setOpenFolders(folders);
         Backend *backend = windows.open(request.folder, {}, dialog);
         QVERIFY(backend);
