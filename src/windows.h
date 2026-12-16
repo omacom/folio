@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQmlComponent>
+#include <functional>
 
 class Backend;
 class FileOps;
@@ -36,6 +37,14 @@ public:
     Backend *open(const QString &folder, const QString &select = {}, QObject *chooser = nullptr,
                   const QString &parentWindow = {});
 
+    // Goes to a folder, as open() does, in the window with the keyboard: in
+    // the pane used last, from where Back returns. With several windows and
+    // none of them having it yet, it's waited for, but no longer than
+    // `patience`. Says whether it went: not while a dialog is up, which
+    // is about the files there.
+    static constexpr int patience = 500;
+    void showHere(const QString &folder, const QString &select, std::function<void(bool)> done);
+
     // The most recently opened window.
     Backend *latest() const;
 
@@ -60,6 +69,9 @@ private:
     };
     Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr);
     Window *find(QObject *window);
+    // The window with the keyboard, or the only one; else null.
+    Window *here();
+    static bool show(const Window &window, const QString &folder, const QString &select);
     void release(Pane &pane);
     void close(QObject *window);
 

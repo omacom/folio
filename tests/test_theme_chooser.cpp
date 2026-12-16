@@ -10,14 +10,18 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMutex>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
+#include <QThread>
 
 #include <cmath>
 
 #include "chooser.h"
+#include "filemanager1.h"
 #include "foreignparent.h"
 #include "previewer.h"
+#include "workspace.h"
 
 // WCAG contrast, to check that the tooltip colors read on a palette.
 static double contrast(const QColor &a, const QColor &b)
@@ -747,6 +751,182 @@ private slots:
         dialog.reset();
         QCOMPARE(replies.size(), 1);
         QCOMPARE(replies.at(0).first, 1u);
+    }
+
+    void findsTheFolioOnTheWorkspaceInFront()
+    {
+        const auto monitors = [](const QByteArray &special) {
+            return QByteArray("[{'focused':false,'activeWorkspace':{'name':'2'},'specialWorkspace':{'name':''}},"
+                              "{'focused':true,'activeWorkspace':{'name':'1'},'specialWorkspace':{'name':'" + special + "'}}]")
+                .replace('\'', '"');
+        };
+        const auto client = [](const char *address, const char *app, const char *workspace, int recent, int pid) {
+            return QString("{'address':'%1','class':'%2','workspace':{'name':'%3'},'focusHistoryID':%4,'pid':%5,'mapped':true}")
+                .arg(address, app, workspace).arg(recent).arg(pid).replace('\'', '"');
+        };
+        const QByteArray clients = ("[" + QStringList{client("0xa", "folio", "2", 1, 10), client("0xb", "folio", "1", 5, 11),
+                                                      client("0xc", "folio", "1", 3, 12), client("0xd", "folio-chooser", "1", 0, 13),
+                                                      client("0xe", "folio", "special:scratch", 7, 14),
+                                                      client("0xf", "folio-preview", "1", 2, 15)}.join(',') + "]").toUtf8();
+        const Workspace::Window found = Workspace::folio(monitors(""), clients);
+        QCOMPARE(found.address, QString("0xc"));
+        QCOMPARE(found.pid, 12);
+        QVERIFY(!found.focused);
+        QCOMPARE(Workspace::folio(monitors("special:scratch"), clients).address, QString("0xe"));
+        QVERIFY(Workspace::folio(monitors("special:empty"), clients).address.isEmpty());
+        QVERIFY(Workspace::folio(monitors(""), ("[" + client("0xa", "folio", "2", 1, 10) + "]").toUtf8()).address.isEmpty());
+        QVERIFY(Workspace::folio({}, {}).address.isEmpty());
+        // The tests never ask the Hyprland they're run from.
+        QVERIFY(Workspace::runningSocket().isEmpty());
+    }
+
+    void foldersGoToTheFolioOnTheWorkspace()
+    {
+        const QString daemon = QStandardPaths::findExecutable("dbus-daemon");
+        if (daemon.isEmpty())
+            QSKIP("dbus-daemon isn't installed");
+        QTemporaryDir home, plugins, socket;
+        write(socket.filePath("bus.conf"),
+              "<busconfig><type>session</type><listen>unix:dir=" + QFile::encodeName(socket.path()) + "</listen>"
+              "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/>"
+              "<allow own=\"*\"/></policy></busconfig>");
+        QProcess process;
+        process.start(daemon, {"--nofork", "--print-address", "--config-file=" + socket.filePath("bus.conf")});
+        QVERIFY(process.waitForReadyRead());
+        const QString address = QString::fromUtf8(process.readLine()).trimmed();
+        const auto stop = qScopeGuard([&] {
+            for (const char *name : {"here", "asking"})
+                QDBusConnection::disconnectFromBus(name);
+            process.kill();
+            process.waitForFinished();
+        });
+
+        for (const char *name : {"first", "second", "asked"})
+            QVERIFY(QDir(home.path()).mkpath(name));
+        write(home.filePath("asked/file.txt"), "hi");
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        Windows windows(&engine, &plugged, &places);
+        const auto count = [&] {
+            int open = 0;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                open += qmlContext(each) && qmlContext(each)->engine() == &engine && each->isVisible();
+            return open;
+        };
+        const auto windowOf = [](Backend *backend) -> QQuickWindow * {
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (qmlContext(each) && qmlContext(each)->contextProperty("backend").value<Backend *>() == backend)
+                    return qobject_cast<QQuickWindow *>(each);
+            return nullptr;
+        };
+        Backend *first = windows.open(home.filePath("first"));
+        QVERIFY(first);
+        QVERIFY(QTest::qWaitForWindowFocused(windowOf(first)));
+
+        // Hyprland, on a thread of its own as its answers are waited for.
+        QByteArray name = "1";
+        int recent = 0;
+        QList<QByteArray> dispatched;
+        QMutex mutex;
+        QThread thread;
+        auto *hyprland = new QLocalServer;
+        QVERIFY(hyprland->listen(socket.filePath("hypr")));
+        hyprland->moveToThread(&thread);
+        connect(&thread, &QThread::finished, hyprland, &QObject::deleteLater);
+        connect(hyprland, &QLocalServer::newConnection, hyprland, [&, hyprland] {
+            QLocalSocket *client = hyprland->nextPendingConnection();
+            connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+            connect(client, &QLocalSocket::readyRead, client, [&, client] {
+                const QMutexLocker lock(&mutex);
+                const QByteArray request = client->readAll();
+                if (request == "j/monitors")
+                    client->write(QByteArray("[{'focused':true,'activeWorkspace':{'name':'1'},'specialWorkspace':{'name':''}}]")
+                                      .replace('\'', '"'));
+                else if (request == "j/clients")
+                    client->write(QByteArray("[{'address':'0xabc','class':'folio','mapped':true,'workspace':{'name':'" + name
+                                             + "'},'focusHistoryID':" + QByteArray::number(recent) + ",'pid':"
+                                             + QByteArray::number(QCoreApplication::applicationPid()) + "}]")
+                                      .replace('\'', '"'));
+                else {
+                    dispatched << request;
+                    client->write("ok");
+                }
+                client->disconnectFromServer();
+            });
+        });
+        thread.start();
+        const auto end = qScopeGuard([&] { thread.quit(); thread.wait(); });
+
+        // Here, "Show in folder" goes to the window, and back returns.
+        FileManager1 service(&windows, Workspace(socket.filePath("hypr")));
+        const auto uri = [&](const char *path) { return QUrl::fromLocalFile(home.filePath(path)).toString(); };
+        service.ShowItems({uri("asked/file.txt")}, {});
+        QCOMPARE(count(), 1);
+        QCOMPARE(first->path(), home.filePath("asked"));
+        QTRY_COMPARE(first->folder()->selectedPaths(), QStringList{home.filePath("asked/file.txt")});
+        first->back();
+        QCOMPARE(first->path(), home.filePath("first"));
+        QVERIFY(dispatched.isEmpty());
+
+        // On another workspace, the window stays as it is.
+        { const QMutexLocker lock(&mutex); name = "2"; }
+        service.ShowFolders({uri("second")}, {});
+        QCOMPARE(count(), 2);
+        QCOMPARE(first->path(), home.filePath("first"));
+        Backend *second = windows.latest();
+        QCOMPARE(second->path(), home.filePath("second"));
+        QVERIFY(QTest::qWaitForWindowFocused(windowOf(second)));
+
+        // Asked by another process, over the bus, for a window that hasn't
+        // the keyboard: it's given it, and waited for.
+        { const QMutexLocker lock(&mutex); name = "1"; recent = 1; }
+        QDBusConnection here = QDBusConnection::connectToBus(address, "here");
+        QVERIFY(here.isConnected());
+        QVERIFY(WorkspaceService::registerOn(&windows, here));
+        const Workspace asking(socket.filePath("hypr"), QDBusConnection::connectToBus(address, "asking"));
+        int went = -1;
+        const auto done = [&went](bool shown) { went = shown; };
+        QWindow other;
+        other.show();
+        other.requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(&other));
+        asking.show(nullptr, home.filePath("asked"), {}, done);
+        QTest::qWait(100);
+        QCOMPARE(went, -1);
+        windowOf(first)->requestActivate();
+        QTRY_COMPARE(went, 1);
+        QCOMPARE(first->path(), home.filePath("asked"));
+        QCOMPARE(second->path(), home.filePath("second"));
+        { const QMutexLocker lock(&mutex);
+          QCOMPARE(dispatched, QList<QByteArray>{"dispatch hl.dsp.focus({ window = \"address:0xabc\" })"}); }
+
+        // With the shortcuts (or a dialog) up, it isn't taken elsewhere.
+        windowOf(first)->setProperty("helpVisible", true);
+        went = -1;
+        asking.show(nullptr, home.filePath("second"), {}, done);
+        QTRY_COMPARE(went, 0);
+        QCOMPARE(first->path(), home.filePath("asked"));
+        windowOf(first)->setProperty("helpVisible", false);
+
+        // A Folio that isn't on the bus, or no Hyprland: a window of its own.
+        went = -1;
+        here.unregisterService("org.omarchy.folio.Windows.p" + QString::number(QCoreApplication::applicationPid()));
+        asking.show(nullptr, home.filePath("second"), {}, done);
+        QTRY_COMPARE(went, 0);
+        went = -1;
+        Workspace(socket.filePath("nothing")).show(&windows, home.filePath("second"), {}, done);
+        QCOMPARE(went, 0);
     }
 
     void chooserWindowAnswersFromTheKeyboard()

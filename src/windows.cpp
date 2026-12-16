@@ -2,9 +2,11 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickWindow>
+#include <QTimer>
 #include <QUrl>
 #include <utility>
 
@@ -108,6 +110,56 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
         main.backend->showItem(folder + "/" + select);
     }
     return main.backend;
+}
+
+Windows::Window *Windows::here() {
+    if (m_windows.size() == 1)
+        return &m_windows.first();
+    for (Window &w : m_windows)
+        if (auto *window = qobject_cast<QWindow *>(w.main.item); window && window->isActive())
+            return &w;
+    return nullptr;
+}
+
+bool Windows::show(const Window &window, const QString &folder, const QString &select) {
+    auto *pane = window.main.item ? window.main.item->property("activePane").value<QObject *>() : nullptr;
+    auto *backend = pane ? pane->property("paneBackend").value<Backend *>() : nullptr;
+    if (!backend || backend->choosing() || pane->property("modalOpen").toBool())
+        return false;
+    if (select.isEmpty()) {
+        backend->showFolder(folder);
+    } else {
+        if (select.startsWith('.'))
+            backend->folder()->setShowHidden(true);
+        backend->showItem(folder + "/" + select);
+    }
+    return true;
+}
+
+void Windows::showHere(const QString &folder, const QString &select, std::function<void(bool)> done) {
+    if (m_windows.isEmpty()) {
+        done(false);
+        return;
+    }
+    if (const Window *w = here()) {
+        done(show(*w, folder, select));
+        return;
+    }
+    auto *wait = new QTimer(this);
+    wait->setSingleShot(true);
+    const auto arrived = [this, wait, folder, select, done = std::move(done)](bool late) {
+        const Window *w = here();
+        if (!w && !late)
+            return;
+        wait->disconnect();
+        qGuiApp->disconnect(wait);
+        wait->deleteLater();
+        done(w && show(*w, folder, select));
+    };
+    connect(wait, &QTimer::timeout, this, [arrived] { arrived(true); });
+    // Once the window knows too.
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, wait, [arrived] { arrived(false); }, Qt::QueuedConnection);
+    wait->start(patience);
 }
 
 Backend *Windows::latest() const {
