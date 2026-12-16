@@ -269,8 +269,10 @@ private:
     QString m_mountName;
     bool m_mountBare = false;
     // The folder on a new mount that's arrived in once its mount's is
-    // there; nothing, once something else is gone to meanwhile.
+    // there; nothing, once something else is gone to meanwhile or its
+    // mount is let go of. Of the waits begun for it, the last goes on.
     QString m_arriving;
+    int m_waits = 0;
     // How a server's view was to be arrived in, asked while the server had
     // yet to say what it shares: kept for when it has.
     struct Awaited {

@@ -587,6 +587,14 @@ void Backend::setPlaces(Places *places) {
     m_places = places;
     // A drive renamed or newly listed renames the title and first crumb.
     connect(places, &Places::changed, this, &Backend::placeChanged);
+    // A mount that's let go of isn't arrived in: a folder on it that's
+    // still waited for is given up on, as a pane showing one goes home.
+    connect(places, &Places::releasing, this, [this](const QString &root) {
+        if (m_arriving == root || m_arriving.startsWith(root + '/')) {
+            m_arriving.clear();
+            setBusy({});
+        }
+    });
 }
 
 void Backend::setPlugins(Plugins *plugins) {
@@ -640,7 +648,9 @@ void Backend::mount(const QString &url, const QString &name, bool verified) {
     // Mounted already (by Folio or another app): straight there.
     const QString folder = Mounter::alreadyAt(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {
-        arriveOnceThere(folder, 0);
+        // Asked for again while it's waited for, it's waited for as it was.
+        if (m_arriving != folder)
+            arriveOnceThere(folder, 0);
         return;
     }
     m_arriving.clear();
@@ -661,8 +671,10 @@ void Backend::arriveOnceThere(const QString &folder, int tries) {
         m_arriving = folder;
         if (m_busy.isEmpty() && !m_mountName.isEmpty())
             setBusy(tr("Connecting to %1…").arg(m_mountName));
-        QTimer::singleShot(qMax(50, unsteady), this, [this, folder, tries] {
-            if (m_arriving == folder)
+        // A wait given up on stays so, should the same folder be waited
+        // for again before its time comes.
+        QTimer::singleShot(qMax(50, unsteady), this, [this, folder, tries, wait = ++m_waits] {
+            if (m_arriving == folder && wait == m_waits)
                 arriveOnceThere(folder, qMax(0, tries - 1));
         });
         return;

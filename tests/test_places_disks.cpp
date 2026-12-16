@@ -1687,6 +1687,57 @@ private slots:
         QCOMPARE(Mounter::unsteadyFor(music), 0);
     }
 
+    void backendGivesUpOnAMountLetGoOfWhileItsWaitedFor()
+    {
+        // A share let go of, found mounted again and waited for, and then
+        // unmounted from its pin before the pane got there: the wait ends
+        // with the mount. Nothing goes on connecting, or says in a while
+        // that the folder isn't there.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const auto restore = qScopeGuard([] { Mounter::setRoot({}); });
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, "smb://nas/media Media\n");
+        Places places(home.path());
+        Backend backend(home.path());
+        backend.setPlaces(&places);
+        backend.navigate(home.path());
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        const QString films = media + "/Films";
+        QVERIFY(QDir().mkpath(films));
+        Mounter::unmount(media, &backend, [](const QString &) {});
+        QVERIFY(Mounter::unsteadyFor(media) > 2000);
+        backend.open("smb://nas/media/Films");
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(!backend.busy().isEmpty());
+        places.unmountServer("smb://nas/media");
+        QVERIFY(backend.busy().isEmpty());
+        // Given up on, rather than only quiet: asked for again, it's
+        // waited for afresh.
+        backend.open("smb://nas/media/Films");
+        QVERIFY(!backend.busy().isEmpty());
+
+        // And mounted again, it's waited for once: not by a wait given up
+        // on or begun before, and not again for being asked for twice.
+        // Its folder reading as gone when each would have gone in, none
+        // does.
+        emit backend.mounter()->mounted(films);
+        backend.open("smb://nas/media/Films");
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(!backend.busy().isEmpty());
+        QVERIFY(QDir(media).removeRecursively());
+        QTRY_COMPARE_WITH_TIMEOUT(Mounter::unsteadyFor(media), 0, 5000);
+        QTest::qWait(200);
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(backend.message().isEmpty());
+        // There after all, it's arrived in.
+        QVERIFY(QDir().mkpath(films));
+        QTRY_COMPARE(backend.path(), films);
+        QVERIFY(backend.message().isEmpty());
+        QVERIFY(backend.busy().isEmpty());
+    }
+
     void pinnedServersSayTheyreMountedOnceFolioMountsThem()
     {
         // A pin Folio itself connects to says it's mounted as the pane
