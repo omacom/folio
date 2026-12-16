@@ -1,5 +1,6 @@
 #include "windows.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QQmlContext>
@@ -11,6 +12,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "foreignparent.h"
+#include "openfolders.h"
 
 static void initQmlCache() {
     Q_INIT_RESOURCE(qmlcache_folio_core);
@@ -97,7 +99,12 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     }
     if (!parentWindow.isEmpty())
         ForeignParent::attach(window, parentWindow);
-    m_windows.prepend({main, {}});
+    m_windows.prepend({main, {}, QDateTime::currentMSecsSinceEpoch()});
+    // Used until it's left, as well as from when it's gone to.
+    connect(window, &QWindow::activeChanged, this, [this, window] {
+        if (Window *w = find(window))
+            w->used = QDateTime::currentMSecsSinceEpoch();
+    });
     connect(window, &QQuickWindow::closing, this, [this, window] { close(window); });
 
     if (select.isEmpty()) {
@@ -112,6 +119,21 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
 
 Backend *Windows::latest() const {
     return m_windows.isEmpty() ? nullptr : m_windows.first().main.backend;
+}
+
+QList<OpenFolder> Windows::openFolders() const {
+    QList<OpenFolder> folders;
+    for (const Window &w : m_windows) {
+        for (const Pane &pane : {w.main, w.split}) {
+            if (!pane.backend || pane.backend->choosing())
+                continue;
+            const QString path = pane.backend->path();
+            if (path.isEmpty() || FolderModel::isView(path) || path == pane.backend->trashPath())
+                continue;
+            folders << OpenFolder{path, pane.backend->title(), w.used};
+        }
+    }
+    return folders;
 }
 
 void Windows::close(QObject *window) {

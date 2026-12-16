@@ -81,6 +81,7 @@ public:
     Mounter *mounter() { return &m_mounter; }
     QString path() const { return m_folder.path(); }
     QString title() const;
+    QString trashPath() const;
     QVariantList crumbs() const;
     int sortsRevision() const { return m_sortsRevision; }
     bool canBack() const { return m_index > 0; }
@@ -202,7 +203,6 @@ private:
     enum class Arrival { First, Unselected, Picked, LeftBehind };
 
     static QString gvfsRoot();
-    QString trashPath() const;
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
     bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});

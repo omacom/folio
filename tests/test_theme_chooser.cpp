@@ -17,6 +17,7 @@
 
 #include "chooser.h"
 #include "foreignparent.h"
+#include "openfolders.h"
 #include "previewer.h"
 
 // WCAG contrast, to check that the tooltip colors read on a palette.
@@ -70,6 +71,16 @@ static ChooserRequest chooserRequest(ChooserRequest::Mode mode, const QVariantMa
 {
     return ChooserRequest::read(mode, "Pick", overDBus(options), error);
 }
+
+// A Folio that never says what it has open, as one held up by a server
+// that's gone doesn't.
+class SilentFolio : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.omarchy.folio.OpenFolders")
+
+public slots:
+    void Folders(const QDBusMessage &message) { message.setDelayedReply(true); }
+};
 
 class ThemeChooserTests : public FolioTestBase {
     Q_OBJECT
@@ -747,6 +758,160 @@ private slots:
         dialog.reset();
         QCOMPARE(replies.size(), 1);
         QCOMPARE(replies.at(0).first, 1u);
+    }
+
+    void openFoldersAreEachListedOnceMostRecentFirst()
+    {
+        const QString home = "/home/me";
+        const auto row = [](const QString &name, const QString &path, const QString &detail = {}) -> QVariant {
+            return QVariantMap{{"name", name}, {"path", path}, {"icon", "folder"}, {"detail", detail}};
+        };
+        // Two of one name say which is which, and a folder open twice is
+        // where it was used last.
+        QCOMPARE(OpenFolders::rows({{"/home/me/a/Plans", "Plans", 10}, {"/srv/b", "", 30}, {"/srv/b/", "b", 5},
+                                    {"/home/me/Plans", "Plans", 20}, {"relative", "x", 99}, {"/", "Computer", 1}}, home),
+                 QVariantList({row("b", "/srv/b"), row("Plans", "/home/me/Plans", "~"),
+                               row("Plans", "/home/me/a/Plans", "~/a"), row("Computer", "/")}));
+        QList<OpenFolder> many;
+        for (int i = 0; i < 20; ++i)
+            many << OpenFolder{"/srv/" + QString::number(i), {}, i};
+        const QVariantList rows = OpenFolders::rows(many, home);
+        QCOMPARE(rows.size(), OpenFolders::most);
+        QCOMPARE(rows.first().toMap().value("name").toString(), QString("19"));
+    }
+
+    void chooserOffersTheFoldersOpenInOtherWindows()
+    {
+        // A bus of the test's own, so no Folio running here is asked.
+        const QString daemon = QStandardPaths::findExecutable("dbus-daemon");
+        if (daemon.isEmpty())
+            QSKIP("dbus-daemon isn't installed");
+        QTemporaryDir home, plugins, socket;
+        write(socket.filePath("bus.conf"),
+              "<busconfig><type>session</type><listen>unix:dir=" + QFile::encodeName(socket.path()) + "</listen>"
+              "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/>"
+              "<allow own=\"*\"/></policy></busconfig>");
+        QProcess process;
+        process.start(daemon, {"--nofork", "--print-address", "--config-file=" + socket.filePath("bus.conf")});
+        QVERIFY(process.waitForReadyRead());
+        const QString address = QString::fromUtf8(process.readLine()).trimmed();
+        const auto stop = qScopeGuard([&] {
+            for (const char *name : {"folio", "silent", "chooser"})
+                QDBusConnection::disconnectFromBus(name);
+            process.kill();
+            process.waitForFinished();
+        });
+
+        for (const char *name : {"Work/plans", "Work/slides", "Alone"})
+            QVERIFY(QDir(home.path()).mkpath(name));
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        Windows windows(&engine, &plugged, &places);
+
+        // A Folio with two windows, one of them split, and a window on a
+        // view, which isn't a folder.
+        QVERIFY(windows.open(home.filePath("Work/plans")));
+        QTest::qWait(5);
+        QVERIFY(windows.open(home.filePath("Work/slides")));
+        QTest::qWait(5);
+        QVERIFY(windows.open(FolderModel::recentPath()));
+        QCOMPARE(windows.openFolders().size(), 2);
+        const auto windowAt = [](const QString &path) -> QQuickWindow * {
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (auto *window = qobject_cast<QQuickWindow *>(each); window && qmlContext(window))
+                    if (auto *backend = qmlContext(window)->contextProperty("backend").value<Backend *>())
+                        if (backend->path() == path)
+                            return window;
+            return nullptr;
+        };
+        QQuickWindow *plans = windowAt(home.filePath("Work/plans"));
+        QVERIFY(plans);
+        QVERIFY(windows.openSplit(plans, home.filePath("Alone")));
+        QCOMPARE(windows.openFolders().size(), 3);
+
+        QDBusConnection folio = QDBusConnection::connectToBus(address, "folio");
+        QVERIFY2(folio.isConnected(), qPrintable(folio.lastError().message()));
+        QVERIFY(OpenFoldersService::registerOn(&windows, folio));
+        SilentFolio silent;
+        QDBusConnection held = QDBusConnection::connectToBus(address, "silent");
+        QVERIFY(held.registerObject("/org/omarchy/folio/OpenFolders", &silent, QDBusConnection::ExportAllSlots));
+        QVERIFY(held.registerService("org.omarchy.folio.OpenFolders.p1"));
+
+        ChooserRequest request;
+        request.title = "Pick from elsewhere";
+        request.folder = home.path();
+        auto *dialog = new ChooserDialog(request, ":1.1", [](uint, const QVariantMap &) {});
+        auto *folders = new OpenFolders(QDBusConnection::connectToBus(address, "chooser"));
+        dialog->setOpenFolders(folders);
+        Backend *backend = windows.open(request.folder, {}, dialog);
+        QVERIFY(backend);
+        dialog->setParent(backend);
+        QQuickWindow *window = nullptr;
+        for (QWindow *each : QGuiApplication::topLevelWindows())
+            if (each->isVisible() && each->title() == request.title)
+                window = qobject_cast<QQuickWindow *>(each);
+        QVERIFY(window);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        // The files take the keyboard once the window has settled.
+        QTRY_VERIFY(window->property("settled").toBool());
+
+        const auto sidebarOf = [](QQuickWindow *in) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            const std::function<void(QQuickItem *)> find = [&](QQuickItem *item) {
+                if (!found && item->property("pinnedAt").isValid())
+                    found = item;
+                for (QQuickItem *child : item->childItems())
+                    find(child);
+            };
+            find(in->contentItem());
+            return found;
+        };
+        QQuickItem *sidebar = sidebarOf(window);
+        QVERIFY(sidebar);
+        // The one that doesn't answer is given up on, and the chooser's own
+        // folder isn't offered. They arrive below the rest, which stays put.
+        const int before = sidebar->property("openAt").toInt();
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QTRY_COMPARE_WITH_TIMEOUT(folders->folders().size(), 3, 5000);
+        QStringList names;
+        for (const QVariant &folder : folders->folders())
+            names << folder.toMap().value("name").toString();
+        names.sort();
+        QCOMPARE(names, QStringList({"Alone", "plans", "slides"}));
+        const auto rowsOf = [](QQuickItem *in) { return in->property("rows").toList().size(); };
+        QCOMPARE(sidebar->property("openAt").toInt(), before);
+        QCOMPARE(sidebar->property("cursor").toInt(), 0);
+        QCOMPARE(rowsOf(sidebar), before + 3);
+        // The other windows have no such section.
+        QCOMPARE(rowsOf(sidebarOf(plans)), sidebarOf(plans)->property("openAt").toInt());
+
+        // Down to the last of them, and into it.
+        const QString last = folders->folders().last().toMap().value("path").toString();
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QTRY_VERIFY(sidebar->hasActiveFocus());
+        for (int i = 0; i < before + 3; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), before + 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend->path(), last);
+
+        // A window closed since is gone from the list when it's asked again.
+        plans->close();
+        folders->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(folders->folders().size(), 1, 5000);
+        QCOMPARE(rowsOf(sidebar), before + 1);
     }
 
     void chooserWindowAnswersFromTheKeyboard()

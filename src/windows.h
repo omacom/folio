@@ -11,6 +11,7 @@ class Places;
 class Plugins;
 class QQmlContext;
 class QQmlEngine;
+struct OpenFolder;
 
 // Folio's windows, all in one process. Each has its own folder, history,
 // preview and file work (a Backend and a FileOps); they share the theme,
@@ -39,6 +40,10 @@ public:
     // The most recently opened window.
     Backend *latest() const;
 
+    // The folder each pane shows, for file choosers to offer. Not the trash,
+    // nor the views: no file can be opened from or saved to those by path.
+    QList<OpenFolder> openFolders() const;
+
     // Splits a window: a second folder pane, with its own folder, history
     // and selection, starting at `folder`. Returns the pane, for Main.qml to
     // put on the right.
@@ -57,6 +62,8 @@ private:
     struct Window {
         Pane main;
         Pane split;
+        // When it last had the keyboard, in milliseconds since the epoch.
+        qint64 used = 0;
     };
     Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr);
     Window *find(QObject *window);

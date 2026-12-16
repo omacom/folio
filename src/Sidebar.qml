@@ -83,11 +83,16 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
+    // In a file chooser, the folders open in other windows come last, so
+    // they arrive without moving any row there already.
+    readonly property var openFolders: typeof chooser !== "undefined" && chooser && chooser.openFolders ? chooser.openFolders : null
+    readonly property var openRows: openFolders ? openFolders.folders : []
+    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows, openRows)
     readonly property int pinnedAt: places.places.length
     readonly property int viewsAt: pinnedAt + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
+    readonly property int openAt: pluginsAt + pluginRows.length
     // Where a plugin section's rows start in `rows`.
     function sectionAt(index) {
         let at = pluginsAt
@@ -148,6 +153,9 @@ Rectangle {
     }
     // Rows taken away under the keyboard leave it on the last one.
     onRowsChanged: cursor = Math.max(0, Math.min(cursor, rows.length - 1))
+    // Asked for as the window opens, and again on coming back to it.
+    Component.onCompleted: if (openFolders) openFolders.refresh()
+    Window.onActiveChanged: if (Window.active && openFolders) openFolders.refresh()
 
     // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned, or
     // Recents opens its menu beside it; the files' menu stands aside for it.
@@ -730,6 +738,24 @@ Rectangle {
                         statusColor: theme.secondaryForeground
                         onClicked: sidebar.go(section.modelData.view.path)
                     }
+                }
+            }
+
+            // The folders open in other windows, in a file chooser: what's
+            // being opened or saved is often in one of them.
+            SectionLabel { text: qsTr("Open Folders"); visible: sidebar.openRows.length > 0 }
+            Repeater {
+                model: sidebar.openRows
+                PlaceRow {
+                    required property var modelData
+                    required property int index
+                    rowIndex: sidebar.openAt + index
+                    dropPath: modelData.path
+                    text: modelData.name
+                    detail: modelData.detail
+                    glyph: modelData.icon
+                    active: sidebar.target.path === modelData.path
+                    onClicked: sidebar.go(modelData.path)
                 }
             }
         }
