@@ -120,6 +120,12 @@ public:
     // gets GVfs's complaint, or nothing when it went (or had gone
     // already). Not called once `context` is gone.
     static void unmount(const QString &root, QObject *context, std::function<void(const QString &)> done);
+    // For how many more milliseconds the folder of the mount at `root`
+    // isn't to be relied on, the mount having been let go of through
+    // unmount() a moment ago: mounted again at once, GVfs's folder for it
+    // reads as gone, on and off, for a second or two, and what's listed
+    // in it then can come up empty. 0 otherwise.
+    static int unsteadyFor(const QString &root);
     // How a mount is let go of, instead of through GVfs: tests, whose
     // mounts are folders of their own, unmount them by their own means.
     using Unmounter = std::function<void(const QString &root, std::function<void(const QString &)> done)>;

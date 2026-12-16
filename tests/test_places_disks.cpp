@@ -1622,6 +1622,71 @@ private slots:
         QVERIFY(!mounted());
     }
 
+    void backendArrivesInAMountOnceItsFolderIsThere()
+    {
+        // GVfs says a share is mounted before its folder always is: one let
+        // go of a moment ago and mounted again can read as gone for a
+        // second. It's arrived in once it's there, not refused as no
+        // folder.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const auto restore = qScopeGuard([] { Mounter::setRoot({}); });
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QCOMPARE(backend.path(), home.path());
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        emit backend.mounter()->mounted(media + "/Films");
+        QTest::qWait(200);
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(backend.message().isEmpty());
+        QVERIFY(QDir().mkpath(media + "/Films"));
+        QTRY_COMPARE(backend.path(), media + "/Films");
+        QVERIFY(backend.message().isEmpty());
+
+        // Gone somewhere else meanwhile, it isn't arrived in after all.
+        const QString music = gvfs.filePath("smb-share:server=nas,share=music");
+        emit backend.mounter()->mounted(music);
+        backend.navigate(home.path());
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(QDir().mkpath(music));
+        QTest::qWait(300);
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(backend.busy().isEmpty());
+
+        // There already, as it nearly always is, it's arrived in at once;
+        // and one that never comes is given up on, and said.
+        emit backend.mounter()->mounted(music);
+        QCOMPARE(backend.path(), music);
+        const QString never = gvfs.filePath("smb-share:server=nas,share=never");
+        emit backend.mounter()->mounted(never);
+        QVERIFY(backend.message().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.message().contains("isn't a folder"), 5000);
+        QCOMPARE(backend.path(), music);
+
+        // Let go of a moment ago and found mounted again, its folder isn't
+        // gone into at once: GVfs's reads as gone, on and off, for a second
+        // or two, and what's listed in it then can come up empty. It's
+        // connected to for as long.
+        backend.navigate(home.path());
+        QCOMPARE(Mounter::unsteadyFor(media), 0);
+        QString problem = "unanswered";
+        Mounter::unmount(media, &backend, [&](const QString &said) { problem = said; });
+        QCOMPARE(problem, QString());
+        QVERIFY(Mounter::unsteadyFor(media) > 2000);
+        QCOMPARE(Mounter::unsteadyFor(music), 0);
+        backend.open("smb://nas/media");
+        QTest::qWait(300);
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(!backend.busy().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.path(), media, 5000);
+        QVERIFY(backend.busy().isEmpty());
+        QCOMPARE(Mounter::unsteadyFor(media), 0);
+        // One that wouldn't go is as it was.
+        Mounter::setUnmounter([](const QString &, std::function<void(const QString &)> done) { done("File system is busy"); });
+        Mounter::unmount(music, &backend, [](const QString &) {});
+        QCOMPARE(Mounter::unsteadyFor(music), 0);
+    }
+
     void pinnedServersSayTheyreMountedOnceFolioMountsThem()
     {
         // A pin Folio itself connects to says it's mounted as the pane

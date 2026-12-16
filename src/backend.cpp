@@ -54,7 +54,6 @@ Backend::Backend(const QString &home, QObject *parent)
         emit noticeChanged();
     });
     connect(&m_mounter, &Mounter::mounted, this, [this](const QString &folder) {
-        setBusy({});
         m_awaited = {};
         // The mount's folder is known now, so the plugin's row can light up,
         // and a pinned server's shows that it's mounted.
@@ -62,7 +61,7 @@ Backend::Backend(const QString &home, QObject *parent)
             m_plugins->mountsChanged();
         if (m_places)
             m_places->mountsChanged();
-        arrive(folder);
+        arriveOnceThere(folder, 40);
     });
     // A Windows host has no folder of its own to arrive in: what it shares
     // is listed in its view, which is gone to (or, reloaded, already shown).
@@ -405,6 +404,9 @@ void Backend::navigate(const QString &path, bool selectFirst) {
 }
 
 bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
+    // Going anywhere gives up on a mount's folder that's still waited for.
+    if (!std::exchange(m_arriving, {}).isEmpty())
+        setBusy({});
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
@@ -638,11 +640,36 @@ void Backend::mount(const QString &url, const QString &name, bool verified) {
     // Mounted already (by Folio or another app): straight there.
     const QString folder = Mounter::alreadyAt(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {
-        arrive(folder);
+        arriveOnceThere(folder, 0);
         return;
     }
+    m_arriving.clear();
     setBusy(tr("Connecting to %1…").arg(name));
     m_mounter.mount(url, verified);
+}
+
+void Backend::arriveOnceThere(const QString &folder, int tries) {
+    // GVfs says a mount is made before its folder always is: the folders
+    // are kept by another of its processes, told of the mount as this one
+    // is. And one let go of a moment ago and mounted again reads as gone,
+    // on and off, for a second or two: gone into then, it can be refused
+    // as no folder, or come up empty. Either is waited out, still
+    // connecting, unless something else is gone to first.
+    const QString mount = Mounter::mountOf(folder);
+    const int unsteady = mount.isEmpty() ? 0 : Mounter::unsteadyFor(mount);
+    if (unsteady > 0 || (tries > 0 && !mount.isEmpty() && !QFileInfo(mount).isDir())) {
+        m_arriving = folder;
+        if (m_busy.isEmpty() && !m_mountName.isEmpty())
+            setBusy(tr("Connecting to %1…").arg(m_mountName));
+        QTimer::singleShot(qMax(50, unsteady), this, [this, folder, tries] {
+            if (m_arriving == folder)
+                arriveOnceThere(folder, qMax(0, tries - 1));
+        });
+        return;
+    }
+    m_arriving.clear();
+    setBusy({});
+    arrive(folder);
 }
 
 void Backend::arrive(const QString &folder) {

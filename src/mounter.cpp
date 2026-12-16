@@ -1,6 +1,7 @@
 #include "mounter.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
@@ -264,7 +265,26 @@ void Mounter::setUnmounter(Unmounter unmounter) {
     unmounterInstead() = std::move(unmounter);
 }
 
+namespace {
+// When each mount was last let go of through unmount(), by its root.
+QHash<QString, QElapsedTimer> &letGoAt() {
+    static QHash<QString, QElapsedTimer> at;
+    return at;
+}
+} // namespace
+
+int Mounter::unsteadyFor(const QString &root) {
+    const auto at = letGoAt().constFind(root);
+    return at == letGoAt().cend() ? 0 : int(qMax<qint64>(0, 2500 - at->elapsed()));
+}
+
 void Mounter::unmount(const QString &root, QObject *context, std::function<void(const QString &)> done) {
+    // When it went is kept, for unsteadyFor().
+    done = [root, done = std::move(done)](const QString &problem) {
+        if (problem.isEmpty())
+            letGoAt()[root].start();
+        done(problem);
+    };
     if (unmounterInstead()) {
         unmounterInstead()(root, [guard = QPointer<QObject>(context), done = std::move(done)](const QString &problem) {
             if (guard)

@@ -223,6 +223,10 @@ private:
     // Goes to `folder` on a mount: a bare server's to the folder at home's
     // path on it when there is one, a file's to its folder, selected.
     void arrive(const QString &folder);
+    // Arrives in `folder` on a mount, once the mount's own folder is there
+    // and to be relied on (see Mounter::unsteadyFor()), looking for it
+    // `tries` more times before going anyway.
+    void arriveOnceThere(const QString &folder, int tries);
     // A plugin action finished: its busy text goes, and what it asks for
     // happens.
     void finish(int run, const Plugins::Result &result);
@@ -264,6 +268,9 @@ private:
     // a bare server, which lands in the matching home folder.
     QString m_mountName;
     bool m_mountBare = false;
+    // The folder on a new mount that's arrived in once its mount's is
+    // there; nothing, once something else is gone to meanwhile.
+    QString m_arriving;
     // How a server's view was to be arrived in, asked while the server had
     // yet to say what it shares: kept for when it has.
     struct Awaited {
