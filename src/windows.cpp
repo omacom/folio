@@ -1,5 +1,6 @@
 #include "windows.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -100,6 +101,10 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     if (!parentWindow.isEmpty())
         ForeignParent::attach(window, parentWindow);
     m_windows.prepend({main, {}});
+    connect(window, &QWindow::activeChanged, this, [this, window] {
+        if (Window *w = find(window); w && window->isActive())
+            w->focused = now();
+    });
     connect(window, &QQuickWindow::closing, this, [this, window] { close(window); });
 
     if (select.isEmpty()) {
@@ -112,19 +117,26 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     return main.backend;
 }
 
-Windows::Window *Windows::here() {
+qint64 Windows::now() {
+    return QDeadlineTimer::current().deadline();
+}
+
+Windows::Window *Windows::here(qint64 focus) {
     if (m_windows.size() == 1)
         return &m_windows.first();
     for (Window &w : m_windows)
-        if (auto *window = qobject_cast<QWindow *>(w.main.item); window && window->isActive())
+        if (auto *window = qobject_cast<QWindow *>(w.main.item); window && window->isActive() && w.focused >= focus)
             return &w;
     return nullptr;
 }
 
 bool Windows::show(const Window &window, const QString &folder, const QString &select) {
     auto *pane = window.main.item ? window.main.item->property("activePane").value<QObject *>() : nullptr;
-    auto *backend = pane ? pane->property("paneBackend").value<Backend *>() : nullptr;
-    if (!backend || backend->choosing() || pane->property("modalOpen").toBool())
+    // A dialog covers its own pane, and either can have one.
+    if (!pane || window.main.item->property("modalOpen").toBool())
+        return false;
+    auto *backend = pane->property("paneBackend").value<Backend *>();
+    if (!backend || backend->choosing())
         return false;
     if (select.isEmpty()) {
         backend->showFolder(folder);
@@ -136,30 +148,30 @@ bool Windows::show(const Window &window, const QString &folder, const QString &s
     return true;
 }
 
-void Windows::showHere(const QString &folder, const QString &select, std::function<void(bool)> done) {
-    if (m_windows.isEmpty()) {
+void Windows::showHere(const QString &folder, const QString &select, Asked asked, std::function<void(bool)> done) {
+    if (m_windows.isEmpty() || now() > asked.until) {
         done(false);
         return;
     }
-    if (const Window *w = here()) {
+    if (const Window *w = here(asked.focus)) {
         done(show(*w, folder, select));
         return;
     }
     auto *wait = new QTimer(this);
     wait->setSingleShot(true);
-    const auto arrived = [this, wait, folder, select, done = std::move(done)](bool late) {
-        const Window *w = here();
+    const auto arrived = [this, wait, folder, select, asked, done = std::move(done)](bool late) {
+        const Window *w = here(asked.focus);
         if (!w && !late)
             return;
         wait->disconnect();
         qGuiApp->disconnect(wait);
         wait->deleteLater();
-        done(w && show(*w, folder, select));
+        done(w && now() <= asked.until && show(*w, folder, select));
     };
     connect(wait, &QTimer::timeout, this, [arrived] { arrived(true); });
     // Once the window knows too.
     connect(qGuiApp, &QGuiApplication::focusWindowChanged, wait, [arrived] { arrived(false); }, Qt::QueuedConnection);
-    wait->start(patience);
+    wait->start(int(qBound(qint64(0), asked.until - now(), qint64(patience))));
 }
 
 Backend *Windows::latest() const {

@@ -7,7 +7,7 @@
 #include <QString>
 #include <functional>
 
-class Windows;
+#include "windows.h"
 
 // Shows the folders another Folio was asked to open in this one's windows.
 // Every `folio` is a process, so each takes a bus name with its own process
@@ -23,12 +23,13 @@ public:
     static bool registerOn(Windows *windows, QDBusConnection bus = QDBusConnection::sessionBus());
 
     // Asks the Folio running as `pid` to Show() a folder.
-    static QDBusMessage showMessage(qint64 pid, const QString &folder, const QString &select);
+    static QDBusMessage showMessage(qint64 pid, const QString &folder, const QString &select, Windows::Asked asked);
 
 public slots:
     // Goes to a folder in the window with the keyboard, with `select` picked
-    // in it unless that's empty. False when the window can't go anywhere.
-    bool Show(const QString &folder, const QString &select, const QDBusMessage &message);
+    // in it unless that's empty. False when the window can't go anywhere, or
+    // it's too late to. `focus` and `until` are Windows::Asked's.
+    bool Show(const QString &folder, const QString &select, qlonglong focus, qlonglong until, const QDBusMessage &message);
 
 private:
     Windows *m_windows;

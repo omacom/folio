@@ -911,6 +911,36 @@ private slots:
         { const QMutexLocker lock(&mutex);
           QCOMPARE(dispatched, QList<QByteArray>{"dispatch hl.dsp.focus({ window = \"address:0xabc\" })"}); }
 
+        // Asked after the keyboard was sent elsewhere, the window that had it
+        // isn't taken for the one it's going to, though it's still marked so.
+        went = -1;
+        windows.showHere(home.filePath("second"), {}, {Windows::now() + 1}, done);
+        QCOMPARE(went, -1);
+        QTRY_COMPARE(went, 0);
+        QCOMPARE(first->path(), home.filePath("asked"));
+        // Nor does it go anywhere once it's been given up on.
+        went = -1;
+        windows.showHere(home.filePath("second"), {}, {0, Windows::now() - 1}, done);
+        QCOMPARE(went, 0);
+        QCOMPARE(first->path(), home.filePath("asked"));
+        // A dialog in the pane that isn't the active one counts too.
+        QQuickWindow *window = windowOf(first);
+        auto *left = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(QMetaObject::invokeMethod(window, "openSplit"));
+        auto *right = window->property("rightPane").value<QQuickItem *>();
+        QVERIFY(right);
+        QVERIFY(QMetaObject::invokeMethod(left, "openNewFolder", Q_ARG(QVariant, home.path())));
+        QTRY_VERIFY(left->property("modalOpen").toBool());
+        window->setProperty("activePane", QVariant::fromValue(right));
+        QVERIFY(!right->property("modalOpen").toBool());
+        went = -1;
+        windows.showHere(home.filePath("second"), {}, {}, done);
+        QCOMPARE(went, 0);
+        QCOMPARE(right->property("paneBackend").value<Backend *>()->path(), home.filePath("asked"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!left->property("modalOpen").toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "closeSplit"));
+
         // With the shortcuts (or a dialog) up, it isn't taken elsewhere.
         windowOf(first)->setProperty("helpVisible", true);
         went = -1;

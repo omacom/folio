@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QQmlComponent>
 #include <functional>
+#include <limits>
 
 class Backend;
 class FileOps;
@@ -43,7 +44,17 @@ public:
     // `patience`. Says whether it went: not while a dialog is up, which
     // is about the files there.
     static constexpr int patience = 500;
-    void showHere(const QString &folder, const QString &select, std::function<void(bool)> done);
+    // When showing is asked for and given up on, by now(), which every
+    // process reads the same.
+    struct Asked {
+        // When a window was asked to be given the keyboard: one that had it
+        // before isn't that one. 0 when it has it already.
+        qint64 focus = 0;
+        // Whoever asked has opened a window of its own by then.
+        qint64 until = std::numeric_limits<qint64>::max();
+    };
+    static qint64 now();
+    void showHere(const QString &folder, const QString &select, Asked asked, std::function<void(bool)> done);
 
     // The most recently opened window.
     Backend *latest() const;
@@ -66,11 +77,14 @@ private:
     struct Window {
         Pane main;
         Pane split;
+        // When it was last given the keyboard, by now().
+        qint64 focused = 0;
     };
     Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr);
     Window *find(QObject *window);
-    // The window with the keyboard, or the only one; else null.
-    Window *here();
+    // The window with the keyboard, had since `focus`, or the only one; else
+    // null.
+    Window *here(qint64 focus);
     static bool show(const Window &window, const QString &folder, const QString &select);
     void release(Pane &pane);
     void close(QObject *window);

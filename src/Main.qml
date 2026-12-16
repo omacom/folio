@@ -76,6 +76,8 @@ ApplicationWindow {
     // The right pane while the window is split.
     property var rightPane: null
     readonly property bool split: rightPane !== null
+    // Whether a dialog, or the shortcuts, covers either pane.
+    readonly property bool modalOpen: leftPane.modalOpen || (!!rightPane && rightPane.modalOpen)
     // Exposed separately from `typing` so FolderPane can read chooser state
     // without a circular binding back through `activePane.typing`.
     readonly property bool chooserTyping: !!chooserBar.item && chooserBar.item.typing
