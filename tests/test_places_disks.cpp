@@ -11,8 +11,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QElapsedTimer>
 #include <QSignalSpy>
+#include <QThread>
 
+#include <atomic>
+#include <cerrno>
 #include <sys/stat.h>
 #include <thread>
 
@@ -1037,6 +1041,64 @@ private slots:
         const QJsonArray entries = QJsonDocument::fromJson(saved.readAll()).array();
         QCOMPARE(entries.size(), 2);
         QVERIFY(entries.last().toObject().value("uri").toString().startsWith("smb://me@nas:1445/"));
+    }
+
+    void serversThatStoppedAnsweringDontHoldUpTheWindow()
+    {
+        // GVfs keeps a mount whose server can't be reached any more, and
+        // every look at it takes seconds.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        static std::atomic<int> answer, looks;
+        answer = EIO;
+        looks = 0;
+        Mounter::setLooker([](const QString &) {
+            ++looks;
+            QThread::msleep(400);
+            return answer.load();
+        });
+        const auto restore = qScopeGuard([] {
+            Mounter::setRoot({});
+            Mounter::setLooker({});
+        });
+        const QString tools = gvfs.filePath("smb-share:server=nas,share=media/Tools");
+        QVERIFY(QDir().mkpath(tools));
+        QVERIFY(QDir(home.path()).mkpath("Work"));
+        Backend backend(home.path());
+        backend.navigate(home.path());
+
+        // Clicked twice, it's looked at once, without waiting here.
+        QElapsedTimer timer;
+        timer.start();
+        backend.open("smb://nas/media/Tools");
+        backend.open("smb://nas/media/Tools");
+        QVERIFY2(timer.elapsed() < 300, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(!backend.busy().isEmpty());
+        QTRY_VERIFY(!backend.message().isEmpty());
+        QVERIFY(backend.busy().isEmpty());
+        QCOMPARE(backend.path(), home.path());
+        QCOMPARE(looks.load(), 1);
+
+        // Nor once GVfs says it's mounted, which it does of such a mount:
+        // it isn't looked for again and again.
+        backend.arriveOnceThere(tools, 40);
+        QTRY_VERIFY(backend.busy().isEmpty());
+        QCOMPARE(looks.load(), 2);
+        QCOMPARE(backend.path(), home.path());
+
+        // Gone elsewhere meanwhile, it's let go of, without a word.
+        backend.open("smb://nas/media/Tools");
+        backend.navigate(home.filePath("Work"));
+        QVERIFY(backend.busy().isEmpty());
+        QTest::qWait(600);
+        QCOMPARE(backend.path(), home.filePath("Work"));
+        QVERIFY(backend.message().isEmpty());
+
+        // A slow one that does answer is arrived in.
+        answer = 0;
+        backend.open("smb://nas/media/Tools");
+        QTRY_COMPARE(backend.path(), tools);
+        QVERIFY(backend.busy().isEmpty());
     }
 
     void pinnedServersSayWhileTheyreMounted()

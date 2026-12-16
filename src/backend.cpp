@@ -647,15 +647,44 @@ void Backend::mount(const QString &url, const QString &name, bool verified) {
     m_mountName = name;
     // Mounted already (by Folio or another app): straight there.
     const QString folder = Mounter::alreadyAt(url);
-    if (!folder.isEmpty() && QFileInfo::exists(folder)) {
-        // Asked for again while it's waited for, it's waited for as it was.
-        if (m_arriving != folder)
-            arriveOnceThere(folder, 0);
+    const auto connectTo = [this, url, name, verified] {
+        m_arriving.clear();
+        setBusy(tr("Connecting to %1…").arg(name));
+        m_mounter.mount(url, verified);
+    };
+    if (folder.isEmpty()) {
+        connectTo();
         return;
     }
-    m_arriving.clear();
-    setBusy(tr("Connecting to %1…").arg(name));
-    m_mounter.mount(url, verified);
+    // Asked for again while it's waited for, it's waited for as it was.
+    if (m_arriving == folder)
+        return;
+    // Another that was waited for isn't any more.
+    if (!std::exchange(m_arriving, {}).isEmpty())
+        setBusy({});
+    lookOnTheWay(folder, folder, [this, folder, connectTo](int problem) {
+        if (problem == 0)
+            arriveOnceThere(folder, 0);
+        else if (!m_mounter.busy())
+            connectTo();
+    });
+}
+
+void Backend::lookOnTheWay(const QString &path, const QString &folder, std::function<void(int)> then) {
+    m_arriving = folder;
+    if (m_busy.isEmpty() && !m_mountName.isEmpty())
+        setBusy(tr("Connecting to %1…").arg(m_mountName));
+    Mounter::look(path, this, [this, folder, wait = ++m_waits, then = std::move(then)](int problem) {
+        if (m_arriving != folder || wait != m_waits)
+            return;
+        if (!Mounter::isSilence(problem)) {
+            then(problem);
+            return;
+        }
+        m_arriving.clear();
+        setBusy({});
+        setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, qt_error_string(ETIMEDOUT)));
+    });
 }
 
 void Backend::arriveOnceThere(const QString &folder, int tries) {
@@ -667,7 +696,7 @@ void Backend::arriveOnceThere(const QString &folder, int tries) {
     // connecting, unless something else is gone to first.
     const QString mount = Mounter::mountOf(folder);
     const int unsteady = mount.isEmpty() ? 0 : Mounter::unsteadyFor(mount);
-    if (unsteady > 0 || (tries > 0 && !mount.isEmpty() && !QFileInfo(mount).isDir())) {
+    const auto wait = [this, folder, tries](int unsteady) {
         m_arriving = folder;
         if (m_busy.isEmpty() && !m_mountName.isEmpty())
             setBusy(tr("Connecting to %1…").arg(m_mountName));
@@ -677,11 +706,18 @@ void Backend::arriveOnceThere(const QString &folder, int tries) {
             if (m_arriving == folder && wait == m_waits)
                 arriveOnceThere(folder, qMax(0, tries - 1));
         });
-        return;
-    }
-    m_arriving.clear();
-    setBusy({});
-    arrive(folder);
+    };
+    const auto there = [this, folder] {
+        m_arriving.clear();
+        setBusy({});
+        arrive(folder);
+    };
+    if (unsteady > 0)
+        wait(unsteady);
+    else if (tries > 0 && !mount.isEmpty())
+        lookOnTheWay(mount, folder, [wait, there](int problem) { problem == 0 ? there() : wait(0); });
+    else
+        there();
 }
 
 void Backend::arrive(const QString &folder) {

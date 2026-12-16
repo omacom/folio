@@ -5,10 +5,16 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
+#include <QTimer>
 #include <QUrl>
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <dirent.h>
+#include <future>
 #include <memory>
+#include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -272,6 +278,63 @@ QHash<QString, QElapsedTimer> &letGoAt() {
     return at;
 }
 } // namespace
+
+namespace {
+Mounter::Looker &lookerInstead() {
+    static Mounter::Looker looker;
+    return looker;
+}
+} // namespace
+
+void Mounter::setLooker(Looker looker) {
+    lookerInstead() = std::move(looker);
+}
+
+bool Mounter::isSilence(int problem) {
+    switch (problem) {
+    case EIO:
+    case ETIMEDOUT:
+    case ENOTCONN:
+    case ECONNABORTED:
+    case ECONNREFUSED:
+    case ECONNRESET:
+    case EHOSTDOWN:
+    case EHOSTUNREACH:
+    case ENETDOWN:
+    case ENETUNREACH:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void Mounter::look(const QString &path, QObject *context, std::function<void(int)> done) {
+    auto answer = std::make_shared<std::promise<int>>();
+    std::shared_future<int> problem = answer->get_future().share();
+    // Not one of the pool's: there's no calling it off, and neither the
+    // pool's other work nor quitting should wait for it.
+    std::thread([answer, path, looker = lookerInstead()] {
+        struct stat there;
+        answer->set_value(looker ? looker(path) : ::stat(QFile::encodeName(path).constData(), &there) == 0 ? 0 : errno);
+    }).detach();
+    // A server that's there answers before anyone would notice a wait.
+    if (problem.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) {
+        done(problem.get());
+        return;
+    }
+    auto *timer = new QTimer(context);
+    QElapsedTimer since;
+    since.start();
+    QObject::connect(timer, &QTimer::timeout, context, [timer, problem, since, done = std::move(done)] {
+        const bool answered = problem.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        if (!answered && since.elapsed() < patience)
+            return;
+        timer->stop();
+        timer->deleteLater();
+        done(answered ? problem.get() : ETIMEDOUT);
+    });
+    timer->start(50);
+}
 
 int Mounter::unsteadyFor(const QString &root) {
     const auto at = letGoAt().constFind(root);

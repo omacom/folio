@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QCache>
 #include <QObject>
 #include <QProcess>
@@ -227,6 +229,11 @@ private:
     // and to be relied on (see Mounter::unsteadyFor()), looking for it
     // `tries` more times before going anyway.
     void arriveOnceThere(const QString &folder, int tries);
+    // Looks for `path` on the way to `folder`, connecting meanwhile, and
+    // goes on with what's wrong with it, 0 for nothing. When its server
+    // isn't answering, says so and stays here instead. Going somewhere else
+    // gives up on it.
+    void lookOnTheWay(const QString &path, const QString &folder, std::function<void(int)> then);
     // A plugin action finished: its busy text goes, and what it asks for
     // happens.
     void finish(int run, const Plugins::Result &result);

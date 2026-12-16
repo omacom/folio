@@ -124,6 +124,22 @@ public:
     // gets GVfs's complaint, or nothing when it went (or had gone
     // already). Not called once `context` is gone.
     static void unmount(const QString &root, QObject *context, std::function<void(const QString &)> done);
+    // Looks for `path` on a mount, which waits on its server: GVfs keeps a
+    // mount whose server can't be reached any more (another network, a VPN
+    // gone), and each look at it then takes seconds. So it's done on a
+    // thread of its own, and only an answer that's there at once is had
+    // before this returns. `done` gets 0 when it's there, or what's wrong as
+    // an errno: ETIMEDOUT when nothing has come for `patience`. Not called
+    // once `context` is gone.
+    static constexpr int patience = 10000;
+    static void look(const QString &path, QObject *context, std::function<void(int)> done);
+    // Whether what's wrong is that the server isn't answering, rather than
+    // that the folder isn't there.
+    static bool isSilence(int problem);
+    // How a path is looked for, instead of with stat(): tests have no server
+    // to lose. Called on any thread.
+    using Looker = std::function<int(const QString &path)>;
+    static void setLooker(Looker looker);
     // For how many more milliseconds the folder of the mount at `root`
     // isn't to be relied on, the mount having been let go of through
     // unmount() a moment ago: mounted again at once, GVfs's folder for it
