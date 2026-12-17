@@ -1,6 +1,7 @@
 #include "test_helpers.h"
 
 #include <QClipboard>
+#include <QDataStream>
 #include <QImage>
 #include <QImageReader>
 #include <QJsonDocument>
@@ -3012,6 +3013,131 @@ private slots:
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QCOMPARE(host->property("inTrashCalls").toInt(), 0);
     }
+
+    void backendCachesAudioDetails()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString log = dir.filePath("probes");
+        const auto logEnv = envGuard("FOLIO_TEST_AUDIO_PROBES", log);
+        const QString bin = binWith(dir.filePath("bin"), {{"ffprobe", R"sh(#!/bin/sh
+printf 'probe\n' >> "$FOLIO_TEST_AUDIO_PROBES"
+for path do :; done
+cat "$path"
+)sh"}});
+        const auto path = pathAt(bin);
+        const QString track = dir.filePath("track.wav"), silent = dir.filePath("silent.mp4");
+        write(track, R"({"streams":[{"sample_rate":"44100","channels":2}]})");
+        write(silent, R"({"streams":[]})");
+        QVariantMap item{{"path", track}, {"kind", "audio"}, {"mime", "audio/vnd.wave"},
+                         {"modified", QFileInfo(track).lastModified()}};
+        const QVariantMap video{{"path", silent}, {"kind", "video"}, {"mime", "video/mp4"},
+                                {"modified", QFileInfo(silent).lastModified()}};
+        Backend backend(dir.path());
+        const auto audio = [&] { return backend.details().value("audio").toMap(); };
+        const QVariantMap stereo{{"sampleRate", 44100}, {"channels", 2}};
+        backend.describe(item);
+        QTRY_COMPARE(audio(), stereo);
+        QCOMPARE(contents(log).count('\n'), 1);
+
+        backend.describe({});
+        backend.describe(item);
+        QCOMPARE(audio(), stereo);
+
+        // Changed content must be probed again. An unavailable field must
+        // not inherit the value read from the previous version of the file.
+        write(track, R"({"streams":[{"sample_rate":"N/A","channels":1}]})");
+        item.insert("modified", item.value("modified").toDateTime().addSecs(1));
+        backend.describe(item);
+        const QVariantMap mono{{"channels", 1}};
+        QTRY_COMPARE(audio(), mono);
+        QCOMPARE(contents(log).count('\n'), 2);
+
+        backend.describe(video);
+        QTRY_VERIFY(backend.details().contains("audio"));
+        QVERIFY(audio().isEmpty());
+        backend.describe({});
+        backend.describe(video);
+        QVERIFY(backend.details().contains("audio"));
+        QCOMPARE(contents(log).count('\n'), 3);
+    }
+
+    void audioProbeStopsWhenSelectionChanges()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pidFile = dir.filePath("child.pid");
+        const auto pidEnv = envGuard("FOLIO_TEST_AUDIO_CHILD", pidFile);
+        const QString bin = binWith(dir.filePath("bin"), {{"ffprobe", R"sh(#!/bin/sh
+/bin/sleep 30 &
+echo $! > "$FOLIO_TEST_AUDIO_CHILD"
+wait
+)sh"}});
+        const auto path = pathAt(bin);
+        const auto child = [&] { return contents(pidFile).trimmed().toInt(); };
+        const auto stopChild = qScopeGuard([&] {
+            if (const auto pid = child(); pid > 0 && !ended(pid))
+                ::kill(pid, SIGKILL);
+        });
+        const QString track = dir.filePath("track.wav");
+        write(track, "audio fixture");
+        Backend backend(dir.path());
+        backend.describe({{"path", track}, {"kind", "audio"}, {"mime", "audio/vnd.wave"}});
+        QTRY_VERIFY(child() > 0);
+        backend.describe({});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(child()), 1500);
+    }
+
+    void previewPaneShowsLocalizedAudioDetails()
+    {
+        if (QStandardPaths::findExecutable("ffprobe").isEmpty())
+            QSKIP("ffprobe isn't installed");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QByteArray wav;
+        QDataStream header(&wav, QIODevice::WriteOnly);
+        header.setByteOrder(QDataStream::LittleEndian);
+        header.writeRawData("RIFF", 4);
+        header << quint32(100);
+        header.writeRawData("WAVEfmt ", 8);
+        header << quint32(16) << quint16(1) << quint16(2) << quint32(44100)
+               << quint32(176400) << quint16(4) << quint16(16);
+        header.writeRawData("data", 4);
+        header << quint32(64);
+        wav.append(64, '\0');
+        const QString track = dir.filePath("track.wav"), note = dir.filePath("note.txt");
+        write(track, wav);
+        write(note, "hello");
+
+        const QLocale wasLocale;
+        const auto wasDirection = QGuiApplication::layoutDirection();
+        const auto restoreLocale = qScopeGuard([&] {
+            QLocale::setDefault(wasLocale);
+            QGuiApplication::setLayoutDirection(wasDirection);
+        });
+        FolioWindowFixture ui(dir.path(), dir.path(), "columns", QSize(1400, 800), 2);
+        QVERIFY(ui.ready);
+        ui.backend->showItem(track);
+        const auto shows = [&](const QString &text) {
+            return findVisibleItem(ui.window->contentItem(), [&](QQuickItem *item) {
+                return item->property("text").toString() == text;
+            }) != nullptr;
+        };
+        QTRY_VERIFY(shows("44.1 kHz"));
+        QVERIFY(shows("Sample rate"));
+        QVERIFY(shows("Channels"));
+        QVERIFY(shows("Stereo"));
+        write(ui.config.filePath("language"), "de\n");
+        QTRY_COMPARE(ui.translator.language(), QString("de"));
+        QTRY_VERIFY(shows("44,1 kHz"));
+
+        ui.backend->showItem(note);
+        QTRY_COMPARE(ui.backend->details().value("path").toString(), note);
+        QVERIFY(!shows("Sample rate"));
+        QVERIFY(!shows("Channels"));
+        QVERIFY(!shows("44,1 kHz"));
+    }
+
 };
 
 QTEST_MAIN(MediaTests)
