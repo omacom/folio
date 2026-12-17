@@ -13,9 +13,64 @@ Item {
     property var activeSelection: null
     property int activeSelectionPage: -1
     readonly property var tracked: new WeakSet()
+    property bool fitted: false
+    readonly property bool hasFitSize: width > 48 && height > 0
 
-    function fit() { view.scaleToWidth(Math.min(width - 48, 960), height) }
-    function zoomBy(factor) { view.renderScale = Math.max(0.1, Math.min(10, view.renderScale * factor)) }
+    function innerTableView() {
+        function walk(item) {
+            if (!item)
+                return null
+            if (typeof item.forceLayout === "function" && item.originX !== undefined)
+                return item
+            const children = item.children || []
+            for (let i = 0; i < children.length; ++i) {
+                const found = walk(children[i])
+                if (found)
+                    return found
+            }
+            return null
+        }
+        return walk(view)
+    }
+    // PdfMultiPageView calls tableView.forceLayout() inside onRenderScaleChanged
+    // before its bound pageHolderWidth updates, leaving wide pages stuck in an
+    // oversized column until a window resize forces another layout.
+    function relayout(resetHorizontal) {
+        if (!view)
+            return
+        const table = innerTableView()
+        if (!table)
+            return
+        table.forceLayout()
+        if (resetHorizontal) {
+            table.contentX = table.originX
+        } else {
+            const maxX = table.originX + Math.max(0, table.contentWidth - table.width)
+            if (table.contentX > maxX)
+                table.contentX = maxX
+            else if (table.contentX < table.originX)
+                table.contentX = table.originX
+        }
+    }
+    function onDocumentReady() {
+        if (!pdf || !view || !doc || doc.status !== PdfDocument.Ready)
+            return
+        fit()
+        trackSelections()
+    }
+    function fit() {
+        if (!view || !doc || doc.status !== PdfDocument.Ready || !hasFitSize)
+            return
+        fitted = true
+        view.scaleToWidth(Math.min(width - 48, 960), height)
+        relayout(true)
+    }
+    function zoomBy(factor) {
+        if (!view || !doc || doc.status !== PdfDocument.Ready)
+            return
+        view.renderScale = Math.max(0.1, Math.min(10, view.renderScale * factor))
+        relayout(false)
+    }
     function scroll(direction) { page(direction) }
     function page(direction) {
         view.goToPage(Math.max(0, Math.min(doc.pageCount - 1, view.currentPage + direction)))
@@ -64,15 +119,18 @@ Item {
             selection.copyToClipboard()
     }
 
+    onHasFitSizeChanged: if (hasFitSize && !fitted && doc && doc.status === PdfDocument.Ready) Qt.callLater(pdf.onDocumentReady)
+
     PdfDocument {
         id: doc
         source: previewer.url
         onSourceChanged: {
+            pdf.fitted = false
             pdf.activeSelection = null
             pdf.activeSelectionPage = -1
             view.selectedText = ""
         }
-        onStatusChanged: if (doc.status === PdfDocument.Ready) Qt.callLater(() => { pdf.fit(); pdf.trackSelections() })
+        onStatusChanged: if (doc.status === PdfDocument.Ready) Qt.callLater(pdf.onDocumentReady)
     }
 
     PdfMultiPageView {
