@@ -2138,6 +2138,12 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         QVERIFY(QTest::qWaitForWindowActive(window));
 
+        // F1 opens and closes it, as in the file window.
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_VERIFY(window->property("helpVisible").toBool());
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_VERIFY(!window->property("helpVisible").toBool());
+
         // Open HelpOverlay via `?`.
         QTest::keyClick(window, Qt::Key_Question);
         QTRY_VERIFY(window->property("helpVisible").toBool());

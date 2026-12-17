@@ -57,14 +57,36 @@ ApplicationWindow {
     Timer { id: settleTimer; interval: 150; onTriggered: win.settled = true }
 
     property bool helpVisible: false
+    // What had the keyboard when the shortcuts were asked for (F1 works while
+    // typing a path or a name), given back to it when they close.
+    property Item helpReturn: null
     // The shortcuts take the keyboard while they're shown, and give it back
-    // to the files.
+    // to the field it came from, or else to the files.
     onHelpVisibleChanged: {
         if (helpVisible) {
+            helpReturn = activeFocusItem
             if (help.item)
                 help.item.forceActiveFocus()
         } else {
-            activePane.focusView()
+            // Once what the shortcuts held up (a chooser's bar) is enabled
+            // again.
+            Qt.callLater(() => {
+                if (helpVisible)
+                    return
+                // Let go of it only once focused: an empty search stays open
+                // for as long as it's held here.
+                const target = helpReturn
+                // Unless something opened meanwhile (a dialog) has taken it.
+                if (activeFocusItem && activeFocusItem !== help && activeFocusItem !== help.item) {
+                    helpReturn = null
+                    return
+                }
+                if (target && target.visible && target.enabled)
+                    target.forceActiveFocus()
+                else
+                    activePane.focusView()
+                helpReturn = null
+            })
         }
     }
     // Columns on a first launch; after that, whichever view was used last.
@@ -121,6 +143,8 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "?"; enabled: !win.typing || win.helpVisible; onActivated: win.helpVisible = !win.helpVisible }
+    // F1 types nothing, so it works while typing too.
+    Shortcut { sequence: "F1"; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut { sequence: "Escape"; enabled: win.helpVisible; onActivated: win.helpVisible = false }
     Shortcut { sequence: "Ctrl+Alt+N"; enabled: !win.typing; onActivated: win.openSplit() }
     Shortcut { sequence: "Ctrl+W"; enabled: win.split && !win.rightPane.modalOpen && !(win.activePane && win.activePane.modalOpen); onActivated: win.closeSplit() }
