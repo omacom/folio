@@ -1464,12 +1464,18 @@ private slots:
         QVERIFY(QFileInfo(home.filePath("install")).isDir());
     }
 
-    void fileMenuDrawsNoLinesTogetherInTheTrash()
+    void fileMenuDrawsNoLinesTogetherInTheTrashAndNoTemplatesInRecents()
     {
         QTemporaryDir data, home;
         const auto restore = dataHomeAt(data.path());
         QVERIFY(QDir().mkpath(data.filePath("Trash/files/folder")));
         QVERIFY(QDir().mkpath(data.filePath("Trash/info")));
+        QVERIFY(QDir().mkpath(home.filePath(".config")));
+        QVERIFY(QDir().mkpath(home.filePath("Templates")));
+        write(home.filePath(".config/user-dirs.dirs"), "XDG_TEMPLATES_DIR=\"$HOME/Templates\"\n");
+        const auto restoreHome = envGuard("HOME", home.path());
+        const auto restoreConfig = envGuard("XDG_CONFIG_HOME", home.filePath(".config"));
+        write(home.filePath("Templates/Blank.txt"), "");
         write(data.filePath("Trash/files/notes.txt"), "x");
         Plugins plugins("en", {}, home.filePath("folio.conf"));
         Backend backend(home.path());
@@ -1512,12 +1518,20 @@ private slots:
                                       Q_ARG(QVariant, target), Q_ARG(QVariant, trash));
             return shown.toString();
         };
+        QVariant folderEntries;
+        QMetaObject::invokeMethod(window.get(), "entries", Q_RETURN_ARG(QVariant, folderEntries),
+                                  Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, home.path()));
+        QVERIFY2(folderEntries.toString().contains("New Document"), qPrintable(folderEntries.toString()));
         // A file and a folder in the trash: one line before Delete…, and no terminal.
         for (const auto &[name, isDir] : {std::pair{QString("notes.txt"), false}, std::pair{QString("folder"), true}}) {
             const QString shown = entries(name, isDir);
             QVERIFY2(shown.endsWith("Copy Path - Delete…") && !shown.contains("- -"), qPrintable(shown));
             QVERIFY2(!shown.contains("Open Terminal Here"), qPrintable(shown));
         }
+        QVariant recentEntries;
+        QMetaObject::invokeMethod(window.get(), "entries", Q_RETURN_ARG(QVariant, recentEntries),
+                                  Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, QString("recent:")));
+        QVERIFY2(!recentEntries.toString().contains("New Document"), qPrintable(recentEntries.toString()));
     }
 
     void fileMenuPutsPluginActionsBeforeShare()
