@@ -2113,6 +2113,14 @@ private slots:
         plain.setUrls({QUrl::fromLocalFile("/tmp/x.png")});
         QCOMPARE(FileOps::pathsFrom(&plain, &cut), QStringList({"/tmp/x.png"}));
         QVERIFY(!cut);
+
+        // From FreeRDP's SDL client, which ends the list with the string's NUL.
+        QByteArray rdp("copy\nfile:///tmp/FreeRDP.1/4/report.rpt");
+        rdp.append('\0');
+        QMimeData remote;
+        remote.setData("x-special/gnome-copied-files", rdp);
+        QCOMPARE(FileOps::pathsFrom(&remote, &cut), QStringList({"/tmp/FreeRDP.1/4/report.rpt"}));
+        QVERIFY(!cut);
     }
 
     void fileOpsForgetTheCutWhenTheClipboardMovesOn()
