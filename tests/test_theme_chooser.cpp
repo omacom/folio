@@ -1016,7 +1016,7 @@ private slots:
         // Tab goes round the prompt's buttons, not the window behind it.
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_COMPARE(window->activeFocusItem()->property("text").toString(), QString("Cancel"));
-        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_Backtab);
         QTRY_COMPARE(window->activeFocusItem()->property("text").toString(), QString("Replace"));
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("a.txt")}}}));
@@ -1081,7 +1081,7 @@ private slots:
         QTRY_VERIFY(focusedName());
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY(!focusedName());
-        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_Backtab);
         QTRY_VERIFY(focusedName());
         window->close();
         QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
