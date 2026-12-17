@@ -40,9 +40,15 @@ GridView {
 
     // Right-click on an item (selecting it) or on empty space.
     signal contextMenu(var item, string folder, point at)
+    signal folderTabRequested(string path)
     TapHandler {
         acceptedButtons: Qt.RightButton
         onTapped: (point) => grid.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+    }
+    FolderTabTap {
+        view: grid
+        folder: backend.path
+        onRequested: (path) => grid.folderTabRequested(path)
     }
 
     clip: true

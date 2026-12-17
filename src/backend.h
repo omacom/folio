@@ -96,6 +96,10 @@ public:
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
     Q_INVOKABLE void forward();
+    // A closed tab keeps the history without keeping the pane alive.
+    Q_INVOKABLE QStringList navigationHistory() const { return m_history; }
+    Q_INVOKABLE int navigationIndex() const { return m_index; }
+    Q_INVOKABLE bool restoreNavigation(const QStringList &history, int index);
     // Runs a plugin's action on the paths, sent to `target` (an item's id)
     // for a submenu, showing its busy text meanwhile and what it says when
     // it's done.

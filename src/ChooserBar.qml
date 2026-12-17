@@ -89,7 +89,7 @@ Item {
 
     function focusName() {
         nameField.forceActiveFocus()
-        const dot = fileOps.extensionStart(nameField.text, false)
+        const dot = pane ? pane.paneFileOps.extensionStart(nameField.text, false) : 0
         nameField.select(0, dot > 0 ? dot : nameField.text.length)
     }
 
