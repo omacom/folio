@@ -8266,6 +8266,120 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void trashingKeepsScrollAndSelection()
+    {
+        auto findActiveView = [](QQuickItem *pane, FolderModel *model) -> QQuickItem * {
+            return findVisibleItem(pane, [model](QQuickItem *item) {
+                return (item->inherits("QQuickListView") || item->inherits("QQuickGridView"))
+                       && item->property("model").value<QObject *>() == model;
+            });
+        };
+        auto findDelegate = [](QQuickItem *scrollView, const QString &path) -> QQuickItem * {
+            return findVisibleItem(scrollView, [&path](QQuickItem *item) {
+                return item->property("path").toString() == path;
+            });
+        };
+
+        for (const QString &mode : {QStringLiteral("columns"), QStringLiteral("list"), QStringLiteral("grid")}) {
+            QTemporaryDir dir, trashHome;
+            QVERIFY(dir.isValid() && trashHome.isValid());
+            const auto trashEnv = dataHomeAt(trashHome.path());
+
+            const int total = 40;
+            for (int i = 0; i < total; ++i)
+                write(dir.filePath(QStringLiteral("item-%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+
+            const bool filtered = mode == QStringLiteral("list");
+            if (filtered)
+                write(dir.filePath("hidden-by-filter.log"), "x");
+            FolioWindowFixture f(dir.path(), dir.path(), mode, QSize(1000, 420), total + int(filtered));
+            QVERIFY2(f.ready, qPrintable(mode));
+            FolderModel *m = f.backend->folder();
+            if (filtered) {
+                m->setFilter({QStringLiteral("*.txt")});
+                QTRY_COMPARE(m->count(), total);
+            }
+            QMetaObject::invokeMethod(f.pane, "focusView");
+            QTRY_VERIFY(f.pane->property("keys").toBool());
+
+            QQuickItem *scrollView = nullptr;
+            QTRY_VERIFY2((scrollView = findActiveView(f.pane, m)) != nullptr, qPrintable(mode));
+            QTRY_VERIFY2(scrollView->property("contentHeight").toReal() > scrollView->height() * 2.0,
+                         qPrintable(QString("%1: contentHeight=%2 height=%3")
+                                        .arg(mode)
+                                        .arg(scrollView->property("contentHeight").toReal())
+                                        .arg(scrollView->height())));
+
+            // Scroll down into the middle and click an item that sits well above the bottom edge.
+            const qreal maxBefore = scrollView->property("contentHeight").toReal() - scrollView->height();
+            const qreal targetY = std::floor(maxBefore * 0.45);
+            scrollView->setProperty("contentY", targetY);
+            QMetaObject::invokeMethod(scrollView, "forceLayout");
+            QCoreApplication::processEvents();
+            const qreal scrollBefore = scrollView->property("contentY").toReal();
+            QVERIFY2(scrollBefore > 50.0, qPrintable(mode));
+
+            int midIdx = -1;
+            QMetaObject::invokeMethod(scrollView, "indexAt", Q_RETURN_ARG(int, midIdx),
+                                      Q_ARG(qreal, scrollView->width() * 0.25),
+                                      Q_ARG(qreal, scrollBefore + scrollView->height() * 0.3));
+            QVERIFY2(midIdx > 0 && midIdx + 1 < total,
+                     qPrintable(QString("%1: midIdx=%2").arg(mode).arg(midIdx)));
+
+            const QString trashedPath = m->get(midIdx).value("path").toString();
+            const QString nextPath = m->get(midIdx + 1).value("path").toString();
+            QQuickItem *trashedDelegate = nullptr;
+            QTRY_VERIFY2((trashedDelegate = findDelegate(scrollView, trashedPath)) != nullptr, qPrintable(mode));
+            const QPointF slotBefore = trashedDelegate->mapToItem(scrollView, QPointF(0, 0));
+            clickItem(f.window, trashedDelegate);
+            QTRY_COMPARE(m->selectedPaths(), QStringList({trashedPath}));
+            QCOMPARE(scrollView->property("currentIndex").toInt(), midIdx);
+            QVERIFY2(qAbs(scrollView->property("contentY").toReal() - scrollBefore) <= 1.0, qPrintable(mode));
+
+            // Press Delete to trash the mid-view item: successor occupies the exact same slot.
+            QTest::keyClick(f.window, Qt::Key_Delete);
+            QTRY_COMPARE_WITH_TIMEOUT(m->count(), total - 1, 5000);
+            QTRY_COMPARE(m->selectedPaths(), QStringList({nextPath}));
+            QCOMPARE(scrollView->property("currentIndex").toInt(), midIdx);
+            QVERIFY2(qAbs(scrollView->property("contentY").toReal() - scrollBefore) <= 1.0,
+                     qPrintable(QString("%1 mid-view trash jumped contentY from %2 to %3")
+                                    .arg(mode)
+                                    .arg(scrollBefore)
+                                    .arg(scrollView->property("contentY").toReal())));
+            QQuickItem *nextDelegate = nullptr;
+            QTRY_VERIFY2((nextDelegate = findDelegate(scrollView, nextPath)) != nullptr, qPrintable(mode));
+            const QPointF slotAfter = nextDelegate->mapToItem(scrollView, QPointF(0, 0));
+            QVERIFY2(qAbs(slotAfter.x() - slotBefore.x()) <= 1.0 && qAbs(slotAfter.y() - slotBefore.y()) <= 1.0,
+                     qPrintable(QString("%1 successor moved from (%2,%3) to (%4,%5)")
+                                    .arg(mode).arg(slotBefore.x()).arg(slotBefore.y())
+                                    .arg(slotAfter.x()).arg(slotAfter.y())));
+
+            // Removing the final item clamps the scroll offset to the new bottom.
+            const int lastIdx = m->count() - 1;
+            const QString lastPath = m->get(lastIdx).value("path").toString();
+            const QString prevPath = m->get(lastIdx - 1).value("path").toString();
+            const qreal bottomBefore = scrollView->property("contentHeight").toReal() - scrollView->height();
+            scrollView->setProperty("contentY", bottomBefore);
+            QMetaObject::invokeMethod(scrollView, "forceLayout");
+            QQuickItem *lastDelegate = nullptr;
+            QTRY_VERIFY2((lastDelegate = findDelegate(scrollView, lastPath)) != nullptr, qPrintable(mode));
+            clickItem(f.window, lastDelegate);
+            QTRY_COMPARE(m->selectedPaths(), QStringList({lastPath}));
+            QCOMPARE(scrollView->property("currentIndex").toInt(), lastIdx);
+
+            QTest::keyClick(f.window, Qt::Key_Delete);
+            QTRY_COMPARE_WITH_TIMEOUT(m->count(), total - 2, 5000);
+            QTRY_COMPARE(m->selectedPaths(), QStringList({prevPath}));
+            QCOMPARE(scrollView->property("currentIndex").toInt(), lastIdx - 1);
+            const qreal expectedBottom = qMax(0.0, scrollView->property("contentHeight").toReal() - scrollView->height());
+            QVERIFY2(qAbs(scrollView->property("contentY").toReal() - expectedBottom) <= 1.0,
+                     qPrintable(QString("%1 final-item trash jumped contentY to %2 (expected ~%3)")
+                                    .arg(mode)
+                                    .arg(scrollView->property("contentY").toReal())
+                                    .arg(expectedBottom)));
+        }
+    }
 };
 
 QTEST_MAIN(UiTests)

@@ -67,8 +67,11 @@ FocusScope {
     // the folder. By path: Recents can list two files of the same name.
     property string lastPath: ""
     property string loadedPath: ""
-    // The search the loaded listing answered.
+    // The search and filter the loaded listing answered.
     property string loadedQuery: ""
+    property string loadedFilter: ""
+    // The viewport offset before a reload of the same listing.
+    property real savedScrollY: -1
     // Set when a click on empty space lets go of the cursor: a re-read or a
     // switch of view leaves it let go of, until it moves again or another
     // folder arrives.
@@ -405,9 +408,13 @@ FocusScope {
 
     Connections {
         target: backend.folder
+        function onModelAboutToBeReset() {
+            pane.savedScrollY = view.item ? view.item.scrollY() : -1
+        }
         // Narrowed, the cursor goes to the first match, for Enter to open it;
         // no longer narrowed, it stays on the item it was on.
         function onNarrowChanged() {
+            pane.savedScrollY = -1
             if (!view.item || backend.folder.path !== pane.loadedPath || backend.folder.query.length > 0)
                 return
             pane.cursorLetGo = false
@@ -423,6 +430,8 @@ FocusScope {
         // on its row, so Delete pressed again takes the next item, not the
         // first.
         function onLoaded() {
+            const scrollY = pane.savedScrollY
+            pane.savedScrollY = -1
             if (!view.item)
                 return
             const leftBehind = backend.leftBehind()
@@ -433,8 +442,13 @@ FocusScope {
             // cursor on what it found.
             const newSearch = backend.folder.query.length > 0
                             && backend.folder.query !== pane.loadedQuery
+            const filterKey = JSON.stringify(backend.folder.filter)
+            const sameView = same
+                          && backend.folder.query === pane.loadedQuery
+                          && filterKey === pane.loadedFilter
             pane.loadedPath = backend.folder.path
             pane.loadedQuery = backend.folder.query
+            pane.loadedFilter = filterKey
             const row = backend.folder.indexOfPath(pane.lastPath)
             // A file chooser answering with the folder shown (saving, or
             // picking a folder) arrives with no cursor: one on a subfolder,
@@ -445,6 +459,8 @@ FocusScope {
             // Going up or back names the folder just left, whether or not it
             // had loaded; anything else pending was picked.
             const arrived = pending ? leftBehind : !same
+            if (sameView && scrollY >= 0 && !arrived)
+                view.item.restoreScroll(scrollY)
             if (pending || !same)
                 pane.cursorLetGo = false
             if ((answersHere || leaveUnselected) && arrived) {
@@ -773,6 +789,7 @@ FocusScope {
                   : "FolderGrid.qml"
             // A new view picks up the selection the old one had.
             onLoaded: {
+                pane.savedScrollY = -1
                 if (pane.viewMode === "columns")
                     item.detailsPane = pane
                 item.zoom = Qt.binding(() => pane.zoom)

@@ -35,6 +35,21 @@ QtObject {
         placed()
     }
 
+    function scrollY() {
+        return view.contentY - view.originY
+    }
+
+    // Restores the viewport scroll offset after a model reset, clamped to
+    // the new content bounds so the view stays put instead of jumping to the
+    // top before select() positions the cursor.
+    function restoreScroll(offset) {
+        if (view.count <= 0 || view.height <= 0)
+            return
+        view.forceLayout()
+        const maxOffset = Math.max(0, view.contentHeight - view.height)
+        view.contentY = view.originY + Math.max(0, Math.min(offset, maxOffset))
+    }
+
     // The item the cursor is on. Rows coming or going above it (a folder
     // opening in the list's tree) move the cursor's row without moving the
     // cursor: that isn't a move, and leaves the selection alone.
