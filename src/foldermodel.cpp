@@ -412,7 +412,7 @@ void FolderModel::loadPath() {
             m_staleClear.stop();
             setEntries(*cached);
             setError({});
-            emit loaded();
+            emit loaded(true);
         } else {
             m_staleClear.start();
         }
@@ -2000,7 +2000,7 @@ void FolderModel::reload() {
                 m_watcher.addPath(dir + "/files");
         setError(error);
         setLoading(false);
-        emit loaded();
+        emit loaded(false);
         if (error.isEmpty())
             remember();
         else
@@ -2345,7 +2345,7 @@ void FolderModel::searchHere(quint64 generation) {
             insertFound(watcher->resultAt(i));
         if (!*announced && !m_entries.isEmpty()) {
             *announced = true;
-            emit loaded();
+            emit loaded(false);
         }
     });
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, fresh, announced] {
@@ -2363,7 +2363,7 @@ void FolderModel::searchHere(quint64 generation) {
             pruneSelection();
         }
         setLoading(false);
-        emit loaded();
+        emit loaded(false);
         countFolders(generation, std::exchange(m_recountAll, false));
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {

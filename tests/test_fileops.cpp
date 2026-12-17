@@ -5903,6 +5903,151 @@ private slots:
         QCOMPARE(pending.takeSelection(), QString());
     }
 
+    void fileManager1ShowItemsSelectsNewFileInCachedFolder()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("alpha.txt"), "a");
+        write(dir.filePath("bravo.txt"), "b");
+        write(dir.filePath("charlie.txt"), "c");
+
+        Translator translator;
+        Theme theme(dir.filePath("theme"));
+        Places places(dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"));
+        Plugins plugins(QStringLiteral("en"), {});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+
+        Windows windows(&engine, &plugins);
+        FileManager1 fm(&windows);
+        const auto closeWindows = qScopeGuard([&] {
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (qmlContext(w) && qmlContext(w)->engine() == &engine)
+                    w->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        });
+        const auto paneFor = [&](Backend *backend) -> QQuickItem * {
+            for (QWindow *w : QGuiApplication::topLevelWindows()) {
+                if (qmlContext(w) && qmlContext(w)->engine() == &engine
+                    && qmlContext(w)->contextProperty("backend").value<Backend *>() == backend)
+                    return w->property("activePane").value<QQuickItem *>();
+            }
+            return nullptr;
+        };
+
+        // 1. First ShowItems lists and caches `dir` with alpha/bravo/charlie.
+        fm.ShowItems({QUrl::fromLocalFile(dir.filePath("charlie.txt")).toString()}, {});
+        Backend *first = windows.latest();
+        QVERIFY(first);
+        QCOMPARE(first->path(), dir.path());
+        QTRY_VERIFY(!first->folder()->loading());
+        QCOMPARE(first->folder()->rowCount(), 3);
+        QQuickItem *firstPane = paneFor(first);
+        QVERIFY(firstPane);
+        QTRY_COMPARE(firstPane->property("current").toMap().value("name").toString(), QString("charlie.txt"));
+        QCOMPARE(first->folder()->selectedPaths(), QStringList{dir.filePath("charlie.txt")});
+
+        // 2. A new file arrives after `dir` was cached; ShowItems on the running
+        // instance must keep its pending selection past the stale cached listing
+        // and select the new file once the background re-read lands (#555).
+        write(dir.filePath("zulu-new.txt"), "z");
+        fm.ShowItems({QUrl::fromLocalFile(dir.filePath("zulu-new.txt")).toString()}, {});
+        Backend *second = windows.latest();
+        QVERIFY(second && second != first);
+        QCOMPARE(second->path(), dir.path());
+        // Synchronously after ShowItems, the cache hit populated the 3 stale entries
+        // while the async refresh is still in flight.
+        QCOMPARE(second->folder()->rowCount(), 3);
+        QVERIFY(second->folder()->loading());
+        QCOMPARE(second->folder()->selectedPaths(), QStringList{});
+        QQuickItem *secondPane = paneFor(second);
+        QVERIFY(secondPane);
+        // Switching views while waiting must not select a row from the cache.
+        QVERIFY(secondPane->setProperty("viewMode", QStringLiteral("list")));
+        QCOMPARE(second->folder()->selectedPaths(), QStringList{});
+        QTRY_VERIFY(!second->folder()->loading());
+        QCOMPARE(second->folder()->rowCount(), 4);
+        QCOMPARE(second->folder()->selectedPaths(), QStringList{dir.filePath("zulu-new.txt")});
+        QCOMPARE(secondPane->property("current").toMap().value("name").toString(), QString("zulu-new.txt"));
+        QCOMPARE(second->takeSelection(), QString());
+
+        // 3. Previously cached empty folder: ShowItems selects the newly created
+        // target once the refresh finishes, not the first alphabetical entry.
+        const QString emptyDir = dir.filePath("empty");
+        QVERIFY(QDir().mkdir(emptyDir));
+        fm.ShowFolders({QUrl::fromLocalFile(emptyDir).toString()}, {});
+        Backend *emptyWin = windows.latest();
+        QVERIFY(emptyWin);
+        QTRY_VERIFY(!emptyWin->folder()->loading());
+        QCOMPARE(emptyWin->folder()->rowCount(), 0);
+
+        write(emptyDir + "/alpha-new.txt", "a");
+        write(emptyDir + "/zulu-new.txt", "z");
+        fm.ShowItems({QUrl::fromLocalFile(emptyDir + "/zulu-new.txt").toString()}, {});
+        Backend *afterEmpty = windows.latest();
+        QVERIFY(afterEmpty && afterEmpty != emptyWin);
+        QTRY_VERIFY(!afterEmpty->folder()->loading());
+        QCOMPARE(afterEmpty->folder()->rowCount(), 2);
+        QQuickItem *afterEmptyPane = paneFor(afterEmpty);
+        QVERIFY(afterEmptyPane);
+        QCOMPARE(afterEmpty->folder()->selectedPaths(), QStringList{emptyDir + "/zulu-new.txt"});
+        QCOMPARE(afterEmptyPane->property("current").toMap().value("name").toString(), QString("zulu-new.txt"));
+
+        // 4. Nonexistent item in a cached folder falls back to the first item
+        // once the fresh listing finishes and leaves no pending selection behind.
+        fm.ShowItems({QUrl::fromLocalFile(dir.filePath("does-not-exist.txt")).toString()}, {});
+        Backend *missing = windows.latest();
+        QVERIFY(missing);
+        QTRY_VERIFY(!missing->folder()->loading());
+        QQuickItem *missingPane = paneFor(missing);
+        QVERIFY(missingPane);
+        QCOMPARE(missing->folder()->selectedPaths(), QStringList{dir.filePath("alpha.txt")});
+        QCOMPARE(missingPane->property("current").toMap().value("name").toString(), QString("alpha.txt"));
+        QCOMPARE(missing->takeSelection(), QString());
+
+        // 5. Normal cached navigation stays immediate: an item already in the
+        // remembered listing is selected synchronously and kept after refresh.
+        fm.ShowItems({QUrl::fromLocalFile(dir.filePath("bravo.txt")).toString()}, {});
+        Backend *cachedItem = windows.latest();
+        QVERIFY(cachedItem);
+        QQuickItem *cachedItemPane = paneFor(cachedItem);
+        QVERIFY(cachedItemPane);
+        QCOMPARE(cachedItem->folder()->selectedPaths(), QStringList{dir.filePath("bravo.txt")});
+        QCOMPARE(cachedItemPane->property("current").toMap().value("name").toString(), QString("bravo.txt"));
+        QTRY_VERIFY(!cachedItem->folder()->loading());
+        QCOMPARE(cachedItem->folder()->selectedPaths(), QStringList{dir.filePath("bravo.txt")});
+        QCOMPARE(cachedItemPane->property("current").toMap().value("name").toString(), QString("bravo.txt"));
+
+        // Cached ShowFolders selects the first item synchronously and keeps it.
+        fm.ShowFolders({QUrl::fromLocalFile(dir.path()).toString()}, {});
+        Backend *cachedFolder = windows.latest();
+        QVERIFY(cachedFolder);
+        QQuickItem *cachedFolderPane = paneFor(cachedFolder);
+        QVERIFY(cachedFolderPane);
+        QCOMPARE(cachedFolder->folder()->selectedPaths(), QStringList{dir.filePath("alpha.txt")});
+        QCOMPARE(cachedFolderPane->property("current").toMap().value("name").toString(), QString("alpha.txt"));
+        QTRY_VERIFY(!cachedFolder->folder()->loading());
+        QCOMPARE(cachedFolder->folder()->selectedPaths(), QStringList{dir.filePath("alpha.txt")});
+        QCOMPARE(cachedFolderPane->property("current").toMap().value("name").toString(), QString("alpha.txt"));
+
+        // 6. Going up from a newly created subfolder into a cached parent selects
+        // that subfolder once the parent's background refresh lands.
+        const QString freshSub = dir.filePath("zulu-sub");
+        QVERIFY(QDir().mkdir(freshSub));
+        cachedFolder->navigate(freshSub);
+        QTRY_VERIFY(!cachedFolder->folder()->loading());
+        cachedFolder->goUp();
+        QTRY_VERIFY(!cachedFolder->folder()->loading());
+        QCOMPARE(cachedFolder->folder()->selectedPaths(), QStringList{freshSub});
+        QCOMPARE(cachedFolderPane->property("current").toMap().value("name").toString(), QString("zulu-sub"));
+    }
+
     void folderModelQmlInitLoadsOnceWithFullCacheKey()
     {
         QTemporaryDir dir;
