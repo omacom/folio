@@ -52,6 +52,10 @@ Item {
             return "M3 6h7l2 2h9v11H3z"
         return "M3 8Q3 6 5 6H10L12 8H19Q21 8 21 10V17Q21 19 19 19H5Q3 19 3 17Z"
     }
+    // A box in front of the one it was copied from.
+    function copied() {
+        return box(9, 9, 11, 11, r) + (r > 0 ? "M15 9V6Q15 4 13 4H6Q4 4 4 6V13Q4 15 6 15H9" : "M15 9V4H4V15H9")
+    }
 
     // Glyphs come with every row, tile and menu entry, so only the drawing
     // for this name is built. Any other name, "file" among them, is a page.
@@ -100,6 +104,14 @@ Item {
         case "audio": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
         case "check": return "M5 12l5 5 9-10"
         case "close": return "M6 6l12 12M18 6L6 18"
+        // The right-click menu's row: a cursor in a name, a box over another,
+        // scissors, and a copy with a path's slash in it.
+        case "rename":
+            return (r > 0 ? "M13 7H5Q3 7 3 9V15Q3 17 5 17H13M17 7H19Q21 7 21 9V15Q21 17 19 17H17"
+                          : "M13 7H3V17H13M17 7H21V17H17") + "M15 4v16M13 4h4M13 20h4"
+        case "copy": return copied()
+        case "cut": return circle(7, 17, 3) + circle(17, 17, 3) + "M8.7 14.5L16 4M15.3 14.5L8 4"
+        case "copy-path": return copied() + "M13 18l3-7"
         default: return page()
         }
     }
