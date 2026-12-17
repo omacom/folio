@@ -333,7 +333,7 @@ listed. They fill its section, its view and its submenus.
 | `icon` | See [Icons](#icons). Defaults to `file`. |
 | `subtitle` | One short line: under the name on a tile, in the size column of the list, and in the details. Translated. |
 | `details` | Rows for the details column, each `[label, value]`; the label is translated, the value isn't. |
-| `open` | What opening it does (see [Opening an item](#opening-an-item)). An item without one is only a target in its plugin's submenus. |
+| `open` | What opening it does (see [Opening an item](#opening-an-item)). An item without one is still listed and is a target in its plugin's submenus, but opening it does nothing, so it never joins the sidebar's opened rows. |
 
 **`places`** puts a status, or another icon, on sidebar rows Folio already
 has: Home's folders, pinned folders and drives. `path` may start with `~`.
