@@ -3,6 +3,8 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <QList>
+#include <QJSValue>
+#include <functional>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -10,12 +12,18 @@
 #include <QTimer>
 #include <QVariantList>
 
+#include "kernelshares.h"
+#include "remotemounts.h"
+
 struct Disk;
 
 struct FolioBookmark {
     QString uri;
     QString localPath;
     QString label;
+    // A Windows or Samba share mounted with the kernel's SMB client: its
+    // options (KernelShares). Empty for everything else.
+    QVariantMap kernel;
 };
 
 // The sidebar's own rows: the user's places, pinned folders, views and
@@ -26,6 +34,10 @@ class Places : public QObject {
     Q_PROPERTY(QString home READ home CONSTANT)
     Q_PROPERTY(QVariantList places READ places NOTIFY changed)
     Q_PROPERTY(QVariantList pinned READ pinned NOTIFY changed)
+    // Other machines' folders kept in the sidebar: each {name, address,
+    // kind, host, icon} and, while it's mounted, `mount`, the mount's own
+    // folder, and `path`, the folder the address opens in it.
+    Q_PROPERTY(QVariantList network READ network NOTIFY changed)
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(QVariantMap mounting READ mounting NOTIFY mountingChanged)
@@ -38,6 +50,7 @@ public:
     QString home() const { return m_home; }
     QVariantList places() const { return m_places; }
     QVariantList pinned() const { return m_pinned; }
+    QVariantList network() const { return m_network; }
     QVariantList views() const { return m_views; }
     QVariantList devices() const { return m_devices; }
     QVariantMap mounting() const;
@@ -53,6 +66,35 @@ public:
     Q_INVOKABLE bool isPinned(const QString &path) const;
     // Moves a pin to the row occupied by another pin.
     Q_INVOKABLE bool movePin(const QString &path, const QString &destination);
+
+    // Servers live in the same bookmark file as pins, as the remote
+    // addresses Nautilus and the GTK file dialogs keep there. One connected
+    // to by address is kept once it's mounted (`name` empty for its own);
+    // keeping it again changes nothing but a name given, or, for a share
+    // mounted with the kernel's SMB client, its `kernel` options. Saving
+    // failing says so (failed).
+    Q_INVOKABLE void keepServer(const QString &address, const QString &name = {},
+                                const QVariantMap &kernel = QVariantMap());
+    // Changes a kept server's address, name or kernel options (none: it's
+    // mounted through GVfs), where it is in the list.
+    Q_INVOKABLE void editServer(const QString &address, const QString &newAddress, const QString &name,
+                                const QVariantMap &kernel = QVariantMap());
+    // Whatever shows a folder on it leaves, and it's unmounted; a password
+    // kept in the keyring stays, so connecting again doesn't ask.
+    // `then`, a function, is called once it's let go of (or wasn't
+    // mounted), whether or not it would unmount.
+    Q_INVOKABLE void disconnectServer(const QString &address, const QJSValue &then = QJSValue());
+    // Disconnects it and forgets the passwords kept for it, so the next
+    // time asks again. `then` as for disconnectServer.
+    Q_INVOKABLE void forgetServerPassword(const QString &address, const QJSValue &then = QJSValue());
+    // Whether two addresses sign in with the same passwords: GVfs keeps
+    // them by host and kind of server, whatever the folder.
+    Q_INVOKABLE static bool sameSignIn(const QString &a, const QString &b);
+    // Forgets its password, then takes it out of the sidebar.
+    Q_INVOKABLE void removeServer(const QString &address);
+    // A server's name in the sidebar, from its address alone: the last
+    // folder in it, or else its host.
+    static QString serverName(const QString &address);
 
     // Home's folders can be left out of its section (Hide in the sidebar's
     // menu) and put back (Show in Home in the folder's own menu, in home).
@@ -134,6 +176,9 @@ private:
     static QList<Mount> readMounts();
     void mountsRead();
     void refreshPinned();
+    void refreshNetwork();
+    // Unmounts a server, forgetting its password too when `forget`.
+    void letGo(const QString &address, bool forget, std::function<void(bool)> then = {});
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;
@@ -146,7 +191,12 @@ private:
 
     QString m_home;
     bool m_realHome;
-    QVariantList m_places, m_pinned, m_views, m_devices;
+    QVariantList m_places, m_pinned, m_network, m_views, m_devices;
+    RemoteMounts m_remote;
+    // Shares mounted with the kernel's SMB client: disconnected and
+    // forgotten through it, and their mounting followed.
+    KernelShares m_kernel;
+    void letGoOfKernel(const QString &address, const QVariantMap &kernel, bool forget, std::function<void(bool)> then);
     bool m_bookmarkImportFailureReported = false;
     // The names of home's folders left out of its section.
     QStringList m_hidden;
