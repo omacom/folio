@@ -189,7 +189,7 @@ private slots:
             return list;
         };
         QCOMPARE(names(Places(home.path())),
-                 QStringList({"Documents", "Omarchy", "Project9", "Project10", "Work"}));
+                 QStringList({"Documents", "omarchy", "project9", "project10", "Work"}));
 
         // The XDG folders have glyphs of their own; Dropbox's mark comes
         // from its plugin.
@@ -199,7 +199,7 @@ private slots:
         QCOMPARE(withDropbox.places().at(1).toMap().value("icon").toString(), QString("folder"));
         QCOMPARE(withDropbox.places().at(0).toMap().value("icon").toString(), QString("documents"));
         // Omarchy's folder shows Omarchy's mark, from the app's resources.
-        QCOMPARE(withDropbox.places().at(2).toMap().value("name").toString(), QString("Omarchy"));
+        QCOMPARE(withDropbox.places().at(2).toMap().value("name").toString(), QString("omarchy"));
         QCOMPARE(withDropbox.places().at(2).toMap().value("icon").toString(), QString(":/omarchy.svg"));
         QVERIFY(QFile::exists(":/omarchy.svg"));
     }
@@ -220,23 +220,21 @@ private slots:
             return list;
         };
 
-        // Unique lowercase folders still capitalize, while colliding
-        // case-distinct folders keep their exact original names.
+        // Both unique and case-distinct names match their paths.
         Places places(home.path());
-        QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work", "work"}));
+        QCOMPARE(names(places), QStringList({"go", "omarchy", "Work", "work"}));
         QCOMPARE(paths(places), QStringList({home.filePath("go"), home.filePath("omarchy"),
                                              home.filePath("Work"), home.filePath("work")}));
 
-        // Hiding one of a colliding pair clears the collision for the
-        // remaining visible folder.
+        // Hiding one folder must not change its sibling's label.
         places.hideFromHome(home.filePath("Work"));
-        QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work"}));
+        QCOMPARE(names(places), QStringList({"go", "omarchy", "work"}));
         QCOMPARE(paths(places), QStringList({home.filePath("go"), home.filePath("omarchy"),
                                              home.filePath("work")}));
 
         // Showing it again restores the exact names for both.
         places.showInHome(home.filePath("Work"));
-        QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work", "work"}));
+        QCOMPARE(names(places), QStringList({"go", "omarchy", "Work", "work"}));
     }
 
     void importingPinsReportsWhenFolioCannotSaveThem()
@@ -570,7 +568,7 @@ private slots:
             return list;
         };
         Places places(home.path());
-        QCOMPARE(names(places), QStringList({"Dropbox", "Elsewhere", "Go", "Work"}));
+        QCOMPARE(names(places), QStringList({"Dropbox", "Elsewhere", "go", "Work"}));
 
         places.hideFromHome(home.filePath("go"));
         QCOMPARE(names(places), QStringList({"Dropbox", "Elsewhere", "Work"}));
@@ -596,7 +594,7 @@ private slots:
 
         // Shown in Home again, it's there rather than among the pins.
         places.showInHome(home.filePath("golang"));
-        QCOMPARE(names(places), QStringList({"Dropbox", "Elsewhere", "Golang", "Work"}));
+        QCOMPARE(names(places), QStringList({"Dropbox", "Elsewhere", "golang", "Work"}));
         QVERIFY(!places.hiddenFromHome(home.filePath("golang")));
         QCOMPARE(places.pinned().size(), 0);
 
