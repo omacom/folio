@@ -386,8 +386,14 @@ Rectangle {
             FactLabel { visible: opensWith.visible; text: qsTr("Opens with") }
             PlainButton {
                 id: opensWith
-                // Read again after picking one, which changes the default.
+                // Read again after picking one, which changes the default, here
+                // or from Open With's Other Application….
                 property int picked: 0
+                Connections {
+                    target: pane.folderPane ? pane.folderPane.paneFileOps : null
+                    ignoreUnknownSignals: true
+                    function onDefaultAppChanged() { opensWith.picked++ }
+                }
                 readonly property var apps: {
                     picked
                     return pane.hasItem && !pane.isDir && !pane.trashed && !pane.pluginItem && !pane.invalidLink && pane.folderPane
