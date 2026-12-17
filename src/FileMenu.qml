@@ -14,6 +14,10 @@ FolioMenu {
     id: fileMenu
     trackShift: true
 
+    // The window's Shortcuts, for the keys beside each entry; alone, the
+    // built-in ones.
+    property var bindings: null
+    function shortcutLabel(action, fallback) { return bindings ? bindings.label(action) : fallback }
     // What was clicked ({path, name, isDir}), or null for empty space.
     property var target: null
     // The folder the click happened in.
@@ -108,7 +112,7 @@ FolioMenu {
     FolioMenuItem {
         shown: !fileMenu.forItem && fileOps.undoName.length > 0
         text: fileOps.undoName
-        keys: "Ctrl+Z"
+        keys: fileMenu.shortcutLabel("undo", "Ctrl+Z")
         onTriggered: fileOps.undo()
     }
     MenuLine { shown: !fileMenu.forItem && fileOps.undoName.length > 0 }
@@ -131,7 +135,7 @@ FolioMenu {
         //: %1 is the name of the app the file opens in, like "Plain".
         text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.extractsOnOpen ? qsTr("Extract")
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
-        keys: "⏎"
+        keys: fileMenu.shortcutLabel("open", "⏎")
         onTriggered: backend.open(fileMenu.target.path)
     }
     // Every app that says it can open this type, the default first.
@@ -159,13 +163,13 @@ FolioMenu {
     FolioMenuItem {
         shown: fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Preview")
-        keys: "Space"
+        keys: fileMenu.shortcutLabel("preview", "Space")
         onTriggered: backend.togglePreview(fileMenu.target.path)
     }
     FolioMenuItem {
         shown: fileMenu.forFolder
         text: fileMenu.forFolder && places.isPinned(fileMenu.target.path) ? qsTr("Unpin") : qsTr("Pin")
-        keys: "Ctrl+P"
+        keys: fileMenu.shortcutLabel("pin", "Ctrl+P")
         onTriggered: fileMenu.pinRequested(fileMenu.target.path)
     }
     // A folder of home's hidden from its sidebar section goes back there.
@@ -178,44 +182,44 @@ FolioMenu {
     FolioMenuItem {
         shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Rename…")
-        keys: "F2"
+        keys: fileMenu.shortcutLabel("rename", "F2")
         onTriggered: fileMenu.renameRequested(fileMenu.target)
     }
     FolioMenuItem {
         shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Duplicate")
-        keys: "Ctrl+Shift+D"
+        keys: fileMenu.shortcutLabel("duplicate", "Ctrl+Shift+D")
         onTriggered: fileOps.duplicate(fileMenu.target.path)
     }
     FolioMenuItem {
         shown: fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Copy")
-        keys: "Ctrl+C"
+        keys: fileMenu.shortcutLabel("copy", "Ctrl+C")
         onTriggered: fileOps.copy(fileMenu.paths)
     }
     FolioMenuItem {
         shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Cut")
-        keys: "Ctrl+X"
+        keys: fileMenu.shortcutLabel("cut", "Ctrl+X")
         onTriggered: fileOps.cut(fileMenu.paths)
     }
     FolioMenuItem {
         shown: !fileMenu.trashView && (!fileMenu.forItem || fileMenu.forFolder)
         text: fileMenu.forFolder ? qsTr("Paste Into Folder") : qsTr("Paste")
-        keys: fileMenu.forItem ? "" : "Ctrl+V"
+        keys: fileMenu.forItem ? "" : fileMenu.shortcutLabel("paste", "Ctrl+V")
         enabled: fileOps.canPaste
         onTriggered: fileOps.paste(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
     }
     FolioMenuItem {
         shown: fileMenu.forFiles
         text: qsTr("Copy Path")
-        keys: "Ctrl+Shift+C"
+        keys: fileMenu.shortcutLabel("copyPath", "Ctrl+Shift+C")
         onTriggered: fileOps.yank(fileMenu.forItem ? fileMenu.paths : [fileMenu.folder])
     }
     FolioMenuItem {
         shown: !fileMenu.forItem && !fileMenu.trashView
         text: qsTr("New Folder")
-        keys: "Ctrl+Shift+N"
+        keys: fileMenu.shortcutLabel("newFolder", "Ctrl+Shift+N")
         onTriggered: fileMenu.newFolderRequested(fileMenu.folder)
     }
     // In the trash nothing an item gets below shows, so no line opens it.
@@ -334,7 +338,7 @@ FolioMenu {
     FolioMenuItem {
         shown: !fileMenu.forItem
         text: backend.folder.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files")
-        keys: "Ctrl+H"
+        keys: fileMenu.shortcutLabel("showHidden", "Ctrl+H")
         onTriggered: backend.folder.showHidden = !backend.folder.showHidden
     }
     MenuLine { shown: fileMenu.forItem && fileMenu.forFiles }
@@ -346,7 +350,8 @@ FolioMenu {
         readonly property bool forGood: fileMenu.shifted || fileMenu.trashView
         shown: fileMenu.forItem && fileMenu.forFiles
         text: forGood ? qsTr("Delete…") : qsTr("Trash")
-        keys: fileMenu.trashView ? "Delete" : forGood ? "Shift+Delete" : "Delete"
+        keys: forGood && !fileMenu.trashView ? fileMenu.shortcutLabel("deletePermanently", "Shift+Delete")
+                                              : fileMenu.shortcutLabel("trash", "Delete")
         onTriggered: forGood ? fileMenu.deleteRequested(fileMenu.paths) : fileOps.trash(fileMenu.paths)
     }
 }

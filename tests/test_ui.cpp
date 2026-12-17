@@ -1212,6 +1212,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -1281,6 +1282,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -1329,19 +1331,22 @@ private slots:
         QFile qml(QFINDTESTDATA("../src/FolderPane.qml"));
         QVERIFY(qml.open(QIODevice::ReadOnly));
         const QRegularExpression shortcut("^\\s*Shortcut \\{ sequences?: \\[?(.*?)\\]?; enabled: ");
-        const QRegularExpression item("\"([^\"]+)\"|StandardKey\\.(\\w+)");
-        const QMetaEnum standard = QMetaEnum::fromType<QKeySequence::StandardKey>();
+        const QRegularExpression action("^shortcuts\\.sequences\\(\"(\\w+)\"\\)$");
         QHash<QKeySequence, QString> bound;
         int count = 0;
         for (const QString &line : QString::fromUtf8(qml.readAll()).split('\n')) {
             const auto found = shortcut.match(line);
             if (!found.hasMatch())
                 continue;
-            for (auto it = item.globalMatch(found.captured(1)); it.hasNext();) {
-                const auto key = it.next();
-                const QList<QKeySequence> sequences = key.captured(1).isEmpty()
-                    ? QKeySequence::keyBindings(QKeySequence::StandardKey(standard.keyToValue(key.captured(2).toLatin1())))
-                    : QList<QKeySequence>{QKeySequence(key.captured(1))};
+            // An action's built-in keys, or a key of the pane's own.
+            const auto named = action.match(found.captured(1));
+            const QVariantList keys = named.hasMatch() ? builtInShortcuts.sequences(named.captured(1))
+                                                       : QVariantList{found.captured(1).remove('"')};
+            QVERIFY2(!keys.isEmpty(), qPrintable(line.trimmed()));
+            for (const QVariant &key : keys) {
+                const QList<QKeySequence> sequences = key.typeId() == QMetaType::Int
+                    ? QKeySequence::keyBindings(QKeySequence::StandardKey(key.toInt()))
+                    : QList<QKeySequence>{QKeySequence(key.toString())};
                 for (const QKeySequence &sequence : sequences) {
                     QVERIFY2(!bound.contains(sequence),
                              qPrintable(sequence.toString() + " is bound by both " + bound.value(sequence) + " and " + line.trimmed()));
@@ -1352,6 +1357,279 @@ private slots:
         }
         QVERIFY(count > 30);
         QVERIFY(bound.contains(QKeySequence("Shift+Del")));
+    }
+
+    void shortcutsReadOnlyWhatFolioConfSays()
+    {
+        // No file: the built-in keys, and none made.
+        const QString conf = slotConfig->filePath("shortcuts.conf");
+        {
+            Shortcuts keys(conf);
+            QVERIFY(!keys.isCustom("reload"));
+            QCOMPARE(keys.sequences("reload"), QVariantList({"F5", "Refresh"}));
+            QCOMPARE(keys.sequences("copy"), QVariantList({int(QKeySequence::Copy)}));
+            QCOMPARE(keys.keycaps("editPath"), QVariantList({QVariantList{"Ctrl", "L"}, QVariantList{"Alt", "D"}}));
+            QCOMPARE(keys.label("deletePermanently"), QStringLiteral("Shift+Delete"));
+        }
+        QVERIFY(!QFile::exists(conf));
+
+        const QByteArray written = "[shortcuts]\n"
+                                   "reload=R, F5\n"
+                                   "showHidden=H\n"
+                                   "sortPrevious=Ctrl+Shift+R\n"
+                                   "editPath=Ctrl + K\n"
+                                   "search=+\n"
+                                   "zoomIn=Ctrl++\n"
+                                   "filter=\"Ctrl+,\"\n"
+                                   "rename=\n"
+                                   "nonsense=X\n";
+        write(conf, written);
+        {
+            Shortcuts keys(conf);
+            QVERIFY(keys.isCustom("reload"));
+            QCOMPARE(keys.sequences("reload"), QVariantList({"R", "F5"}));
+            QCOMPARE(keys.keycaps("reload"), QVariantList({QVariantList{"R"}, QVariantList{"F5"}}));
+            QCOMPARE(keys.label("reload"), QStringLiteral("R"));
+            QCOMPARE(keys.keycaps("showHidden"), QVariantList({QVariantList{"H"}}));
+            QCOMPARE(keys.keycaps("sortPrevious"), QVariantList({QVariantList{"Ctrl", "Shift", "R"}}));
+            QCOMPARE(keys.sequences("editPath"), QVariantList({"Ctrl+K"}));
+            QCOMPARE(keys.keycaps("editPath"), QVariantList({QVariantList{"Ctrl", "K"}}));
+            QCOMPARE(keys.sequences("search"), QVariantList({"+"}));
+            QCOMPARE(keys.keycaps("search"), QVariantList({QVariantList{"+"}}));
+            QCOMPARE(keys.sequences("zoomIn"), QVariantList({"Ctrl++"}));
+            QCOMPARE(keys.keycaps("zoomIn"), QVariantList({QVariantList{"Ctrl", "+"}}));
+            // Quoted, a comma is a key.
+            QCOMPARE(keys.keycaps("filter"), QVariantList({QVariantList{"Ctrl", ","}}));
+            // Empty is unset.
+            QVERIFY(!keys.isCustom("rename"));
+            QCOMPARE(keys.sequences("rename"), QVariantList({"F2"}));
+            // Untouched, and what Folio doesn't know is left alone.
+            QVERIFY(!keys.isCustom("copy"));
+            QVERIFY(!keys.isCustom("nonsense"));
+            QVERIFY(keys.sequences("nonsense").isEmpty());
+        }
+        QCOMPARE(Shortcuts::keysOf("Page Up"), QStringList({"Page Up"}));
+        QCOMPARE(contents(conf), written);
+    }
+
+    void customShortcutsActInBothPanesInsteadOfTheirDefaults()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a.txt"), "a");
+        write(dir.filePath("b.txt"), "b");
+        write(dir.filePath(".hidden"), "h");
+        write(Backend::settingsFile(), "[shortcuts]\nreload=R\nshowHidden=H\nviewGrid=G\neditPath=Ctrl+K\n"
+                                       "split=Ctrl+Shift+X\ncloseSplit=W\n");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1200, 640), 2);
+        QVERIFY(f.ready);
+        // Read once: what changes on disk now doesn't reach the split.
+        write(Backend::settingsFile(), "[shortcuts]\nshowHidden=J\n");
+
+        // Each old key does nothing; the new one acts.
+        const auto keysWork = [&](Backend *backend, QQuickItem *pane) {
+            FolderModel *folder = backend->folder();
+            pane->setProperty("viewMode", QStringLiteral("list"));
+            QTest::keyClick(f.window, Qt::Key_H, Qt::ControlModifier);
+            QVERIFY(!folder->showHidden());
+            QTest::keyClick(f.window, Qt::Key_H);
+            QVERIFY(folder->showHidden());
+            QTest::keyClick(f.window, Qt::Key_H);
+            QVERIFY(!folder->showHidden());
+
+            QTRY_VERIFY(!folder->property("loading").toBool());
+            QSignalSpy reloads(folder, &FolderModel::loadingChanged);
+            QTest::keyClick(f.window, Qt::Key_F5);
+            QCOMPARE(reloads.count(), 0);
+            QTest::keyClick(f.window, Qt::Key_R);
+            QVERIFY(reloads.count() > 0);
+
+            QTest::keyClick(f.window, Qt::Key_3, Qt::ControlModifier);
+            QCOMPARE(pane->property("viewMode").toString(), QStringLiteral("list"));
+            QTest::keyClick(f.window, Qt::Key_G);
+            QCOMPARE(pane->property("viewMode").toString(), QStringLiteral("grid"));
+
+            QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+            QVERIFY(!pane->property("editingPath").toBool());
+            QTest::keyClick(f.window, Qt::Key_K, Qt::ControlModifier);
+            QVERIFY(pane->property("editingPath").toBool());
+            QTest::keyClick(f.window, Qt::Key_Escape);
+            QTRY_VERIFY(!pane->property("editingPath").toBool());
+            QTRY_VERIFY(pane->hasActiveFocus());
+        };
+        keysWork(f.backend, f.pane);
+        QVERIFY(!QTest::currentTestFailed());
+
+        // From columns, which a new pane starts in.
+        f.pane->setProperty("viewMode", QStringLiteral("columns"));
+        QTest::keyClick(f.window, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        QVERIFY(!f.window->property("split").toBool());
+        QTest::keyClick(f.window, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(f.window->property("split").toBool());
+        auto *right = f.window->property("rightPane").value<QQuickItem *>();
+        QVERIFY(right && right != f.pane);
+        auto *rightBackend = right->property("paneBackend").value<Backend *>();
+        QVERIFY(rightBackend);
+        QTRY_COMPARE(rightBackend->folder()->count(), 2);
+        QTRY_VERIFY(right->hasActiveFocus());
+        // The right pane has the same keys, H among them, not J.
+        keysWork(rightBackend, right);
+        QVERIFY(!QTest::currentTestFailed());
+
+        QTest::keyClick(f.window, Qt::Key_W, Qt::ControlModifier);
+        QVERIFY(f.window->property("split").toBool());
+        QTest::keyClick(f.window, Qt::Key_W);
+        QTRY_VERIFY(!f.window->property("split").toBool());
+        f.pane->setProperty("viewMode", QStringLiteral("list"));
+    }
+
+    void bareLetterShortcutsStandAsideWhileTyping()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("arhw.txt"), "a");
+        write(dir.filePath("b.txt"), "b");
+        write(Backend::settingsFile(), "[shortcuts]\nreload=R\nshowHidden=H\ncloseSplit=W\n");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1200, 640), 2, 300);
+        QVERIFY(f.ready);
+        QQuickItem *pane = f.rightPane;
+        FolderModel *folder = f.rightBackend->folder();
+        QTRY_VERIFY(pane->hasActiveFocus());
+        const auto typed = [&] { return f.window->activeFocusItem()->property("text").toString(); };
+        const auto untouched = [&] {
+            QVERIFY(!folder->showHidden());
+            QVERIFY(f.window->property("split").toBool());
+        };
+
+        // Narrowing, from a letter typed over the files.
+        typeText(f.window, "arhw");
+        QTRY_COMPARE(folder->property("narrow").toString(), QStringLiteral("arhw"));
+        untouched();
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("typing").toBool());
+
+        // Searching.
+        QTest::keyClick(f.window, Qt::Key_Slash);
+        QTRY_VERIFY(pane->property("typing").toBool());
+        typeText(f.window, "rhw");
+        QCOMPARE(typed(), QStringLiteral("rhw"));
+        untouched();
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("typing").toBool());
+
+        // The path bar.
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pane->property("editingPath").toBool());
+        typeText(f.window, "rhw");
+        QCOMPARE(typed(), QStringLiteral("rhw"));
+        untouched();
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("typing").toBool());
+
+        // Renaming.
+        QTRY_VERIFY(pane->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_VERIFY(!pane->property("current").toMap().value("path").toString().isEmpty());
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        typeText(f.window, "rhw");
+        QVERIFY2(typed().startsWith("rhw"), qPrintable(typed()));
+        untouched();
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QMetaObject::invokeMethod(f.window, "closeSplit");
+    }
+
+    void helpAndFileMenuShowTheKeysInFolioConf()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a.txt"), "a");
+        write(Backend::settingsFile(), "[shortcuts]\nshowHidden=H\nviewGrid=G\nreload=R, F5\nrename=Ctrl+R, F2\n"
+                                       "zoomIn=Ctrl++\nsearch=+\nback=Alt+B\n");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1600, 900), 1);
+        QVERIFY(f.ready);
+
+        f.window->setProperty("helpVisible", true);
+        QQuickItem *overlay = nullptr;
+        QTRY_VERIFY((overlay = findVisibleItem(f.window->contentItem(), [](QQuickItem *item) {
+                         return QString::fromLatin1(item->metaObject()->className()).startsWith("HelpOverlay");
+                     })));
+        const auto row = [&](const QString &description) {
+            QVariant groups = overlay->property("groups");
+            if (groups.metaType() == QMetaType::fromType<QJSValue>())
+                groups = groups.value<QJSValue>().toVariant();
+            QList<QStringList> ways;
+            for (const QVariant &group : groups.toList())
+                for (const QVariant &shortcut : group.toMap().value("shortcuts").toList())
+                    if (shortcut.toList().value(0).toString() == description)
+                        for (const QVariant &way : shortcut.toList().value(1).toList())
+                            ways << way.toStringList();
+            return ways;
+        };
+        using Ways = QList<QStringList>;
+        QCOMPARE(row("Show hidden files"), Ways({{"H"}}));
+        QCOMPARE(row("Columns, list or grid"), Ways({{"Ctrl", "1"}, {"Ctrl", "2"}, {"G"}}));
+        QCOMPARE(row("Reload"), Ways({{"R"}, {"F5"}}));
+        QCOMPARE(row("Rename"), Ways({{"Ctrl", "R"}, {"F2"}}));
+        QCOMPARE(row("Bigger, smaller or normal tiles and rows"), Ways({{"Ctrl", "+"}, {"Ctrl", "-"}, {"Ctrl", "0"}}));
+        QCOMPARE(row("Search this folder and below"), Ways({{"+"}}));
+        QCOMPARE(row("Search by extension, alone or after a name"), Ways({{"+", "~ext:jpg,png"}}));
+        QCOMPARE(row("Back / forward"), Ways({{"Alt", "B"}, {"Alt", "→"}}));
+        QCOMPARE(row("Copy, cut, paste"), Ways({{"Ctrl", "C"}, {"Ctrl", "X"}, {"Ctrl", "V"}}));
+        f.window->setProperty("helpVisible", false);
+        QTRY_VERIFY(f.pane->hasActiveFocus());
+
+        // Reopening the overlay keeps the configured keys too.
+        f.window->setProperty("helpVisible", true);
+        overlay = nullptr;
+        QTRY_VERIFY((overlay = findVisibleItem(f.window->contentItem(), [](QQuickItem *item) {
+                         return QString::fromLatin1(item->metaObject()->className()).startsWith("HelpOverlay");
+                     })));
+        QCOMPARE(row("Reload"), Ways({{"R"}, {"F5"}}));
+        f.window->setProperty("helpVisible", false);
+        QTRY_VERIFY(f.pane->hasActiveFocus());
+
+        // The menu for the folder, built with every entry, shown or not.
+        QMetaObject::invokeMethod(f.pane, "showFileMenu", Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, dir.path()),
+                                  Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, false));
+        QObject *menu = nullptr;
+        for (QObject *child : f.pane->findChildren<QObject *>())
+            if (QString::fromLatin1(child->metaObject()->className()).startsWith("FileMenu"))
+                menu = child;
+        QVERIFY(menu);
+        QHash<QString, QString> keys;
+        for (int i = 0; i < menu->property("count").toInt(); ++i)
+            if (QQuickItem *entry = menuItemAt(menu, i))
+                keys.insert(entry->property("text").toString(), entry->property("keys").toString());
+        QCOMPARE(keys.value("Rename…"), QStringLiteral("Ctrl+R"));
+        QCOMPARE(keys.value("Show Hidden Files"), QStringLiteral("H"));
+        QCOMPARE(keys.value("Copy"), QStringLiteral("Ctrl+C"));
+        QMetaObject::invokeMethod(menu, "close");
+    }
+
+    void folioConfShortcutsAreNeverWritten()
+    {
+        // Folio's own settings and the shortcuts in one file, as installed.
+        Backend::setSettingsFile(QSettings().fileName());
+        const QString conf = Backend::settingsFile();
+        QTemporaryDir dir;
+        write(dir.filePath("a.txt"), "a");
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(900, 600), 1);
+            QVERIFY(f.ready);
+            f.window->setProperty("zoom", 1.25);
+        }
+        QTRY_VERIFY(contents(conf).contains("zoom=1.25"));
+        QVERIFY(!contents(conf).contains("shortcuts"));
+
+        // Keys added while Folio runs are still there after it closes.
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(900, 600), 1);
+            QVERIFY(f.ready);
+            write(conf, contents(conf) + "\n[shortcuts]\nreload=R\nshowHidden=H\n");
+            f.window->setProperty("zoom", 1.5);
+        }
+        QTRY_VERIFY(contents(conf).contains("zoom=1.5"));
+        QVERIFY(contents(conf).contains("reload=R"));
+        QVERIFY(contents(conf).contains("showHidden=H"));
     }
 
     void cutItemsDrawDimmerInEveryView()
@@ -1877,6 +2155,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -2275,6 +2554,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -2466,6 +2746,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -2548,6 +2829,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -2784,6 +3066,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -4808,6 +5091,7 @@ private slots:
         host.setContextProperty("backend", &backend);
         host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
         host.setContextProperty("theme", &theme);
+        host.setContextProperty("shortcuts", &builtInShortcuts);
         host.setContextProperty("realFileOps", &realFileOps);
         host.setContextProperty("plugins", &bundled);
         host.setContextProperty("translator", &translator);
@@ -6318,6 +6602,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("places", &places);
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("plugins", pluginHost.get());
@@ -6678,6 +6963,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &bundled);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -7008,6 +7294,7 @@ private slots:
 
         QmlTestHost host;
         host.setContextProperty("theme", &theme);
+        host.setContextProperty("shortcuts", &builtInShortcuts);
         host.setContextProperty("translator", &translator);
         host.setContextProperty("backend", &backend);
         host.setContextProperty("places", &places);
