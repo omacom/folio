@@ -7104,6 +7104,95 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
+    // The sidebar's edge drags it wider or narrower, between a width its rows
+    // still read at and two fifths of the window. The width is remembered, and
+    // a double click on the edge puts it back as it came.
+    void sidebarResizesFromItsEdgeAndRemembersItsWidth()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("Work/alpha"));
+        const QString work = home.filePath("Work");
+        const auto drag = [](FolioWindowFixture &f, int by) {
+            auto *edge = f.window->findChild<QQuickItem *>("sidebarEdge");
+            QVERIFY(edge);
+            const QPoint from = edge->mapToScene(QPointF(edge->width() / 2, edge->height() / 2)).toPoint();
+            QTest::mousePress(f.window, Qt::LeftButton, {}, from);
+            QTest::mouseMove(f.window, from + QPoint(by / 2, 0));
+            QTest::mouseMove(f.window, from + QPoint(by, 0));
+            QTest::mouseRelease(f.window, Qt::LeftButton, {}, from + QPoint(by, 0));
+        };
+        {
+            FolioWindowFixture f(home.path(), work, QStringLiteral("columns"), QSize(1100, 640), 1);
+            QVERIFY(f.ready);
+            QCOMPARE(f.sidebar->width(), 190.0);
+
+            // 1. The files follow the edge as it's dragged, and the path bar
+            //    still starts at the window's edge.
+            drag(f, 60);
+            QTRY_COMPARE(f.sidebar->width(), 250.0);
+            QTRY_COMPARE(f.pane->mapToScene(QPointF(0, 0)).x(), 251.0);
+            QCOMPARE(f.pane->property("barLeft").toInt(), 251);
+            drag(f, -30);
+            QTRY_COMPARE(f.sidebar->width(), 220.0);
+
+            // 2. It stops where its rows and the buttons at its foot still
+            //    fit, and at two fifths of the window.
+            drag(f, -600);
+            QTRY_COMPARE(f.sidebar->width(), 140.0);
+            QQuickItem *buttons = findViewButtons(f.sidebar);
+            QVERIFY(buttons);
+            QVERIFY(buttons->width() <= f.sidebar->width());
+            drag(f, 900);
+            QTRY_COMPARE(f.sidebar->width(), 440.0);
+
+            // 3. A window too narrow for the width chosen shows less of it,
+            //    and all of it again once there's room.
+            f.window->resize(800, 640);
+            QTRY_COMPARE(f.sidebar->width(), 320.0);
+            QCOMPARE(f.window->property("sidebarWidth").toReal(), 440.0);
+            f.window->resize(1100, 640);
+            QTRY_COMPARE(f.sidebar->width(), 440.0);
+
+            // 4. A double click on the edge puts it back as it came.
+            auto *edge = f.window->findChild<QQuickItem *>("sidebarEdge");
+            QVERIFY(edge);
+            QTest::mouseDClick(f.window, Qt::LeftButton, {},
+                               edge->mapToScene(QPointF(edge->width() / 2, edge->height() / 2)).toPoint());
+            QTRY_COMPARE(f.sidebar->width(), 190.0);
+
+            // 5. Mirrored, the sidebar is on the right and grows to the left.
+            const Qt::LayoutDirection savedDir = QGuiApplication::layoutDirection();
+            const auto restoreDir = qScopeGuard([savedDir] { QGuiApplication::setLayoutDirection(savedDir); });
+            QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+            QTRY_VERIFY(f.sidebar->mapToScene(QPointF(0, 0)).x() > f.window->width() / 2);
+            drag(f, -45);
+            QTRY_COMPARE(f.sidebar->width(), 235.0);
+            QTRY_COMPARE(f.sidebar->mapToScene(QPointF(0, 0)).x(), 1100.0 - 235.0);
+            QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+            QTRY_COMPARE(f.sidebar->mapToScene(QPointF(0, 0)).x(), 0.0);
+
+            // 6. The width is kept with the view, in the settings.
+            QTRY_COMPARE(QSettings().value("sidebarWidth").toReal(), 235.0);
+        }
+
+        // 7. The next window opens with the sidebar as wide as it was left,
+        //    scaled with the text.
+        FolioWindowFixture again(home.path(), work, QStringLiteral("columns"), QSize(1100, 640), 1);
+        QVERIFY(again.ready);
+        QTRY_COMPARE(again.sidebar->width(), 235.0);
+        QTemporaryDir configDir;
+        QVERIFY(configDir.isValid());
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", configDir.path());
+        QVERIFY(QDir(configDir.path()).mkpath("omarchy"));
+        write(configDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 24\n");
+        again.theme.followSystemFont();
+        QTRY_COMPARE_WITH_TIMEOUT(again.theme.textScale(), 2.0, 2000);
+        QTRY_COMPARE(again.sidebar->width(), 440.0);
+        drag(again, -80);
+        QTRY_COMPARE(again.sidebar->width(), 360.0);
+        QCOMPARE(again.window->property("sidebarWidth").toReal(), 180.0);
+    }
+
     // The path bar's back and forward buttons go through the history, as
     // Alt+← and Alt+→ do, and are greyed out with nowhere to go.
     void pathBarBackAndForwardButtons()
