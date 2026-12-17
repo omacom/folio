@@ -5,11 +5,11 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 
-// Omarchy's 49 language codes (matching scripts/i18n-sync.py).
+// Omarchy's 50 language codes (matching scripts/i18n-sync.py).
 static const QStringList &omarchyLanguageCodes()
 {
     static const QStringList codes{"ar", "bg", "bn", "ca", "cs", "da", "de", "el", "es-MX", "et", "fa", "fi", "fil",
-                                   "fr", "ga", "he", "hi", "hr", "hu", "id", "is", "it", "ja", "ko", "lt", "lv", "ms",
+                                   "fr", "ga", "he", "hi", "hr", "hu", "id", "is", "it", "ja", "ko", "ky", "lt", "lv", "ms",
                                    "nl", "no", "pl", "pt", "pt-BR", "ro", "ru", "si", "sk", "sl", "sr", "sv", "sw",
                                    "ta", "th", "tr", "uk", "ur", "uz", "vi", "zh-CN", "zh-TW"};
     return codes;
@@ -147,7 +147,7 @@ static QStringList placeholders(const QString &text)
 // forms that don't fit the language's rule. A string a catalog lacks, or
 // one en.json no longer has, is work for the translation sync
 // (scripts/i18n-sync.py), not a problem: the app shows the English
-// meanwhile, so a change to the English never waits on 49 languages.
+// meanwhile, so a change to the English never waits on 50 languages.
 static QStringList catalogProblems(const QString &folder)
 {
     const QStringList &codes = omarchyLanguageCodes();
@@ -471,6 +471,43 @@ private slots:
                      qPrintable(QString("%1: Python PLURALS [%2] != C++ Translator::pluralCategory [%3]")
                                     .arg(code, pySorted.join(", "), cppSorted.join(", "))));
         }
+    }
+
+    // A community-translated language with strings pending stays out of the
+    // queue the sync hands to Muse, while `pending --locale` still lists it
+    // for its translator.
+    void syncLeavesCommunityLanguagesToTheirTranslator()
+    {
+        const QString python = QStandardPaths::findExecutable("python3");
+        if (python.isEmpty())
+            QSKIP("python3 not installed");
+
+        const QString scriptPath = QFileInfo(sourceFolder() + "/../scripts/i18n-sync.py").absoluteFilePath();
+        QProcess proc;
+        proc.start(python, {
+            "-c",
+            "import argparse, contextlib, importlib.util, io, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('i18n_sync', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "code = 'ky'\n"
+            "read = mod.read_json\n"
+            "mod.read_json = lambda path, default=None: {} if mod.Path(path).name == code + '.json' else read(path, default)\n"
+            "def queue(locale):\n"
+            "    out = io.StringIO()\n"
+            "    with contextlib.redirect_stdout(out):\n"
+            "        mod.cmd_pending(argparse.Namespace(locale=locale))\n"
+            "    return json.loads(out.getvalue())['locales']\n"
+            "print(json.dumps({'all': queue(None), 'one': queue(code)}))\n",
+            scriptPath,
+        });
+        QVERIFY(proc.waitForFinished(10000));
+        QVERIFY2(proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(proc.readAllStandardError())));
+
+        const QJsonObject result = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
+        QVERIFY2(!result.value("all").toArray().contains("ky"), "ky was queued for Muse");
+        QVERIFY2(result.value("one").toArray().contains("ky"), "ky missing from pending --locale ky");
     }
 
     void translatorTakesDatesFromAnExplicitTimeLocale()

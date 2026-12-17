@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep Folio's 49 translations in step with its English catalogs: Folio's
+"""Keep Folio's 50 translations in step with its English catalogs: Folio's
 own (src/i18n) and each bundled plugin's (plugins/<id>/i18n).
 
 Subcommands:
@@ -38,19 +38,25 @@ RETRIES = 2
 BATCH = 40
 REFERENCE = 60
 
-# Omarchy's 49 translations (default/i18n/locales.json), by English name.
+# Omarchy's 50 translations (default/i18n/locales.json), by English name.
 LANGUAGES = {
     "ar": "Arabic", "bg": "Bulgarian", "bn": "Bengali", "ca": "Catalan", "cs": "Czech", "da": "Danish",
     "de": "German", "el": "Greek", "es-MX": "Mexican Spanish", "et": "Estonian", "fa": "Persian",
     "fi": "Finnish", "fil": "Filipino", "fr": "French", "ga": "Irish", "he": "Hebrew", "hi": "Hindi",
     "hr": "Croatian", "hu": "Hungarian", "id": "Indonesian", "is": "Icelandic", "it": "Italian",
-    "ja": "Japanese", "ko": "Korean", "lt": "Lithuanian", "lv": "Latvian", "ms": "Malay", "nl": "Dutch",
+    "ja": "Japanese", "ko": "Korean", "ky": "Kyrgyz", "lt": "Lithuanian", "lv": "Latvian", "ms": "Malay", "nl": "Dutch",
     "no": "Norwegian Bokmål", "pl": "Polish", "pt": "European Portuguese", "pt-BR": "Brazilian Portuguese",
     "ro": "Romanian", "ru": "Russian", "si": "Sinhala", "sk": "Slovak", "sl": "Slovenian", "sr": "Serbian",
     "sv": "Swedish", "sw": "Swahili", "ta": "Tamil", "th": "Thai", "tr": "Turkish", "uk": "Ukrainian",
     "ur": "Urdu", "uz": "Uzbek", "vi": "Vietnamese", "zh-CN": "Simplified Chinese",
     "zh-TW": "Traditional Chinese",
 }
+
+# Languages a community translator keeps up to date by hand, the way
+# Omarchy marks them "community" in default/i18n/locales.json: the sync
+# never queues them for Muse, and `pending --locale <code>` still lists
+# their queue for the translator.
+COMMUNITY = {"ky"}
 
 # The CLDR categories a plural entry needs in each language: every category
 # Translator::pluralCategory (src/translator.cpp) reaches, plus "other". The
@@ -155,7 +161,7 @@ def language(code):
 
 def cmd_pending(args):
     jobs = {}
-    for code in [language(args.locale)] if args.locale else LANGUAGES:
+    for code in [language(args.locale)] if args.locale else [code for code in LANGUAGES if code not in COMMUNITY]:
         pending = []
         seen_pending = set()
         stale = []

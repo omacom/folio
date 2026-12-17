@@ -1,0 +1,9 @@
+{
+  "Couldn't send to %1: %2": "%1 түзмөгүнө жөнөтүү болбоду: %2",
+  "Host": "Хост",
+  "Machines": "Түзмөктөр",
+  "No machines are online": "Тармакта бир да түзмөк жок",
+  "Sending to %1…": "%1 түзмөгүнө жөнөтүлүүдө…",
+  "Taildrop": "Taildrop",
+  "Tailnet": "Tailnet"
+}
