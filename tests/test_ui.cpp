@@ -8266,6 +8266,187 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void sidebarRenameOnPinnedBookmarkUpdatesAliasOnly()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString workDir = home.filePath("Work");
+        const QString publicHtml = home.filePath("Work/public_html");
+        const QString hypeDir = home.filePath("Work/hype");
+        const QString regularDir = home.filePath("Work/regular");
+        const QString docsDir = home.filePath("Docs");
+        for (const QString &dir : {publicHtml, hypeDir, regularDir, docsDir})
+            QVERIFY(QDir().mkpath(dir));
+
+        const QString bookmarksPath = home.filePath(".config/folio/bookmarks.json");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarksPath).absolutePath()));
+        const QJsonArray initial{
+            QJsonObject{{"uri", QString::fromLatin1(QUrl::fromLocalFile(publicHtml).toEncoded())}, {"label", ""}},
+            QJsonObject{{"uri", QString::fromLatin1(QUrl::fromLocalFile(hypeDir).toEncoded())}, {"label", "Slides"}},
+        };
+        write(bookmarksPath, QJsonDocument(initial).toJson());
+
+        FolioWindowFixture f(home.path(), workDir, QStringLiteral("list"), QSize(1000, 640), 3);
+        QVERIFY(f.ready);
+
+        auto *fileOps = f.pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(fileOps);
+        FileOps::forgetHistory();
+
+        const auto sidebarRow = [&](const QString &label) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *item) {
+                return item->property("text").toString() == label
+                       && item->metaObject()->indexOfSignal("clicked()") >= 0;
+            });
+        };
+        const auto placeMenu = [&]() -> QObject * {
+            for (QQuickItem *child : f.sidebar->findChildren<QQuickItem *>()) {
+                if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml"))
+                    return child->property("item").value<QObject *>();
+            }
+            return nullptr;
+        };
+        const auto activeField = [&]() -> QQuickItem * {
+            return findVisibleItem(f.pane, [](QQuickItem *item) {
+                return item->inherits("QQuickTextInput") && item->hasActiveFocus();
+            });
+        };
+        const auto readLabels = [&]() -> QHash<QString, QString> {
+            QHash<QString, QString> labels;
+            QFile file(bookmarksPath);
+            if (!file.open(QIODevice::ReadOnly))
+                return labels;
+            for (const QJsonValue &value : QJsonDocument::fromJson(file.readAll()).array()) {
+                const QJsonObject obj = value.toObject();
+                const QUrl url(obj.value("uri").toString());
+                labels.insert(QDir::cleanPath(url.toLocalFile()), obj.value("label").toString());
+            }
+            return labels;
+        };
+
+        // 1. Right-clicking a pinned bookmark without a prior alias and choosing
+        //    Rename… updates only its bookmark label without touching disk.
+        QQuickItem *pinRow = nullptr;
+        QQuickItem *slidesRow = nullptr;
+        QTRY_VERIFY((pinRow = sidebarRow(QStringLiteral("public_html"))) != nullptr
+                    && (slidesRow = sidebarRow(QStringLiteral("Slides"))) != nullptr
+                    && pinRow->y() > 0 && slidesRow->y() > pinRow->y());
+        const QPoint pinPos = pinRow->mapToScene(QPointF(pinRow->width() / 2, pinRow->height() / 2)).toPoint();
+        QTest::mouseClick(f.window, Qt::RightButton, Qt::NoModifier, pinPos);
+        QObject *menu = nullptr;
+        QTRY_VERIFY((menu = placeMenu()) != nullptr && menu->property("visible").toBool());
+        QQuickItem *renameItem = nullptr;
+        QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, renameItem), Q_ARG(int, 0));
+        QVERIFY(renameItem);
+        QCOMPARE(renameItem->property("text").toString(), QStringLiteral("Rename…"));
+        QVERIFY(QMetaObject::invokeMethod(renameItem, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QQuickItem *field = nullptr;
+        QTRY_VERIFY((field = activeField()) != nullptr);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("public_html"));
+        QCOMPARE(field->property("selectedText").toString(), QStringLiteral("public_html"));
+
+        typeText(f.window, QStringLiteral("Production Site"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        QTRY_VERIFY(sidebarRow(QStringLiteral("Production Site")) != nullptr);
+        QVERIFY(QFileInfo(publicHtml).isDir());
+        QVERIFY(!QFileInfo::exists(home.filePath("Work/Production Site")));
+        QCOMPARE(fileOps->undoName(), QString());
+        QCOMPARE(readLabels().value(publicHtml), QStringLiteral("Production Site"));
+
+        // 2. Opening Rename… from the keyboard on a pin that already has a custom
+        //    alias pre-fills that alias and updates it without touching disk.
+        QVERIFY(QMetaObject::invokeMethod(f.sidebar, "focusSidebar"));
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        f.sidebar->setProperty("cursor", f.sidebar->property("pinnedAt").toInt() + 1);
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QTRY_VERIFY((field = activeField()) != nullptr);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("Slides"));
+        QCOMPARE(field->property("selectedText").toString(), QStringLiteral("Slides"));
+
+        typeText(f.window, QStringLiteral("Deck"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        QTRY_VERIFY(sidebarRow(QStringLiteral("Deck")) != nullptr);
+        QVERIFY(QFileInfo(hypeDir).isDir());
+        QVERIFY(!QFileInfo::exists(home.filePath("Work/Deck")));
+        QCOMPARE(readLabels().value(hypeDir), QStringLiteral("Deck"));
+
+        // 3. Typing the folder's default name resets the stored alias to empty.
+        QQuickItem *prodRow = nullptr;
+        QQuickItem *deckRow = nullptr;
+        QTRY_VERIFY((prodRow = sidebarRow(QStringLiteral("Production Site"))) != nullptr
+                    && (deckRow = sidebarRow(QStringLiteral("Deck"))) != nullptr
+                    && deckRow->y() > prodRow->y());
+        QTest::mouseClick(f.window, Qt::RightButton, Qt::NoModifier,
+                          deckRow->mapToScene(QPointF(deckRow->width() / 2, deckRow->height() / 2)).toPoint());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, renameItem), Q_ARG(int, 0));
+        QVERIFY(renameItem);
+        QVERIFY(QMetaObject::invokeMethod(renameItem, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QTRY_VERIFY((field = activeField()) != nullptr);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("Deck"));
+        typeText(f.window, QStringLiteral("hype"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QTRY_VERIFY(sidebarRow(QStringLiteral("hype")) != nullptr);
+        QVERIFY(QFileInfo(hypeDir).isDir());
+        QCOMPARE(readLabels().value(hypeDir), QString());
+
+        // 4. Regular folder rename in the file view still renames on disk.
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        const int regularRow = f.backend->folder()->indexOf(QStringLiteral("regular"));
+        QVERIFY(regularRow >= 0);
+        f.backend->showItem(regularDir);
+        QTRY_COMPARE(f.pane->property("currentIndex").toInt(), regularRow);
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QTRY_VERIFY((field = activeField()) != nullptr);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("regular"));
+        typeText(f.window, QStringLiteral("regular-renamed"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QTRY_VERIFY(QFileInfo(home.filePath("Work/regular-renamed")).isDir());
+        QVERIFY(!QFileInfo::exists(regularDir));
+
+        // 5. Home folder rename from the sidebar still renames the folder on disk.
+        QQuickItem *docsRow = nullptr;
+        QQuickItem *workRow = nullptr;
+        QTRY_VERIFY((docsRow = sidebarRow(QStringLiteral("Docs"))) != nullptr
+                    && (workRow = sidebarRow(QStringLiteral("Work"))) != nullptr
+                    && docsRow->y() > 0 && workRow->y() > docsRow->y());
+        QTest::mouseClick(f.window, Qt::RightButton, Qt::NoModifier,
+                          docsRow->mapToScene(QPointF(docsRow->width() / 2, docsRow->height() / 2)).toPoint());
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, renameItem), Q_ARG(int, 0));
+        QVERIFY(renameItem);
+        QVERIFY(QMetaObject::invokeMethod(renameItem, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QTRY_VERIFY((field = activeField()) != nullptr);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("Docs"));
+        typeText(f.window, QStringLiteral("Notes"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QTRY_VERIFY(QFileInfo(home.filePath("Notes")).isDir());
+        QVERIFY(!QFileInfo::exists(docsDir));
+    }
 };
 
 QTEST_MAIN(UiTests)
