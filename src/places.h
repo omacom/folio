@@ -18,12 +18,13 @@ struct FolioBookmark {
     QString label;
 };
 
-// The sidebar's own rows: the user's places, pinned folders, views and
-// drives (plugins add the rest). Each list is small, so it is handed to QML
-// as plain maps rather than a model.
+// The sidebar's own rows: the user's library and places, pinned folders,
+// views and drives (plugins add the rest). Each list is small, so it is
+// handed to QML as plain maps rather than a model.
 class Places : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString home READ home CONSTANT)
+    Q_PROPERTY(QVariantList library READ library NOTIFY changed)
     Q_PROPERTY(QVariantList places READ places NOTIFY changed)
     Q_PROPERTY(QVariantList pinned READ pinned NOTIFY changed)
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
@@ -36,6 +37,7 @@ public:
     explicit Places(const QString &home = {}, QObject *parent = nullptr);
 
     QString home() const { return m_home; }
+    QVariantList library() const { return m_library; }
     QVariantList places() const { return m_places; }
     QVariantList pinned() const { return m_pinned; }
     QVariantList views() const { return m_views; }
@@ -54,9 +56,10 @@ public:
     // Moves a pin to the row occupied by another pin.
     Q_INVOKABLE bool movePin(const QString &path, const QString &destination);
 
-    // Home's folders can be left out of its section (Hide in the sidebar's
-    // menu) and put back (Show in Home in the folder's own menu, in home).
-    // Kept by name in ~/.config/folio/hidden-in-home, a JSON array.
+    // Home's folders can be left out of the sidebar, its Library's as its
+    // Home's (Hide in the sidebar's menu), and put back (Show in Home in the
+    // folder's own menu, in home). Kept by name in
+    // ~/.config/folio/hidden-in-home, a JSON array.
     Q_INVOKABLE void hideFromHome(const QString &path);
     Q_INVOKABLE void showInHome(const QString &path);
     Q_INVOKABLE bool hiddenFromHome(const QString &path) const;
@@ -146,7 +149,7 @@ private:
 
     QString m_home;
     bool m_realHome;
-    QVariantList m_places, m_pinned, m_views, m_devices;
+    QVariantList m_library, m_places, m_pinned, m_views, m_devices;
     bool m_bookmarkImportFailureReported = false;
     // The names of home's folders left out of its section.
     QStringList m_hidden;

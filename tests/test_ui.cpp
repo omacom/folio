@@ -8132,6 +8132,94 @@ private slots:
         QTRY_VERIFY(backend->folder()->selectedPaths().isEmpty());
     }
 
+    // Home's Documents, Downloads, Music, Pictures and Videos are together in
+    // the sidebar's Library, above the rest of Home. Its rows take the
+    // keyboard, light up and have a menu as Home's do, and the section goes
+    // when its last folder is hidden.
+    void sidebarKeepsTheLibraryAboveHome()
+    {
+        QTemporaryDir home;
+        for (const char *dir : {"Documents/Letters", "Pictures", "apps", "Work"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        const QString documents = home.filePath("Documents");
+
+        FolioWindowFixture f(home.path(), home.filePath("Work"), QStringLiteral("columns"), QSize(1100, 640), 0);
+        QVERIFY(f.ready);
+        auto label = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text && it->metaObject()->indexOfProperty("first") >= 0;
+            });
+        };
+        auto row = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text && it->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        auto top = [&](QQuickItem *item) { return item->mapToItem(f.sidebar, QPointF(0, 0)).y(); };
+
+        // 1. Library, its folders, then Home and the others.
+        QQuickItem *library = nullptr;
+        QTRY_VERIFY((library = label("Library")) != nullptr);
+        QQuickItem *homeLabel = label("Home");
+        QVERIFY(homeLabel && row("Documents") && row("Pictures") && row("Apps") && row("Work"));
+        QCOMPARE(row("Documents")->property("glyph").toString(), QStringLiteral("documents"));
+        QCOMPARE(row("Pictures")->property("glyph").toString(), QStringLiteral("pictures"));
+        const qreal start = top(library);
+        QVERIFY(start < top(row("Documents")));
+        QVERIFY(top(row("Documents")) < top(row("Pictures")));
+        QVERIFY(top(row("Pictures")) < top(homeLabel));
+        QVERIFY(top(homeLabel) < top(row("Apps")));
+        QVERIFY(top(row("Apps")) < top(row("Work")));
+
+        // 2. The keyboard starts on the folder shown, moves up out of Home
+        //    into the Library, and ⏎ opens the row it's on.
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QTRY_VERIFY(row("Work")->property("keyed").toBool());
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(row("Apps")->property("keyed").toBool());
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(row("Pictures")->property("keyed").toBool());
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(row("Documents")->property("keyed").toBool());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), documents);
+        QTRY_VERIFY(!f.sidebar->hasActiveFocus());
+
+        // 3. Its row stays lit while the files are inside it.
+        f.backend->navigate(home.filePath("Documents/Letters"));
+        QTRY_COMPARE(f.backend->path(), home.filePath("Documents/Letters"));
+        QTRY_VERIFY(row("Documents")->property("active").toBool());
+        QVERIFY(!row("Pictures")->property("active").toBool());
+
+        // 4. Alt+⏎ opens the menu Home's folders have, whose Hide takes the
+        //    row out of the Library.
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QTRY_VERIFY(row("Documents")->property("keyed").toBool());
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QQuickItem *menuLoader = nullptr;
+        for (QQuickItem *child : f.sidebar->findChildren<QQuickItem *>())
+            if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml"))
+                menuLoader = child;
+        QVERIFY(menuLoader);
+        QTRY_VERIFY(menuLoader->property("active").toBool());
+        QObject *menu = menuLoader->property("item").value<QObject *>();
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QCOMPARE(menuItemAt(menu, 1)->property("text").toString(), QStringLiteral("Hide"));
+        clickMenuItem(f.window, menu, 1);
+        QTRY_VERIFY(!row("Documents"));
+        QVERIFY(f.places.hiddenFromHome(documents));
+        QVERIFY(label("Library") && row("Pictures"));
+
+        // 5. With nothing left in it the Library goes, and Home starts where
+        //    it did.
+        f.places.hideFromHome(home.filePath("Pictures"));
+        QTRY_VERIFY(!label("Library"));
+        QTRY_COMPARE(top(label("Home")), start);
+    }
+
     // Navigating with the keyboard suppresses mouse hover highlights, and
     // navigating with the mouse suppresses keyboard-only focus highlights.
     void keyboardNavigationHidesMouseHoverAndMouseHidesKeyboardHighlights()
