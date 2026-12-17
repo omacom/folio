@@ -1,6 +1,7 @@
 #include "thumbnails.h"
 #include "foldermodel.h"
 #include "mounter.h"
+#include "threemf.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -529,6 +530,12 @@ QImage Thumbnails::generate(const QString &path, const QString &mime, int pixels
             attempted = true;
             return pdfPage(path, pixels, m_patience, stop);
         }
+    }
+    // Without an installed 3MF thumbnailer, read the embedded static cover
+    // referenced by the package thumbnail relationship in `_rels/.rels`.
+    if (mime == "model/3mf") {
+        attempted = true;
+        return ThreeMf::thumbnail(path, pixels, stop);
     }
     return {};
 }

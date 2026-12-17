@@ -100,6 +100,28 @@ static QString unescaped(QByteArrayView line) {
     return QString::fromUtf8(name);
 }
 
+static void prepareArchiveProcess(QProcess &process) {
+    // UTF-8 names print as they are, whatever Folio's language.
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("LC_ALL", "C.UTF-8");
+    process.setProcessEnvironment(environment);
+    // No terminal or input to ask for a passphrase on, and stderr isn't read
+    // (leaving it piped risks unbounded buffering or pipe backpressure/deadlock
+    // when bsdtar emits large warnings).
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.setStandardErrorFile(QProcess::nullDevice());
+    process.setChildProcessModifier([] { ::setpgid(0, 0); });
+}
+
+static void stopArchiveProcess(QProcess &process) {
+    if (process.state() != QProcess::NotRunning) {
+        if (const qint64 pid = process.processId(); pid > 0)
+            ::kill(-pid_t(pid), SIGKILL);
+        process.kill();
+        process.waitForFinished(1000);
+    }
+}
+
 QString Previewer::archiveNames(const QString &path, int shown, bool *ok,
                                 const std::function<bool()> &stop) {
     if (stop && stop()) {
@@ -108,16 +130,7 @@ QString Previewer::archiveNames(const QString &path, int shown, bool *ok,
         return {};
     }
     QProcess bsdtar;
-    // UTF-8 names print as they are, whatever Folio's language.
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    environment.insert("LC_ALL", "C.UTF-8");
-    bsdtar.setProcessEnvironment(environment);
-    // No terminal or input to ask for a passphrase on, and stderr isn't read
-    // (leaving it piped risks unbounded buffering or pipe backpressure/deadlock
-    // when bsdtar emits large warnings).
-    bsdtar.setStandardInputFile(QProcess::nullDevice());
-    bsdtar.setStandardErrorFile(QProcess::nullDevice());
-    bsdtar.setChildProcessModifier([] { ::setpgid(0, 0); });
+    prepareArchiveProcess(bsdtar);
     // Pass a dummy passphrase so encrypted archives fail instead of opening
     // /dev/tty; an absolute path is never read as an option or "-" for stdin.
     bsdtar.start("bsdtar", {"--passphrase", "folio", "-tf", QFileInfo(path).absoluteFilePath()});
@@ -156,12 +169,7 @@ QString Previewer::archiveNames(const QString &path, int shown, bool *ok,
         }
     }
     const bool listed = !cancelled && (full || (done && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0));
-    if (bsdtar.state() != QProcess::NotRunning) {
-        if (const qint64 pid = bsdtar.processId(); pid > 0)
-            ::kill(-pid_t(pid), SIGKILL);
-        bsdtar.kill();
-        bsdtar.waitForFinished(1000);
-    }
+    stopArchiveProcess(bsdtar);
     if (cancelled) {
         if (ok)
             *ok = false;
@@ -171,6 +179,42 @@ QString Previewer::archiveNames(const QString &path, int shown, bool *ok,
     if (ok)
         *ok = succeeded;
     return succeeded ? names.join('\n') : tr("Couldn't list this archive.");
+}
+
+QByteArray Previewer::archiveMember(const QString &path, const QString &member, qsizetype limit,
+                                     const std::function<bool()> &stop) {
+    if (stop && stop())
+        return {};
+    // bsdtar accepts patterns. Quote their metacharacters so only the named
+    // member's bytes are returned.
+    QString pattern;
+    for (QChar ch : member) {
+        if (ch == '\\' || ch == '*' || ch == '?' || ch == '[' || ch == ']')
+            pattern += '\\';
+        pattern += ch;
+    }
+    QProcess process;
+    prepareArchiveProcess(process);
+    process.start("bsdtar", {"-qxOf", QFileInfo(path).absoluteFilePath(), "--no-recursion",
+                             "--passphrase", "folio", "--", pattern});
+    const QDeadlineTimer deadline(5000);
+    QByteArray bytes;
+    while (!stop || !stop()) {
+        bytes += process.read(limit + 1 - bytes.size());
+        if (bytes.size() > limit)
+            break;
+        if (process.state() == QProcess::NotRunning) {
+            if (process.error() == QProcess::FailedToStart || process.exitStatus() != QProcess::NormalExit
+                || process.exitCode() != 0)
+                return {};
+            return bytes;
+        }
+        if (deadline.hasExpired())
+            break;
+        process.waitForReadyRead(int(qMin<qint64>(50, deadline.remainingTime())));
+    }
+    stopArchiveProcess(process);
+    return {};
 }
 
 QString Previewer::readText(const QString &path, qint64 limit) {
