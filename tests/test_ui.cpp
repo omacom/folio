@@ -3370,6 +3370,86 @@ private slots:
         QVERIFY(flick->property("contentY").toReal() <= 1500.0 + 0.5);
     }
 
+    void bandStartsFromARowsBlankArea_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("columns") << QStringLiteral("columns");
+        QTest::newRow("list") << QStringLiteral("list");
+    }
+
+    // Rows fill the view's width, so a drag from a row's blank area, past
+    // its name, draws the rubber band; one on the picture or name drags it.
+    void bandStartsFromARowsBlankArea()
+    {
+        QFETCH(QString, viewMode);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QStringList paths;
+        for (int i = 1; i <= 6; ++i) {
+            paths << dir.filePath(QStringLiteral("f%1.txt").arg(i));
+            write(paths.last(), "x");
+        }
+        FolioWindowFixture f(dir.path(), dir.path(), viewMode, QSize(1000, 640), 6);
+        QVERIFY(f.ready);
+        QQuickWindow *window = f.window;
+        FolderModel *folder = f.backend->folder();
+
+        QQuickItem *rows[7] = {};
+        for (int n = 1; n <= 6; ++n)
+            QTRY_VERIFY((rows[n] = findVisibleItem(f.pane, [&](QQuickItem *item) {
+                return item->property("path").toString() == paths[n - 1] && item->height() > 0
+                    && item->metaObject()->indexOfMethod("grabsAt(QVariant)") >= 0;
+            })) != nullptr);
+        const auto onName = [&](int n) {
+            return rows[n]->mapToScene(QPointF(rows[n]->height() + 30, rows[n]->height() / 2)).toPoint();
+        };
+        const auto onBlank = [&](int n) {
+            return rows[n]->mapToScene(QPointF(rows[n]->width() - 24, rows[n]->height() / 2)).toPoint();
+        };
+        const auto grabs = [&](int n, const QPoint &at) {
+            QVariant result;
+            QMetaObject::invokeMethod(rows[n], "grabsAt", Q_RETURN_ARG(QVariant, result),
+                                      Q_ARG(QVariant, rows[n]->mapFromScene(at).x()));
+            return result.toBool();
+        };
+        QVERIFY(grabs(1, onName(1)));
+        QVERIFY(!grabs(1, onBlank(1)));
+        const auto selected = [&](QList<int> ns) {
+            QStringList want;
+            for (int n : ns)
+                want << paths[n - 1];
+            QStringList got = folder->selectedPaths();
+            got.sort();
+            return got == want;
+        };
+
+        // A click on the blank area still selects the row.
+        QTest::mouseMove(window, onBlank(5));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, onBlank(5));
+        QTRY_VERIFY(selected({5}));
+
+        // A drag from the second row's blank area to the fourth's.
+        QTest::mouseMove(window, onBlank(2));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, onBlank(2));
+        QTest::mouseMove(window, onBlank(2) + QPoint(0, 8));
+        for (int n = 3; n <= 4; ++n) {
+            QTest::mouseMove(window, onBlank(n));
+            QTest::qWait(20);
+        }
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, onBlank(4));
+        QTRY_VERIFY(selected({2, 3, 4}));
+
+        // With Ctrl, the band adds to what's selected.
+        QTest::mouseMove(window, onBlank(6));
+        QTest::mousePress(window, Qt::LeftButton, Qt::ControlModifier, onBlank(6));
+        QTest::mouseMove(window, onBlank(6) - QPoint(0, 8), -1);
+        QTest::mouseMove(window, onBlank(6) - QPoint(0, 2), -1);
+        QTest::mouseMove(window, onBlank(6) - QPoint(0, 10), -1);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::ControlModifier, onBlank(6) - QPoint(0, 10));
+        QTRY_VERIFY(selected({2, 3, 4, 6}));
+        closeAndFlush(window);
+    }
+
     void columnsBandSelectsFromEmptySpaceWithoutNegativeScroll()
     {
         QTemporaryDir dir;

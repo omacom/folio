@@ -18,6 +18,9 @@ ListView {
     // Rows scrolled out are given to the files scrolled in rather than made
     // anew, in both the list and the columns.
     reuseItems: true
+    // Its rubber band (see Band), which a drag from a row's open ground,
+    // past the name, draws.
+    property var band: null
     KineticScroll { target: view }
     ScrollBar.vertical: FolioScrollBar { }
 }
