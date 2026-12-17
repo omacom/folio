@@ -640,6 +640,121 @@ private slots:
         QTRY_VERIFY(!backend.folder()->loading());
     }
 
+    void typedWordsAreLookedUpInZoxide()
+    {
+        // Words that aren't a path are zoxide's to answer, best first and at
+        // most Zoxide::Limit of them, leaving out the folder shown; a folder
+        // the words name from here comes before them all.
+        QTemporaryDir home, stub;
+        const QString here = home.filePath("work");
+        QDir(home.path()).mkpath("work/notes");
+        QStringList known{here, home.filePath("work/notes"), home.path()};
+        for (int i = 0; i < 9; ++i)
+            known << "/srv/project-" + QString::number(i);
+        const auto restore = stubZoxide(stub.path(), known);
+        Backend backend(home.path());
+        backend.navigate(here);
+        Zoxide *zoxide = backend.zoxide();
+
+        backend.suggest("proj ect");
+        QVERIFY(zoxide->pending());
+        QTRY_COMPARE(zoxide->matches().size(), Zoxide::Limit);
+        QVERIFY(!zoxide->pending());
+        QCOMPARE(zoxide->text(), QString("proj ect"));
+        QTRY_VERIFY(zoxideRuns(stub.path()).contains("query --list --exclude " + here + " -- proj ect"));
+        const QVariantMap notes = zoxide->matches().at(0).toMap();
+        QCOMPARE(notes.value("path").toString(), home.filePath("work/notes"));
+        QCOMPARE(notes.value("name").toString(), QString("notes"));
+        QCOMPARE(notes.value("typed").toString(), QString("~/work/notes"));
+        QVERIFY(notes.value("folder").toBool());
+        const QVariantMap homeMatch = zoxide->matches().at(1).toMap();
+        QCOMPARE(homeMatch.value("name").toString(), QString("~"));
+        QCOMPARE(homeMatch.value("typed").toString(), QString("~"));
+        QCOMPARE(zoxide->matches().at(2).toMap().value("typed").toString(), QString("/srv/project-0"));
+
+        // "notes" is a folder here: it comes first, and only once.
+        backend.suggest("notes");
+        QTRY_COMPARE(zoxide->matches().size(), Zoxide::Limit);
+        QCOMPARE(zoxide->matches().at(0).toMap().value("path").toString(), home.filePath("work/notes"));
+        QCOMPARE(zoxide->matches().at(1).toMap().value("path").toString(), home.path());
+
+        // A path is the path bar's to complete, not zoxide's.
+        const int asked = zoxideRuns(stub.path()).size();
+        backend.suggest("~/wo");
+        QTRY_VERIFY(zoxide->matches().isEmpty());
+        backend.suggest("/srv");
+        backend.suggest("sftp://nas/");
+        QTest::qWait(100);
+        QVERIFY(zoxide->matches().isEmpty());
+        QCOMPARE(zoxideRuns(stub.path()).size(), asked);
+
+        backend.suggest("");
+        QTRY_VERIFY(!zoxide->matches().isEmpty());
+        // The same text looked up again, answered the same, still says
+        // when its lookup is over.
+        QSignalSpy changes(zoxide, &Zoxide::matchesChanged);
+        backend.suggest("");
+        QVERIFY(zoxide->pending());
+        QTRY_VERIFY(!zoxide->pending());
+        QCOMPARE(changes.size(), 2);
+        backend.stopSuggesting();
+        QVERIFY(zoxide->matches().isEmpty());
+    }
+
+    void typedWordsNeedNoZoxide()
+    {
+        // Without zoxide, a folder named from here is still suggested.
+        QTemporaryDir home;
+        QDir(home.path()).mkpath("notes");
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.suggest("notes");
+        QTRY_COMPARE(backend.zoxide()->matches().size(), 1);
+        backend.suggest("nothing-here");
+        QTRY_VERIFY(backend.zoxide()->matches().isEmpty());
+    }
+
+    void lookupsThatHangEnd()
+    {
+        // A zoxide that doesn't answer is ended, leaving what's known
+        // without it, so the path bar isn't held up.
+        QTemporaryDir home, stub;
+        QDir(home.path()).mkpath("notes");
+        const auto restore = stubZoxide(stub.path(), {"/srv/never"}, false, "30");
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.suggest("notes");
+        QVERIFY(backend.zoxide()->pending());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.zoxide()->pending(), Zoxide::Timeout + 3000);
+        QCOMPARE(backend.zoxide()->text(), QString("notes"));
+        QCOMPARE(backend.zoxide()->matches().size(), 1);
+        QCOMPARE(backend.zoxide()->matches().at(0).toMap().value("path").toString(), home.filePath("notes"));
+    }
+
+    void foldersGoneToAreAddedToZoxide()
+    {
+        // Each local folder gone to counts for zoxide, as a cd would; a view
+        // or the trash isn't a folder `z` could go to.
+        QTemporaryDir home, stub, data;
+        const auto restoreData = dataHomeAt(data.path());
+        QDir(home.path()).mkpath("a/b");
+        const auto restore = stubZoxide(stub.path(), {});
+        Backend backend(home.path());
+        backend.navigate(home.filePath("a"));
+        backend.navigate(home.filePath("a/b"));
+        backend.back();
+        backend.navigate(FolderModel::recentPath());
+        backend.navigate(QDir::cleanPath(FileOps::homeTrash() + "/files"));
+        QTRY_VERIFY(FolderModel::isTrash(backend.path()));
+        QTRY_COMPARE(zoxideRuns(stub.path()).size(), 3);
+        QTest::qWait(100);
+        const QStringList runs = zoxideRuns(stub.path());
+        QCOMPARE(runs.size(), 3);
+        QVERIFY(runs.contains("add -- " + home.filePath("a")));
+        QVERIFY(runs.contains("add -- " + home.filePath("a/b")));
+        QCOMPARE(runs.count("add -- " + home.filePath("a")), 2);
+    }
+
     void mountsGoByTheirServersName()
     {
         // A plugin's item gives its mount its own name (see
