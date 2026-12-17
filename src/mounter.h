@@ -52,6 +52,7 @@ public:
     static QString folderFor(const QString &url);
     // The folder `url` itself opens, inside its mount; empty when unknown.
     static QString destinationFor(const QString &url);
+    static QString homeFor(const QString &folder);
     // Each address mounted this session and the folder GVfs opened for it.
     static QHash<QString, QString> &known();
 
