@@ -12,6 +12,8 @@
 #include <functional>
 #include <memory>
 
+#include "openfolders.h"
+
 class Windows;
 
 // A filter an app offers: its name, and rules that are each a glob for the
@@ -81,6 +83,8 @@ class ChooserDialog : public QObject {
     Q_PROPERTY(QStringList filters READ filters CONSTANT)
     Q_PROPERTY(int filter READ filter WRITE setFilter NOTIFY filterChanged)
     Q_PROPERTY(QStringList patterns READ patterns NOTIFY filterChanged)
+    // The folders open elsewhere, for the sidebar; null without any to ask for.
+    Q_PROPERTY(OpenFolders *openFolders READ openFolders CONSTANT)
 
 public:
     // Sends the call's reply: 0 with the results, 1 cancelled, 2 failed.
@@ -98,6 +102,9 @@ public:
     int filter() const { return m_request.filter; }
     void setFilter(int filter);
     QStringList patterns() const { return m_request.patterns(); }
+    OpenFolders *openFolders() const { return m_openFolders; }
+    // Set before the window opens; the dialog owns it.
+    void setOpenFolders(OpenFolders *folders);
 
     Q_INVOKABLE QStringList answer(const QString &folder, const QStringList &picked, const QString &typed) const {
         return m_request.answer(folder, picked, typed);
@@ -126,6 +133,7 @@ private:
     QString m_caller;
     Reply m_reply;
     bool m_answered = false;
+    OpenFolders *m_openFolders = nullptr;
 };
 
 // org.freedesktop.impl.portal.FileChooser, which xdg-desktop-portal calls
