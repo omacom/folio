@@ -21,6 +21,9 @@ Item {
     required property string extension
     required property int itemCount
     required property string icon
+    // A folder a server shares is listed as an item, and drawn as the
+    // folder it opens as.
+    readonly property bool shared: kind === "item" && icon === "share"
     required property var size
     required property var modified
     required property bool selected
@@ -85,7 +88,7 @@ Item {
 
             Loader {
                 anchors.fill: parent
-                sourceComponent: tile.isDir ? folderArt : tile.kind === "item" ? itemArt : fileArt
+                sourceComponent: tile.isDir || tile.shared ? folderArt : tile.kind === "item" ? itemArt : fileArt
             }
 
         }

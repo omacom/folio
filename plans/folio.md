@@ -82,6 +82,10 @@ Done, tested, and verified offscreen:
 - Unmount and eject (removable drives, SFTP mounts) from the sidebar.
 - Taildrive shares listed under their machine once the tailnet's ACLs grant `drive:share`/`drive:access`; mounted as WebDAV through GVfs.
 - SMB/NFS/MTP keep working through the GVfs backends Omarchy already installs (`gvfs-smb`, `gvfs-nfs`, `gvfs-mtp`); MTP phones appear under Devices.
+- A Network view lists the SMB servers announced over mDNS (`_smb._tcp`), asked of Avahi over D-Bus when the view opens or reloads and never in the background; without Avahi the view says so. Servers that only answer WS-Discovery (stock Windows) aren't found, and are still reached by address.
+- A bare `smb://host` opens a view of the folders the host shares, since GVfs gives the host itself no folder; each share is mounted as it's opened, and the host stays the first crumb of everything inside it.
+- Other machines are pinned by address (`smb://nas/media`), so a pin outlives its mount; GTK bookmarks of addresses are imported as such pins.
+- A pinned machine is unmounted from its pin: while it's mounted its icon is the button, as a drive's is, and its menu has Unmount; a bare `smb://host` lets go of each of its shares. What's mounted is read from the names of GVfs's folders, whichever app mounted it, and again as `GVolumeMonitor` says a mount came or went, which is listened to only once a machine is pinned.
 
 ### 5. Agents and scripts
 

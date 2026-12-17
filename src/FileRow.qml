@@ -20,6 +20,9 @@ Item {
     required property var modified
     required property int itemCount
     required property string icon
+    // A folder a server shares is listed as an item, and drawn as the
+    // folder it opens as.
+    readonly property bool shared: kind === "item" && icon === "share"
     required property bool selected
     required property int depth
     required property bool expanded
@@ -165,7 +168,7 @@ Item {
                 visible: !thumb.visible
                 name: row.glyph
                 size: Math.round(16 * row.zoom)
-                color: row.isDir && !row.cut ? theme.accent : theme.secondaryForeground
+                color: (row.isDir || row.shared) && !row.cut ? theme.accent : theme.secondaryForeground
             }
         }
         // The name and the date are aligned explicitly, so that they're
@@ -205,7 +208,7 @@ Item {
         }
         // Points to where the next column opens.
         Glyph {
-            visible: row.chevron && row.isDir
+            visible: row.chevron && (row.isDir || row.shared)
             name: row.LayoutMirroring.enabled ? "back" : "forward"
             size: 12
             color: theme.secondaryForeground

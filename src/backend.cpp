@@ -22,11 +22,24 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 QList<Backend *> &liveBackends() {
     static QList<Backend *> list;
     return list;
+}
+
+// The Windows host an address is on, as its own address (smb://nas/), which
+// its view goes by: without whoever signs in, who isn't part of where it is.
+// Empty for an address that isn't a Windows host's or a folder's on one.
+QString hostOf(const QString &address) {
+    QUrl url(address);
+    if (url.scheme() != "smb" || url.host().isEmpty())
+        return {};
+    url.setUserInfo({});
+    url.setPath("/");
+    return url.toString(QUrl::FullyEncoded);
 }
 }
 
@@ -41,18 +54,47 @@ Backend::Backend(const QString &home, QObject *parent)
         emit noticeChanged();
     });
     connect(&m_mounter, &Mounter::mounted, this, [this](const QString &folder) {
-        setBusy({});
-        // The mount's folder is known now, so the plugin's row can light up.
+        m_awaited = {};
+        // The mount's folder is known now, so the plugin's row can light up,
+        // and a pinned server's shows that it's mounted.
         if (m_plugins)
             m_plugins->mountsChanged();
-        arrive(folder);
+        if (m_places)
+            m_places->mountsChanged();
+        arriveOnceThere(folder, 40);
+    });
+    // A Windows host has no folder of its own to arrive in: what it shares
+    // is listed in its view, which is gone to (or, reloaded, already shown).
+    connect(&m_mounter, &Mounter::shared, this, [this](const QString &address, const QList<Mounter::Share> &shares) {
+        setBusy({});
+        const Awaited awaited = std::exchange(m_awaited, {});
+        const QString host = hostOf(address), view = FolderModel::serverPath(host);
+        m_network.keep(host, shares);
+        // Arrived in as it was asked to be before the server answered: a
+        // share left for it is named as GVfs's folder is, in lower case,
+        // and listed now, goes by the server's spelling.
+        if (awaited.view == view)
+            go(view, true, awaited.arrival, Network::shareName(host, awaited.selection));
+        else
+            go(view, true);
     });
     connect(&m_mounter, &Mounter::failed, this, [this](const QString &error) {
         setBusy({});
+        m_awaited = {};
         // An empty error is the user cancelling the sign-in: nothing to report.
         if (!error.isEmpty())
             setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, error));
     });
+    // Said where the servers would be listed, and only while they are: a
+    // look still under way when the view is left has nobody to tell.
+    connect(&m_network, &Network::failed, this, [this](const QString &error) {
+        if (path() == FolderModel::networkPath())
+            setMessage(error);
+    });
+    // A server's view, and a share's first crumb, go by the name the server
+    // announces, once that's heard.
+    connect(&m_network, &Network::serversChanged, this, &Backend::placeChanged);
+    connect(&m_network, &Network::sharesChanged, this, &Backend::placeChanged);
     // The preview reports each file it steps to, and the grid follows.
     connect(&m_preview, &QProcess::readyReadStandardOutput, this, [this] {
         while (m_preview.canReadLine())
@@ -84,7 +126,26 @@ QString Backend::mountLabel(const QString &mountFolder) {
 
 QString Backend::mountName(const QString &mount) const {
     const QString name = m_plugins ? m_plugins->nameForMount(mount) : QString();
-    return name.isEmpty() ? mountLabel(QFileInfo(mount).fileName()) : name;
+    if (!name.isEmpty())
+        return name;
+    // A server that's pinned keeps the name it has there, which says more
+    // than the address it was opened by. A pin of a folder on it names that
+    // folder, not the server.
+    if (m_places) {
+        for (const QVariant &pinned : m_places->pinned()) {
+            const QVariantMap pin = pinned.toMap();
+            const QString address = pin.value("path").toString();
+            if (QUrl(address).path().size() <= 1 && Mounter::holds(address, mount))
+                return pin.value("name").toString();
+        }
+    }
+    return mountLabel(QFileInfo(mount).fileName());
+}
+
+QString Backend::shareHost(const QString &mount) const {
+    if (m_plugins && !m_plugins->nameForMount(mount).isEmpty())
+        return {};
+    return Mounter::serverOf(mount);
 }
 
 // Where the removable or extra drive holding `path` is mounted, when it's one
@@ -106,6 +167,10 @@ QString Backend::title() const {
     const QString p = path();
     if (p == FolderModel::recentPath())
         return tr("Recents");
+    if (p == FolderModel::networkPath())
+        return tr("Network");
+    if (FolderModel::isServerView(p))
+        return serverName(FolderModel::serverOf(p));
     if (FolderModel::isPluginView(p))
         return m_plugins ? m_plugins->views().value(p).toMap().value("title").toString() : p;
     if (p == trashPath())
@@ -114,8 +179,11 @@ QString Backend::title() const {
         return tr("Home");
     if (p == "/")
         return tr("Computer");
-    if (QFileInfo(p).absolutePath() == gvfsRoot())
-        return mountName(p);
+    if (QFileInfo(p).absolutePath() == gvfsRoot()) {
+        // A Windows share is one of its host's folders, and named as one.
+        const QString host = shareHost(p);
+        return host.isEmpty() ? mountName(p) : Network::shareName(host, Mounter::shareOf(p));
+    }
     if (driveRoot(p) == p)
         return driveName(p);
     return QFileInfo(p).fileName();
@@ -124,30 +192,36 @@ QString Backend::title() const {
 QVariantList Backend::crumbs() const {
     // Breadcrumbs start at the nearest root that means something to a person:
     // ~ for home, another machine's name for its mount, a drive's name for
-    // a drive, / otherwise.
+    // a drive, / otherwise. A Windows host is the root of each folder it
+    // shares: its view, which lists them, comes before the share's mount.
     const QString p = path();
     if (p == FolderModel::recentPath())
         return {QVariantMap{{"name", tr("Recents")}, {"path", p}}};
-    if (FolderModel::isPluginView(p))
+    if (FolderModel::listsItems(p))
         return {QVariantMap{{"name", title()}, {"path", p}}};
     // The trash's files folder is an implementation detail; it's "Trash".
     if (p == trashPath())
         return {QVariantMap{{"name", tr("Trash")}, {"path", p}}};
     QString base = "/";
     QString label = "/";
+    QVariantList crumbs;
     if (p == m_home || p.startsWith(m_home + "/")) {
         base = m_home;
         label = "~";
     } else if (p.startsWith(gvfsRoot() + "/")) {
-        const QString mount = p.section('/', 0, 5);
+        const QString mount = Mounter::mountOf(p);
         base = mount;
         label = mountName(mount);
+        if (const QString host = shareHost(mount); !host.isEmpty()) {
+            crumbs << QVariantMap{{"name", serverName(host)}, {"path", FolderModel::serverPath(host)}};
+            label = Network::shareName(host, Mounter::shareOf(mount));
+        }
     } else if (const QString drive = driveRoot(p); !drive.isEmpty()) {
         base = drive;
         label = driveName(drive);
     }
 
-    QVariantList crumbs{QVariantMap{{"name", label}, {"path", base}}};
+    crumbs << QVariantMap{{"name", label}, {"path", base}};
     const QString rest = p.mid(base.length());
     QString walk = base;
     for (const QString &part : rest.split('/', Qt::SkipEmptyParts)) {
@@ -330,6 +404,9 @@ void Backend::navigate(const QString &path, bool selectFirst) {
 }
 
 bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
+    // Going anywhere gives up on a mount's folder that's still waited for.
+    if (!std::exchange(m_arriving, {}).isEmpty())
+        setBusy({});
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
@@ -338,6 +415,21 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     // A view is there only while its plugin is.
     if (FolderModel::isPluginView(clean) && !(m_plugins && m_plugins->hasView(clean))) {
         setMessage(tr("%1 doesn't exist.").arg(clean));
+        return false;
+    }
+    // A server's view lists what the server shares, which it says once
+    // it's connected to: arriving waits for that, as the server may ask
+    // who's there first, or not answer at all.
+    if (const QString server = FolderModel::serverOf(clean); !server.isEmpty() && !Network::knows(server)) {
+        if (hostOf(server) != server) {
+            setMessage(tr("%1 doesn't exist.").arg(clean));
+        } else {
+            // However it was last asked for is how it's arrived in, whether
+            // or not this is the asking that started the connecting.
+            m_awaited = {clean, arrival, selection};
+            if (!m_mounter.busy())
+                mount(server, serverName(server), false);
+        }
         return false;
     }
     // A relative path (from a plugin) would be taken from wherever Folio
@@ -379,6 +471,9 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
         moveWorkingDirectory();
     emit pathChanged();
     emit placeChanged();
+    // The network is looked over as its view opens, not before.
+    if (clean == FolderModel::networkPath())
+        m_network.scan();
     return true;
 }
 
@@ -398,6 +493,13 @@ void Backend::moveWorkingDirectory() {
 void Backend::open(const QString &path) {
     if (path.startsWith("plugin:") && !FolderModel::isView(path)) {
         openItem(path);
+        return;
+    }
+    // A server (one found on the network, or pinned) or a folder it
+    // shares is connected to, as its address typed in the path bar would be.
+    if (const QString address = path.startsWith('/') ? QString() : serverAddress(path); !address.isEmpty()) {
+        if (!m_mounter.busy())
+            mount(address, serverName(address), false);
         return;
     }
     const QFileInfo info(path);
@@ -427,11 +529,23 @@ void Backend::open(const QString &path) {
 }
 
 void Backend::goUp() {
-    // Recents, plugins' views and the trash are places of their own:
-    // nothing above them.
+    // A server's view is one of the network's: above it is where it's
+    // listed, on its row.
+    if (const QString server = FolderModel::serverOf(path()); !server.isEmpty()) {
+        go(FolderModel::networkPath(), true, Arrival::LeftBehind, m_network.nameOf(server));
+        return;
+    }
+    // Recents, the network, plugins' views and the trash are places of
+    // their own: nothing above them.
     if (FolderModel::isView(path()) || path() == trashPath())
         return;
     const QString parent = QFileInfo(path()).absolutePath();
+    // Above a Windows share is its host, which lists it, rather than
+    // GVfs's folder of everything mounted.
+    if (const QString host = parent == gvfsRoot() ? shareHost(path()) : QString(); !host.isEmpty()) {
+        go(FolderModel::serverPath(host), true, Arrival::LeftBehind, Network::shareName(host, Mounter::shareOf(path())));
+        return;
+    }
     if (parent == path())
         return;
     // Arriving back in the parent keeps the folder we came from selected, so
@@ -473,6 +587,14 @@ void Backend::setPlaces(Places *places) {
     m_places = places;
     // A drive renamed or newly listed renames the title and first crumb.
     connect(places, &Places::changed, this, &Backend::placeChanged);
+    // A mount that's let go of isn't arrived in: a folder on it that's
+    // still waited for is given up on, as a pane showing one goes home.
+    connect(places, &Places::releasing, this, [this](const QString &root) {
+        if (m_arriving == root || m_arriving.startsWith(root + '/')) {
+            m_arriving.clear();
+            setBusy({});
+        }
+    });
 }
 
 void Backend::setPlugins(Plugins *plugins) {
@@ -508,17 +630,58 @@ void Backend::openItem(const QString &path) {
     }
 }
 
+QString Backend::serverName(const QString &address) const {
+    // A folder a server shares is on that server, under its name.
+    const QString host = hostOf(address);
+    const QString server = host.isEmpty() ? address : host;
+    if (m_places)
+        for (const QVariant &pinned : m_places->pinned())
+            if (const QVariantMap pin = pinned.toMap(); pin.value("path").toString() == server)
+                return pin.value("name").toString();
+    const QString announced = m_network.nameOf(server);
+    return announced.isEmpty() ? QUrl(address).host() : announced;
+}
+
 void Backend::mount(const QString &url, const QString &name, bool verified) {
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
     // Mounted already (by Folio or another app): straight there.
-    const QString folder = Mounter::destinationFor(url);
+    const QString folder = Mounter::alreadyAt(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {
-        arrive(folder);
+        // Asked for again while it's waited for, it's waited for as it was.
+        if (m_arriving != folder)
+            arriveOnceThere(folder, 0);
         return;
     }
+    m_arriving.clear();
     setBusy(tr("Connecting to %1…").arg(name));
     m_mounter.mount(url, verified);
+}
+
+void Backend::arriveOnceThere(const QString &folder, int tries) {
+    // GVfs says a mount is made before its folder always is: the folders
+    // are kept by another of its processes, told of the mount as this one
+    // is. And one let go of a moment ago and mounted again reads as gone,
+    // on and off, for a second or two: gone into then, it can be refused
+    // as no folder, or come up empty. Either is waited out, still
+    // connecting, unless something else is gone to first.
+    const QString mount = Mounter::mountOf(folder);
+    const int unsteady = mount.isEmpty() ? 0 : Mounter::unsteadyFor(mount);
+    if (unsteady > 0 || (tries > 0 && !mount.isEmpty() && !QFileInfo(mount).isDir())) {
+        m_arriving = folder;
+        if (m_busy.isEmpty() && !m_mountName.isEmpty())
+            setBusy(tr("Connecting to %1…").arg(m_mountName));
+        // A wait given up on stays so, should the same folder be waited
+        // for again before its time comes.
+        QTimer::singleShot(qMax(50, unsteady), this, [this, folder, tries, wait = ++m_waits] {
+            if (m_arriving == folder && wait == m_waits)
+                arriveOnceThere(folder, qMax(0, tries - 1));
+        });
+        return;
+    }
+    m_arriving.clear();
+    setBusy({});
+    arrive(folder);
 }
 
 void Backend::arrive(const QString &folder) {
@@ -566,8 +729,8 @@ QString Backend::serverAddress(const QString &text, QString *problem) {
             *problem = tr("Leave the password out of the address; enter it when asked to sign in.");
         return {};
     }
-    // A Windows host on its own is fine (its shares are offered to pick
-    // from), but an NFS server has no such list.
+    // A Windows host on its own is fine (it opens on the folders it
+    // shares), but an NFS server has no such list.
     if (url.scheme() == "nfs" && url.path().section('/', 0, 0, QString::SectionSkipEmpty).isEmpty()) {
         if (problem)
             *problem = tr("Add the exported folder, as in nfs://%1/export.").arg(url.host());
@@ -919,6 +1082,9 @@ QString Backend::typedPath() const {
         return "~/";
     if (p.startsWith(m_home + "/"))
         return "~" + p.mid(m_home.size()) + "/";
+    // A server's view is typed as the server is: by its address.
+    if (FolderModel::isServerView(p))
+        return FolderModel::serverOf(p);
     return FolderModel::isView(p) || p == "/" ? p : p + "/";
 }
 
@@ -1037,6 +1203,18 @@ void Backend::showFolder(const QString &path) {
 }
 
 void Backend::showItem(const QString &path) {
+    // A folder a server shares is picked where it's listed: in the
+    // server's view, by the name it has there.
+    if (const QString host = path.startsWith('/') ? QString() : hostOf(path); !host.isEmpty() && host != path) {
+        const QString view = FolderModel::serverPath(host);
+        const QString name = Network::shareAt(path);
+        if (view != this->path())
+            go(view, true, Arrival::Picked, name);
+        else if (m_folder.indexOf(name) >= 0)
+            emit selectRequested(name);
+        emit activateRequested();
+        return;
+    }
     const QFileInfo info(path);
     const QString name = info.fileName();
     const QString parent = info.absolutePath();

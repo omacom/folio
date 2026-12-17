@@ -1,7 +1,9 @@
 #include "places.h"
+#include "backend.h"
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
+#include "mounter.h"
 
 #include <QCollator>
 #include <QDir>
@@ -19,6 +21,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
+#include <optional>
 
 namespace {
 
@@ -64,14 +67,81 @@ FolioBookmark parseBookmarkLine(const QString &line) {
     return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
 }
 
-// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
-// retained for plugins, but only local folders can be shown as pins today.
+// Another machine's address as it's pinned: the way GIO mounts it (see
+// Backend::serverAddress), without the slash a folder's can end in, so one
+// place written two ways is one pin. Empty for an address Folio doesn't
+// mount.
+QString serverPin(const QString &uri) {
+    QString address = Backend::serverAddress(uri);
+    // The third slash is the server's own top.
+    while (address.endsWith('/') && address.count('/') > 3)
+        address.chop(1);
+    return address;
+}
+
+// Whether a pin is another machine's address rather than a folder.
+bool isServerPin(const QString &pin) {
+    return !pin.startsWith('/') && !serverPin(pin).isEmpty();
+}
+
+// What a bookmark is pinned as: its folder, or another machine's address.
+QString pinOf(const FolioBookmark &entry) {
+    return entry.localPath.isEmpty() ? serverPin(entry.uri) : entry.localPath;
+}
+
+// What a pinned server goes by when its bookmark has no label: the folder
+// its address ends in, or else its host.
+QString serverPinName(const QString &address) {
+    const QUrl url(address);
+    const QString folder = url.path(QUrl::FullyDecoded).section('/', -1, -1, QString::SectionSkipEmpty);
+    return folder.isEmpty() ? url.host() : folder;
+}
+
+// Another machine's pinned address once the folder at `before` is named
+// `after`; empty for a pin of somewhere else. A pin is found by the folder
+// it's mounted at, as one folder has many addresses (a share's name is in
+// any capitals); on a mount whose folder can't be told from an address
+// (WebDAV, FTP, NFS), by the address the renamed folder is known by.
+QString renamedPin(const QString &address, const QString &before, const QString &after) {
+    // Nothing is looked up for a rename that isn't on a mount.
+    if (Mounter::mountOf(before).isEmpty())
+        return {};
+    QString folder = Mounter::alreadyAt(address);
+    if (folder != before && !folder.startsWith(before + '/')) {
+        const QString known = serverPin(Mounter::addressFor(before));
+        if (known.isEmpty() || (address != known && !address.startsWith(known + '/')))
+            return {};
+        folder = before + QUrl::fromPercentEncoding(address.mid(known.size()).toUtf8());
+    }
+    return serverPin(Mounter::addressAt(address, folder, after + folder.mid(before.size())));
+}
+
+// Reads Folio-owned bookmarks into sidebar pins: local folders, and other
+// machines by their addresses. An address Folio doesn't mount is retained
+// for plugins.
 QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
     QVariantList pinned;
     QStringList seen;
+    // GVfs's mounts, read once, and only with a server among the pins.
+    std::optional<QStringList> mounts;
     for (const FolioBookmark &entry : bookmarks) {
-        if (entry.localPath.isEmpty())
+        if (entry.localPath.isEmpty()) {
+            // Nothing is asked of the server to list it: whether it's
+            // there is found out when it's opened.
+            const QString address = serverPin(entry.uri);
+            if (address.isEmpty() || seen.contains(address))
+                continue;
+            seen << address;
+            const QString label = entry.label.trimmed();
+            // Whether it's mounted, when its icon offers to unmount it: a
+            // Windows host on its own is while a share of its is.
+            if (!mounts)
+                mounts = Mounter::mounts();
+            pinned << QVariantMap{{"name", label.isEmpty() ? serverPinName(address) : label},
+                                  {"path", address}, {"icon", "server"}, {"remote", true},
+                                  {"mounted", !Mounter::serverRoots(address, *mounts).isEmpty()}};
             continue;
+        }
         // Home's visible folders are already under Home; Omarchy also seeds
         // a few of those as bookmarks for the file dialogs.
         if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
@@ -147,7 +217,38 @@ Places::Places(const QString &home, QObject *parent)
     connect(&m_poll, &QTimer::timeout, this, &Places::refresh);
     if (m_realHome)
         m_poll.start();
+    // A server pin shows whether it's mounted, whichever app mounted it.
+    // GVfs is listened to from the first poll with a server pinned, rather
+    // than as the window comes up: finding its monitor asks GVfs, and the
+    // volume monitors it starts, on this thread. The poll goes on telling
+    // too, as it does of drives: GVfs doesn't say which mounts went when
+    // it was restarted.
+    connect(&m_poll, &QTimer::timeout, this, [this] {
+        const bool server = std::any_of(m_pinned.cbegin(), m_pinned.cend(),
+                                        [](const QVariant &pin) { return pin.toMap().value("remote").toBool(); });
+        if (!server || std::exchange(m_watchingMounts, true))
+            return;
+        Mounter::watchMounts(this, [this] { mountsChanged(); });
+    });
+    // What's mounted is read from GVfs's folders, which another process
+    // of GVfs's keeps, told of a mount as this one is: they may not show
+    // it yet. Read at once, and once more a moment later.
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(250);
+    connect(&m_settle, &QTimer::timeout, this, &Places::readMounted);
     refresh();
+}
+
+void Places::mountsChanged() {
+    readMounted();
+    m_settle.start();
+}
+
+void Places::readMounted() {
+    const QVariantList before = m_pinned;
+    refreshPinned();
+    if (m_pinned != before)
+        emit changed();
 }
 
 void Places::refresh() {
@@ -216,6 +317,7 @@ void Places::refreshPlaces() {
     // Views: lists that aren't a folder of their own. The sidebar names
     // them, so a language switch renames them at once.
     m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
+               QVariantMap{{"path", FolderModel::networkPath()}, {"icon", "network"}},
                QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
 }
 
@@ -314,15 +416,27 @@ void Places::renamed(const QString &from, const QString &to) {
         if (!readable) {
             const auto affected = [&](const QVariant &pin) {
                 const QString path = pin.toMap().value("path").toString();
-                return path == before || path.startsWith(beforePrefix);
+                return path == before || path.startsWith(beforePrefix) || !renamedPin(path, before, after).isEmpty();
             };
             if (std::any_of(m_pinned.cbegin(), m_pinned.cend(), affected))
                 emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
         } else {
             bool moved = false;
             for (FolioBookmark &entry : bookmarks) {
-                if (entry.localPath.isEmpty())
+                // Another machine's folder is pinned by its address, which
+                // its name is part of. A label that was only that name
+                // goes, so the pin is called what the folder now is.
+                if (entry.localPath.isEmpty()) {
+                    const QString pinned = serverPin(entry.uri);
+                    const QString renamed = pinned.isEmpty() ? QString() : renamedPin(pinned, before, after);
+                    if (renamed.isEmpty())
+                        continue;
+                    if (entry.label == serverPinName(pinned))
+                        entry.label.clear();
+                    entry.uri = renamed;
+                    moved = true;
                     continue;
+                }
                 QString updated;
                 if (entry.localPath == before)
                     updated = after;
@@ -337,6 +451,9 @@ void Places::renamed(const QString &from, const QString &to) {
             if (moved && !writeBookmarks(bookmarks))
                 emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
         }
+        // What was opened there this session is found by its new address,
+        // once the pins have been by the old one.
+        Mounter::renamed(before, after);
     }
     refreshPlaces();
     refreshPinned();
@@ -446,20 +563,42 @@ void Places::refreshPinned() {
     m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
 }
 
-bool Places::isPinned(const QString &path) const {
-    const QString clean = QDir::cleanPath(path);
+QString Places::pinFor(const QString &path) const {
     for (const QVariant &p : m_pinned)
-        if (p.toMap().value("path").toString() == clean)
+        if (p.toMap().value("path").toString() == path)
+            return path;
+    if (!path.startsWith('/')) {
+        if (const QString address = serverPin(path); !address.isEmpty())
+            return address;
+    }
+    const QString clean = QDir::cleanPath(path);
+    if (clean.startsWith(Mounter::root() + '/')) {
+        if (const QString address = serverPin(Mounter::addressFor(clean)); !address.isEmpty())
+            return address;
+    }
+    return clean;
+}
+
+bool Places::isPinned(const QString &path) const {
+    // A folder on a mount pinned before addresses were is pinned as itself.
+    const QString pinned = pinFor(path), folder = path.startsWith('/') ? QDir::cleanPath(path) : pinned;
+    for (const QVariant &p : m_pinned) {
+        const QString row = p.toMap().value("path").toString();
+        if (row == pinned || row == folder)
             return true;
+    }
     return false;
 }
 
-QString Places::pin(const QString &path) {
-    const QString clean = QDir::cleanPath(path);
+QString Places::pin(const QString &path, const QString &name) {
+    const QString clean = pinFor(path);
+    // Another machine's address isn't asked after: it may be asleep, and
+    // is found out about when the pin is opened.
+    const bool server = isServerPin(clean);
     const QFileInfo info(clean);
-    if (!info.isDir())
+    if (!server && !info.isDir())
         return tr("Only folders can be pinned.");
-    if (listedUnderHome(clean, m_home, m_hidden))
+    if (!server && listedUnderHome(clean, m_home, m_hidden))
         return tr("%1 is already under Home.").arg(displayName(info.fileName()));
     if (isPinned(clean))
         return {};
@@ -467,7 +606,8 @@ QString Places::pin(const QString &path) {
     QList<FolioBookmark> bookmarks = readBookmarks(&readable);
     if (!readable)
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
-    bookmarks << FolioBookmark{QString::fromUtf8(QUrl::fromLocalFile(clean).toEncoded()), clean, {}};
+    bookmarks << (server ? FolioBookmark{clean, {}, name.trimmed()}
+                         : FolioBookmark{QString::fromUtf8(QUrl::fromLocalFile(clean).toEncoded()), clean, {}});
     if (!writeBookmarks(bookmarks))
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
     refreshPinned();
@@ -476,7 +616,7 @@ QString Places::pin(const QString &path) {
 }
 
 void Places::unpin(const QString &path) {
-    const QString clean = QDir::cleanPath(path);
+    const QString clean = pinFor(path), folder = path.startsWith('/') ? QDir::cleanPath(path) : clean;
     bool readable = false;
     QList<FolioBookmark> bookmarks = readBookmarks(&readable);
     if (!readable) {
@@ -485,7 +625,8 @@ void Places::unpin(const QString &path) {
     }
     const int before = bookmarks.size();
     bookmarks.erase(std::remove_if(bookmarks.begin(), bookmarks.end(), [&](const FolioBookmark &entry) {
-        return !entry.localPath.isEmpty() && entry.localPath == clean;
+        const QString pinned = pinOf(entry);
+        return !pinned.isEmpty() && (pinned == clean || pinned == folder);
     }), bookmarks.end());
     if (bookmarks.size() == before)
         return;
@@ -498,11 +639,14 @@ void Places::unpin(const QString &path) {
 }
 
 bool Places::movePin(const QString &path, const QString &destination) {
-    const QString fromPath = QDir::cleanPath(path);
-    const QString toPath = QDir::cleanPath(destination);
+    const QString fromPath = pinFor(path);
+    const QString toPath = pinFor(destination);
     auto isPin = [&](const QString &candidate) {
-        return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
+        // A server's address is a pin wherever it is; a folder has to be
+        // there, and not under Home already.
+        return !candidate.isEmpty()
+               && (isServerPin(candidate)
+                   || (!listedUnderHome(candidate, m_home, m_hidden) && QFileInfo(candidate).isDir()));
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
@@ -516,13 +660,13 @@ bool Places::movePin(const QString &path, const QString &destination) {
     QList<FolioBookmark> moved, kept;
     qsizetype fromFirst = -1, toFirst = -1, toInKept = -1;
     for (qsizetype i = 0; i < bookmarks.size(); ++i) {
-        const QString &localPath = bookmarks[i].localPath;
-        if (localPath == fromPath) {
+        const QString pinned = pinOf(bookmarks[i]);
+        if (pinned == fromPath) {
             if (fromFirst < 0)
                 fromFirst = i;
             moved << bookmarks[i];
         } else {
-            if (localPath == toPath && toFirst < 0) {
+            if (pinned == toPath && toFirst < 0) {
                 toFirst = i;
                 toInKept = kept.size();
             }
@@ -802,10 +946,45 @@ void Places::mountsRead() {
         refreshDevices();
 }
 
+void Places::unmountServer(const QString &address) {
+    QString name = address;
+    for (const QVariant &p : m_pinned) {
+        const QVariantMap pin = p.toMap();
+        if (pin.value("path").toString() == address)
+            name = pin.value("name").toString();
+    }
+    // What's mounted now, rather than when the pins were last read. A
+    // Windows host on its own is let go of share by share, and each is
+    // asked once, however often its button is clicked meanwhile.
+    const QStringList roots = Mounter::serverRoots(address, Mounter::mounts());
+    const QString path = QUrl(address).path();
+    const bool host = path.isEmpty() || path == "/";
+    for (const QString &root : roots) {
+        if (m_releasingRoots.contains(root))
+            continue;
+        m_releasingRoots.insert(root);
+        leave(root);
+        // A host's share that won't go is said by its own name.
+        const QString share = host ? Mounter::shareOf(root) : QString();
+        Mounter::unmount(root, this, [this, root, said = share.isEmpty() ? name : share](const QString &problem) {
+            m_releasingRoots.remove(root);
+            // Whatever went back in while GVfs was at it leaves too.
+            if (problem.isEmpty())
+                leave(root);
+            mountsChanged();
+            if (!problem.isEmpty())
+                emit failed(tr("Couldn't unmount %1: %2").arg(said, problem));
+        });
+    }
+    // Gone already, since the pins were last read: its row says so now.
+    if (roots.isEmpty())
+        readMounted();
+}
+
 void Places::leave(const QString &root) {
     emit releasing(root);
     // The process's own working directory follows the folder shown, and
-    // would hold the drive too.
+    // would hold the drive or the mount too.
     if (const QString here = QDir::currentPath(); here == root || here.startsWith(root + "/"))
         QDir::setCurrent(m_home);
 }
