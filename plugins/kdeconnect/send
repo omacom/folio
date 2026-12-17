@@ -1,0 +1,12 @@
+#!/bin/sh
+# Hands the selected files to KDE Connect for the chosen device, which sends
+# them in the background with its own progress; kdeconnect-cli's own words
+# say why when it can't.
+for file in "$@"; do
+  set -- "$@" --share "$file"
+  shift
+done
+if ! why=$(kdeconnect-cli --device "$FOLIO_TARGET" "$@" 2>&1 >/dev/null); then
+  jq -cn --arg name "$FOLIO_TARGET_NAME" --arg why "$why" '{error: ["Couldn'\''t send to %1: %2", $name, $why]}'
+  exit 1
+fi
