@@ -1090,6 +1090,44 @@ private slots:
         QCOMPARE(busyWhenEmptied, QList<bool>({true}));
     }
 
+    // A program started while a copy is under way isn't handed the copy's
+    // files: closing them on its way up would write out all that's waiting
+    // for a slow drive first, with the window held until it's done.
+    void copiesKeepTheirFilesFromProgramsStarted()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("to"));
+        // Copying a pipe holds both files open until its writer is done.
+        const QByteArray pipe = QFile::encodeName(dir.filePath("pipe"));
+        QVERIFY(mkfifo(pipe.constData(), 0600) == 0);
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QGuiApplication::clipboard()->setMimeData(FileOps::mimeDataFor({dir.filePath("pipe")}, false));
+        ops.paste(dir.filePath("to"));
+        int writer = -1;
+        const auto close = qScopeGuard([&] {
+            if (writer >= 0)
+                ::close(writer);
+        });
+        QVERIFY(QTest::qWaitFor([&] { return (writer = ::open(pipe.constData(), O_WRONLY | O_NONBLOCK | O_CLOEXEC)) >= 0; }));
+        QCOMPARE(::write(writer, "text", 4), 4);
+        QTRY_COMPARE(QFileInfo(dir.filePath("to/pipe")).size(), 4);
+
+        // What this thread has open is what a program it starts is given.
+        const QString copy = QFileInfo(dir.filePath("to/pipe")).canonicalFilePath();
+        const QStringList open = QDir("/proc/thread-self/fd").entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot);
+        QVERIFY(!open.isEmpty());
+        for (const QString &fd : open)
+            QVERIFY(QFile::symLinkTarget("/proc/thread-self/fd/" + fd) != copy);
+
+        ::close(std::exchange(writer, -1));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(failed.count(), 0);
+        QFile copied(copy);
+        QVERIFY(copied.open(QIODevice::ReadOnly));
+        QCOMPARE(copied.readAll(), QByteArray("text"));
+    }
+
     // A pane closed with copies waiting lets them finish: one that asks
     // about a name that's taken has no one left to answer, so it's let go
     // of, and what waits behind it still goes ahead before the pane's file
