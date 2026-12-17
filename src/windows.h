@@ -31,10 +31,11 @@ public:
 
     // Opens a window on a folder, or on a file's folder with it selected;
     // with a `chooser`, a file chooser's window, answering it (and attached as
-    // transient-for `parentWindow` when given). Null if the interface failed
-    // to load (the errors are on stderr).
+    // transient-for `parentWindow` when given). With `startAt`, the columns
+    // view starts at `folder` (as a sidebar click does). Null if the interface
+    // failed to load (the errors are on stderr).
     Backend *open(const QString &folder, const QString &select = {}, QObject *chooser = nullptr,
-                  const QString &parentWindow = {});
+                  const QString &parentWindow = {}, bool startAt = false);
 
     // The most recently opened window.
     Backend *latest() const;
@@ -58,7 +59,7 @@ private:
         Pane main;
         Pane split;
     };
-    Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr);
+    Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr, bool choosing = false);
     Window *find(QObject *window);
     void release(Pane &pane);
     void close(QObject *window);

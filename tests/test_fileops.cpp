@@ -6142,6 +6142,90 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void backendNewWindowValidatesTargets()
+    {
+        QTemporaryDir home;
+        const QString sub = home.filePath("Sub");
+        const QString file = home.filePath("note.txt");
+        const QString link = home.filePath("SubLink");
+        QVERIFY(QDir().mkpath(sub));
+        write(file, "hello");
+        QVERIFY(QFile::link(sub, link));
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QSignalSpy opened(&backend, &Backend::newWindowRequested);
+        QSignalSpy serverOpened(&backend, &Backend::newWindowServerRequested);
+
+        // Default (empty) opens the current folder.
+        QVERIFY(backend.newWindow());
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(opened.last().at(0).toString(), home.path());
+        QCOMPARE(opened.last().at(1).toString(), QString());
+        QCOMPARE(opened.last().at(2).toBool(), false);
+
+        // Explicit folder, symlink to folder, and startAt flag.
+        QVERIFY(backend.newWindow(sub, true));
+        QCOMPARE(opened.last().at(0).toString(), sub);
+        QCOMPARE(opened.last().at(2).toBool(), true);
+        QVERIFY(backend.newWindow(link));
+        QCOMPARE(opened.last().at(0).toString(), link);
+
+        // Recents view and Trash path both pass validation.
+        QVERIFY(backend.newWindow("recent:"));
+        QCOMPARE(opened.last().at(0).toString(), QString("recent:"));
+        {
+            QTemporaryDir data;
+            const auto restore = dataHomeAt(data.path());
+            const QString trash = data.filePath("Trash/files");
+            QVERIFY(backend.newWindow(trash));
+            QCOMPARE(opened.last().at(0).toString(), QDir::cleanPath(trash));
+        }
+
+        // If Trash/files cannot be created (e.g. a regular file occupies it), both navigate() and newWindow() fail.
+        {
+            QTemporaryDir blockedData;
+            const auto restore = dataHomeAt(blockedData.path());
+            QVERIFY(QDir().mkpath(blockedData.filePath("Trash")));
+            const QString blockedTrash = blockedData.filePath("Trash/files");
+            write(blockedTrash, "not a directory");
+            const int beforeBlocked = opened.count();
+            QVERIFY(!backend.newWindow(blockedTrash));
+            QCOMPARE(opened.count(), beforeBlocked);
+            QVERIFY(!backend.message().isEmpty());
+            backend.navigate(blockedTrash);
+            QCOMPARE(backend.path(), home.path());
+            QVERIFY(!backend.message().isEmpty());
+        }
+
+        // Invalid targets: missing, relative, file, and unknown plugin view report a message and emit nothing.
+        const int countBefore = opened.count();
+        QVERIFY(!backend.newWindow(home.filePath("missing")));
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(!backend.newWindow("relative/path"));
+        QVERIFY(!backend.newWindow(file));
+        QVERIFY(!backend.newWindow("plugin:nonexistent"));
+        QCOMPARE(opened.count(), countBefore);
+
+        // goTyped(..., true) opens a folder, selects a typed file in a new window, or routes server addresses.
+        QVERIFY(backend.goTyped("~/Sub", true));
+        QCOMPARE(opened.last().at(0).toString(), sub);
+        QVERIFY(backend.goTyped("~/note.txt", true));
+        QCOMPARE(opened.last().at(0).toString(), home.path());
+        QCOMPARE(opened.last().at(1).toString(), QString("note.txt"));
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(backend.goTyped("sftp://example.com/", true));
+        QCOMPARE(serverOpened.count(), 1);
+        QCOMPARE(serverOpened.last().at(0).toString(), QString("sftp://example.com/"));
+
+        // File chooser backends never open extra windows.
+        backend.setChoosing(true);
+        const int beforeChoose = opened.count();
+        QVERIFY(!backend.newWindow(sub));
+        QVERIFY(!backend.goTyped("~/Sub", true));
+        QCOMPARE(opened.count(), beforeChoose);
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

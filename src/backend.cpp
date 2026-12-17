@@ -329,21 +329,25 @@ void Backend::navigate(const QString &path, bool selectFirst) {
     go(path, true, selectFirst ? Arrival::First : Arrival::Unselected);
 }
 
+QString Backend::folderProblem(const QString &clean) const {
+    // A view is there only while its plugin is.
+    if (FolderModel::isPluginView(clean) && !(m_plugins && m_plugins->hasView(clean)))
+        return tr("%1 doesn't exist.").arg(clean);
+    // A relative path (from a plugin) would be taken from wherever Folio
+    // was started, which means nothing here.
+    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !QFileInfo(clean).isDir()))
+        return tr("%1 isn't a folder.").arg(clean);
+    return {};
+}
+
 bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
     if (clean == trashPath())
         QDir().mkpath(clean);
-    // A view is there only while its plugin is.
-    if (FolderModel::isPluginView(clean) && !(m_plugins && m_plugins->hasView(clean))) {
-        setMessage(tr("%1 doesn't exist.").arg(clean));
-        return false;
-    }
-    // A relative path (from a plugin) would be taken from wherever Folio
-    // was started, which means nothing here.
-    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !QFileInfo(clean).isDir())) {
-        setMessage(tr("%1 isn't a folder.").arg(clean));
+    if (const QString problem = folderProblem(clean); !problem.isEmpty()) {
+        setMessage(problem);
         return false;
     }
     // Moving on clears any stale problem banner from the folder left behind.
@@ -937,12 +941,18 @@ QString Backend::expandTyped(const QString &text, const QString &home, const QSt
     return t;
 }
 
-bool Backend::goTyped(const QString &text) {
+bool Backend::goTyped(const QString &text, bool inNewWindow) {
+    if (inNewWindow && m_choosing)
+        return false;
     // A server is mounted through GVfs, which also says where on the mount
     // the address's path is (a WebDAV address's path can be part of the
     // mount itself), and connecting goes there.
     QString problem;
     if (const QString address = serverAddress(text, &problem); !address.isEmpty()) {
+        if (inNewWindow) {
+            emit newWindowServerRequested(address);
+            return true;
+        }
         if (!m_mounter.busy())
             mount(address, QUrl(address).host(), false);
         return true;
@@ -953,14 +963,20 @@ bool Backend::goTyped(const QString &text) {
     }
     // A view is typed as the path bar shows it, by its own name.
     if (const QString view = text.trimmed(); FolderModel::isView(view))
-        return go(view, true);
+        return inNewWindow ? newWindow(view) : go(view, true);
     const QString target = QDir::cleanPath(expandTyped(text, m_home, path()));
     const QFileInfo info(target);
     if (info.isDir()) {
+        if (inNewWindow)
+            return newWindow(target);
         navigate(target);
         return true;
     }
     if (info.exists() || info.isSymLink()) {
+        if (inNewWindow) {
+            emit newWindowRequested(info.absolutePath(), info.fileName(), false);
+            return true;
+        }
         showItem(target);
         return true;
     }
@@ -995,10 +1011,48 @@ QString Backend::completePath(const QString &text) const {
     return complete(text, m_home, path());
 }
 
-void Backend::newWindow() {
+bool Backend::newWindow(const QString &folder, bool startAt) {
     if (m_choosing)
-        return;
-    emit newWindowRequested(FolderModel::isView(path()) ? m_home : path());
+        return false;
+    if (folder.isEmpty()) {
+        emit newWindowRequested(FolderModel::isView(path()) ? m_home : path(), {}, startAt);
+        return true;
+    }
+    auto validateTarget = [this](const QString &clean) {
+        if (clean == trashPath())
+            QDir().mkpath(clean);
+        if (const QString problem = folderProblem(clean); !problem.isEmpty()) {
+            setMessage(problem);
+            return false;
+        }
+        return true;
+    };
+    // A plugin's item opens in a new window when it names a local folder or a
+    // mount; `run` commands stay out, so a new-window gesture never runs a
+    // command in the current pane.
+    if (folder.startsWith("plugin:") && !FolderModel::isView(folder)) {
+        const auto item = m_plugins ? m_plugins->item(folder) : std::nullopt;
+        if (!item)
+            return false;
+        if (item->open.contains("path")) {
+            const QString target = QDir::cleanPath(Plugins::expand(item->open.value("path").toString()));
+            if (!validateTarget(target))
+                return false;
+            m_plugins->remember(folder);
+            emit newWindowRequested(target, {}, startAt);
+            return true;
+        }
+        if (item->open.contains("mount")) {
+            emit newWindowItemRequested(folder);
+            return true;
+        }
+        return false;
+    }
+    const QString clean = FolderModel::isView(folder) ? folder : QDir::cleanPath(folder);
+    if (!validateTarget(clean))
+        return false;
+    emit newWindowRequested(clean, {}, startAt);
+    return true;
 }
 
 void Backend::togglePreview(const QString &path) {

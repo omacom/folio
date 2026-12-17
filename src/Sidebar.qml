@@ -16,11 +16,13 @@ Rectangle {
 
     // Keyboard: Tab moves here from the files and back. ↑ ↓ move between
     // rows, ⏎ (or →, toward the files) opens one and hands the keyboard
-    // back to the files, and Delete does what a row's ✕ does.
+    // back to the files, Ctrl+⏎ opens a place in a new window, and Delete
+    // does what a row's ✕ does.
     property int cursor: 0
     // The pane the sidebar acts on, the one used last, its backend and its file work.
     property var pane
     property var target: pane ? pane.paneBackend : backend
+    readonly property bool choosing: !!(target && target.choosing)
     readonly property var targetFileOps: pane && pane.paneFileOps ? pane.paneFileOps : fileOps
     // Stand aside while the pane it acts on has a modal dialog open.
     enabled: !(pane && pane.asking)
@@ -30,6 +32,10 @@ Rectangle {
         if (pane)
             pane.startAt(path)
         target.navigate(path)
+    }
+    function openInNewWindow(path) {
+        if (!sidebar.choosing && path)
+            target.newWindow(path, true)
     }
     function finish() {
         if (pane)
@@ -45,7 +51,7 @@ Rectangle {
     function cancelPending(forTarget) {
         const kept = []
         for (const m of pendingMounts) {
-            if (!live(m.target) || m.target === forTarget) {
+            if (!live(m.target) || (!m.newWindow && m.target === forTarget)) {
                 if (live(m.target) && m.onLeft && m.target.pathChanged)
                     m.target.pathChanged.disconnect(m.onLeft)
             } else {
@@ -61,16 +67,33 @@ Rectangle {
         pendingMounts = []
     }
     function openDrive(drive) {
+        openDriveIn(drive, false)
+    }
+    function openDriveIn(drive, inNewWindow) {
+        const newWin = !!inNewWindow && !sidebar.choosing
         if (drive.volume) {
-            cancelPending(target)
-            const t = target
             const id = drive.identity || ""
             const key = drive.volumeKey || ""
+            if (newWin) {
+                // Anchor new-window mounts to the window's own backend so
+                // closing the right split pane doesn't drop them, and don't
+                // queue duplicates while the same volume is already mounting.
+                const duplicate = pendingMounts.some(m => m.newWindow && m.volume === drive.volume
+                    && m.identity === id && m.volumeKey === key)
+                if (!duplicate)
+                    pendingMounts = pendingMounts.concat([{ volume: drive.volume, identity: id, volumeKey: key, pane: null, target: typeof backend !== "undefined" ? backend : sidebar.target, onLeft: null, newWindow: true }])
+                places.mount(drive.volume, id, key)
+                return
+            }
+            const t = target
+            cancelPending(t)
             const onLeft = () => cancelPending(t)
             if (live(t) && t.pathChanged)
                 t.pathChanged.connect(onLeft)
-            pendingMounts = pendingMounts.concat([{ volume: drive.volume, identity: id, volumeKey: key, pane: pane, target: t, onLeft: onLeft }])
+            pendingMounts = pendingMounts.concat([{ volume: drive.volume, identity: id, volumeKey: key, pane: pane, target: t, onLeft: onLeft, newWindow: false }])
             places.mount(drive.volume, id, key)
+        } else if (newWin) {
+            openInNewWindow(drive.path)
         } else {
             go(drive.path)
         }
@@ -111,15 +134,21 @@ Rectangle {
         cursor = at
         forceActiveFocus()
     }
-    function activate(i) {
+    function activate(i, inNewWindow) {
         const row = rows[i]
         if (!row)
             return
-        if (row.root !== undefined)
-            sidebar.target.open(row.path)
-        else
-            openDrive(row)
-        finish()
+        const newWin = !!inNewWindow && !sidebar.choosing
+        if (row.root !== undefined) {
+            if (newWin)
+                openInNewWindow(row.path)
+            else
+                sidebar.target.open(row.path)
+        } else {
+            openDriveIn(row, newWin)
+        }
+        if (!newWin)
+            finish()
     }
     function reveal(item) {
         const y = item.mapToItem(column, 0, 0).y
@@ -132,8 +161,18 @@ Rectangle {
 
     Keys.onUpPressed: cursor = Math.max(0, cursor - 1)
     Keys.onDownPressed: cursor = Math.min(rows.length - 1, cursor + 1)
-    Keys.onReturnPressed: (event) => { if (!openDriveMenu(event)) activate(cursor) }
-    Keys.onEnterPressed: (event) => { if (!openDriveMenu(event)) activate(cursor) }
+    function handleReturn(event) {
+        if (openDriveMenu(event))
+            return
+        if (newWindowKey(event)) {
+            if (!event.isAutoRepeat)
+                activate(cursor, true)
+        } else if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+            activate(cursor, false)
+        }
+    }
+    Keys.onReturnPressed: (event) => handleReturn(event)
+    Keys.onEnterPressed: (event) => handleReturn(event)
     // The way to the files: left, when mirrored.
     Keys.onRightPressed: if (!LayoutMirroring.enabled) activate(cursor)
     Keys.onLeftPressed: if (LayoutMirroring.enabled) activate(cursor)
@@ -163,9 +202,14 @@ Rectangle {
         return ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier))
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
-    Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
+    function newWindowKey(event) {
+        return !sidebar.choosing && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+            && (event.modifiers & Qt.ControlModifier)
+            && !(event.modifiers & (Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier))
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = newWindowKey(event) || (menuKey(event) &&
         (keyedDrive !== null || keyedPlace !== null ||
-         (keyedView !== null && keyedView.modelData.icon === "recent"))
+         (keyedView !== null && keyedView.modelData.icon === "recent")))
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
@@ -203,6 +247,7 @@ Rectangle {
     }
     Connections {
         target: placeMenuLoader.item
+        function onNewWindowRequested(path) { sidebar.openInNewWindow(path) }
         function onRenameRequested(path) { if (sidebar.pane) sidebar.pane.renameFolder(path) }
         function onDeleteRequested(path) { if (sidebar.pane) sidebar.pane.confirmDelete([path]) }
         function onTrashRequested(path) { sidebar.targetFileOps.trash([path]) }
@@ -253,6 +298,7 @@ Rectangle {
     Connections {
         target: driveMenuLoader.item
         function onOpenRequested(drive) { sidebar.openDrive(drive); sidebar.finish() }
+        function onNewWindowRequested(drive) { sidebar.openDriveIn(drive, true) }
         function onFormatRequested(disk) { if (sidebar.pane) sidebar.pane.openFormat(disk) }
     }
 
@@ -296,9 +342,13 @@ Rectangle {
                 return
             for (const m of matched) {
                 if (sidebar.live(m.target)) {
-                    if (sidebar.live(m.pane))
-                        m.pane.startAt(root)
-                    m.target.navigate(root)
+                    if (m.newWindow) {
+                        m.target.newWindow(root, true)
+                    } else {
+                        if (sidebar.live(m.pane))
+                            m.pane.startAt(root)
+                        m.target.navigate(root)
+                    }
                 }
             }
         }
@@ -349,6 +399,56 @@ Rectangle {
         // while hovered or on the keyboard's row.
         property string dismissText
         signal dismissed()
+        // Optional leading button (mount or eject on a drive row), so a click
+        // or middle-click on it never also triggers the row behind it.
+        property Item leadingButton: null
+        function overButton(pos) {
+            for (const btn of [dismiss, leadingButton])
+                if (btn && btn.visible && btn.contains(row.mapToItem(btn, pos)))
+                    return true
+            return false
+        }
+        // Plain click navigates the active pane; Ctrl+click or middle-click
+        // opens the place in a new window without touching this pane.
+        signal activated(bool newWindow)
+        property bool modifierClick: false
+        onClicked: {
+            if (row.modifierClick) {
+                row.modifierClick = false
+                return
+            }
+            row.activated(false)
+        }
+        onCanceled: row.modifierClick = false
+        TapHandler {
+            id: rowTap
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+            property bool pressedOnButton: false
+            onPressedChanged: {
+                if (pressed) {
+                    pressedOnButton = row.overButton(rowTap.point.position)
+                    row.modifierClick = !sidebar.choosing
+                        && !pressedOnButton
+                        && (rowTap.point.modifiers & Qt.ControlModifier) !== 0
+                }
+            }
+            onTapped: (eventPoint, button) => {
+                if (sidebar.choosing || pressedOnButton) {
+                    row.modifierClick = false
+                    return
+                }
+                if (button === Qt.MiddleButton || row.modifierClick || (rowTap.point.modifiers & Qt.ControlModifier)) {
+                    row.modifierClick = true
+                    Qt.callLater(() => { row.modifierClick = false })
+                    if (rowTap.tapCount === 1)
+                        row.activated(true)
+                }
+            }
+            onCanceled: {
+                pressedOnButton = false
+                row.modifierClick = false
+            }
+        }
         property string status
         property color statusColor
         // A quiet second line under the name, for what's too long to sit
@@ -384,7 +484,7 @@ Rectangle {
             folder: row.dropPath
             trashes: row.dropTrashes
             ops: sidebar.targetFileOps
-            onOpened: row.clicked()
+            onOpened: row.activated(false)
         }
         contentItem: RowLayout {
             spacing: 14
@@ -499,7 +599,18 @@ Rectangle {
                      : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
                 Accessible.role: Accessible.Button
                 HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: sidebar.go(places.home) }
+                TapHandler {
+                    id: homeTap
+                    acceptedButtons: !sidebar.choosing ? (Qt.LeftButton | Qt.MiddleButton) : Qt.LeftButton
+                    onTapped: (eventPoint, button) => {
+                        if (!sidebar.choosing && (button === Qt.MiddleButton || (homeTap.point.modifiers & Qt.ControlModifier))) {
+                            if (homeTap.tapCount === 1)
+                                sidebar.openInNewWindow(places.home)
+                        } else if (button === Qt.LeftButton) {
+                            sidebar.go(places.home)
+                        }
+                    }
+                }
             }
             Repeater {
                 id: homeRows
@@ -513,7 +624,7 @@ Rectangle {
                     text: modelData.name
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
+                    onActivated: (newWindow) => newWindow ? sidebar.openInNewWindow(modelData.path) : sidebar.go(modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
@@ -537,7 +648,7 @@ Rectangle {
                     text: modelData.name
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
+                    onActivated: (newWindow) => newWindow ? sidebar.openInNewWindow(modelData.path) : sidebar.go(modelData.path)
                     dismissText: qsTr("Unpin")
                     onDismissed: places.unpin(pinRow.modelData.path)
 
@@ -617,7 +728,7 @@ Rectangle {
                     text: modelData.icon === "trash" ? qsTr("Trash") : qsTr("Recents")
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
+                    onActivated: (newWindow) => newWindow ? sidebar.openInNewWindow(modelData.path) : sidebar.go(modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         enabled: viewRow.modelData.icon === "recent"
@@ -652,7 +763,8 @@ Rectangle {
                     glyph: eject.visible || mounting ? "" : modelData.icon
                     active: !!modelData.path && sidebar.activePath === modelData.path
                     dimmed: unmounted && !eject.pointerHovered && !mounting
-                    onClicked: sidebar.openDrive(modelData)
+                    leadingButton: eject
+                    onActivated: (newWindow) => sidebar.openDriveIn(modelData, newWindow)
                     detail: {
                         translator.language // Re-read when the language (and so its digits) changes.
                         return modelData.free < 0 ? "" : Format.free(modelData.free)
@@ -711,7 +823,7 @@ Rectangle {
                             text: modelData.name
                             glyph: modelData.icon
                             active: sidebar.inside(modelData.root)
-                            onClicked: sidebar.target.open(modelData.path)
+                            onActivated: (newWindow) => newWindow ? sidebar.openInNewWindow(modelData.path) : sidebar.target.open(modelData.path)
                             dismissText: modelData.forgettable ? qsTr("Remove from the sidebar") : ""
                             onDismissed: plugins.forget(itemRow.modelData.plugin, itemRow.modelData.id)
                         }
@@ -728,7 +840,7 @@ Rectangle {
                             return section.modelData.view ? section.modelData.view.count.toLocaleString(Qt.locale(), "f", 0) : ""
                         }
                         statusColor: theme.secondaryForeground
-                        onClicked: sidebar.go(section.modelData.view.path)
+                        onActivated: (newWindow) => newWindow ? sidebar.openInNewWindow(section.modelData.view.path) : sidebar.go(section.modelData.view.path)
                     }
                 }
             }

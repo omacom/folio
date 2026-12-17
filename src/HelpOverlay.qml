@@ -84,6 +84,9 @@ Rectangle {
         ]},
         { title: qsTr("Window"), shortcuts: [
             [qsTr("New window"), [["Ctrl", "N"]]],
+            ...((typeof backend === "undefined" || !backend.choosing)
+                ? [[qsTr("Open folder in a new window"), [["Ctrl", "⏎"], ["~" + qsTr("middle-click")]]]]
+                : []),
             [qsTr("Split into two panes"), [["Ctrl", "Alt", "N"]]],
             [qsTr("Close the right pane"), [["Ctrl", "W"]]],
             [qsTr("Unpin from the sidebar"), [["Delete"]]],

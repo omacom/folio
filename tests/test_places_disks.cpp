@@ -842,6 +842,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
             QTest::keyClick(window, Qt::Key_Down);
             QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Down);
             QTest::keyClick(window, Qt::Key_Return);
             QTRY_COMPARE(order(), down ? QStringList({"Second", "First", "Third"})
                                        : QStringList({"First", "Second", "Third"}));
@@ -3831,19 +3832,22 @@ private slots:
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
         const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 4);
+        QCOMPARE(menuCount, 5);
         auto menuItem = [&](int index) -> QQuickItem * {
             QQuickItem *item = nullptr;
             QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
             return item;
         };
         QQuickItem *mountItem = menuItem(0);
-        QQuickItem *releaseItem = menuItem(1);
-        QQuickItem *sepItem = menuItem(2);
-        QQuickItem *formatItem = menuItem(3);
-        QVERIFY(mountItem && releaseItem && sepItem && formatItem);
+        QQuickItem *newWindowItem = menuItem(1);
+        QQuickItem *releaseItem = menuItem(2);
+        QQuickItem *sepItem = menuItem(3);
+        QQuickItem *formatItem = menuItem(4);
+        QVERIFY(mountItem && newWindowItem && releaseItem && sepItem && formatItem);
         QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
         QCOMPARE(mountItem->property("shown").toBool(), true);
+        QCOMPARE(newWindowItem->property("text").toString(), QString("Open in New Window"));
+        QCOMPARE(newWindowItem->property("shown").toBool(), true);
         QCOMPARE(releaseItem->property("shown").toBool(), false);
         QCOMPARE(sepItem->property("shown").toBool(), false);
         QCOMPARE(formatItem->property("shown").toBool(), false);
@@ -3855,6 +3859,240 @@ private slots:
         QCOMPARE(root->property("mountIdentities").toStringList().last(), QString("disk-1"));
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
+    }
+
+    void sidebarUnmountedDriveOpensInNewWindowWithoutCancellingOnNavigation()
+    {
+        QTemporaryDir state;
+        Translator translator;
+        Theme theme(state.filePath("theme"));
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                id: win
+                width: 600; height: 480; visible: true
+                property var mountCalls: []
+                property var ejectCalls: []
+                property var newWindows: []
+                property QtObject fileOps: QtObject {
+                    function driveAt(path) { return ({}) }
+                    function shiftHeld() { return false }
+                }
+                property QtObject places: QtObject {
+                    signal failed(string message)
+                    signal mounted(string volume, string root, string identity, string volumeKey)
+                    property var mounting: ({})
+                    property string home: "/tmp/home"
+                    property var places: [
+                        { name: "Documents", path: "/tmp/home/Documents", icon: "folder" }
+                    ]
+                    property var pinned: []
+                    property var views: []
+                    property var devices: [
+                        { name: "USB Drive", path: "/run/media/me/USB", icon: "drive", release: "eject", free: 1024, identity: "usb-1" },
+                        { name: "Drive A", path: "", icon: "drive", release: "", free: -1, identity: "disk-a", volume: "/dev/sda1" },
+                        { name: "Drive B", path: "", icon: "drive", release: "", free: -1, identity: "disk-b", volume: "/dev/sdb1" }
+                    ]
+                    function mount(volume, identity, volumeKey) { win.mountCalls = win.mountCalls.concat([volume]) }
+                    function eject(path, identity) { win.ejectCalls = win.ejectCalls.concat([path]) }
+                    function unpin(path) {}
+                    function hideFromHome(path) {}
+                }
+                property QtObject plugins: QtObject {
+                    property var sections: []
+                    property var marks: ({})
+                }
+                property QtObject pane: QtObject {
+                    id: p
+                    property var navigated: []
+                    property var started: []
+                    property string currentPath: "/etc"
+                    property var paneFileOps: win.fileOps
+                    property string viewMode: "list"
+                    property var currentSort: ({ glyph: "sort-name", tip: "Sorted by name" })
+                    property var sortOrders: []
+                    property QtObject paneBackend: QtObject {
+                        property bool choosing: false
+                        property string path: p.currentPath
+                        function navigate(to) {
+                            p.currentPath = to
+                            p.navigated = p.navigated.concat([to])
+                        }
+                        function newWindow(to, startAt) {
+                            win.newWindows = win.newWindows.concat([{ path: to, startAt: !!startAt }])
+                            return true
+                        }
+                        function showMessage(m) {}
+                    }
+                    function startAt(to) { p.started = p.started.concat([to]) }
+                    function focusView() {}
+                }
+                Component {
+                    id: splitPaneFactory
+                    QtObject {
+                        id: sp
+                        property var paneFileOps: win.fileOps
+                        property QtObject paneBackend: QtObject {
+                            property bool choosing: false
+                            property string path: "/tmp"
+                            function navigate(to) {}
+                            function newWindow(to, startAt) { return true }
+                            function showMessage(m) {}
+                        }
+                        function startAt(to) {}
+                        function focusView() {}
+                    }
+                }
+                function makeSplitPane() { return splitPaneFactory.createObject(win) }
+                property var backend: pane.paneBackend
+                Sidebar {
+                    id: sidebar
+                    objectName: "sidebar"
+                    width: 220; height: parent.height
+                    pane: win.pane
+                }
+                function driveMenuLoader() {
+                    return Array.from(sidebar.children).find(c => c.source && String(c.source).endsWith("DriveMenu.qml"))
+                }
+                function rowNamed(label) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === label && item.clicked)
+                            return item
+                        for (let i = 0; i < item.children.length; ++i)
+                            stack.push(item.children[i])
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarDriveNewWindowTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *sidebar = window->findChild<QQuickItem *>("sidebar");
+        auto *places = root->property("places").value<QObject *>();
+        auto *pane = root->property("pane").value<QObject *>();
+        QVERIFY(sidebar && places && pane);
+
+        const QVariantMap driveA{{"name", "Drive A"}, {"path", ""}, {"identity", "disk-a"}, {"volume", "/dev/sda1"}};
+        const QVariantMap driveB{{"name", "Drive B"}, {"path", ""}, {"identity", "disk-b"}, {"volume", "/dev/sdb1"}};
+
+        // 1. Start a same-pane mount for Drive A, then a new-window mount for Drive B
+        //    (repeated twice to confirm deduplication). Drive B must not cancel Drive A,
+        //    and navigating away must not cancel Drive B.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "openDrive", Q_ARG(QVariant, driveA)));
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "openDriveIn", Q_ARG(QVariant, driveB), Q_ARG(QVariant, true)));
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "openDriveIn", Q_ARG(QVariant, driveB), Q_ARG(QVariant, true)));
+        QCOMPARE(root->property("mountCalls").toStringList(), QStringList({"/dev/sda1", "/dev/sdb1", "/dev/sdb1"}));
+
+        // Drive A mounts first while pane hasn't navigated away: opens in pane.
+        QVERIFY(QMetaObject::invokeMethod(places, "mounted",
+                                          Q_ARG(QString, "/dev/sda1"), Q_ARG(QString, "/run/media/me/A"),
+                                          Q_ARG(QString, "disk-a"), Q_ARG(QString, "")));
+        QCOMPARE(pane->property("navigated").toStringList(), QStringList({"/run/media/me/A"}));
+
+        // Navigating elsewhere does not cancel Drive B's pending new-window mount.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "go", Q_ARG(QVariant, QString("/tmp/home/Documents"))));
+        QVERIFY(QMetaObject::invokeMethod(places, "mounted",
+                                          Q_ARG(QString, "/dev/sdb1"), Q_ARG(QString, "/run/media/me/B"),
+                                          Q_ARG(QString, "disk-b"), Q_ARG(QString, "")));
+        const QVariantList newWins = root->property("newWindows").toList();
+        QCOMPARE(newWins.size(), 1);
+        QCOMPARE(newWins.first().toMap().value("path").toString(), QString("/run/media/me/B"));
+        QCOMPARE(newWins.first().toMap().value("startAt").toBool(), true);
+        QCOMPARE(pane->property("navigated").toStringList(), QStringList({"/run/media/me/A", "/tmp/home/Documents"}));
+
+        // 2. DriveMenu "Open in New Window" triggers a new-window mount for Drive B.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", sidebar->property("devicesAt").toInt() + 2);
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QVariant loaderVar;
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "driveMenuLoader", Q_RETURN_ARG(QVariant, loaderVar)));
+        auto *driveLoader = loaderVar.value<QQuickItem *>();
+        QTRY_VERIFY(driveLoader && driveLoader->property("active").toBool());
+        QObject *driveMenu = driveLoader->property("item").value<QObject *>();
+        QTRY_VERIFY(driveMenu && driveMenu->property("visible").toBool());
+        QQuickItem *newWinItem = nullptr;
+        QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, newWinItem), Q_ARG(int, 1));
+        QVERIFY(newWinItem);
+        QVERIFY(QMetaObject::invokeMethod(newWinItem, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(places, "mounted",
+                                          Q_ARG(QString, "/dev/sdb1"), Q_ARG(QString, "/run/media/me/B2"),
+                                          Q_ARG(QString, "disk-b"), Q_ARG(QString, "")));
+        QCOMPARE(root->property("newWindows").toList().size(), 2);
+        QCOMPARE(root->property("newWindows").toList().last().toMap().value("path").toString(), QString("/run/media/me/B2"));
+
+        // 3. Starting a new-window mount while a transient right split pane is active
+        //    still opens the window after that split pane is destroyed.
+        QVariant splitVar;
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "makeSplitPane", Q_RETURN_ARG(QVariant, splitVar)));
+        QPointer<QObject> splitPane(splitVar.value<QObject *>());
+        QVERIFY(splitPane);
+        sidebar->setProperty("pane", QVariant::fromValue(splitPane.data()));
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "openDriveIn", Q_ARG(QVariant, driveB), Q_ARG(QVariant, true)));
+        sidebar->setProperty("pane", QVariant::fromValue(pane));
+        delete splitPane.data();
+        QVERIFY(splitPane.isNull());
+        QVERIFY(QMetaObject::invokeMethod(places, "mounted",
+                                          Q_ARG(QString, "/dev/sdb1"), Q_ARG(QString, "/run/media/me/B3"),
+                                          Q_ARG(QString, "disk-b"), Q_ARG(QString, "")));
+        QCOMPARE(root->property("newWindows").toList().size(), 3);
+        QCOMPARE(root->property("newWindows").toList().last().toMap().value("path").toString(), QString("/run/media/me/B3"));
+
+        // 4. Middle-clicking the visible eject button on a mounted drive does not open a new window.
+        QVariant rowVar;
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, QString("USB Drive"))));
+        auto *usbRow = rowVar.value<QQuickItem *>();
+        QVERIFY(usbRow);
+        sidebar->setProperty("cursor", sidebar->property("devicesAt").toInt());
+        QQuickItem *ejectBtn = usbRow->property("leadingButton").value<QQuickItem *>();
+        QVERIFY(ejectBtn);
+        QTRY_VERIFY(ejectBtn->isVisible());
+        const QPoint ejectCenter = ejectBtn->mapToScene(QPointF(ejectBtn->width() / 2, ejectBtn->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::MiddleButton, Qt::NoModifier, ejectCenter);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("newWindows").toList().size(), 3);
+
+        // 5. Split press/release regression with InputMode: when keyboard navigation hides
+        //    the eject button under the pointer, a Ctrl+click or middle-click pressed there
+        //    belongs to the row even if the button reappears before release.
+        QTest::mouseMove(window, ejectCenter);
+        QTRY_VERIFY(ejectBtn->isVisible());
+        sidebar->setProperty("cursor", 0);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_VERIFY(!ejectBtn->isVisible());
+        const QStringList navBefore = pane->property("navigated").toStringList();
+        const QStringList ejectBefore = root->property("ejectCalls").toStringList();
+        QTest::mousePress(window, Qt::LeftButton, Qt::ControlModifier, ejectCenter);
+        QTRY_VERIFY(ejectBtn->isVisible());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::ControlModifier, ejectCenter);
+        QTRY_COMPARE(root->property("newWindows").toList().size(), 4);
+        QCOMPARE(root->property("newWindows").toList().last().toMap().value("path").toString(), QString("/run/media/me/USB"));
+        QCOMPARE(pane->property("navigated").toStringList(), navBefore);
+        QCOMPARE(root->property("ejectCalls").toStringList(), ejectBefore);
+
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_VERIFY(!ejectBtn->isVisible());
+        QTest::mousePress(window, Qt::MiddleButton, Qt::NoModifier, ejectCenter);
+        QTRY_VERIFY(ejectBtn->isVisible());
+        QTest::mouseRelease(window, Qt::MiddleButton, Qt::NoModifier, ejectCenter);
+        QTRY_COMPARE(root->property("newWindows").toList().size(), 5);
+        QCOMPARE(root->property("newWindows").toList().last().toMap().value("path").toString(), QString("/run/media/me/USB"));
+        QCOMPARE(pane->property("navigated").toStringList(), navBefore);
+        QCOMPARE(root->property("ejectCalls").toStringList(), ejectBefore);
     }
 };
 

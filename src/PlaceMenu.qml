@@ -1,9 +1,9 @@
 import QtQuick
 
-// The menu of a folder in the sidebar's Home or Pinned section: Rename…,
-// Hide (taking it out of Home, until Show in Home in its own menu puts it
-// back) or Unpin, and Trash, which with Shift held becomes Delete… (for
-// good, after asking).
+// The menu of a folder in the sidebar's Home or Pinned section: Open in New
+// Window, Rename…, Hide (taking it out of Home, until Show in Home in its own
+// menu puts it back) or Unpin, and Trash, which with Shift held becomes
+// Delete… (for good, after asking).
 FolioMenu {
     id: menu
     trackShift: true
@@ -14,23 +14,31 @@ FolioMenu {
     property bool pinned: false
     readonly property int pinIndex: pinned ? places.pinned.findIndex(pin => pin.path === place.path) : -1
 
+    signal newWindowRequested(string path)
     signal renameRequested(string path)
     signal trashRequested(string path)
     signal deleteRequested(string path)
     signal movePinRequested(string path, string destination)
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
-    // beside the row, with its first entry already highlighted. When opened
-    // via Shift+F10, ignore the Shift key that opened the menu until it is
-    // released and pressed again.
+    // beside the row, with its first shown entry already highlighted. When
+    // opened via Shift+F10, ignore the Shift key that opened the menu until
+    // it is released and pressed again.
     function show(row, isPinned, near, at, ignoreInitialShift) {
         place = row
         pinned = isPinned
         syncShift(ignoreInitialShift)
         openAt(near, at)
-        currentIndex = 0
+        highlightFirst()
     }
 
+    FolioMenuItem {
+        shown: !backend.choosing
+        text: qsTr("Open in New Window")
+        keys: "Ctrl+⏎"
+        onTriggered: menu.newWindowRequested(menu.place.path)
+    }
+    MenuLine { shown: !backend.choosing }
     FolioMenuItem {
         text: qsTr("Rename…")
         onTriggered: menu.renameRequested(menu.place.path)

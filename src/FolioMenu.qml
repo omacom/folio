@@ -76,12 +76,15 @@ Menu {
         Keys.onDownPressed: (event) => menu.step(event, 1)
     }
     // As wide as its widest entry shown, so a long label (in any language)
-    // never runs into its keys.
+    // never runs into its keys. Reads `shown` rather than `visible`, because
+    // entries aren't visible before popup() and RTL openAt() needs the real
+    // width to anchor p.x - width on the first open.
     width: {
         let widest = implicitBackgroundWidth
         for (let i = 0; i < count; ++i) {
             const entry = itemAt(i)
-            if (entry && entry.visible)
+            const shown = entry && (entry.shown === undefined ? entry.visible : entry.shown)
+            if (shown)
                 widest = Math.max(widest, entry.implicitWidth + leftPadding + rightPadding)
         }
         return widest
@@ -93,6 +96,20 @@ Menu {
         border.width: 1
         border.color: Qt.alpha(theme.foreground, 0.16)
         radius: Math.min(6, theme.radius)
+    }
+
+    // Highlight the first entry that is shown, enabled and focusable, so a
+    // hidden top entry (such as Open in New Window in a file chooser) is never
+    // left highlighted for Return to trigger.
+    function highlightFirst() {
+        currentIndex = -1
+        for (let i = 0; i < count; ++i) {
+            const entry = itemAt(i)
+            if (entry && entry.enabled && entry.activeFocusOnTab) {
+                currentIndex = i
+                return
+            }
+        }
     }
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard)
