@@ -173,6 +173,7 @@ Rectangle {
                                          : Format.thumb(item.path, m, 1024, item.modified)
                 }
                 readonly property url targetSource: ready ? wantedSource : ""
+                property url activeTarget: ""
                 property int shownSlot: 0
                 property bool holdingOld: false
                 readonly property Image frontImage: shownSlot === 0 ? slot0 : slot1
@@ -191,28 +192,38 @@ Rectangle {
                 function syncTarget() {
                     if (!shown) {
                         clearHold()
+                        activeTarget = ""
                         slot0.source = ""
                         slot1.source = ""
                         return
                     }
                     if (targetSource == "") {
                         clearHold()
+                        activeTarget = ""
                         return
                     }
                     if (frontImage.source == targetSource && frontImage.status === Image.Ready) {
+                        activeTarget = targetSource
                         clearHold()
                         return
                     }
                     if (backImage.source == targetSource && backImage.status === Image.Ready) {
-                        clearHold()
+                        activeTarget = targetSource
                         shownSlot = 1 - shownSlot
+                        clearHold()
                         return
                     }
                     if (backImage.source == targetSource && backImage.status === Image.Error) {
+                        activeTarget = targetSource
                         clearHold()
                         return
                     }
-                    holdingOld = frontImage.status === Image.Ready && frontImage.source != ""
+                    // Hold the previous image only across a direct transition
+                    // from an active preview.
+                    holdingOld = activeTarget != ""
+                        && frontImage.source == activeTarget
+                        && frontImage.status === Image.Ready
+                    activeTarget = targetSource
                     if (holdingOld)
                         holdTimer.restart()
                     else
@@ -229,12 +240,12 @@ Rectangle {
                     asynchronous: true
                     fillMode: Image.PreserveAspectFit
                     visible: big.shown && big.ready && big.shownSlot === slot && status === Image.Ready
-                             && (source == big.targetSource || big.holdingOld)
+                             && (source == big.activeTarget || big.holdingOld)
                     onStatusChanged: {
-                        if (big.shownSlot !== slot && source == big.targetSource) {
+                        if (big.shownSlot !== slot && source == big.targetSource && source == big.activeTarget) {
                             if (status === Image.Ready) {
-                                big.clearHold()
                                 big.shownSlot = slot
+                                big.clearHold()
                             } else if (status === Image.Error) {
                                 big.clearHold()
                             }
