@@ -1066,6 +1066,31 @@ private slots:
         QCOMPARE(ops.queued(), 0);
     }
 
+    void cutsSlashedFolderFromBeyondASymlink()
+    {
+        QTemporaryDir dir;
+        const QString folder = "report folder";
+        for (const QString &name : {"real/child", "target"})
+            QVERIFY(QDir(dir.path()).mkpath(name));
+        QVERIFY(QDir(dir.path()).mkpath(folder));
+        QVERIFY(QDir(dir.path()).mkpath("real/" + folder));
+        QVERIFY(QFile::link(dir.filePath("real/child"), dir.filePath("link")));
+
+        auto *gnome = new QMimeData;
+        const QUrl source = QUrl::fromLocalFile(dir.filePath("link/../" + folder) + '/');
+        gnome->setData("x-special/gnome-copied-files", "cut\n" + source.toEncoded());
+        QGuiApplication::clipboard()->setMimeData(gnome);
+
+        FileOps ops;
+        ops.paste(dir.filePath("target"));
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(dir.filePath("target/" + folder)).isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(!QFileInfo::exists(dir.filePath("real/" + folder)));
+        QVERIFY(QFileInfo(dir.filePath(folder)).isDir());
+        QVERIFY(!ops.canPaste());
+    }
+
     // A paste queues as a drop does, copying or moving as the clipboard
     // says; Cancel stops the work under way only, and what waits behind it
     // still goes ahead; and the queue is said to be empty only once the

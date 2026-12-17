@@ -146,10 +146,13 @@ QMimeData *FileOps::mimeDataFor(const QStringList &paths, bool cut) {
     return data;
 }
 
-// A folder's URL may end in a slash, as Java apps write it. Left on, the
-// folder has no name to go in under.
+// Strip trailing slashes so the folder has a name. Keep ".." after a
+// symlink for the filesystem to resolve.
 static QString localPath(const QUrl &url) {
-    return QDir::cleanPath(url.toLocalFile());
+    QString path = url.toLocalFile();
+    while (path.size() > 1 && path.endsWith('/'))
+        path.chop(1);
+    return path;
 }
 
 QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
