@@ -80,10 +80,11 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: 4
         anchors.rightMargin: 4
-        radius: Math.min(4, theme.radius)
+        radius: theme.controlRadius
         border.width: row.dropLit ? 2 : row.showCursor ? 1 : 0
-        border.color: theme.accent
-        color: row.current || row.dropLit ? Qt.alpha(theme.accent, 0.18)
+        border.color: row.dropLit && row.current && theme.selectedFilled ? theme.selectedForeground : theme.accent
+        color: row.current ? theme.selectedBackground
+             : row.dropLit ? Qt.alpha(theme.accent, 0.18)
              : row.trail ? Qt.alpha(theme.foreground, 0.08)
              : row.pointerHovered ? Qt.alpha(theme.foreground, 0.05)
              : "transparent"
@@ -110,7 +111,8 @@ Item {
                 name: row.LayoutMirroring.enabled ? "back" : "forward"
                 size: 12
                 rotation: row.expanded ? (row.LayoutMirroring.enabled ? -90 : 90) : 0
-                color: arrowHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
+                color: row.current && theme.selectedFilled ? theme.selectedForeground
+                     : arrowHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
             }
             HoverHandler { id: arrowHover; enabled: row.isDir }
             TapHandler {
@@ -137,7 +139,7 @@ Item {
                 width: crop ? parent.width : natural.width * fit
                 height: crop ? parent.height : natural.height * fit
                 anchors.centerIn: parent
-                layer.enabled: theme.radius > 0 && status === Image.Ready
+                layer.enabled: theme.controlRadius > 0 && status === Image.Ready
                 layer.effect: MultiEffect {
                     maskEnabled: true
                     maskSource: rowMask
@@ -156,7 +158,7 @@ Item {
             Rectangle {
                 id: rowMask
                 anchors.fill: thumb
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 visible: false
                 layer.enabled: thumb.layer.enabled
             }
@@ -165,7 +167,8 @@ Item {
                 visible: !thumb.visible
                 name: row.glyph
                 size: Math.round(16 * row.zoom)
-                color: row.isDir && !row.cut ? theme.accent : theme.secondaryForeground
+                color: row.current && theme.selectedFilled ? theme.selectedForeground
+                     : row.isDir && !row.cut ? theme.accent : theme.secondaryForeground
             }
         }
         // The name and the date are aligned explicitly, so that they're
@@ -176,7 +179,9 @@ Item {
             Layout.minimumWidth: 120
             horizontalAlignment: Text.AlignLeft
             text: row.name
-            color: row.cut ? theme.secondaryForeground : row.current ? theme.accent : theme.foreground
+            opacity: row.cut && row.current && theme.selectedFilled ? 0.6 : 1
+            color: row.cut ? (row.current && theme.selectedFilled ? theme.selectedForeground : theme.secondaryForeground)
+                 : row.current ? theme.selectedForeground : theme.foreground
             elide: Text.ElideMiddle
         }
         // The size and date columns grow with the text, so the system's text
@@ -189,7 +194,8 @@ Item {
                 translator.language // Re-read when the language (and so the default locale) changes.
                 return row.kind === "item" ? row.extension : row.isDir ? Format.count(row.itemCount) : Format.size(row.size)
             }
-            color: theme.secondaryForeground
+            opacity: row.cut && row.current && theme.selectedFilled ? 0.6 : 1
+            color: row.current && theme.selectedFilled ? Qt.alpha(theme.selectedForeground, 0.8) : theme.secondaryForeground
             size: 12
             elide: Text.ElideRight
         }
@@ -199,7 +205,8 @@ Item {
             Layout.leftMargin: 12
             horizontalAlignment: Text.AlignLeft
             text: Format.when(row.modified, translator.dateLocale)
-            color: theme.secondaryForeground
+            opacity: row.cut && row.current && theme.selectedFilled ? 0.6 : 1
+            color: row.current && theme.selectedFilled ? Qt.alpha(theme.selectedForeground, 0.8) : theme.secondaryForeground
             size: 12
             elide: Text.ElideRight
         }
@@ -208,7 +215,8 @@ Item {
             visible: row.chevron && row.isDir
             name: row.LayoutMirroring.enabled ? "back" : "forward"
             size: 12
-            color: theme.secondaryForeground
+            opacity: row.cut && row.current && theme.selectedFilled ? 0.6 : 1
+            color: row.current && theme.selectedFilled ? Qt.alpha(theme.selectedForeground, 0.8) : theme.secondaryForeground
         }
     }
 

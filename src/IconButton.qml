@@ -27,7 +27,7 @@ AbstractButton {
     }
 
     background: Rectangle {
-        radius: Math.min(4, theme.radius)
+        radius: theme.controlRadius
         color: button.active ? Qt.alpha(theme.accent, 0.16)
              : button.pointerHovered && button.enabled ? Qt.alpha(theme.foreground, 0.08)
              : "transparent"

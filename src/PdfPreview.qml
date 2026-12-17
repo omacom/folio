@@ -97,7 +97,7 @@ Item {
         visible: doc.pageCount > 1
         width: pageLabel.implicitWidth + 20
         height: pageLabel.implicitHeight + 10
-        radius: Math.min(4, theme.radius)
+        radius: theme.controlRadius
         color: theme.background
         FolioText {
             id: pageLabel

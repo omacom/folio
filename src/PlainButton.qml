@@ -27,7 +27,7 @@ AbstractButton {
     Keys.onEnterPressed: clicked()
 
     background: Rectangle {
-        radius: Math.min(4, theme.radius)
+        radius: theme.controlRadius
         color: button.filled ? (button.hovered ? Qt.lighter(button.fill, 1.08) : button.fill)
              : button.hovered ? Qt.alpha(theme.foreground, 0.10)
              : Qt.alpha(theme.foreground, 0.05)
