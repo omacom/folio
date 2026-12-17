@@ -320,7 +320,7 @@ Item {
                 y: parent.shown.y - 3
                 width: parent.shown.width + 6
                 height: parent.shown.height + 6
-                color: "transparent"
+                color: tile.current ? Qt.alpha(theme.accent, 0.18) : "transparent"
                 border.width: tile.current ? 2 : 1
                 border.color: tile.current || tile.showCursor ? theme.accent : Qt.alpha(theme.foreground, 0.2)
                 radius: thumb.status !== Image.Ready && tile.kind === "disc"
@@ -353,12 +353,12 @@ Item {
             }
             Rectangle {
                 objectName: "selectionFrame"
-                visible: tile.showCursor
+                visible: tile.current || tile.showCursor
                 anchors.centerIn: parent
                 width: 82
                 height: 82
-                color: "transparent"
-                border.width: 1
+                color: tile.current ? Qt.alpha(theme.accent, 0.18) : "transparent"
+                border.width: tile.current ? 2 : 1
                 border.color: theme.accent
                 radius: tile.iconRadius > 0 ? tile.iconRadius + 3 : 0
             }

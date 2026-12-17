@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
 
@@ -5101,6 +5102,7 @@ private slots:
 
     void columnsRevealEndUnderClampedContentWidth()
     {
+        QTest::failOnWarning(QRegularExpression("Property 'reveal' of object FolderColumns.*is not a function"));
         QFETCH(bool, mirrored);
         QTemporaryDir home;
         QVERIFY(home.isValid());
@@ -6980,10 +6982,64 @@ private slots:
         QCOMPARE(frame->width(), 82.0);
         QCOMPARE(frame->height(), 82.0);
 
-        // Selecting the plugin tile clears cursor and hides the frame.
+        // A selected plugin tile keeps a stronger accent frame after the cursor clears.
         host.root->setProperty("tileCurrent", true);
         host.root->setProperty("tileCursor", false);
+        QVERIFY(frame->isVisible());
+        QCOMPARE(frame->property("border").value<QObject *>()->property("width").toReal(), 2.0);
+        QVERIFY(frame->property("color").value<QColor>().alpha() > 0);
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
+    void tileSelectionIsDistinctFromCursor()
+    {
+        QTemporaryDir home;
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 240; height: 240; visible: true
+                property alias tileCurrent: tile.current
+                property alias tileCursor: tile.cursor
+                FileTile {
+                    id: tile
+                    objectName: "tile"
+                    anchors.fill: parent
+                    index: 0; name: "peer"; path: "plugin:test/peer"
+                    isDir: false; kind: "item"; mime: ""; extension: "100.64.0.1"
+                    itemCount: 0; icon: "file"; size: 0; modified: new Date(0)
+                    selected: false; current: false; cursor: false
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/TileSelectionTest.qml"), true),
+                 qPrintable(host.lastError));
+
+        auto *tile = host.root->findChild<QQuickItem *>("tile");
+        QVERIFY(tile);
+        auto *frame = tile->findChild<QQuickItem *>("selectionFrame");
+        QVERIFY(frame);
         QVERIFY(!frame->isVisible());
+
+        host.root->setProperty("tileCursor", true);
+        QVERIFY(frame->isVisible());
+        QCOMPARE(frame->property("color").value<QColor>(), QColor(Qt::transparent));
+        QCOMPARE(frame->property("border").value<QObject *>()->property("width").toReal(), 1.0);
+
+        host.root->setProperty("tileCurrent", true);
+        host.root->setProperty("tileCursor", false);
+        QVERIFY(frame->isVisible());
+        QCOMPARE(frame->property("border").value<QObject *>()->property("width").toReal(), 2.0);
+        QVERIFY(frame->property("color").value<QColor>().alpha() > 0);
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
