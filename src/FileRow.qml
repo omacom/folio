@@ -149,7 +149,7 @@ Item {
                 // A small picture of any file there's one of, as the tiles
                 // have; a text's opening lines would be unreadable this
                 // small, and folders and plugins' items keep their glyph.
-                source: row.isDir || row.kind === "item" || backend.readsAsText(row.kind, row.mime)
+                source: !GeneralSettings.fileThumbnails || row.isDir || row.kind === "item" || backend.readsAsText(row.kind, row.mime)
                         ? "" : Format.thumb(row.path, row.mime, 128, row.modified)
                 visible: status === Image.Ready
             }

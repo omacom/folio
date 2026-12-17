@@ -127,6 +127,7 @@ signals:
 private:
     friend class PlacesDisksTests;
     void refreshPlaces();
+    void refreshViews();
     void refreshDevices();
     // Every mount and its free space, read off the UI thread: reading them
     // asks each filesystem, and a network one (an NFS or SMB server that's

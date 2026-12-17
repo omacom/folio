@@ -20,12 +20,15 @@ public:
         // Stays until dismissed, for what went wrong.
         bool urgent = false;
     };
+    enum class Delivery { BackgroundOnly, Always };
 
     static Notifications *instance();
 
-    // Sends `note` unless Folio is the app in use. Clicking it calls
-    // `clicked`, as long as `receiver` is still there.
-    void send(const Note &note, QObject *receiver, std::function<void()> clicked);
+    // Ordinary work reports in the active window instead. A closed dialog
+    // can request desktop delivery even while another window has focus.
+    // Clicking calls `clicked` if `receiver` is still there.
+    void send(const Note &note, QObject *receiver, std::function<void()> clicked,
+              Delivery delivery = Delivery::BackgroundOnly);
 
     // Tests take what would go to the desktop instead, answering with the
     // id the desktop would give it.

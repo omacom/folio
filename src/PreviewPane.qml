@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import Folio
 import "Format.js" as Format
 
 // A larger look at the selected file and the facts about it, with the one
@@ -125,7 +126,7 @@ Rectangle {
             }
             // The files beside the one rested on, read ahead out of sight.
             Repeater {
-                model: big.ahead
+                model: GeneralSettings.fileThumbnails ? big.ahead : []
                 Image {
                     required property var modelData
                     visible: false
@@ -139,7 +140,8 @@ Rectangle {
                 // As many pixels as it's drawn with, in steps, so resizing
                 // the window doesn't read it again at every width.
                 readonly property int pixels: Math.min(8192, Math.ceil(Math.max(width, height) * Screen.devicePixelRatio / 512) * 512)
-                readonly property bool shown: pane.hasItem && !pane.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
+                readonly property bool shown: GeneralSettings.fileThumbnails && pane.hasItem
+                                             && !pane.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
                 // The file the cursor last rested on, and those read ahead.
                 property string rested: ""
                 property var ahead: []
@@ -212,11 +214,12 @@ Rectangle {
                         clearHold()
                         return
                     }
-                    holdingOld = frontImage.status === Image.Ready && frontImage.source != ""
+                    holdingOld = frontImage.currentEpoch && frontImage.status === Image.Ready && frontImage.source != ""
                     if (holdingOld)
                         holdTimer.restart()
                     else
                         holdTimer.stop()
+                    backImage.cacheEpoch = Privacy.thumbnailEpoch
                     backImage.source = targetSource
                 }
                 Component.onCompleted: syncTarget()
@@ -225,13 +228,17 @@ Rectangle {
 
                 component ImageSlot: Image {
                     required property int slot
+                    property string cacheEpoch
+                    readonly property bool currentEpoch: cacheEpoch === Privacy.thumbnailEpoch
                     anchors.fill: parent
                     asynchronous: true
                     fillMode: Image.PreserveAspectFit
-                    visible: big.shown && big.ready && big.shownSlot === slot && status === Image.Ready
+                    // An already painted disk preview must also retire, not
+                    // just pending responses from the thumbnail provider.
+                    visible: currentEpoch && big.shown && big.ready && big.shownSlot === slot && status === Image.Ready
                              && (source == big.targetSource || big.holdingOld)
                     onStatusChanged: {
-                        if (big.shownSlot !== slot && source == big.targetSource) {
+                        if (currentEpoch && big.shownSlot !== slot && source == big.targetSource) {
                             if (status === Image.Ready) {
                                 big.clearHold()
                                 big.shownSlot = slot

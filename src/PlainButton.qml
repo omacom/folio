@@ -21,10 +21,17 @@ AbstractButton {
     focusPolicy: Qt.TabFocus
     // Return and Enter press it as Space does, and a button that has the
     // keyboard keeps these keys from the window's shortcuts (Space previews).
-    Keys.onShortcutOverride: (event) => event.accepted = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier))
+    // Keypad Enter carries a keypad flag even when no modifier is held.
+    function plainKey(event) { return event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier }
+    function pressEnter(event) {
+        event.accepted = plainKey(event)
+        if (event.accepted)
+            clicked()
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = plainKey(event)
                                                          && [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)
-    Keys.onReturnPressed: clicked()
-    Keys.onEnterPressed: clicked()
+    Keys.onReturnPressed: (event) => pressEnter(event)
+    Keys.onEnterPressed: (event) => pressEnter(event)
 
     background: Rectangle {
         radius: Math.min(4, theme.radius)

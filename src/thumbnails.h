@@ -1,5 +1,7 @@
 #pragma once
 
+#include "privacy.h"
+
 #include <QCache>
 #include <QHash>
 #include <QDateTime>
@@ -11,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 // Thumbnails per the freedesktop thumbnail spec: one shared cache under
 // ~/.cache/thumbnails, keyed by the MD5 of the file's URI and invalidated by
@@ -33,23 +36,26 @@ public:
     // Returns a thumbnail no larger than `size` on its longest side, from the
     // cache when it is fresh, or a null image when none can be made.
     QImage load(const QString &path, const QString &mime, int size,
-                const std::function<bool()> &stop = {}) const;
+                const std::function<bool()> &stop = {}, quint64 revision = Privacy::thumbnailCacheRevision()) const;
     // Fast disk-cache probe: checks only the local cache/failure files before
     // touching the source file, so cold misses never block behind slow mounts.
-    CacheLookup loadCached(const QString &path, int size, QImage *imageOut) const;
+    CacheLookup loadCached(const QString &path, int size, QImage *imageOut,
+                           quint64 revision = Privacy::thumbnailCacheRevision()) const;
     // Like load(), but defers writing the cache or failure marker so the
     // provider can hand the pixels to QML before encoding PNG to disk.
     // Stops early (and avoids recording a failure) when `stop` returns true.
     QImage loadNow(const QString &path, const QString &mime, int size, bool *fresh, bool *failed,
-                   QDateTime *modified, const std::function<bool()> &stop = {}) const;
-    void remember(QImage image, const QString &path, int size, const QDateTime &modified) const;
-    void rememberFailure(const QString &path, const QDateTime &modified) const;
+                   QDateTime *modified, const std::function<bool()> &stop,
+                   quint64 revision) const;
+    void remember(QImage image, const QString &path, int size, const QDateTime &modified, quint64 revision) const;
+    void rememberFailure(const QString &path, const QDateTime &modified,
+                         quint64 revision = Privacy::thumbnailCacheRevision()) const;
 
     // Read a fresh thumbnail from any standard bucket, smallest first.
-    QImage cached(const QString &path) const;
+    QImage cached(const QString &path, quint64 revision = Privacy::thumbnailCacheRevision()) const;
 
     // Fast disk-cache probe for sharp previews (~/.cache/folio/sharp).
-    QImage sharpCached(const QString &path, int pixels) const;
+    QImage sharpCached(const QString &path, int pixels, quint64 revision = Privacy::thumbnailCacheRevision()) const;
     // A picture at `pixels` on its longest side, as sharp as the details
     // column draws it: read from the file when it's that small already,
     // otherwise from Folio's own cache (~/.cache/folio/sharp) when one's been
@@ -59,8 +65,9 @@ public:
     // was before its pixels were read, so one saved over meanwhile is made
     // again rather than kept old under its new time.
     QImage sharp(const QString &path, const QString &mime, int pixels, bool *fresh, QDateTime *modified,
-                 const std::function<bool()> &stop = {}) const;
-    void keep(const QImage &image, const QString &path, int pixels, const QDateTime &modified) const;
+                 const std::function<bool()> &stop = {}, quint64 revision = Privacy::thumbnailCacheRevision()) const;
+    void keep(const QImage &image, const QString &path, int pixels, const QDateTime &modified,
+              quint64 revision = Privacy::thumbnailCacheRevision()) const;
 
     static QString cacheKey(const QString &path);
     static QString bucketFor(int size);
@@ -74,11 +81,11 @@ private:
     QString cachePath(const QString &key, int size) const;
     QString failPath(const QString &key) const;
     QString sharpPath(const QString &stem, int pixels, bool alpha) const;
-    CacheLookup probeCache(const QString &path, int size, bool localOnly,
+    CacheLookup probeCache(const QString &path, int size, bool localOnly, quint64 revision,
                            QImage *imageOut = nullptr, QDateTime *modifiedOut = nullptr) const;
-    QImage sharpFromCache(const QString &path, int pixels, const QDateTime &knownModified = {}) const;
+    QImage sharpFromCache(const QString &path, int pixels, quint64 revision, const QDateTime &knownModified = {}) const;
     void cacheSharpInMemory(const QString &path, int pixels, const QDateTime &modified,
-                            const QImage &image) const;
+                            const QImage &image, std::optional<quint64> diskRevision = {}) const;
     // Sets `attempted` when Qt's reader or a thumbnailer could take the file.
     QImage generate(const QString &path, const QString &mime, int pixels, bool &attempted,
                     const std::function<bool()> &stop = {}) const;
@@ -86,13 +93,14 @@ private:
                           const std::function<bool()> &stop = {}) const;
     static QImage pdfPage(const QString &path, int pixels, int patience,
                           const std::function<bool()> &stop = {});
-    bool failedBefore(const QString &key, const QDateTime &modified) const;
-    void save(QImage image, const QString &target, const QString &path, const QDateTime &modified) const;
+    bool failedBefore(const QString &key, const QDateTime &modified, quint64 revision) const;
+    void save(QImage image, const QString &target, const QString &path, const QDateTime &modified, quint64 revision) const;
     static bool madeFor(const QImage &image, const QDateTime &modified);
 
     struct SharpEntry {
         QDateTime modified;
         QImage image;
+        std::optional<quint64> diskRevision;
     };
 
     QString m_cache;
@@ -116,6 +124,7 @@ public:
     QQuickImageResponse *requestImageResponse(const QString &id, const QSize &requestedSize) override;
 
 private:
+    friend class PrivacyTests;
     const Thumbnails *m_thumbnails;
     // Separate small pool for reading ready disk-cache PNGs so cached tiles
     // and previews never stall behind running video/PDF/RAW generators.
