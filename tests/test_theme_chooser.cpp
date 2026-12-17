@@ -1443,6 +1443,29 @@ private slots:
             QVERIFY2(r.err.isEmpty(), r.err.constData());
         }
 
+        // `--version` and `-v` print the version to stdout and exit 0, even
+        // without a display server.
+        for (const QString &flag : {QString("--version"), QString("-v")}) {
+            const auto r = run({flag}, true);
+            QVERIFY2(r.finished, qPrintable(flag + " hung or crashed"));
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.startsWith("folio "), r.out.constData());
+            QVERIFY2(r.out.trimmed().size() > 6, r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        // Version works after leading Qt flags and subcommands too.
+        for (const QStringList &versionArgs : {
+                 QStringList{"-platform", "offscreen", "--version"},
+                 QStringList{"-platform", "offscreen", "preview", "--version"},
+                 QStringList{"-platform", "offscreen", "chooser", "-v"},
+             }) {
+            const auto r = run(versionArgs, true);
+            QVERIFY2(r.finished, qPrintable(versionArgs.join(' ') + " hung or crashed"));
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.startsWith("folio "), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+
         // Qt's own flags (like `-platform offscreen`) are stripped by QGuiApplication
         // before Folio checks options, without needing `--help` to bypass Qt startup.
         {

@@ -84,8 +84,25 @@ qt_add_resources(folio_core "folio_assets"
   FILES src/omarchy.svg ${folio_i18n_files}
 )
 
+# The version comes from the release: a tag's tarball unpacks as
+# folio-<version>, and a checkout asks git. A source snapshot without tags
+# falls back to the current release.
+set(FOLIO_VERSION "0.8.6")
+get_filename_component(source_dir_name "${CMAKE_CURRENT_SOURCE_DIR}" NAME)
+if(source_dir_name MATCHES "^folio-([0-9][0-9.]*)$")
+  set(FOLIO_VERSION "${CMAKE_MATCH_1}")
+else()
+  execute_process(COMMAND git describe --tags --always --dirty
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE git_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(git_version MATCHES "^v?[0-9]+(\\.[0-9]+)+")
+    string(REGEX REPLACE "^v" "" FOLIO_VERSION "${git_version}")
+  endif()
+endif()
+
 add_executable(folio src/main.cpp)
 target_link_libraries(folio PRIVATE folio_core)
+target_compile_definitions(folio PRIVATE FOLIO_VERSION="${FOLIO_VERSION}")
 
 # Where an installed Folio finds its bundled plugins: /usr/share/folio/plugins
 # for the usual -DCMAKE_INSTALL_PREFIX=/usr.
