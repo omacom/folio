@@ -7104,6 +7104,108 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
+    // Sidebar uses KineticScroll like the file views: a discrete mouse-wheel
+    // notch moves a full step (~96 px) smoothly, touchpad swipes coast on
+    // ScrollEnd, and horizontal wheels over the vertical sidebar are ignored (#423).
+    void sidebarScrollsWithKineticScroll()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        Places places(home.path());
+        for (int i = 0; i < 16; ++i) {
+            const QString rel = QStringLiteral("Pins/Folder%1").arg(i, 2, 10, QLatin1Char('0'));
+            QVERIFY(QDir(home.path()).mkpath(rel));
+            QCOMPARE(places.pin(home.filePath(rel)), QString());
+        }
+
+        Theme theme(home.filePath("theme"));
+        Backend backend(home.path());
+        FileOps fileOps;
+        Plugins bundled("en", {}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+
+        QmlTestHost host;
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("plugins", &bundled);
+
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            Window {
+                width: 300; height: 260; visible: true
+                Sidebar {
+                    id: sidebar
+                    objectName: "sidebar"
+                    width: 190
+                    height: 260
+                    target: backend
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/SidebarScrollTest.qml")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+
+        auto *sidebar = window->findChild<QQuickItem *>("sidebar");
+        QVERIFY(sidebar);
+        QQuickItem *sidebarFlick = findVisibleItem(sidebar, [](QQuickItem *it) {
+            return it->inherits("QQuickFlickable");
+        });
+        QVERIFY(sidebarFlick);
+        QTRY_VERIFY(sidebarFlick->property("contentHeight").toReal() > sidebarFlick->height() + 300.0);
+
+        QCOMPARE(sidebarFlick->property("flickDeceleration").toReal(), 1800.0);
+        QCOMPARE(sidebarFlick->property("maximumFlickVelocity").toReal(), 5000.0);
+
+        // Aim at a row inside the sidebar, not empty margin.
+        const QPointF rowPos = sidebarFlick->mapToScene(QPointF(sidebarFlick->width() / 2.0, 60.0));
+        const QPointingDevice *pad = QPointingDevice::primaryPointingDevice();
+        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, Qt::ScrollPhase phase, quint64 ts) {
+            QWheelEvent ev(rowPos, window->mapToGlobal(rowPos), pixelDelta, angleDelta,
+                           Qt::NoButton, Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, pad);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+
+        // 1) One discrete mouse-wheel notch scrolls smoothly by ~96 px (matching file views).
+        QCOMPARE(sidebarFlick->property("contentY").toReal(), 0.0);
+        sendWheel(QPoint(), QPoint(0, -120), Qt::NoScrollPhase, 100);
+        QTRY_COMPARE(sidebarFlick->property("contentY").toReal(), 96.0);
+
+        // Scrolling back up one notch returns to the top.
+        sendWheel(QPoint(), QPoint(0, 120), Qt::NoScrollPhase, 300);
+        QTRY_COMPARE(sidebarFlick->property("contentY").toReal(), 0.0);
+
+        // 2) Touchpad swipe followed by ScrollEnd triggers kinetic coasting.
+        sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollBegin, 500);
+        sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, 516);
+        sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, 532);
+        const qreal beforeLift = sidebarFlick->property("contentY").toReal();
+        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, 540);
+        QTRY_VERIFY(sidebarFlick->property("contentY").toReal() > beforeLift + 80.0);
+
+        // 3) Keyboard reveal yields an active wheel animation instead of being pulled back.
+        QMetaObject::invokeMethod(sidebarFlick, "cancelFlick");
+        sidebarFlick->setProperty("contentY", 200.0);
+        sendWheel(QPoint(), QPoint(0, -120), Qt::NoScrollPhase, 700);
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QTRY_VERIFY(sidebarFlick->property("contentY").toReal() < 100.0);
+        const qreal revealedY = sidebarFlick->property("contentY").toReal();
+        // Wait past kWheelDurationMs (110 ms) to confirm the wheel animation yielded to reveal().
+        QTest::qWait(150);
+        QCOMPARE(sidebarFlick->property("contentY").toReal(), revealedY);
+
+        // 4) Horizontal wheel over the vertical sidebar does not scroll horizontally or vertically.
+        sendWheel(QPoint(), QPoint(-120, 0), Qt::NoScrollPhase, 900);
+        QTest::qWait(150);
+        QCOMPARE(sidebarFlick->property("contentX").toReal(), 0.0);
+        QCOMPARE(sidebarFlick->property("contentY").toReal(), revealedY);
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
     // The path bar's back and forward buttons go through the history, as
     // Alt+← and Alt+→ do, and are greyed out with nowhere to go.
     void pathBarBackAndForwardButtons()
