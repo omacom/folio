@@ -3874,6 +3874,76 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
+    void f7MakesATextFileInTheFolderShown_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("columns") << QStringLiteral("columns");
+        QTest::newRow("list") << QStringLiteral("list");
+        QTest::newRow("grid") << QStringLiteral("grid");
+    }
+
+    void f7MakesATextFileInTheFolderShown()
+    {
+        QFETCH(QString, viewMode);
+        QTemporaryDir dir, data;
+        const auto restore = dataHomeAt(data.path());
+        QVERIFY(QDir(dir.path()).mkpath("projects/notes"));
+        const QString inside = dir.filePath("projects/notes");
+        write(dir.filePath("projects/notes/Untitled Document.txt"), "already here");
+        FileOps::forgetHistory();
+
+        // Opened inside a folder: F7 makes the file there, not at the root.
+        FolioWindowFixture f(dir.path(), inside, viewMode, QSize(900, 640), 1);
+        QVERIFY(f.ready);
+        QQuickWindow *window = f.window;
+        QQuickItem *pane = f.pane;
+        QCOMPARE(f.backend->path(), inside);
+        auto *fileOps = pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(fileOps);
+        QMetaObject::invokeMethod(pane, "focusView");
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+
+        // The dialog suggests a free name and selects it up to ".txt".
+        QTest::keyClick(window, Qt::Key_F7);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        QQuickItem *field = window->activeFocusItem();
+        QVERIFY(field);
+        QCOMPARE(field->property("text").toString(), QString("Untitled Document 2.txt"));
+        QCOMPARE(field->property("selectedText").toString(), QString("Untitled Document 2"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("projects/notes/Untitled Document 2.txt")));
+
+        // Typing replaces the name and keeps the extension.
+        for (const char *c = "todo"; *c; ++c)
+            QTest::keyClick(window, *c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        const QFileInfo made(dir.filePath("projects/notes/todo.txt"));
+        QVERIFY(made.isFile());
+        QCOMPARE(made.size(), 0);
+        QVERIFY(!QFileInfo::exists(dir.filePath("todo.txt")));
+        QCOMPARE(fileOps->undoName(), QString("Undo New Text File"));
+
+        // A name already there is said, never written over.
+        QTRY_VERIFY(pane->property("fileKeys").toBool());
+        QTest::keyClick(window, Qt::Key_F7);
+        QTRY_VERIFY(pane->property("asking").toBool());
+        field = window->activeFocusItem();
+        field->setProperty("text", QString("Untitled Document.txt"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(pane->property("asking").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pane->property("asking").toBool());
+        QFile kept(dir.filePath("projects/notes/Untitled Document.txt"));
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("already here"));
+
+        // Undo takes the new file away.
+        fileOps->undo();
+        QTRY_VERIFY(fileOps->busy().isEmpty());
+        QTRY_VERIFY(!QFileInfo::exists(made.filePath()));
+    }
+
     void newFolderCancelCleansUpEmptyFolderAndUndo()
     {
         QTemporaryDir dir, data;

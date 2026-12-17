@@ -65,6 +65,7 @@ Rectangle {
             [qsTr("Rename"), [["F2"]]],
             [qsTr("Duplicate"), [["Ctrl", "Shift", "D"]]],
             [qsTr("New folder"), [["Ctrl", "Shift", "N"]]],
+            [qsTr("New text file"), [["F7"]]],
             [qsTr("Preview the selected file"), [["Space"]]],
             [qsTr("Move to the trash"), [["Delete"]]],
             [qsTr("Delete permanently (asks first)"), [["Shift", "Delete"]]],
