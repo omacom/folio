@@ -13,8 +13,11 @@ ApplicationWindow {
     // A file chooser's window is a dialog, the size of GTK's.
     width: chooser ? 875 : 1280
     height: chooser ? 600 : 800
-    minimumWidth: 720
-    minimumHeight: 460
+    // Small enough to tile as a quarter of a laptop's screen, growing with
+    // the text up to what it was. Two panes side by side keep that, for
+    // their dialogs, and a file chooser for its bar of buttons.
+    minimumWidth: chooser || split ? 720 : Math.min(720, Math.round(480 * theme.textScale))
+    minimumHeight: chooser ? 460 : Math.min(460, Math.round(280 * theme.textScale))
     visible: true
     // The backend's title (Home, Trash) is translated in C++, which
     // retranslating QML doesn't redo, so the language is read here too.

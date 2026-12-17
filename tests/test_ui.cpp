@@ -965,6 +965,236 @@ private slots:
         QTRY_COMPARE(scrolled(), 261.0);
     }
 
+    // A window of Files' own shrinks to a quarter of a laptop's screen, by
+    // less the larger the text, and never needs more room than it did.
+    void windowShrinksToAQuarterOfTheScreen()
+    {
+        QTemporaryDir home;
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("columns"), QSize(1200, 600), 0);
+        QVERIFY(f.ready);
+        QCOMPARE(f.window->minimumSize(), QSize(480, 280));
+        // Two panes side by side keep the room they had, for their dialogs.
+        QMetaObject::invokeMethod(f.window, "openSplit");
+        QTRY_COMPARE(f.window->minimumWidth(), 720);
+        QMetaObject::invokeMethod(f.window, "closeSplit");
+        QTRY_COMPARE(f.window->minimumWidth(), 480);
+
+        QTemporaryDir configDir;
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", configDir.path());
+        QVERIFY(QDir(configDir.path()).mkpath("omarchy"));
+        write(configDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 15\n");
+        f.theme.followSystemFont();
+        QTRY_COMPARE(f.window->minimumSize(), QSize(600, 350));
+        write(configDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 24\n");
+        f.theme.followSystemFont();
+        QTRY_COMPARE(f.window->minimumSize(), QSize(720, 460));
+    }
+
+    // In a window too narrow for two columns, the current folder's column is
+    // as wide as its names need and the look inside gets the rest. The width
+    // is taken when the folder is come to, and only that or resizing changes it.
+    void narrowWindowGivesTheLookInsideTheRoom_data()
+    {
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("ltr") << false;
+        QTest::newRow("rtl") << true;
+    }
+    void narrowWindowGivesTheLookInsideTheRoom()
+    {
+        QFETCH(bool, mirrored);
+        QTemporaryDir home;
+        const QString parent = home.filePath("Parent");
+        const QString widest = QString::fromUtf8("✅⭐❤️ 日本語のなまえ.txt");
+        QDir(home.path()).mkpath("Parent/Sub/in");
+        QDir(home.path()).mkpath("Short");
+        write(parent + "/" + widest, "x");
+        write(parent + "/a-name-of-many-plain-letters.txt", "x");
+        write(home.filePath("a-file-of-length.txt"), "x");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 520; height: 400; visible: true
+                property bool mirrored: false
+                property alias cursor: columns.currentIndex
+                property alias zoom: columns.zoom
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: mirrored
+                    LayoutMirroring.childrenInherit: true
+                    FolderColumns { id: columns; objectName: "columns"; anchors.fill: parent; Component.onCompleted: focusView() }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/NarrowColumnsTest.qml"));
+        std::unique_ptr<QObject> root(component.createWithInitialProperties({{"mirrored", mirrored}}));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *columns = window->findChild<QQuickItem *>("columns");
+        const auto column = [&](const QString &path) {
+            return findVisibleItem(columns, [&](QQuickItem *item) {
+                const auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                return model && model->path() == path;
+            });
+        };
+        // From the side the columns start at.
+        const auto x = [&](QQuickItem *item) {
+            const qreal left = item->mapToItem(columns, QPointF()).x();
+            return mirrored ? columns->width() - left - item->width() : left;
+        };
+        QSignalSpy loaded(backend.folder(), &FolderModel::loaded);
+
+        backend.navigate(parent);
+        QTRY_VERIFY(column(parent) && column(parent)->width() > 260);
+        auto *here = column(parent);
+        const qreal fitted = here->width();
+        QVERIFY(fitted < 379);
+        // Wide enough for a name of emoji and kanji, which take more room than they have characters.
+        QTRY_VERIFY(findVisibleItem(here, [&](QQuickItem *item) {
+            return item->property("text").toString() == widest && !item->property("truncated").toBool();
+        }));
+        QTRY_COMPARE(x(here), 0.0);
+
+        // The look inside a folder ends where the window does; a file or
+        // nothing selected leaves the current folder where it was.
+        root->setProperty("cursor", backend.folder()->indexOf("Sub"));
+        QTRY_VERIFY(column(parent + "/Sub"));
+        QTRY_COMPARE(x(column(parent + "/Sub")) + column(parent + "/Sub")->width(), columns->width());
+        QCOMPARE(x(here), 0.0);
+        for (const int cursor : {backend.folder()->indexOf(widest), -1}) {
+            root->setProperty("cursor", cursor);
+            QTest::qWait(50);
+            QCOMPARE(x(here), 0.0);
+        }
+
+        // Nothing that happens in the folder changes its width: a longer name
+        // turning up, hidden files shown, typing to narrow it, larger pictures.
+        loaded.clear();
+        write(parent + "/a-name-that-is-longer-still-than-any-of-those-before-it.txt", "x");
+        backend.folder()->reload();
+        QVERIFY(loaded.wait(3000));
+        backend.folder()->setShowHidden(true);
+        QVERIFY(loaded.wait(3000));
+        backend.folder()->setNarrow("zzz");
+        root->setProperty("zoom", 2.0);
+        QTest::qWait(50);
+        QCOMPARE(here->width(), fitted);
+        backend.folder()->setNarrow(QString());
+        root->setProperty("zoom", 1.0);
+
+        // Resizing does: the look inside keeps a readable width, and a
+        // window with room for two columns has them as wide as ever.
+        window->setWidth(400);
+        QTRY_COMPARE(here->width(), 259.0);
+        window->setWidth(900);
+        QTRY_COMPARE(here->width(), 260.0);
+        window->setWidth(520);
+        QTRY_COMPARE(here->width(), fitted);
+        // A search has the usual width for its results, until it's over.
+        backend.folder()->setQuery("letters");
+        QTRY_COMPARE(here->width(), 260.0);
+        backend.folder()->setQuery(QString());
+        QTRY_COMPARE(here->width(), fitted);
+        QTRY_COMPARE(x(here), 0.0);
+        // Going to another folder changes it too.
+        const QString empty = home.filePath("Short");
+        const auto hereWidth = [&] { return columns->property("hereWidth").toReal(); };
+        backend.goUp();
+        QTRY_VERIFY(column(home.path()) && column(home.path())->width() < 260);
+        QTRY_COMPARE(x(column(home.path())), 0.0);
+        const qreal homeWidth = hereWidth();
+        // The word in an empty folder stays inside the look into it.
+        root->setProperty("cursor", backend.folder()->indexOf("Short"));
+        QTRY_VERIFY(column(empty));
+        const auto word = [&] {
+            return findVisibleItem(column(empty), [](QQuickItem *item) { return item->property("text").toString() == "Empty"; });
+        };
+        QTRY_VERIFY(word());
+        QTRY_COMPARE(word()->width(), column(empty)->width() - 60);
+
+        // A folder left while it's being read again is measured as it's come
+        // back to, from what's remembered of it.
+        backend.folder()->reload();
+        backend.navigate(parent);
+        QVERIFY(hereWidth() > 260);
+        // An empty one keeps the usual width, until what's been put in it
+        // since the last visit has been read.
+        backend.navigate(empty);
+        QTRY_COMPARE(hereWidth(), 260.0);
+        backend.goUp();
+        QTRY_COMPARE(hereWidth(), homeWidth);
+        // Even when nothing was being read as it was left.
+        QTRY_VERIFY(!backend.folder()->loading());
+        write(empty + "/x.txt", "x");
+        backend.navigate(empty);
+        QTRY_VERIFY(hereWidth() < 260);
+        // In so narrow a column a file's name stays inside it.
+        auto *name = findVisibleItem(column(empty), [](QQuickItem *item) { return item->property("text").toString() == "x.txt"; });
+        QVERIFY(name);
+        const qreal nameStart = name->mapToItem(column(empty), QPointF()).x();
+        QTRY_VERIFY(nameStart >= 0 && nameStart + name->width() <= hereWidth());
+        // A window with no room for two columns of any use has the one, as wide as ever.
+        window->setWidth(270);
+        QTRY_COMPARE(hereWidth(), 260.0);
+        window->setWidth(520);
+        // Larger text is measured anew.
+        backend.goUp();
+        QTRY_VERIFY(hereWidth() == homeWidth && columns->property("fittedFresh").toBool());
+        QTemporaryDir configDir;
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", configDir.path());
+        QVERIFY(QDir(configDir.path()).mkpath("omarchy"));
+        write(configDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 14\n");
+        theme.followSystemFont();
+        QTRY_VERIFY(hereWidth() > homeWidth + 15);
+    }
+
+    // The width a folder was given outlasts a search made in another view,
+    // and is taken with the pictures as large as the pane has them.
+    void narrowWindowKeepsItsFitThroughAViewSwitch()
+    {
+        QTemporaryDir home;
+        const QString folder = home.filePath("Folder");
+        QDir(home.path()).mkpath("Folder/deep");
+        write(folder + "/a-name-of-15.txt", "x");
+        write(folder + "/deep/a-result-with-a-far-longer-name-found-by-the-search.txt", "x");
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("columns"), QSize(600, 600), 1);
+        QVERIFY(f.ready);
+        const auto here = [&] {
+            return findVisibleItem(f.pane, [&](QQuickItem *item) {
+                return item->property("model").value<QObject *>() == f.backend->folder() && item->inherits("QQuickListView");
+            });
+        };
+        f.pane->setProperty("zoom", 2.0);
+        f.backend->navigate(folder);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        QTRY_VERIFY(here() && here()->width() > 200);
+        const qreal fitted = here()->width();
+        // To the list and back; with a search on the way; with the folder narrowed to nothing.
+        for (const QString &query : {QString(), QString("result"), QString("zzz")}) {
+            f.window->setProperty("viewMode", "list");
+            query == "zzz" ? f.backend->folder()->setNarrow(query) : f.backend->folder()->setQuery(query);
+            QTest::qWait(200);
+            f.window->setProperty("viewMode", "columns");
+            QTest::qWait(100);
+            f.backend->folder()->setNarrow(QString());
+            f.backend->folder()->setQuery(QString());
+            QTRY_VERIFY(here() && here()->width() == fitted);
+        }
+    }
+
     // A click on a folder in the last column, the one showing what's inside
     // the selected folder, goes there: the folder it's in is shown, with it
     // selected and its own contents beside it.
