@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QImage>
 #include <QImageReader>
+#include <QJSValue>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -1388,6 +1389,26 @@ private slots:
         QTRY_COMPARE(pages(), 1);
         QMetaObject::invokeMethod(window.get(), "upDown", Q_ARG(QVariant, 1));
         QCOMPARE(steps(), 1);
+
+        // Each PDF's pages replace the last one's, which can be collected
+        // while the preview still tracks them.
+        for (int i = 0; i < 30; ++i) {
+            previewer.show(dir.filePath(i % 2 ? "one.pdf" : "two.pdf"));
+            QTRY_COMPARE(pages(), i % 2 ? 1 : 2);
+            QTest::qWait(30);
+            engine.collectGarbage();
+        }
+
+        auto *view = window->property("view").value<QObject *>();
+        QVERIFY(view);
+        QVERIFY(QMetaObject::invokeMethod(view, "trackSelections"));
+        const auto tracked = view->property("tracked").value<QJSValue>();
+        const auto entries = engine.evaluate("(items => Array.from(items))").call({tracked});
+        QVERIFY(entries.isArray());
+        const int count = entries.property("length").toInt();
+        QVERIFY(count > 0);
+        for (int i = 0; i < count; ++i)
+            QVERIFY(entries.property(i).toQObject());
     }
 
     void previewCopiesSelectedPdfTextFromNonCenterPage()

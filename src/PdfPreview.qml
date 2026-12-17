@@ -12,7 +12,9 @@ Item {
 
     property var activeSelection: null
     property int activeSelectionPage: -1
-    readonly property var tracked: new WeakSet()
+    // Not a WeakSet: up to Qt 6.12.1 its collected keys dangle, and has()
+    // crashes on them (QTBUG-153076).
+    readonly property var tracked: new Set()
 
     function fit() { view.scaleToWidth(Math.min(width - 48, 960), height) }
     function zoomBy(factor) { view.renderScale = Math.max(0.1, Math.min(10, view.renderScale * factor)) }
@@ -28,6 +30,11 @@ Item {
             && bounds.x + bounds.width > 0 && bounds.x < view.width
     }
     function trackSelections() {
+        // Keep pooled delegates tracked while Qt can still reuse them.
+        for (const item of tracked) {
+            if (!Qt.isQtObject(item))
+                tracked.delete(item)
+        }
         function walk(item) {
             if (!item)
                 return
