@@ -18,6 +18,14 @@ FileListView {
     function stepRow(direction) { direction < 0 ? decrementCurrentIndex() : incrementCurrentIndex() }
     // Where the keyboard's menu (Alt+Return) opens: beside the cursor's item.
     function menuAnchor() { return currentItem }
+    // Vim motions, when the pane has them on.
+    property bool vimMotions: false
+    readonly property alias visualMode: selecting.visualMode
+    function toggleVisual() { selecting.toggleVisual() }
+    function exitVisual(narrow) { selecting.exitVisual(narrow) }
+    function jumpFirst() { selecting.jumpFirst() }
+    function jumpLast() { selecting.jumpLast() }
+    function halfPage(direction) { selecting.halfPage(direction) }
 
     // Rows grow with the pane's size step, as the grid's tiles do: their
     // height and picture, not the name and details.
@@ -27,7 +35,37 @@ FileListView {
     onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
-    Keys.onPressed: (event) => selecting.handleKey(event)
+    Keys.onPressed: (event) => {
+        if (selecting.page(event))
+            return
+        if (selecting.toggleAtCursor(event))
+            return
+        if (list.vimMotions && !(event.modifiers & selecting.commandModifiers)) {
+            const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+            if (event.key === Qt.Key_J) {
+                selecting.step(1, shift)
+                event.accepted = true
+                return
+            }
+            if (event.key === Qt.Key_K) {
+                selecting.step(-1, shift)
+                event.accepted = true
+                return
+            }
+            // h and l open and close folders in place, as ← and → do.
+            if (!shift && event.key === Qt.Key_L) {
+                LayoutMirroring.enabled ? shallower() : deeper()
+                event.accepted = true
+                return
+            }
+            if (!shift && event.key === Qt.Key_H) {
+                LayoutMirroring.enabled ? deeper() : shallower()
+                event.accepted = true
+                return
+            }
+        }
+        selecting.stepList(event)
+    }
 
     Band { view: list; rowHeight: list.rowHeight }
 

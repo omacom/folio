@@ -277,17 +277,22 @@ void FolderModel::setQuery(const QString &query) {
     // Search results are a flat list.
     if (!m_query.isEmpty())
         forgetExpanded();
+    // Back to the folder: show its remembered listing at once, or nothing
+    // until it loads. Search results may include descendants, even at depth
+    // zero, so they must not be used as the folder's items on a cache miss.
+    if (m_query.isEmpty() && !m_parsing) {
+        m_staleClear.stop();
+        if (const auto *cached = recentListings().object(cacheKey()))
+            setEntries(*cached);
+        else
+            clearEntries();
+    }
     if (clearedNarrow)
         emit narrowChanged();
     emit queryChanged();
     setSelected({});
     if (m_parsing)
         return;
-    // Back to the folder: its remembered listing shows at once.
-    if (m_query.isEmpty()) {
-        if (const auto *cached = recentListings().object(cacheKey()))
-            setEntries(*cached);
-    }
     reload();
 }
 

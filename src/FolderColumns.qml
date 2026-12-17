@@ -61,6 +61,14 @@ FocusScope {
     // The pane whose selected file the details column describes.
     property var detailsPane: null
     readonly property var details: detailsColumn.item
+    // Vim motions, when the pane has them on.
+    property bool vimMotions: false
+    readonly property alias visualMode: selecting.visualMode
+    function toggleVisual() { selecting.toggleVisual() }
+    function exitVisual(narrow) { selecting.exitVisual(narrow) }
+    function jumpFirst() { selecting.jumpFirst() }
+    function jumpLast() { selecting.jumpLast() }
+    function halfPage(direction) { selecting.halfPage(direction) }
 
     property bool selectingPicked: false
     property var pendingBand: null
@@ -570,7 +578,36 @@ FocusScope {
                 Band { view: here; rowHeight: view.rowHeight }
                 ColumnDrop { items: here; folder: backend.path }
 
-                Keys.onPressed: (event) => selecting.handleKey(event)
+                Keys.onPressed: (event) => {
+                    if (selecting.page(event))
+                        return
+                    if (selecting.toggleAtCursor(event))
+                        return
+                    if (view.vimMotions && !(event.modifiers & selecting.commandModifiers)) {
+                        const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+                        if (event.key === Qt.Key_J) {
+                            selecting.step(1, shift)
+                            event.accepted = true
+                            return
+                        }
+                        if (event.key === Qt.Key_K) {
+                            selecting.step(-1, shift)
+                            event.accepted = true
+                            return
+                        }
+                        if (!shift && event.key === Qt.Key_L) {
+                            view.LayoutMirroring.enabled ? backend.goUp() : view.enter()
+                            event.accepted = true
+                            return
+                        }
+                        if (!shift && event.key === Qt.Key_H) {
+                            view.LayoutMirroring.enabled ? view.enter() : backend.goUp()
+                            event.accepted = true
+                            return
+                        }
+                    }
+                    selecting.stepList(event)
+                }
                 // Into a folder is the way the columns grow: leftward, when
                 // mirrored.
                 Keys.onRightPressed: (event) => {

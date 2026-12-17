@@ -16,10 +16,39 @@ GridView {
     function stepRow(direction) { direction < 0 ? moveCurrentIndexUp() : moveCurrentIndexDown() }
     // Where the keyboard's menu (Alt+Return) opens: beside the cursor's item.
     function menuAnchor() { return currentItem }
+    // Vim motions, when the pane has them on.
+    property bool vimMotions: false
+    readonly property alias visualMode: selecting.visualMode
+    function toggleVisual() { selecting.toggleVisual() }
+    function exitVisual(narrow) { selecting.exitVisual(narrow) }
+    function jumpFirst() { selecting.jumpFirst() }
+    function jumpLast() { selecting.jumpLast() }
+    function halfPage(direction) { selecting.halfPage(direction) }
 
     // A page is the rows in sight, less one, a whole row at a time.
-    Selecting { id: selecting; view: grid; grid: true; pageStep: Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1) * Math.max(1, grid.columns) }
-    Keys.onPressed: (event) => selecting.handleKey(event)
+    Selecting { id: selecting; view: grid; pageStep: Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1) * Math.max(1, grid.columns) }
+    Keys.onPressed: (event) => {
+        if (selecting.page(event))
+            return
+        if (selecting.toggleAtCursor(event))
+            return
+        if (grid.vimMotions && !(event.modifiers & selecting.commandModifiers)) {
+            // Mirrored, the next item is to the left.
+            const ahead = grid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1
+            const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+            const vimStep = event.key === Qt.Key_H ? -ahead
+                          : event.key === Qt.Key_L ? ahead
+                          : event.key === Qt.Key_K ? -grid.columns
+                          : event.key === Qt.Key_J ? grid.columns
+                          : 0
+            if (vimStep !== 0) {
+                selecting.step(vimStep, shift)
+                event.accepted = true
+                return
+            }
+        }
+        selecting.stepGrid(event)
+    }
 
     Band {
         view: grid
