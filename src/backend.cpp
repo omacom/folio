@@ -492,7 +492,10 @@ void Backend::openItem(const QString &path) {
     m_plugins->remember(path);
     const QJsonObject open = item->open;
     if (open.contains("path")) {
-        navigate(Plugins::expand(open.value("path").toString()));
+        const QString target = QDir::cleanPath(Plugins::expand(open.value("path").toString()));
+        if (!QDir::isRelativePath(target) && QFileInfo(target).isDir())
+            emit startAtRequested(target);
+        navigate(target);
     } else if (open.contains("mount")) {
         mount(open.value("mount").toString(), item->name, open.value("verified").toBool());
     } else if (open.contains("run")) {
@@ -500,7 +503,7 @@ void Backend::openItem(const QString &path) {
         QPointer<Backend> self(this);
         m_plugins->run(path, [self, run](const Plugins::Result &result) {
             if (self)
-                self->finish(run, result);
+                self->finish(run, result, true);
         });
         // It never finishes before this returns, so its busy text is up first.
         m_runs.append({run, tr("Opening %1…").arg(item->name)});
@@ -594,15 +597,19 @@ void Backend::perform(const QString &plugin, const QString &action, const QStrin
     }
 }
 
-void Backend::finish(int run, const Plugins::Result &result) {
+void Backend::finish(int run, const Plugins::Result &result, bool startAt) {
     if (m_runs.removeIf([run](const auto &r) { return r.first == run; }) > 0)
         emit busyChanged();
     if (!result.copy.isEmpty())
         QGuiApplication::clipboard()->setText(result.copy);
     if (!result.notice.isEmpty())
         showNotice(result.notice);
-    if (!result.path.isEmpty())
-        navigate(Plugins::expand(result.path));
+    if (!result.path.isEmpty()) {
+        const QString target = QDir::cleanPath(Plugins::expand(result.path));
+        if (startAt && !QDir::isRelativePath(target) && QFileInfo(target).isDir())
+            emit startAtRequested(target);
+        navigate(target);
+    }
     // Set after navigate(), since navigating clears the error banner.
     if (!result.error.isEmpty())
         setMessage(result.error);

@@ -189,6 +189,9 @@ signals:
     void historyChanged();
     void newWindowRequested(const QString &path);
     void chosen(const QString &path);
+    // Opening a plugin's item to a folder starts the columns view at it,
+    // like any other place picked in the sidebar.
+    void startAtRequested(const QString &path);
     void selectRequested(const QString &name);
     // The preview moved to `path`, in the folder shown or a folder opened in
     // place in it: the cursor goes to its row.
@@ -218,7 +221,7 @@ private:
     void arrive(const QString &folder);
     // A plugin action finished: its busy text goes, and what it asks for
     // happens.
-    void finish(int run, const Plugins::Result &result);
+    void finish(int run, const Plugins::Result &result, bool startAt = false);
     // Plugins' rows about the item described: those known, then the rest
     // as their commands answer. While `keep`, rows already shown stay until
     // there are others, so the same item asked about again doesn't flicker.
