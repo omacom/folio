@@ -1214,6 +1214,8 @@ private slots:
         while (viewport && !viewport->property("contentX").isValid())
             viewport = viewport->parentItem();
         QVERIFY(viewport);
+        const int dividerWidth = viewport->parentItem()->property("dividerWidth").toInt();
+        QVERIFY(dividerWidth > 0);
 
         const QString selectedPath = dir.filePath("Parent/Current/Selected folder");
         const int folderRow = backend->folder()->indexOfPath(selectedPath);
@@ -1238,13 +1240,13 @@ private slots:
         if (choose) {
             QTRY_VERIFY(inside->mapToItem(viewport, QPointF(inside->width(), 0)).x() <= viewport->width() + 1);
             if (textPixels == 18) {
-                QCOMPARE(here->width(), std::floor((viewport->width() - 1) / 2.0));
+                QCOMPARE(here->width(), std::floor(viewport->width() / 2) - dividerWidth);
                 // Too narrow for two readable columns (e.g. a narrow split chooser):
                 // keep the preferred scrollable width instead of crushing rows.
                 window->resize(720, 600);
                 QTRY_COMPARE(here->width(), 390.0);
                 window->resize(875, 600);
-                QTRY_COMPARE(here->width(), std::floor((viewport->width() - 1) / 2.0));
+                QTRY_COMPARE(here->width(), std::floor(viewport->width() / 2) - dividerWidth);
             } else {
                 QCOMPARE(here->width(), 260.0);
             }
@@ -1326,7 +1328,7 @@ private slots:
         QVERIFY(columns);
 
         const int expectedCol = qRound(260 * theme.textScale());
-        const int expectedStep = expectedCol + 1;
+        const int expectedStep = expectedCol + columns->property("dividerWidth").toInt();
         const int expectedMinDetails = qRound(300 * theme.textScale());
         QCOMPARE(columns->property("columnWidth").toInt(), expectedCol);
         QCOMPARE(columns->property("minDetailsWidth").toInt(), expectedMinDetails);
@@ -1335,13 +1337,13 @@ private slots:
             return columns->property("details").value<QQuickItem *>();
         };
 
-        // At 700 px (< columnStep + minDetailsWidth = 748 at 16 px text size),
+        // At 700 px (< column step + minimum details width at 16 px text size),
         // details stay hidden so the active column isn't crowded out.
         root->setProperty("cursor", 0);
         QCoreApplication::processEvents();
         QVERIFY(!detailsItem());
 
-        // At exact threshold (columnStep + minDetailsWidth) and a realistic pane
+        // At the exact threshold and a realistic pane
         // height (600 px window minus surrounding chrome), details appear at
         // the scaled minimum width and its controls fit without truncation or clipping.
         window->resize(expectedStep + expectedMinDetails, 540);
@@ -1963,7 +1965,7 @@ private slots:
         write(dir.filePath("parent/child/leaf.txt"), "l");
 
         // Wide enough for both split panes to fit 3 columns + PreviewPane
-        // (3 * 261 + 300 = 1083 px per pane) once revealEnd lays out the row.
+        // once revealEnd lays out the row.
         FolioWindowFixture f(dir.path(), parentDir, QStringLiteral("columns"), QSize(2400, 640), 2, 900);
         QVERIFY(f.ready);
 
