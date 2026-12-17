@@ -1222,8 +1222,10 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
 
 QStringList FolderModel::sortModes() {
     // "modified" is newest first; it keeps its name so saved settings
-    // from before "oldest" existed still read right.
-    return {"name", "kind", "modified", "oldest", "size"};
+    // from before "oldest" existed still read right. Each order sits beside
+    // its other way round, as Newest and Oldest do; Kind, which has none,
+    // comes last.
+    return {"name", "namedesc", "modified", "oldest", "size", "smallest", "kind"};
 }
 
 static QCollator collatorFor(const QLocale &locale) {
@@ -1236,9 +1238,9 @@ static QCollator collatorFor(const QLocale &locale) {
 // The order a sort mode names, read once rather than on every compare.
 struct Order {
     explicit Order(const QString &sort, bool foldersFirst = false)
-        : newest(sort == "modified"), oldest(sort == "oldest"), size(sort == "size"), kind(sort == "kind"),
-          foldersFirst(foldersFirst) {}
-    bool newest, oldest, size, kind, foldersFirst;
+        : newest(sort == "modified"), oldest(sort == "oldest"), size(sort == "size" || sort == "smallest"),
+          smallest(sort == "smallest"), kind(sort == "kind"), zToA(sort == "namedesc"), foldersFirst(foldersFirst) {}
+    bool newest, oldest, size, smallest, kind, zToA, foldersFirst;
 
     // Whether `a` comes before `b`, `collate` comparing their names (or,
     // given true, their extensions) as a collator does.
@@ -1250,13 +1252,13 @@ struct Order {
             return a.modified > b.modified;
         if (oldest && a.modified != b.modified)
             return a.modified < b.modified;
-        // Biggest first; folders have no size of their own, so when mixed with
-        // files they sort after them by name.
+        // Biggest first, or smallest; folders have no size of their own, so
+        // when mixed with files they sort after them by name either way.
         if (size) {
             if (a.isDir != b.isDir)
                 return !a.isDir;
             if (!a.isDir && a.size != b.size)
-                return a.size > b.size;
+                return smallest ? a.size < b.size : a.size > b.size;
         }
         if (kind) {
             if (a.kind != b.kind)
@@ -1264,7 +1266,8 @@ struct Order {
             if (!a.isDir && !b.isDir && a.extension != b.extension)
                 return collate(true) < 0;
         }
-        return collate(false) < 0;
+        // Z to A turns the names around, numbers included ("10" before "9").
+        return zToA ? collate(false) > 0 : collate(false) < 0;
     }
 };
 

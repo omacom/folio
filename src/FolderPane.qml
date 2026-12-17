@@ -19,12 +19,15 @@ FocusScope {
     signal closeRequested()
     // Each sort order, for the sidebar's button and its menu, and for Ctrl+S
     // and Ctrl+Shift+S.
+    // In pairs, each order beside its other way round; Kind, on its own, last.
     readonly property var sortOrders: [
-        { mode: "name", label: qsTr("Name"), glyph: "sort-name", tip: qsTr("Sorted by name") },
-        { mode: "kind", label: qsTr("Kind"), glyph: "sort-kind", tip: qsTr("Sorted by kind") },
+        { mode: "name", label: qsTr("Name, A–Z"), glyph: "sort-name", tip: qsTr("Sorted by name, A–Z") },
+        { mode: "namedesc", label: qsTr("Name, Z–A"), glyph: "sort-name-desc", tip: qsTr("Sorted by name, Z–A") },
         { mode: "modified", label: qsTr("Newest"), glyph: "sort-newest", tip: qsTr("Newest first") },
         { mode: "oldest", label: qsTr("Oldest"), glyph: "sort-oldest", tip: qsTr("Oldest first") },
-        { mode: "size", label: qsTr("Size"), glyph: "sort-size", tip: qsTr("Biggest first") }
+        { mode: "size", label: qsTr("Largest"), glyph: "sort-size", tip: qsTr("Largest first") },
+        { mode: "smallest", label: qsTr("Smallest"), glyph: "sort-smallest", tip: qsTr("Smallest first") },
+        { mode: "kind", label: qsTr("Kind"), glyph: "sort-kind", tip: qsTr("Sorted by kind") }
     ]
     readonly property var currentSort: sortOrders.find(o => o.mode === backend.folder.sortMode) || sortOrders[0]
     // Ctrl+S and Ctrl+Shift+S, through the sort orders.
@@ -756,7 +759,28 @@ FocusScope {
             }
         }
 
-        Item { implicitHeight: 16 }
+        // The gap over the files; over the list, its sort arrows.
+        Item {
+            Layout.fillWidth: true
+            Layout.leftMargin: view.Layout.leftMargin
+            Layout.rightMargin: view.Layout.rightMargin
+            implicitHeight: Math.max(16, sortArrows.implicitHeight + 1)
+            SortArrows {
+                id: sortArrows
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                // Clear of a selected first row's highlight.
+                anchors.bottomMargin: 1
+                visible: pane.viewMode === "list" && !!view.item && backend.folder.count > 0
+                list: pane.viewMode === "list" ? view.item : null
+                orders: pane.sortOrders
+                sortMode: backend.folder.sortMode
+                sizes: !(backend.path.startsWith("plugin:") && backend.path.indexOf("/") < 0)
+                // The keyboard comes to this pane, as on a click on a row.
+                onChosen: (mode) => { pane.focusView(); backend.chooseSort(mode) }
+            }
+        }
 
         // Columns, list or grid: each takes the folder's model and keeps the
         // pane's one selection. Loaded by URL so unused views aren't compiled
