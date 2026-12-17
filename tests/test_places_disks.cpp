@@ -674,6 +674,17 @@ private slots:
         QCOMPARE(Backend::serverAddress("webdavs://cloud.example.com/dav"), QString("davs://cloud.example.com/dav"));
         QCOMPARE(Backend::serverAddress("webdav://10.0.0.5:8080"), QString("dav://10.0.0.5:8080/"));
         QCOMPARE(Backend::serverAddress("dav://10.0.0.5:8080"), QString("dav://10.0.0.5:8080/"));
+        // A phone is addressed by the name GVfs mounts it under, whose case
+        // matters; it doesn't go through the server cleaner below.
+        QCOMPARE(Backend::deviceAddress(" mtp://INFINIX_Infinix_X6833B_1027525377013734 "),
+                 QString("mtp://INFINIX_Infinix_X6833B_1027525377013734/"));
+        QCOMPARE(Backend::deviceAddress("MTP://SERIAL/Internal storage"),
+                 QString("mtp://SERIAL/Internal storage/"));
+        for (const char *text : {"mtp://", "mtp:///storage", "sftp://nas", "~/Work"})
+            QVERIFY2(Backend::deviceAddress(text).isEmpty(), text);
+        // Its address is no server's, or the server cleaner would lower-case
+        // the serial and GVfs would find no device by it.
+        QVERIFY(Backend::serverAddress("mtp://SERIAL/").isEmpty());
         // Paths, other schemes and addresses without a server are not.
         for (const char *text : {"~/Work", "/etc", "Work/folio", "file:///etc", "http://example.com", "sftp://", "smb:/nas", "\\\\"}) {
             QString problem;
