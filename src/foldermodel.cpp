@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "networkmounts.h"
 
 #include <QCache>
 #include <QCollator>
@@ -2060,6 +2061,11 @@ void FolderModel::countFolders(quint64 generation, bool again) {
         QString path;
         int count = -1;
     };
+    // Counting a share's folders opens each one on the server, which can
+    // hang for good on one that never answers: there they go uncounted, as
+    // does each folder below that is on one.
+    if (NetworkMounts::contains(m_path))
+        return;
     const bool full = again || m_recountAll;
     // Only the folders not counted yet: a listing just read, or one whose
     // counting was overtaken by a re-read (and so remembered without them),
@@ -2147,6 +2153,10 @@ void FolderModel::countFolders(quint64 generation, bool again) {
         for (auto &folder : folders) {
             if (overtaken())
                 return;
+            // Nor a folder that is itself a share, or a link to one, inside a
+            // local folder.
+            if (NetworkMounts::contains(folder.path))
+                continue;
             const int c = itemCountBounded(folder.path, showHidden, overtaken, fastPassLimit);
             if (overtaken())
                 return;

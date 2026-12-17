@@ -2,7 +2,7 @@
 
 ![Files showing a folder of photos in the grid](docs/grid.png)
 
-Files (`folio`) is Omarchy's file manager. It's one quiet window that follows your Omarchy theme and language, works from the keyboard, and never crawls your home folder in the background: folders are read when you open them, and thumbnails are made when a tile needs one, shared with every other app through `~/.cache/thumbnails`.
+Files (`folio`) is Omarchy's file manager. It's one quiet window that follows your Omarchy theme and language, works from the keyboard, and never crawls your home folder in the background: folders are read when you open them, and thumbnails are made when a tile needs one, shared with every other app through `~/.cache/thumbnails`. On network mounts (SMB, NFS, sshfs, rclone, GVfs) browsing opens no files, since an open there can hang: tiles show only thumbnails already in that cache, and the details pane what the file's name and folder entry say. Previewing a file with Space still reads it.
 
 - **Three views**: Finder-style columns, a list that opens folders in place as a tree, and a grid with real previews. Ctrl+1/2/3 switches.
 - **Space previews** pictures, video, audio, PDFs, text and Markdown at full size, and the names inside archives, in their own window.

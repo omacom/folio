@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "fileops.h"
+#include "networkmounts.h"
 #include "previewer.h"
 
 #include <QClipboard>
@@ -753,7 +754,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         });
         names->setFuture(QtConcurrent::run(listing, [path, latest = m_describing, generation] {
             const auto cancelled = [&] { return *latest != generation; };
-            if (cancelled() || !QFileInfo(path).isFile())
+            if (cancelled() || NetworkMounts::contains(path) || !QFileInfo(path).isFile())
                 return qMakePair(QString(), false);
             bool ok = false;
             const QString text = Previewer::archiveNames(path, 500, &ok, cancelled);
@@ -825,6 +826,11 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         }
         // The type read is this file's alone: the pane believes it only for the path it was read from.
         const bool isDir = resolvedKind == "folder" || (haveStat && S_ISDIR(stx.stx_mode));
+        // A file on another machine is left unopened, its type the name's
+        // alone: an open there can wait on the network for good. Previewing
+        // it, on purpose, reads it.
+        if (NetworkMounts::contains(path))
+            return read;
         if (!isDir && (resolvedMime.isEmpty() || resolvedMime == "application/octet-stream")) {
             const QString sniffed = FolderModel::typeByContent(path, QStringLiteral("application/octet-stream"));
             if (sniffed != "application/octet-stream") {
