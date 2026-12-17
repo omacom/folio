@@ -1036,6 +1036,14 @@ void Backend::showFolder(const QString &path) {
     emit activateRequested();
 }
 
+void Backend::openContainingFolder(const QString &path) {
+    // Going elsewhere clears the search as the folder changes. A result
+    // directly in the search root needs that reset before it can be selected.
+    if (QFileInfo(path).absolutePath() == this->path())
+        m_folder.setQuery({});
+    showItem(path);
+}
+
 void Backend::showItem(const QString &path) {
     const QFileInfo info(path);
     const QString name = info.fileName();
