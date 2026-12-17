@@ -15,6 +15,7 @@
 
 #include <cmath>
 
+#include "fileops.h"
 #include "chooser.h"
 #include "foreignparent.h"
 #include "previewer.h"
@@ -747,6 +748,66 @@ private slots:
         dialog.reset();
         QCOMPARE(replies.size(), 1);
         QCOMPARE(replies.at(0).first, 1u);
+    }
+
+    void workLeftByAClosedWindowGetsItsOwnWindow()
+    {
+        QTemporaryDir home, plugins;
+        QDir(home.path()).mkdir("from");
+        QDir(home.path()).mkdir("to");
+        // Enough files that the copy is still under way when it's stopped.
+        for (int i = 0; i < 20000; ++i)
+            write(home.filePath(QStringLiteral("from/%1").arg(i)), "x");
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        Translator translator;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        Windows windows(&engine, &plugged);
+        const auto find = [](const QString &name) -> QQuickWindow * {
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->objectName() == name)
+                    return qobject_cast<QQuickWindow *>(each);
+            return nullptr;
+        };
+
+        QVERIFY(windows.open(home.path()));
+        QQuickWindow *window = nullptr;
+        for (QWindow *each : QGuiApplication::topLevelWindows())
+            if (each->isVisible())
+                window = qobject_cast<QQuickWindow *>(each);
+        QVERIFY(window);
+        QPointer<FileOps> ops = qobject_cast<FileOps *>(qmlContext(window)->contextProperty("fileOps").value<QObject *>());
+        QVERIFY(ops);
+        ops->copy({home.filePath("from")});
+        ops->paste(home.filePath("to"));
+        QVERIFY(!ops->busy().isEmpty());
+        window->close();
+
+        QPointer<QQuickWindow> transfer = find("transferWindow");
+        QVERIFY(transfer);
+        // An earlier failure waits while work is still under way, so its
+        // button still cancels rather than dismisses.
+        auto *stop = transfer->findChild<QQuickItem *>("stopButton");
+        QVERIFY(stop);
+        transfer->setProperty("error", "Couldn't copy.");
+        QCOMPARE(stop->property("text").toString(), QStringLiteral("Cancel"));
+        // Its stop button, reached from the keyboard, closes it and stops
+        // the work; everything then goes.
+        transfer->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(transfer));
+        QTest::keyClick(transfer, Qt::Key_Tab);
+        QTest::keyClick(transfer, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!ops, 20000);
+        QTRY_VERIFY(!transfer);
+        QVERIFY(QDir(home.filePath("to/from")).count() - 2 < 20000);
     }
 
     void chooserWindowAnswersFromTheKeyboard()

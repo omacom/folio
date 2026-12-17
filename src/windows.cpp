@@ -35,7 +35,8 @@ QString Windows::startPath(const QString &arg, QString *select) {
 Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *parent)
     : QObject(parent), m_engine(engine), m_plugins(plugins), m_places(places),
       m_component((initQmlCache(), engine), QUrl("qrc:/FolioUI/Main.qml")),
-      m_pane(engine, QUrl("qrc:/FolioUI/FolderPane.qml")) {
+      m_pane(engine, QUrl("qrc:/FolioUI/FolderPane.qml")),
+      m_transfer(engine, QUrl("qrc:/FolioUI/TransferWindow.qml")) {
     // Main.qml calls windows.openSplit() and windows.closeSplit().
     engine->rootContext()->setContextProperty("windows", this);
     // Only a file chooser's windows have one.
@@ -166,9 +167,33 @@ void Windows::release(Pane &pane) {
     }
     if (pane.backend)
         pane.backend->deleteLater();
-    if (pane.fileOps)
+    if (pane.fileOps) {
+        // Work that goes on after its window keeps a window of its own.
+        if (!pane.fileOps->busy().isEmpty() || pane.fileOps->property("queued").toInt() > 0)
+            showTransfer(pane.fileOps);
         pane.fileOps->deleteWhenDone();
+    }
     if (pane.context)
         pane.context->deleteLater();
     pane = {};
+}
+
+void Windows::showTransfer(FileOps *fileOps) {
+    auto *context = new QQmlContext(m_engine->rootContext(), this);
+    context->setContextProperty("fileOps", fileOps);
+    QObject *item = m_transfer.create(context);
+    if (!item) {
+        qWarning().noquote() << m_transfer.errorString();
+        delete context;
+        return;
+    }
+    context->setParent(item);
+    m_releasing.append(item);
+    if (auto *window = qobject_cast<QQuickWindow *>(item))
+        connect(window, &QQuickWindow::closing, item, &QObject::deleteLater);
+    // It goes once the work does, unless there's a failure still to read.
+    connect(fileOps, &QObject::destroyed, item, [item] {
+        if (item->property("error").toString().isEmpty())
+            item->deleteLater();
+    });
 }
