@@ -1,6 +1,7 @@
 #include "test_helpers.h"
 
 #include <QClipboard>
+#include <QDataStream>
 #include <QImage>
 #include <QImageReader>
 #include <QJsonDocument>
@@ -3011,6 +3012,100 @@ private slots:
         QTRY_COMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QCOMPARE(host->property("inTrashCalls").toInt(), 0);
+    }
+
+    void previewMediaAutoplaysEachSteppedItemAndPreservesPause()
+    {
+        const auto audioBackend = envGuard("QT_AUDIO_BACKEND", QByteArray("Null"));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Silent mono 16-bit PCM at 8 kHz, without an external encoder.
+        const auto writeWav = [&](const QString &name, int milliseconds) {
+            const quint32 dataSize = 16 * milliseconds;
+            QByteArray wav;
+            QDataStream header(&wav, QIODevice::WriteOnly);
+            header.setByteOrder(QDataStream::LittleEndian);
+            header.writeRawData("RIFF", 4);
+            header << quint32(36 + dataSize);
+            header.writeRawData("WAVEfmt ", 8);
+            header << quint32(16) << quint16(1) << quint16(1) << quint32(8000)
+                   << quint32(16000) << quint16(2) << quint16(16);
+            header.writeRawData("data", 4);
+            header << dataSize;
+            wav.append(dataSize, '\0');
+
+            const QString path = dir.filePath(name);
+            write(path, wav);
+            return path;
+        };
+
+        const QString first = writeWav("01-first.wav", 8000);
+        const QString second = writeWav("02-second.wav", 10000);
+        const QString last = writeWav("03-short.wav", 250);
+
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"), dir.path());
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        Previewer previewer([](const QString &) -> QString { return {}; });
+        previewer.start(first, false, "name");
+        QTRY_COMPARE(previewer.count(), 3);
+
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("previewer", &previewer);
+
+        QQmlComponent probe(&host.engine);
+        probe.setData("import QtMultimedia\nMediaPlayer {}\n", QUrl());
+        if (probe.isError())
+            QSKIP("Qt Multimedia isn't installed");
+
+        QVERIFY2(host.loadUrl(QUrl("qrc:/FolioUI/PreviewWindow.qml"), true),
+                 qPrintable(host.lastError + "\n" + host.warnings.join("\n")));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        const auto view = [&] { return window->property("view").value<QObject *>(); };
+        QTRY_VERIFY(view());
+        QObject *const mediaView = view();
+        QObject *player = nullptr;
+        for (auto *child : mediaView->children()) {
+            if (child->property("playbackState").isValid()) {
+                player = child;
+                break;
+            }
+        }
+        QVERIFY(player);
+
+        constexpr int StoppedState = 0;
+        constexpr int PlayingState = 1;
+        constexpr int PausedState = 2;
+        constexpr int EndOfMedia = 6;
+        const auto playbackState = [&] { return player->property("playbackState").toInt(); };
+
+        QTRY_COMPARE(playbackState(), PlayingState);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(player->property("source").toUrl(), QUrl::fromLocalFile(second));
+        QCOMPARE(view(), mediaView);
+        QTRY_COMPARE(playbackState(), PlayingState);
+
+        // A paused seek can emit LoadedMedia without changing the source.
+        QTest::keyClick(window, Qt::Key_K);
+        QTRY_COMPARE(playbackState(), PausedState);
+        QTest::keyClick(window, Qt::Key_Right, Qt::ShiftModifier);
+        QTRY_VERIFY(player->property("position").toLongLong() >= 4000);
+        QTest::qWait(150);
+        QCOMPARE(playbackState(), PausedState);
+
+        // A finished item stays stopped if seeking makes it load again.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(player->property("source").toUrl(), QUrl::fromLocalFile(last));
+        QTRY_COMPARE(player->property("mediaStatus").toInt(), EndOfMedia);
+        QCOMPARE(playbackState(), StoppedState);
+        player->setProperty("position", 100);
+        QTRY_COMPARE(player->property("position").toLongLong(), 100);
+        QTest::qWait(150);
+        QCOMPARE(playbackState(), StoppedState);
     }
 };
 

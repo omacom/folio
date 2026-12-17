@@ -25,14 +25,47 @@ Item {
         return h > 0 ? Format.integer(h) + ":" + two(m) + ":" + two(s) : Format.integer(m) + ":" + two(s)
     }
 
+    // Starts each newly loaded file once on the next turn of the event loop;
+    // Qt 6's MediaPlayer.autoPlay only fires for a player's first source, and
+    // calling play() on every LoadedMedia would unpause after seeking.
+    Timer {
+        id: autoStart
+        interval: 0
+        onTriggered: {
+            if (!player.autoStartPending || player.mediaStatus !== MediaPlayer.LoadedMedia
+                    || player.playbackState !== MediaPlayer.StoppedState)
+                return
+            player.autoStartPending = false
+            player.play()
+        }
+    }
+
     MediaPlayer {
         id: player
+        property bool autoStartPending: false
         source: previewer.url
         videoOutput: video
         audioOutput: AudioOutput { }
-        // Starts each file once it has loaded; play() before then is
-        // ignored.
-        autoPlay: true
+        onSourceChanged: {
+            autoStart.stop()
+            autoStartPending = source.toString().length > 0
+            if (autoStartPending && mediaStatus === MediaPlayer.LoadedMedia)
+                autoStart.restart()
+        }
+        onMediaStatusChanged: {
+            if (autoStartPending && mediaStatus === MediaPlayer.LoadedMedia)
+                autoStart.restart()
+            else if (mediaStatus === MediaPlayer.InvalidMedia || mediaStatus === MediaPlayer.NoMedia) {
+                autoStartPending = false
+                autoStart.stop()
+            }
+        }
+        onPlaybackStateChanged: {
+            if (playbackState !== MediaPlayer.StoppedState) {
+                autoStartPending = false
+                autoStart.stop()
+            }
+        }
     }
 
     ColumnLayout {
