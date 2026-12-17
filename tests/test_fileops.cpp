@@ -5448,6 +5448,64 @@ private slots:
         QCOMPARE(backend.takeSelection(), QString("fresh.txt"));
     }
 
+    /** @brief Exercise detached launch using a harmless ELF with AppImage magic. */
+    void opensExecutableAppImageWithoutHandler()
+    {
+        // GIO caches desktop handlers, so isolate them before the child starts.
+        if (!qEnvironmentVariableIsSet("FOLIO_TEST_APPIMAGE_CHILD")) {
+            QTemporaryDir root;
+            QVERIFY(root.isValid());
+            QVERIFY(QDir().mkpath(root.filePath("data/Trash/files")));
+            QVERIFY(QFile::link(root.filePath("data"), root.filePath("share")));
+            QVERIFY(QDir().mkpath(root.filePath("empty")));
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", root.path());
+            env.insert("XDG_DATA_HOME", root.filePath("share"));
+            env.insert("XDG_DATA_DIRS", root.filePath("empty"));
+            env.insert("XDG_CONFIG_DIRS", root.filePath("empty"));
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            env.insert("QT_QPA_PLATFORMTHEME", "generic");
+            env.insert("FOLIO_TEST_APPIMAGE_CHILD", "1");
+            QProcess child;
+            child.setProcessEnvironment(env);
+            child.start(QCoreApplication::applicationFilePath(), {QTest::currentTestFunction()});
+            QVERIFY(child.waitForFinished(15000));
+            const QByteArray output = child.readAllStandardOutput() + child.readAllStandardError();
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, output.constData());
+            return;
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("sample app.AppImage");
+        QVERIFY(QFile::copy("/usr/bin/true", path));
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(FileOps::defaultAppFor(path).isEmpty());
+        QVERIFY(!FileOps::openInDefaultApp(path).isEmpty());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.seek(8));
+        QCOMPARE(file.write("AI\2", 3), 3);
+        file.close();
+        QVERIFY(FileOps::defaultAppFor(path).isEmpty());
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner));
+        QVERIFY(!FileOps::openInDefaultApp(path).isEmpty());
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::ExeOwner));
+        const QString trashed = FileOps::homeTrash() + "/files/sample.AppImage";
+        QVERIFY(QFile::copy(path, trashed));
+        QVERIFY(QFileInfo(trashed).isExecutable());
+        const QString resolved = QFileInfo(trashed).canonicalFilePath();
+        QVERIFY(!resolved.isEmpty() && resolved != trashed);
+        QVERIFY(!FileOps::openInDefaultApp(trashed).isEmpty());
+        QVERIFY(!FileOps::openInDefaultApp(resolved).isEmpty());
+
+        const QString recent = FolderModel::recentFile();
+        QVERIFY(FolderModel::listRecent(recent, false).isEmpty());
+        QCOMPARE(FileOps::openInDefaultApp(path), QString());
+        QTRY_COMPARE(FolderModel::listRecent(recent, false).size(), 1);
+        QCOMPARE(FolderModel::listRecent(recent, false).first().path, path);
+    }
+
     void openingBrokenSymlinksAndLoopsReportsTheLinkError()
     {
         QTemporaryDir dir;
