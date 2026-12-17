@@ -2313,6 +2313,13 @@ private slots:
         // Alt+Home must still trigger FolderPane's Go Home shortcut.
         QTest::keyClick(window, Qt::Key_Home, Qt::AltModifier);
         QTRY_COMPARE(backend.path(), home.path());
+
+        backend.navigate(home.filePath("sub"));
+        QTRY_COMPARE(backend.folder()->count(), 10);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+        QKeyEvent tilde(QEvent::KeyPress, Qt::Key_AsciiTilde, Qt::ShiftModifier, "~");
+        QCoreApplication::sendEvent(window, &tilde);
+        QTRY_COMPARE(backend.path(), home.path());
     }
 
     // The list's keys for its tree, as the Finder's: → opens a folder in
@@ -3433,6 +3440,13 @@ private slots:
                 return focused;
             return nullptr;
         };
+
+        // A tilde in the location field is part of the path, not navigation.
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pane->property("editingPath").toBool() && pathField());
+        QKeyEvent tilde(QEvent::KeyPress, Qt::Key_AsciiTilde, Qt::ShiftModifier, "~");
+        QCoreApplication::sendEvent(window, &tilde);
+        QCOMPARE(pathField()->property("text").toString(), QString("~"));
 
         // After entering an invalid path, the path bar stays open with no
         // selection; pressing Ctrl+L selects all text so typing replaces it.

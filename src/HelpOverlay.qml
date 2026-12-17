@@ -45,7 +45,7 @@ Rectangle {
             [qsTr("Open"), [["⏎"]]],
             [qsTr("Go to the parent folder"), [["Backspace"]]],
             [qsTr("Back / forward"), [["Alt", "←"], ["Alt", "→"]]],
-            [qsTr("Go home"), [["Alt", "Home"]]],
+            [qsTr("Go home"), [["Alt", "Home"], ["~"]]],
             [qsTr("Type a path or a server's address"), [["Ctrl", "L"], ["Alt", "D"]]],
             [qsTr("Show only what matches, as you type"), [["~" + qsTr("type a name")]]],
             [qsTr("Search this folder and below"), [["/"]]],
@@ -260,7 +260,7 @@ Rectangle {
     component Key: Item {
         id: key
         required property string modelData
-        readonly property bool word: modelData.startsWith("~")
+        readonly property bool word: modelData.length > 1 && modelData.startsWith("~")
         implicitWidth: word ? said.implicitWidth : Math.max(Math.round(24 * theme.textScale), cap.implicitWidth + Math.round(14 * theme.textScale))
         implicitHeight: Math.round(22 * theme.textScale)
         Rectangle {
