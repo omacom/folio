@@ -1,5 +1,7 @@
 #include "test_helpers.h"
 
+#include "avif.h"
+
 #include <QClipboard>
 #include <QImage>
 #include <QImageReader>
@@ -98,6 +100,47 @@ private slots:
         image = thumbnails.sharp(small, "image/png", 1024, &fresh, &read);
         QVERIFY(!fresh);
         QCOMPARE(image.size(), QSize(400, 300));
+    }
+
+    // Qt has no AVIF decoder. libavif reads it in-process (ffmpeg or
+    // avifdec when the build lacks it) at the size the thumbnail or the
+    // details ask for, so it no longer falls to a thumbnailer (which may not
+    // read AVIF itself) or to a plain icon.
+    void avifPicturesDecodeWithoutQt()
+    {
+        if (!Avif::available() && QStandardPaths::findExecutable("ffmpeg").isEmpty()
+            && QStandardPaths::findExecutable("avifdec").isEmpty())
+            QSKIP("no AVIF decoder is available");
+        // A 200x100 red AVIF, its bytes small enough to keep here.
+        static const QByteArray encoded = QByteArray::fromBase64(
+            "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAA"
+            "AAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAARgAAAChpaW5mAAAAAAAB"
+            "AAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAyAAAAGQAAAAQcGl4"
+            "aQAAAAADCAgIAAAADGF2MUOBIAAAAAAAE2NvbHJuY2x4AAEAAgAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAATm1k"
+            "YXQSAAoJOB2x8bSAgQNIMjcQ8JjJoDDDD8AgAM/Np1A2A0MHzgsm2m7pjkthZTbfSM5wWS38mI3Mj2dFiaBWG+/pv5Lz"
+            "du1Q");
+        QTemporaryDir dir;
+        const QString file = dir.filePath("photo.avif");
+        write(file, encoded);
+        if (Avif::available())
+            QCOMPARE(Avif::size(file), QSize(200, 100));
+        if (!QImageReader::supportedMimeTypes().contains("image/avif"))
+            QCOMPARE(Previewer::viewerFor("image/avif", false), QString("image"));
+
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        const QImage thumb = thumbnails.load(file, "image/avif", 128);
+        QCOMPARE(thumb.size(), QSize(128, 64));
+        QVERIFY(thumb.pixelColor(64, 32).red() > 150);
+        QVERIFY(thumb.pixelColor(64, 32).green() < 80);
+
+        bool fresh = false;
+        QDateTime read;
+        const QImage sharp = thumbnails.sharp(file, "image/avif", 64, &fresh, &read);
+        QCOMPARE(sharp.size(), QSize(64, 32));
+        QVERIFY(fresh);
+
+        // A file that only says .avif reads as one, never as a long text.
+        QCOMPARE(Previewer::viewerFor("image/avif", false, "AVIF"), QString("image"));
     }
 
     void thumbnailsFollowAPictureSavedOver()
@@ -229,7 +272,7 @@ private slots:
         write(dir.filePath("never.broken"), "x");
         QVERIFY(withBroken.load(dir.filePath("never.broken"), "image/x-broken", 128).isNull());
         const QImage marker(dir.filePath("cache/fail/folio/" + Thumbnails::cacheKey(dir.filePath("never.broken"))));
-        QCOMPARE(marker.text("X-Folio::Round"), QString("3"));
+        QCOMPARE(marker.text("X-Folio::Round"), QString("4"));
         // A marker from round 2, for a picture that can be made.
         const QFileInfo picture(dir.filePath("frame.png"));
         QImage old(1, 1, QImage::Format_ARGB32);

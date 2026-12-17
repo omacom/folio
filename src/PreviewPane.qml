@@ -48,6 +48,10 @@ Rectangle {
     // The item's type and kind: its name's, or the one read off the UI thread, never one read for another item.
     readonly property string type: (info.path === item.path && info.mime) || item.mime || ""
     readonly property string kind: (info.path === item.path && info.kind) || item.kind || ""
+    // Pictures are drawn at the pane's size instead of showing the small
+    // thumbnail first: Qt reads the common ones quickly, libavif reads AVIF
+    // in about 10 ms, and ffmpeg reads HEIC and JPEG XL.
+    readonly property bool sharpPicture: hasItem && kind === "image"
     readonly property bool invalidLink: hasItem && (kind === "broken" || kind === "loop" || kind === "unreadable")
     readonly property bool isDir: hasItem && (kind === "folder" || (!kind && !!item.isDir))
     // Text files show their opening lines in a frame, archives the names inside.
@@ -102,7 +106,7 @@ Rectangle {
                 anchors.fill: parent
                 asynchronous: true
                 fillMode: Image.PreserveAspectFit
-                source: big.shown ? Format.thumb(pane.item.path, pane.type, 128, pane.item.modified) : ""
+                source: big.shown && !pane.sharpPicture ? Format.thumb(pane.item.path, pane.type, 128, pane.item.modified) : ""
                 visible: status === Image.Ready && !big.showing
             }
             Timer {
@@ -161,7 +165,7 @@ Rectangle {
                 readonly property bool alreadyLoaded: wantedSource != ""
                     && ((slot0.source == wantedSource && slot0.status === Image.Ready)
                         || (slot1.source == wantedSource && slot1.status === Image.Ready))
-                readonly property bool ready: shown && (alreadyLoaded || rested === pane.item.path || ahead.some(item => item.path === pane.item.path))
+                readonly property bool ready: shown && (alreadyLoaded || rested === pane.item.path || pane.sharpPicture || ahead.some(item => item.path === pane.item.path))
                 // A picture as sharp as the column is wide (one Qt can't
                 // read, HEIC, gets the largest thumbnail); anything else the
                 // largest thumbnail there is (1024 pixels: a video's frame, a

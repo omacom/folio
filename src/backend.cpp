@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "avif.h"
 #include "fileops.h"
 #include "previewer.h"
 
@@ -846,6 +847,9 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 size = reader.size();
             } catch (...) {
             }
+            // Qt has no AVIF decoder; libavif can still say how big it is.
+            if (!size.isValid() && resolvedMime == "image/avif" && Avif::available())
+                size = Avif::size(path);
             // Numbers, not text: the pane writes them in the language's
             // digits, and again when the language changes.
             if (size.isValid()) {
