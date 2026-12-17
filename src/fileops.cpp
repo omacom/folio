@@ -146,6 +146,15 @@ QMimeData *FileOps::mimeDataFor(const QStringList &paths, bool cut) {
     return data;
 }
 
+// Strip trailing slashes so the folder has a name. Keep ".." after a
+// symlink for the filesystem to resolve.
+static QString localPath(const QUrl &url) {
+    QString path = url.toLocalFile();
+    while (path.size() > 1 && path.endsWith('/'))
+        path.chop(1);
+    return path;
+}
+
 QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
     if (cut)
         *cut = false;
@@ -159,13 +168,13 @@ QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
         for (int i = 1; i < lines.size(); ++i) {
             const QUrl url = QUrl::fromEncoded(lines[i].trimmed());
             if (url.isLocalFile())
-                paths << url.toLocalFile();
+                paths << localPath(url);
         }
         return paths;
     }
     for (const QUrl &url : data->urls())
         if (url.isLocalFile())
-            paths << url.toLocalFile();
+            paths << localPath(url);
     return paths;
 }
 
@@ -910,9 +919,9 @@ bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
     for (const QUrl &url : urls) {
         if (!url.isLocalFile())
             continue;
-        const QString path = QDir::cleanPath(url.toLocalFile());
+        const QString path = localPath(url);
         // Not onto itself or inside itself.
-        if (path == target || inside(target, path))
+        if (QDir::cleanPath(path) == target || inside(target, path))
             return false;
         // Already there: nothing would happen.
         if (!alreadyIn(path, target))
@@ -1022,7 +1031,7 @@ QStringList FileOps::localPaths(const QList<QUrl> &urls) const {
     QStringList paths;
     for (const QUrl &url : urls)
         if (url.isLocalFile())
-            paths << url.toLocalFile();
+            paths << localPath(url);
     return paths;
 }
 
