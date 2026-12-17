@@ -181,6 +181,7 @@ ApplicationWindow {
                     sourceComponent: win.viewer === "image" || win.viewer === "animated" ? imageView
                                    : win.viewer === "text" || win.viewer === "markdown" || win.viewer === "archive" ? textView
                                    : win.viewer === "folder" ? folderView
+                                   : win.viewer === "office" ? officeView
                                    : otherView
                 }
 
@@ -457,6 +458,57 @@ ApplicationWindow {
                 color: theme.secondaryForeground
             }
             Item { Layout.fillHeight: true }
+        }
+    }
+
+    // A Word, Excel or PowerPoint file while LibreOffice renders it to the
+    // PDF the window then shows, or the reason it couldn't.
+    Component {
+        id: officeView
+
+        Item {
+            // Its thumbnail, when it has one, stands in while the pages are made.
+            Image {
+                id: officeThumb
+                anchors.fill: parent
+                anchors.margins: 32
+                anchors.bottomMargin: 96
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                source: win.item.path ? Format.thumb(win.item.path, win.item.mime, 1024, win.item.modified) : ""
+                visible: status === Image.Ready && previewer.rendering
+                opacity: 0.6
+            }
+            ColumnLayout {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.verticalCenter: officeThumb.visible ? undefined : parent.verticalCenter
+                anchors.bottom: officeThumb.visible ? parent.bottom : undefined
+                anchors.bottomMargin: 28
+                width: Math.min(parent.width - 96, 520)
+                spacing: 16
+                Spinner {
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: previewer.rendering
+                    size: 28
+                    color: theme.secondaryForeground
+                }
+                Glyph {
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: !previewer.rendering
+                    name: Format.itemGlyph(win.item)
+                    size: 72
+                    scaled: false
+                    stroke: 1.1
+                    color: theme.secondaryForeground
+                }
+                FolioText {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: previewer.rendering ? qsTr("Making a preview…") : previewer.renderError
+                    color: theme.secondaryForeground
+                }
+            }
         }
     }
 

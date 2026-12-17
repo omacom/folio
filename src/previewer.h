@@ -8,6 +8,7 @@
 #include <QVector>
 
 #include "foldermodel.h"
+#include "officerender.h"
 
 // The state behind `folio preview`: the file being looked at, its siblings
 // to step through, and which viewer shows it. It runs in its own process, as
@@ -37,6 +38,12 @@ class Previewer : public QObject {
     // and ↓ scroll it or step past it) isn't known.
     Q_PROPERTY(bool readingText READ readingText NOTIFY changed)
     Q_PROPERTY(QString type READ type NOTIFY changed)
+    // A Word, Excel or PowerPoint file is rendered to a PDF by LibreOffice:
+    // `rendering` while that runs, `renderError` if it couldn't be, and
+    // `sheets` when the PDF shown is a spreadsheet's, one sheet to a page.
+    Q_PROPERTY(bool rendering READ rendering NOTIFY changed)
+    Q_PROPERTY(QString renderError READ renderError NOTIFY changed)
+    Q_PROPERTY(bool sheets READ sheets NOTIFY changed)
     Q_PROPERTY(QString home READ home CONSTANT)
 
 public:
@@ -70,6 +77,9 @@ public:
     bool readingText() const { return m_readingText; }
     QString type() const;
     QString home() const;
+    bool rendering() const { return m_viewer == "office" && m_renderError.isEmpty(); }
+    QString renderError() const { return m_renderError; }
+    bool sheets() const { return m_sheets; }
 
     // Whether `path` names an entry the preview window can open (including
     // dangling symlinks and symlink loops, which show their link status).
@@ -86,7 +96,7 @@ public:
     Q_INVOKABLE void suppressCopyRelease(QObject *window);
 
     // Which view shows a type: image, animated, thumbnail, video, audio,
-    // pdf, markdown, text, archive, folder or other.
+    // pdf, office, markdown, text, archive, folder or other.
     static QString viewerFor(const QString &mime, bool isDir, const QString &extension = {});
     // Whether `bsdtar -tf` lists an archive of this type; a lone .gz, .xz or .zst isn't one.
     static bool listsArchive(const QString &mime);
@@ -133,6 +143,11 @@ private:
     // Where an invalid symlink points, shown in the preview window.
     QString m_linkTarget;
     bool m_readingText = false;
+    // The PDF LibreOffice made of the office file shown, once it has.
+    QString m_rendered;
+    QString m_renderError;
+    bool m_sheets = false;
+    OfficeRender *m_office = nullptr;
     bool m_showHidden = false;
     QString m_sort = "name";
     bool m_foldersFirst = false;

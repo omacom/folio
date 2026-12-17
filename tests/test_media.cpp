@@ -15,6 +15,9 @@
 #include <QThread>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include "previewer.h"
 
@@ -671,6 +674,155 @@ private slots:
         QCOMPARE(Previewer::viewerFor("application/x-xz", false), QString("other"));
         QCOMPARE(Previewer::viewerFor("application/x-sharedlib", false), QString("other"));
         QCOMPARE(Previewer::viewerFor("inode/directory", true), QString("folder"));
+        // Word, Excel, PowerPoint and OpenDocument files are rendered by LibreOffice.
+        QCOMPARE(Previewer::viewerFor("application/vnd.openxmlformats-officedocument.wordprocessingml.document", false), QString("office"));
+        QCOMPARE(Previewer::viewerFor("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", false), QString("office"));
+        QCOMPARE(Previewer::viewerFor("application/vnd.openxmlformats-officedocument.presentationml.presentation", false), QString("office"));
+        QCOMPARE(Previewer::viewerFor("application/msword", false), QString("office"));
+        QCOMPARE(Previewer::viewerFor("application/vnd.ms-excel", false), QString("office"));
+        QCOMPARE(Previewer::viewerFor("application/vnd.oasis.opendocument.text", false), QString("office"));
+        QCOMPARE(Previewer::viewerFor("application/vnd.oasis.opendocument.spreadsheet", false), QString("office"));
+        QCOMPARE(Previewer::viewerFor("application/vnd.oasis.opendocument.presentation", false), QString("office"));
+    }
+
+    // An office file is handed to LibreOffice, and the PDF it makes is kept
+    // for the file as it is now: a changed file is rendered again. A stand-in
+    // soffice does the converting here, so the test needs no LibreOffice.
+    void officeFilesRenderToACachedPdf()
+    {
+        QVERIFY(OfficeRender::isSheet("application/vnd.oasis.opendocument.spreadsheet"));
+        QVERIFY(OfficeRender::isSheet({}, "XLSX"));
+        QVERIFY(!OfficeRender::isSheet("application/msword", "doc"));
+        QVERIFY(OfficeRender::handles({}, "pptx"));
+        QVERIFY(!OfficeRender::handles("application/pdf", "pdf"));
+        QVERIFY(!OfficeRender::handles("text/plain", "txt"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray oldPath = qgetenv("PATH");
+        const QByteArray oldCache = qgetenv("XDG_CACHE_HOME");
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", oldPath);
+            if (oldCache.isEmpty())
+                qunsetenv("XDG_CACHE_HOME");
+            else
+                qputenv("XDG_CACHE_HOME", oldCache);
+        });
+        qputenv("XDG_CACHE_HOME", dir.filePath("cache").toUtf8());
+        const QString doc = dir.filePath("letter.docx");
+        write(doc, "not really a document");
+        QVERIFY(OfficeRender::cached(doc).isEmpty());
+        QVERIFY(OfficeRender::cachePath(doc).startsWith(dir.filePath("cache/folio/previews/")));
+
+        // Without LibreOffice, it says so.
+        QVERIFY(QDir().mkpath(dir.filePath("bin")));
+        qputenv("PATH", dir.filePath("bin").toUtf8());
+        OfficeRender render;
+        QSignalSpy done(&render, &OfficeRender::done);
+        render.render(doc, {}, "docx");
+        QCOMPARE(done.count(), 1);
+        QVERIFY(done.at(0).at(1).toString().isEmpty());
+        QVERIFY(!done.at(0).at(2).toString().isEmpty());
+        done.clear();
+
+        // soffice --convert-to pdf --outdir <dir> <file>: writes <dir>/<name>.pdf.
+        const QString soffice = dir.filePath("bin/soffice");
+        write(soffice, "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = --outdir ] && out=$2; shift; done\n"
+                                   "[ \"${1##*.}\" = broken ] && exit 1\n"
+                                   "name=${1##*/}\nprintf '%%PDF-1.4' > \"$out/${name%.*}.pdf\"\n");
+        QVERIFY(QFile::setPermissions(soffice, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        qputenv("PATH", dir.filePath("bin").toUtf8() + ":" + oldPath);
+        render.render(doc, {}, "docx");
+        QTRY_COMPARE(done.count(), 1);
+        const QString pdf = done.at(0).at(1).toString();
+        QCOMPARE(done.at(0).at(0).toString(), doc);
+        QCOMPARE(pdf, OfficeRender::cachePath(doc));
+        QCOMPARE(OfficeRender::cached(doc), pdf);
+        QVERIFY(done.at(0).at(2).toString().isEmpty());
+        // The pages are their owner's alone, as the document may be.
+        QCOMPARE(QFileInfo(pdf).permissions() & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther), QFile::Permissions());
+        QCOMPARE(QFileInfo(OfficeRender::cacheDir()).permissions() & (QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther), QFile::Permissions());
+        // A cache over its limit drops older PDFs, never the one just made.
+        OfficeRender::trim(1, pdf);
+        QCOMPARE(OfficeRender::cached(doc), pdf);
+        // Nothing but the PDF is left behind.
+        QCOMPARE(QDir(OfficeRender::cacheDir()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList({QFileInfo(pdf).fileName()}));
+        done.clear();
+
+        // Changed, the file has no PDF until it's rendered again.
+        write(doc, "a longer version of the same document");
+        QVERIFY(OfficeRender::cached(doc).isEmpty());
+
+        // Saved again while it converts, it's converted again rather than
+        // kept as the new version's pages: the stand-in changes the file
+        // the first time it runs.
+        write(soffice, "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = --outdir ] && out=$2; shift; done\n"
+                       "[ \"${1##*.}\" = broken ] && exit 1\n"
+                       "[ -e \"$1.seen\" ] || { touch \"$1.seen\"; printf 'saved again, and longer still' > \"$1\"; }\n"
+                       "name=${1##*/}\nprintf '%%PDF-1.4' > \"$out/${name%.*}.pdf\"\n");
+        const QString stale = OfficeRender::cachePath(doc);
+        render.render(doc, {}, "docx");
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(QFile::exists(doc + ".seen"));
+        QVERIFY(done.at(0).at(1).toString() != stale);
+        QCOMPARE(done.at(0).at(1).toString(), OfficeRender::cachePath(doc));
+        QVERIFY(!QFile::exists(stale));
+        done.clear();
+
+        // A file LibreOffice can't convert answers with what went wrong.
+        const QString broken = dir.filePath("letter.broken");
+        write(broken, "x");
+        render.render(broken, "application/msword", "broken");
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(done.at(0).at(1).toString().isEmpty());
+        QVERIFY(!done.at(0).at(2).toString().isEmpty());
+        done.clear();
+
+        // A conversion that's given up takes what the script started with it,
+        // and so does one whose preview is ended without a goodbye.
+        write(soffice, "#!/bin/sh\nfor last; do :; done\nsleep 300 &\necho $! > \"$last.pid\"\nwait\n");
+        const auto alive = [](const QString &file) {
+            QFile f(file);
+            if (!f.open(QIODevice::ReadOnly))
+                return false;
+            const QByteArray stat = [&] { QFile s("/proc/" + f.readAll().trimmed() + "/stat"); return s.open(QIODevice::ReadOnly) ? s.readAll() : QByteArray(); }();
+            return !stat.isEmpty() && !stat.contains(") Z ");
+        };
+        const QString slow = dir.filePath("slow.docx");
+        write(slow, "x");
+        render.render(slow, {}, "docx");
+        QTRY_VERIFY(alive(slow + ".pid"));
+        render.cancel();
+        QTRY_VERIFY(!alive(slow + ".pid"));
+        QCOMPARE(done.count(), 0);
+
+        const QString orphan = dir.filePath("orphan.docx");
+        write(orphan, "x");
+        const pid_t child = ::fork();
+        if (child == 0) {
+            // (Only async-signal-unsafe in theory: the child is this test, single-threaded here, and never returns.)
+            OfficeRender *left = new OfficeRender;
+            left->render(orphan, {}, "docx");
+            for (;;)
+                ::pause();
+        }
+        QVERIFY(child > 0);
+        // However this ends, neither the stand-in preview nor what it started is left running.
+        auto end = qScopeGuard([&] {
+            ::kill(child, SIGKILL);
+            ::waitpid(child, nullptr, 0);
+        });
+        const auto sweep = qScopeGuard([&] {
+            QFile f(orphan + ".pid");
+            const pid_t left = f.open(QIODevice::ReadOnly) ? f.readAll().trimmed().toInt() : 0;
+            if (left > 0 && alive(orphan + ".pid"))
+                ::kill(left, SIGKILL);
+        });
+        QTRY_VERIFY(alive(orphan + ".pid"));
+        end.dismiss();
+        ::kill(child, SIGKILL);
+        ::waitpid(child, nullptr, 0);
+        QTRY_VERIFY(!alive(orphan + ".pid"));
     }
 
     void previewerReadsTextButNotBinaries()
