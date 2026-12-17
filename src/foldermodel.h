@@ -28,6 +28,8 @@ class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    // The folder couldn't be read because the user may not open it.
+    Q_PROPERTY(bool denied READ denied NOTIFY errorChanged)
     Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY showHiddenChanged)
     Q_PROPERTY(QString sortMode READ sortMode WRITE setSortMode NOTIFY sortModeChanged)
     Q_PROPERTY(bool foldersFirst READ foldersFirst WRITE setFoldersFirst NOTIFY foldersFirstChanged)
@@ -96,6 +98,8 @@ public:
     int count() const { return m_entries.size(); }
     bool loading() const { return m_loading; }
     QString error() const { return m_error; }
+    bool denied() const { return m_denied; }
+    static QString deniedError();
     bool showHidden() const { return m_showHidden; }
     void setShowHidden(bool show);
     QString sortMode() const { return m_sort; }
@@ -298,6 +302,7 @@ private:
     bool m_loading = false;
     bool m_parsing = false;
     QString m_error;
+    bool m_denied = false;
     bool m_showHidden = false;
     QString m_sort = "name";
     bool m_foldersFirst = false;

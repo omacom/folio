@@ -157,6 +157,9 @@ public:
     // The trash, per the freedesktop Trash spec: each item in Trash/files
     // has a note in Trash/info saying where it came from.
     Q_INVOKABLE static bool inTrash(const QString &path);
+    // Whether `path` is in a folder unlocked for this Folio (see Unlocked),
+    // where Delete deletes for good.
+    Q_INVOKABLE static bool isUnlocked(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
     static QString originalPath(const QString &trashedPath);
     // When it was trashed, from its note.
@@ -287,7 +290,11 @@ public:
     // target, loop, permission denied), saying why it can't be opened.
     static QString linkProblem(const QString &path);
     // Opens the file in that app; a sentence saying why not when it can't.
-    static QString openInDefaultApp(const QString &path);
+    static QString openInDefaultApp(const QString &path) { return openInDefaultApp(path, nullptr, {}); }
+    // The same, `unsaved` getting on `context`'s thread why a change the
+    // app made to an unlocked file's copy couldn't be written back.
+    static QString openInDefaultApp(const QString &path, QObject *context,
+                                    const std::function<void(const QString &)> &unsaved);
     // Whether the item at `path` is on the drive `folder` is on.
     static bool sameDrive(const QString &path, const QString &folder);
     // The home trash, where g_file_trash puts things: $XDG_DATA_HOME/Trash.

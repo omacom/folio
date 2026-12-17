@@ -160,7 +160,8 @@ FocusScope {
     Binding { target: backend.folder; property: "filter"; value: chooser ? chooser.patterns : [] }
     function deleteSelected() {
         const paths = pane.selectedPaths()
-        if (pane.inTrash)
+        // An unlocked folder has no trash: Delete deletes for good.
+        if (pane.inTrash || fileOps.isUnlocked(backend.path))
             confirmDelete(paths)
         else
             fileOps.trash(paths)
@@ -270,7 +271,8 @@ FocusScope {
     Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; enabled: pane.viewKeys; onActivated: pane.zoomBy(1) }
     Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.viewKeys; onActivated: pane.zoomBy(-1) }
     Shortcut { sequence: "Ctrl+0"; enabled: pane.viewKeys; onActivated: pane.zoom = 1 }
-    Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path) }
+    // In a folder the user may not open, nothing is selected: Enter unlocks it.
+    Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path); else if (unlockButton.visible) backend.unlock() }
     Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: pane.keys; onActivated: backend.goUp() }
     Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
@@ -551,7 +553,7 @@ FocusScope {
                                      Math.ceil(bannerRow.implicitHeight) + (showingWork ? progressTrack.height + 4 : 4))
             visible: bannerText.text.length > 0
             clip: true
-            color: backend.message.length > 0 || backend.folder.error.length > 0 ? Qt.alpha(theme.red, 0.14) : Qt.alpha(theme.accent, 0.10)
+            color: backend.message.length > 0 || (backend.folder.error.length > 0 && !backend.unlocking) ? Qt.alpha(theme.red, 0.14) : Qt.alpha(theme.accent, 0.10)
 
             // Subtle banner sweep behind determinate file work, reinforcing
             // the bar along the bottom edge.
@@ -575,9 +577,20 @@ FocusScope {
                 FolioText {
                     id: bannerText
                     Layout.fillWidth: true
-                    text: backend.message || backend.folder.error || (slowWork.shown ? slowWork.working || slowWork.last : "") || backend.notice
+                    text: backend.message || (backend.unlocking ? backend.busy : "") || backend.folder.error || (slowWork.shown ? slowWork.working || slowWork.last : "") || backend.notice
                     color: theme.brightForeground
                     elide: Text.ElideRight
+                }
+                // A folder in home the user may not open can be unlocked
+                // with the password, which Omarchy asks for.
+                PlainButton {
+                    id: unlockButton
+                    visible: bannerText.text === backend.folder.error && backend.folder.denied && !backend.folder.loading
+                             && !backend.busy && backend.path.length > 0 && backend.canUnlock()
+                    focusPolicy: Qt.NoFocus
+                    implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
+                    text: qsTr("Unlock") + "  ⏎"
+                    onClicked: backend.unlock()
                 }
                 // File work can be stopped where it's shown. A click leaves
                 // the keyboard with the files, since the button goes once

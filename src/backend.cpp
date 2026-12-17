@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "previewer.h"
+#include "unlocked.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -342,7 +343,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     }
     // A relative path (from a plugin) would be taken from wherever Folio
     // was started, which means nothing here.
-    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !QFileInfo(clean).isDir())) {
+    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !Unlocked::isFolder(clean))) {
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
@@ -400,8 +401,7 @@ void Backend::open(const QString &path) {
         openItem(path);
         return;
     }
-    const QFileInfo info(path);
-    if (FolderModel::isView(path) || info.isDir()) {
+    if (FolderModel::isView(path) || Unlocked::isFolder(path)) {
         navigate(path);
         return;
     }
@@ -422,7 +422,8 @@ void Backend::open(const QString &path) {
     }
     // The desktop's default app for the type, or for the nearest type it
     // belongs to.
-    if (const QString problem = FileOps::openInDefaultApp(path); !problem.isEmpty())
+    if (const QString problem = FileOps::openInDefaultApp(path, this, [this](const QString &unsaved) { setMessage(unsaved); });
+        !problem.isEmpty())
         setMessage(problem);
 }
 
@@ -519,6 +520,38 @@ void Backend::mount(const QString &url, const QString &name, bool verified) {
     }
     setBusy(tr("Connecting to %1…").arg(name));
     m_mounter.mount(url, verified);
+}
+
+QString Backend::unlockTarget() const {
+    const QString home = QFileInfo(m_home).canonicalFilePath();
+    const QString real = QFileInfo(path()).canonicalFilePath();
+    return !home.isEmpty() && real.startsWith(home + "/") ? real : QString();
+}
+
+void Backend::unlock() {
+    if (!canUnlock())
+        return;
+    const QString folder = unlockTarget();
+    const QString shown = path();
+    const QString name = QFileInfo(folder).fileName();
+    // Folio reads it through a helper run as root, for as long as Folio
+    // runs: pkexec asks for the password each time, and nothing on disk
+    // changes, so nothing but this Folio can open it.
+    const int run = ++m_lastRun;
+    m_unlocking = run;
+    m_runs.append({run, tr("Unlocking %1…").arg(name)});
+    emit busyChanged();
+    Unlocked::start(shown, folder, this, [this, run, name, shown](const QString &problem, bool dismissed) {
+        m_unlocking = 0;
+        m_runs.removeIf([run](const auto &r) { return r.first == run; });
+        emit busyChanged();
+        if (dismissed)
+            return;
+        if (!problem.isEmpty())
+            setMessage(tr("Couldn't unlock %1: %2").arg(name, problem));
+        else if (path() == shown)
+            m_folder.reload();
+    });
 }
 
 void Backend::arrive(const QString &folder) {
@@ -779,6 +812,35 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         if (*latest != generation)
             return read;
         read.insert("path", path);
+        // An unlocked item, read through the helper: its permissions, and a
+        // picture's size or a text's opening lines, never cached on disk.
+        if (Unlocked::covers(path)) {
+            Unlocked::Item item;
+            if (!Unlocked::stat(path, &item) || !item.ok)
+                return read;
+            read.insert("permissions", permissionsText(item.st.st_mode));
+            if (!S_ISREG(item.st.st_mode))
+                return read;
+            if (kind == "image") {
+                QFile file;
+                if (Unlocked::open(file, path)) {
+                    QImageReader reader(&file);
+                    reader.setAutoTransform(true);
+                    QSize size;
+                    try {
+                        size = reader.size();
+                    } catch (...) {
+                    }
+                    if (size.isValid()) {
+                        read.insert("width", size.width());
+                        read.insert("height", size.height());
+                    }
+                }
+            } else if (Previewer::readsAsText(kind, mime)) {
+                read.insert("text", Previewer::readText(path, 6000).section('\n', 0, 40));
+            }
+            return read;
+        }
         const QByteArray encoded = QFile::encodeName(path);
         struct statx stx{};
         bool haveStat = false;
@@ -1009,6 +1071,11 @@ void Backend::togglePreview(const QString &path) {
     }
     if (path.isEmpty())
         return;
+    // The window is a Folio of its own, which the folder isn't unlocked for.
+    if (Unlocked::covers(path)) {
+        setMessage(tr("An unlocked folder can't be shown in the preview window."));
+        return;
+    }
     QStringList args{"preview", "--follow", "--sort", m_folder.sortMode()};
     if (m_folder.foldersFirst())
         args << "--folders-first";

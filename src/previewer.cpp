@@ -1,6 +1,7 @@
 #include "previewer.h"
 
 #include "fileops.h"
+#include "unlocked.h"
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -20,7 +21,8 @@
 #include <cstdio>
 #include <unistd.h>
 
-Previewer::Previewer(QObject *parent) : Previewer(FileOps::openInDefaultApp, parent) {}
+Previewer::Previewer(QObject *parent)
+    : Previewer([](const QString &path) { return FileOps::openInDefaultApp(path); }, parent) {}
 
 Previewer::Previewer(Opener opener, QObject *parent) : QObject(parent), m_opener(std::move(opener)) {
     Q_INIT_RESOURCE(qmlcache_folio_core);
@@ -174,8 +176,8 @@ QString Previewer::archiveNames(const QString &path, int shown, bool *ok,
 }
 
 QString Previewer::readText(const QString &path, qint64 limit) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    QFile file;
+    if (!Unlocked::open(file, path))
         return {};
     QByteArray data = file.read(limit + 1);
     if (data.left(8192).contains('\0'))

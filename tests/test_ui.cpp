@@ -1082,6 +1082,7 @@ private slots:
         root->setProperty("cursor", backend.folder()->indexOf("locked"));
         const QString expectedError = QObject::tr("You don't have permission to open this folder.");
         QTRY_VERIFY(insideModel->path() == locked && !insideModel->loading() && insideModel->error() == expectedError);
+        QVERIFY(insideModel->denied());
         QVERIFY(placeholder->isVisible());
         QCOMPARE(placeholder->property("text").toString(), expectedError);
         QVERIFY(placeholder->x() >= 0);
@@ -1092,6 +1093,7 @@ private slots:
         root->setProperty("cursor", backend.folder()->indexOf("readme.txt"));
         QTRY_VERIFY(insideModel->path().isEmpty());
         QVERIFY(insideModel->error().isEmpty());
+        QVERIFY(!insideModel->denied());
 
         // Selecting a genuinely empty folder still shows "Empty".
         root->setProperty("cursor", backend.folder()->indexOf("empty"));
@@ -1099,6 +1101,38 @@ private slots:
         QVERIFY(insideModel->error().isEmpty());
         QVERIFY(placeholder->isVisible());
         QCOMPARE(placeholder->property("text").toString(), QString("Empty"));
+
+        // The folder shown can be unlocked when it's denied and inside home,
+        // by its real path: a link in home to a folder elsewhere isn't.
+        QVERIFY(!backend.canUnlock());
+        backend.navigate(locked);
+        QTRY_VERIFY(backend.folder()->denied() && !backend.folder()->loading());
+        QVERIFY(backend.canUnlock());
+        // Unlocking starts the helper (here as the user, not through
+        // pkexec), which can't read it either: that's said, and the folder
+        // keeps its permissions, as it does whatever happens.
+        Unlocked::command = {FOLIO_UNLOCK_HELPER_BUILT};
+        backend.unlock();
+        QVERIFY(backend.unlocking());
+        QVERIFY(!backend.canUnlock());
+        QTRY_VERIFY(!backend.unlocking());
+        QVERIFY2(backend.message().startsWith("Couldn't unlock locked: "), qPrintable(backend.message()));
+        QVERIFY(!Unlocked::covers(locked));
+        QCOMPARE(QFileInfo(locked).permissions() & 0x7777, QFileDevice::Permissions());
+        QVERIFY(backend.canUnlock());
+        Unlocked::command.clear();
+        backend.navigate("/");
+        QVERIFY(!backend.canUnlock());
+        QTemporaryDir elsewhere;
+        QVERIFY(elsewhere.isValid());
+        QVERIFY(QDir().mkdir(elsewhere.filePath("private")));
+        QVERIFY(QFile::link(elsewhere.path(), home.filePath("alias")));
+        ::chmod(QFile::encodeName(elsewhere.filePath("private")).constData(), 0000);
+        backend.navigate(home.filePath("alias/private"));
+        QTRY_VERIFY(backend.path() == home.filePath("alias/private") && backend.folder()->denied()
+                    && !backend.folder()->loading());
+        QVERIFY(!backend.canUnlock());
+        ::chmod(QFile::encodeName(elsewhere.filePath("private")).constData(), 0700);
     }
 
     // The list's tree: a folder opened in place lists its items under it a
@@ -1263,6 +1297,62 @@ private slots:
         backend.folder()->setQuery(QString());
         QTRY_VERIFY(!backend.folder()->loading());
         QTRY_COMPARE(cursor(), home.filePath("files/file-10.txt"));
+    }
+
+    void enterUnlocksAFolderTheUserMayNotOpen()
+    {
+        // With nothing to open, Enter in a folder the user may not open does
+        // what its Unlock button does, so no mouse is needed.
+        if (::geteuid() == 0)
+            QSKIP("root can read chmod 000 directories");
+        QTemporaryDir home, plugins;
+        const QString locked = home.filePath("locked");
+        QVERIFY(QDir().mkdir(locked));
+        QCOMPARE(::chmod(QFile::encodeName(locked).constData(), 0000), 0);
+        const auto restore = qScopeGuard([&] { ::chmod(QFile::encodeName(locked).constData(), 0755); });
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        Plugins bundled("en", {plugins.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &bundled);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", &places);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 900; height: 620; visible: true
+                property string viewMode: "list"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/EnterUnlocksTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.navigate(locked);
+        QTRY_VERIFY(backend.folder()->denied() && !backend.folder()->loading());
+        QVERIFY(backend.canUnlock());
+        // The helper runs as the user here, and can't read it either.
+        Unlocked::command = {FOLIO_UNLOCK_HELPER_BUILT};
+        const auto forget = qScopeGuard([] { Unlocked::command.clear(); });
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY2(backend.message().startsWith("Couldn't unlock locked: "), qPrintable(backend.message()));
     }
 
     void newFolderInAnEarlierColumnAsksItsName()
