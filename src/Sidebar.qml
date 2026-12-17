@@ -314,6 +314,14 @@ Rectangle {
         font.capitalization: Font.AllUppercase
     }
 
+    // Whether a row (PlaceRow) is in sight in the scrolled list: read in a binding,
+    // read again as the list scrolls.
+    function inSight(item) {
+        flick.contentY
+        const y = item.mapToItem(flick, 0, 0).y
+        return y + item.height > 0 && y < flick.height
+    }
+
     component PlaceRow: AbstractButton {
         id: row
         property string glyph
@@ -386,6 +394,9 @@ Rectangle {
             ops: sidebar.targetFileOps
             onOpened: row.clicked()
         }
+        // Where the mouse is over the row: moving it brings back a name
+        // tip the keyboard's had put away (NameTip).
+        HoverHandler { id: rowPointer }
         contentItem: RowLayout {
             spacing: 14
             // Kept in its place, but empty, while the row shows a button
@@ -402,6 +413,7 @@ Rectangle {
                 // Set, so that they're mirrored: left as they are, Latin
                 // text would follow its own script and stay on the left.
                 FolioText {
+                    id: rowTitle
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft
                     text: row.text
@@ -410,6 +422,7 @@ Rectangle {
                          : row.dimmed && !row.pointerHovered && !row.keyed ? theme.secondaryForeground : theme.foreground
                 }
                 FolioText {
+                    id: rowDetail
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft
                     visible: row.detail.length > 0
@@ -417,6 +430,24 @@ Rectangle {
                     elide: Text.ElideRight
                     color: theme.secondaryForeground
                     size: 11
+                    // Either line cut short shows the row whole: its name, and
+                    // what's said under it. Kept inside a line, out of the column's
+                    // spacing; over the name, whatever this line shows.
+                    Loader {
+                        id: rowTip
+                        readonly property bool cutShort: rowTitle.truncated || (rowDetail.visible && rowDetail.truncated)
+                        active: cutShort
+                        sourceComponent: NameTip {
+                            target: rowTitle
+                            truncated: rowTip.cutShort
+                            text: row.detail.length > 0 ? row.text + "\n" + row.detail : row.text
+                            hovered: row.hovered
+                            pointer: rowPointer.point.position
+                            // Not while scrolled out of sight: the tip isn't
+                            // clipped with it.
+                            keyed: row.keyed && sidebar.inSight(row)
+                        }
+                    }
                 }
             }
             FolioText {
