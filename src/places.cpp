@@ -145,8 +145,11 @@ Places::Places(const QString &home, QObject *parent)
     connect(&m_mounts, &QFutureWatcherBase::finished, this, &Places::mountsRead);
     m_poll.setInterval(15000);
     connect(&m_poll, &QTimer::timeout, this, &Places::refresh);
-    if (m_realHome)
+    if (m_realHome) {
         m_poll.start();
+        // Phones and cameras aren't polled: GIO says when one comes or goes.
+        watchPhones(new Phones(this));
+    }
     refresh();
 }
 
@@ -792,14 +795,145 @@ void Places::refreshDevices() {
 }
 
 void Places::mountsRead() {
-    QList<Mount> mounts = m_mounts.result();
-    const QVariantList devices = physicalDrives(mounts);
+    m_drives = physicalDrives(m_mounts.result());
+    showDevices();
+    if (std::exchange(m_rereadMounts, false))
+        refreshDevices();
+}
+
+void Places::showDevices() {
+    const QVariantList devices = m_drives + m_phones;
     if (devices != m_devices) {
         m_devices = devices;
         emit changed();
     }
-    if (std::exchange(m_rereadMounts, false))
-        refreshDevices();
+}
+
+QVariantList Places::phoneRows(const QList<Phones::Device> &phones) {
+    QVariantList rows;
+    for (const Phones::Device &phone : phones) {
+        // Nameless, it goes by GVfs's name for the device, as written there
+        // (QUrl would lower its case).
+        const QString name = phone.name.isEmpty() ? phone.uri.section('/', 2, 2) : phone.name;
+        QVariantMap row{{"name", name}, {"path", phone.path}, {"icon", Phones::glyph(phone.uri, phone.icons)},
+                        {"release", QString()}, {"free", qint64(-1)}, {"identity", phone.uri}, {"phone", true}};
+        if (phone.path.isEmpty())
+            row.insert("volume", phone.uri);
+        else
+            row.insert("release", phone.canEject ? "eject" : phone.canUnmount ? "unmount" : "");
+        rows << row;
+    }
+    return rows;
+}
+
+void Places::watchPhones(Phones *phones) {
+    m_phoneMonitor = phones;
+    connect(phones, &Phones::changed, this, &Places::refreshPhones);
+    connect(phones, &Phones::mounted, this, &Places::phoneMounted);
+    connect(phones, &Phones::released, this, &Places::phoneReleased);
+    refreshPhones();
+}
+
+QVariantMap Places::phoneRow(const QString &uri) const {
+    for (const QVariant &d : m_devices) {
+        const QVariantMap row = d.toMap();
+        if (row.value("phone").toBool() && row.value("identity").toString() == uri)
+            return row;
+    }
+    return {};
+}
+
+void Places::refreshPhones() {
+    if (!m_phoneMonitor)
+        return;
+    m_phones = phoneRows(m_phoneMonitor->devices());
+    // A phone unplugged while it was being mounted or let go of: whatever
+    // GIO answers later, the sidebar stops waiting for it now.
+    QStringList gone;
+    auto present = [&](const QString &uri) {
+        return std::any_of(m_phones.cbegin(), m_phones.cend(),
+                           [&](const QVariant &row) { return row.toMap().value("identity").toString() == uri; });
+    };
+    for (auto it = m_mounting.cbegin(); it != m_mounting.cend(); ++it)
+        if (Phones::isPhone(it.key()) && !present(it.key()))
+            gone << it.key();
+    for (const QString &uri : std::as_const(gone))
+        m_mounting.remove(uri);
+    const QStringList releasing = m_releasingPhones.keys();
+    for (const QString &uri : releasing)
+        if (!present(uri))
+            m_releasingRoots.remove(m_releasingPhones.take(uri).root);
+    showDevices();
+    if (!gone.isEmpty())
+        emit mountingChanged();
+    for (const QString &uri : std::as_const(gone))
+        emit mounted(uri, {}, uri, {});
+}
+
+void Places::phoneMounted(quint64 request, const QString &uri, const QString &path, const QString &error) {
+    // Only the answer to the request still waited for: one to a request
+    // given up on (the phone was unplugged, refreshPhones) is ignored, even
+    // once the phone is back and a retry waits.
+    const auto pending = m_mounting.constFind(uri);
+    if (pending == m_mounting.cend() || pending->request != request)
+        return;
+    m_mounting.erase(pending);
+    const QString name = phoneRow(uri).value("name", uri.section('/', 2, 2)).toString();
+    emit mountingChanged();
+    refreshPhones();
+    if (!error.isEmpty())
+        emit failed(tr("Couldn't mount %1: %2").arg(name, error));
+    emit mounted(uri, path, uri, {});
+}
+
+void Places::phoneReleased(quint64 request, const QString &uri, const QString &error) {
+    // One unplugged meanwhile is let go of already, whatever GIO says, and
+    // so is the answer to it once a retry waits.
+    const auto pending = m_releasingPhones.constFind(uri);
+    if (pending == m_releasingPhones.cend() || pending->request != request)
+        return;
+    const QVariantMap phone = phoneRow(uri);
+    m_releasingRoots.remove(m_releasingPhones.take(uri).root);
+    refreshPhones();
+    if (error.isEmpty())
+        return;
+    const QString name = phone.value("name").toString();
+    emit failed(phone.value("release").toString() == "eject" ? tr("Couldn't eject %1: %2").arg(name, error)
+                                                              : tr("Couldn't unmount %1: %2").arg(name, error));
+}
+
+void Places::mountPhone(const QString &uri) {
+    if (m_mounting.contains(uri))
+        return;
+    const QVariantMap phone = phoneRow(uri);
+    // Mounted since the row was drawn: it opens.
+    if (!phone.isEmpty() && !phone.value("path").toString().isEmpty()) {
+        emit mounted(uri, phone.value("path").toString(), uri, {});
+        return;
+    }
+    if (phone.isEmpty() || !m_phoneMonitor) {
+        emit failed(tr("%1 is no longer there.").arg(phone.value("name", uri.section('/', 2, 2)).toString()));
+        emit mounted(uri, {}, uri, {});
+        refreshPhones();
+        return;
+    }
+    const quint64 request = ++m_phoneRequests;
+    m_mounting.insert(uri, {uri, {}, request});
+    emit mountingChanged();
+    m_phoneMonitor->mount(uri, request);
+}
+
+void Places::releasePhone(const QVariantMap &phone) {
+    const QString uri = phone.value("identity").toString();
+    const QString path = phone.value("path").toString();
+    if (!m_phoneMonitor || path.isEmpty() || m_releasingPhones.contains(uri) || m_mounting.contains(uri))
+        return;
+    // Folio leaves it first, so it isn't what keeps the phone busy.
+    leave(path);
+    m_releasingRoots.insert(path);
+    const quint64 request = ++m_phoneRequests;
+    m_releasingPhones.insert(uri, {path, request});
+    m_phoneMonitor->release(uri, request);
 }
 
 void Places::leave(const QString &root) {
@@ -823,6 +957,10 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
     if (release.isEmpty() || identity.isEmpty() || identity != expectedIdentity
         || m_releasingRoots.contains(path) || m_releasingIdentities.contains(identity))
         return;
+    if (drive.value("phone").toBool()) {
+        releasePhone(drive);
+        return;
+    }
     const bool ejecting = release == "eject";
     const QString name = drive.value("name").toString();
     const QString selectedFilesystem = drive.value("filesystem").toString();
@@ -948,6 +1086,11 @@ QVariantMap Places::mounting() const {
 void Places::mount(const QString &volume, const QString &expectedIdentity, const QString &expectedVolumeKey) {
     if (volume.isEmpty())
         return;
+    // A phone or camera is mounted by GVfs, not UDisks.
+    if (Phones::isPhone(volume)) {
+        mountPhone(volume);
+        return;
+    }
     if (m_mounting.contains(volume)) {
         // Join an in-flight mount only for the same disk and filesystem; a
         // stale menu for a replaced disk or reused dm-N resolves empty.
