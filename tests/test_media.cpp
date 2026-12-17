@@ -1597,7 +1597,7 @@ private slots:
         for (const Case &c : cases) {
             const QString path = home.filePath(c.name);
             std::unique_ptr<QObject> tile(tileComp.createWithInitialProperties(
-                {{"index", 0}, {"name", c.name}, {"path", path}, {"isDir", false}, {"kind", "image"},
+                {{"index", 0}, {"name", c.name}, {"path", path}, {"isDir", false}, {"isSymlink", false}, {"kind", "image"},
                  {"mime", "image/png"}, {"extension", "PNG"}, {"itemCount", -1}, {"icon", QString()},
                  {"size", 1}, {"modified", QFileInfo(path).lastModified()}, {"selected", false}}));
             QVERIFY2(tile, qPrintable(tileComp.errorString()));
@@ -1628,7 +1628,7 @@ private slots:
                         QUrl::fromLocalFile(sourceFolder() + "/RowPictureWholeTest.qml"));
         const QString bannerPath = home.filePath("banner.png");
         std::unique_ptr<QObject> row(rowComp.createWithInitialProperties(
-            {{"index", 0}, {"name", "banner.png"}, {"path", bannerPath}, {"isDir", false}, {"kind", "image"},
+            {{"index", 0}, {"name", "banner.png"}, {"path", bannerPath}, {"isDir", false}, {"isSymlink", false}, {"kind", "image"},
              {"mime", "image/png"}, {"extension", "PNG"}, {"itemCount", -1}, {"icon", QString()},
              {"size", 1}, {"modified", QFileInfo(bannerPath).lastModified()}, {"selected", false},
              {"depth", 0}, {"expanded", false}}));
@@ -1686,7 +1686,7 @@ private slots:
                           QUrl::fromLocalFile(sourceFolder() + "/TilePlayMarkTest.qml"));
         const auto tileOf = [&](const QString &path, const QString &kind, const QString &mime) {
             return std::unique_ptr<QObject>(component.createWithInitialProperties(
-                {{"index", 0}, {"name", QFileInfo(path).fileName()}, {"path", path}, {"isDir", false}, {"kind", kind},
+                {{"index", 0}, {"name", QFileInfo(path).fileName()}, {"path", path}, {"isDir", false}, {"isSymlink", false}, {"kind", kind},
                  {"mime", mime}, {"extension", QFileInfo(path).suffix().toUpper()}, {"itemCount", -1}, {"icon", QString()},
                  {"size", 1}, {"modified", QFileInfo(path).lastModified()}, {"selected", false}}));
         };
@@ -1972,7 +1972,7 @@ private slots:
         };
         for (const Case &c : cases) {
             std::unique_ptr<QObject> row(rowComp.createWithInitialProperties({
-                {"index", 0}, {"name", QFileInfo(c.path).fileName()}, {"path", c.path}, {"isDir", false},
+                {"index", 0}, {"name", QFileInfo(c.path).fileName()}, {"path", c.path}, {"isDir", false}, {"isSymlink", false},
                 {"kind", c.kind}, {"mime", c.mime}, {"extension", c.ext}, {"size", 10},
                 {"modified", QFileInfo(c.path).lastModified()}, {"itemCount", -1}, {"icon", QString()},
                 {"selected", false}, {"depth", 0}, {"expanded", false},
@@ -1997,7 +1997,7 @@ private slots:
         QVERIFY2(tileComp.isReady(), qPrintable(tileComp.errorString()));
         const auto makeTile = [&](const Case &c) {
             return std::unique_ptr<QObject>(tileComp.createWithInitialProperties({
-                {"index", 0}, {"name", QFileInfo(c.path).fileName()}, {"path", c.path}, {"isDir", false},
+                {"index", 0}, {"name", QFileInfo(c.path).fileName()}, {"path", c.path}, {"isDir", false}, {"isSymlink", false},
                 {"kind", c.kind}, {"mime", c.mime}, {"extension", c.ext}, {"size", 10},
                 {"modified", QFileInfo(c.path).lastModified()}, {"itemCount", -1}, {"icon", QString()},
                 {"selected", false}, {"current", true},

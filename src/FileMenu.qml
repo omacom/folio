@@ -5,7 +5,7 @@ import QtQuick
 // Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
 // Executable (for one's own files), Burn (for disk images), plugins' own
 // actions for it, Share (whatever plugins offer for it), Pin, Terminal,
-// Trash. On empty space: Undo, Paste, New Folder,
+// Trash. On empty space: Undo, Paste, Paste as Link, New Folder,
 // Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
 // Delete…, without the entries that change files or plugins' actions. On a
 // plugin's item: Open, and nothing for files. Entries show their keys, so
@@ -205,6 +205,13 @@ FolioMenu {
         keys: fileMenu.forItem ? "" : "Ctrl+V"
         enabled: fileOps.canPaste
         onTriggered: fileOps.paste(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
+    }
+    FolioMenuItem {
+        shown: !fileMenu.trashView && !fileMenu.forItem
+        text: qsTr("Paste as Link")
+        keys: "Ctrl+M"
+        enabled: fileOps.canPaste
+        onTriggered: fileOps.pasteLinks(fileMenu.folder)
     }
     FolioMenuItem {
         shown: fileMenu.forFiles

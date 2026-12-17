@@ -16,6 +16,7 @@ Item {
     required property string name
     required property string path
     required property bool isDir
+    required property bool isSymlink
     required property string kind
     required property string mime
     required property string extension
@@ -84,8 +85,31 @@ Item {
             transformOrigin: Item.TopLeft
 
             Loader {
+                id: artLoader
                 anchors.fill: parent
                 sourceComponent: tile.isDir ? folderArt : tile.kind === "item" ? itemArt : fileArt
+            }
+
+            // Inside the bottom-right of what's drawn: the folder's card, a
+            // file's picture or stand-in, or a plugin's icon. The mark stays
+            // in that shape, and shrinks when the picture is small.
+            LinkBadge {
+                visible: tile.isSymlink
+                kind: tile.kind
+                readonly property rect over: {
+                    if (tile.isDir)
+                        return Qt.rect(4.5, 0.5, 119, 88)
+                    if (artLoader.item && artLoader.item.shown !== undefined)
+                        return artLoader.item.shown
+                    return Qt.rect(31, 0, 66, 92)
+                }
+                // 6 is the gap Folio leaves under its type tags (ExtBadge)
+                // on a page or symbol card, so the chain sits in the same
+                // way, opposite the tag, and inside rounded corners too.
+                readonly property rect mark: Format.cornerMark(over, 24, 6)
+                x: mark.x
+                y: mark.y
+                size: mark.width
             }
 
         }
@@ -343,7 +367,10 @@ Item {
         // empty space. When the keyboard cursor lands on an unselected item,
         // a thin accent frame shows where Ctrl+Space would act.
         Item {
+            // The icon's own box, so a link mark can sit inside it.
+            readonly property rect shown: itemGlyph.boxIn(width, height)
             Glyph {
+                id: itemGlyph
                 anchors.centerIn: parent
                 name: tile.icon
                 size: 76

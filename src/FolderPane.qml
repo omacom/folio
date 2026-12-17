@@ -217,6 +217,8 @@ FocusScope {
     // deletes for good here.
     Shortcut { sequence: "Ctrl+X"; enabled: pane.fileKeys; onActivated: fileOps.cut(pane.selectedPaths()) }
     Shortcut { sequences: [StandardKey.Paste]; enabled: pane.fileKeys; onActivated: fileOps.paste(backend.path) }
+    // As Nautilus has it: what was copied or cut, linked here instead.
+    Shortcut { sequence: "Ctrl+M"; enabled: pane.fileKeys; onActivated: fileOps.pasteLinks(backend.path) }
     // "Yank": the selected path (or the folder's) as text, for a terminal.
     Shortcut { sequence: "Ctrl+Shift+C"; enabled: pane.fileKeys; onActivated: { const paths = pane.selectedPaths(); fileOps.yank(paths.length > 0 ? paths : [backend.path]) } }
     Shortcut { sequence: "Delete"; enabled: pane.fileKeys; onActivated: pane.deleteSelected() }
@@ -261,6 +263,7 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
+    Shortcut { sequence: "Ctrl+Shift+L"; enabled: pane.viewKeys && !pathBar.editing && !pathBar.searching; onActivated: backend.toggleResolvedPath() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
     Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
@@ -427,6 +430,10 @@ FocusScope {
                 return
             const leftBehind = backend.leftBehind()
             const leaveUnselected = backend.leaveUnselected()
+            // The path bar's switch to the folder's other name: the same
+            // folder, so it keeps its selection, its open folders and the
+            // cursor's item (which has the other name's path now).
+            const swapped = backend.swapped()
             const pending = backend.takeSelection()
             const same = backend.folder.path === pane.loadedPath
             // A new search starts on its first result; ending one keeps the
@@ -445,9 +452,14 @@ FocusScope {
             // Going up or back names the folder just left, whether or not it
             // had loaded; anything else pending was picked.
             const arrived = pending ? leftBehind : !same
-            if (pending || !same)
+            if ((pending || !same) && !swapped)
                 pane.cursorLetGo = false
-            if ((answersHere || leaveUnselected) && arrived) {
+            if (swapped) {
+                if (pane.cursorLetGo)
+                    view.item.letGo()
+                else
+                    view.item.select(backend.folder.indexOfPath(backend.swapRemap(pane.lastPath)), true)
+            } else if ((answersHere || leaveUnselected) && arrived) {
                 backend.folder.selectOnly(-1)
                 view.item.letGo()
             } else if (pending)

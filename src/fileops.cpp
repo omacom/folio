@@ -1410,6 +1410,61 @@ static bool runBsdtar(const QStringList &args, FileOps::Job &job, OnLine onLine,
     return !job.cancelled && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0;
 }
 
+void FileOps::pasteLinks(const QString &folder) {
+    const QStringList paths = pathsFrom(QGuiApplication::clipboard()->mimeData(), nullptr);
+    if (paths.isEmpty() || !idle())
+        return;
+    if (!QFileInfo(folder).isDir() || inTrash(folder)) {
+        emit failed(tr("Files can't be pasted here."));
+        return;
+    }
+    const int count = int(paths.size());
+    inBackground(
+        [count](const Job &job) {
+            return counting(job, tr("Linking %L1 of %Ln items…", "", job.total), tr("Linking %Ln items…", "", count));
+        },
+        [paths, folder](Job &job) {
+            Outcome result;
+            job.total = paths.size();
+            const QDir dir(folder);
+            for (const QString &path : paths) {
+                if (job.cancelled)
+                    break;
+                // symlink() never replaces anything, so a name taken by the
+                // time it's made just moves on to the next.
+                const QString name = QFileInfo(path).fileName();
+                const QByteArray target = QFile::encodeName(path);
+                QString made;
+                int why = EEXIST;
+                for (int n = 0; why == EEXIST; ++n) {
+                    made = n == 0 ? name : n == 1 ? tr("Link to %1").arg(name) : tr("Link %1 to %2").arg(QString::number(n), name);
+                    why = ::symlink(target.constData(), QFile::encodeName(dir.filePath(made)).constData()) == 0 ? 0 : errno;
+                }
+                if (why != 0) {
+                    result.error = why == EPERM || why == EOPNOTSUPP || why == ENOSYS
+                                       ? tr("This drive can't hold links.")
+                                       : tr("Couldn't link %1: %2").arg(name, QString::fromLocal8Bit(strerror(why)));
+                    break;
+                }
+                result.made << made;
+                result.steps << identified({true, dir.filePath(made), {}});
+                ++job.done;
+            }
+            return result;
+        },
+        [this, folder](const Outcome &result, const Job &job) {
+            if (!result.steps.isEmpty())
+                remember({Linking, result.made.first(), int(result.made.size()), result.steps});
+            if (!result.error.isEmpty())
+                emit failed(result.error);
+            else if (job.cancelled)
+                sayStopped(job);
+            if (!result.made.isEmpty())
+                emit done(folder, result.made.first());
+        },
+        Lane::Files, {folder});
+}
+
 void FileOps::compress(const QStringList &selected) {
     const QStringList paths = outermost(selected);
     if (paths.isEmpty() || !idle())
@@ -2294,6 +2349,7 @@ QString FileOps::undoName() const {
     case Copying: return tr("Undo Copy");
     case Duplicating: return tr("Undo Duplicate");
     case MakingFolder: return tr("Undo New Folder");
+    case Linking: return tr("Undo Paste as Link");
     case Compressing: return tr("Undo Compress");
     case Extracting: return tr("Undo Extract");
     case Trashing: return tr("Undo Delete");
@@ -2316,6 +2372,8 @@ static QString didMessage(const FileOps::Change &change, bool undoing) {
         return undoing ? FileOps::tr("Undid duplicating %1.").arg(name) : FileOps::tr("Redid duplicating %1.").arg(name);
     case FileOps::MakingFolder:
         return undoing ? FileOps::tr("Undid making %1.").arg(name) : FileOps::tr("Redid making %1.").arg(name);
+    case FileOps::Linking:
+        return undoing ? FileOps::tr("Undid linking %Ln items.", "", n) : FileOps::tr("Redid linking %Ln items.", "", n);
     case FileOps::Compressing:
         return undoing ? FileOps::tr("Undid compressing into %1.").arg(name)
                        : FileOps::tr("Redid compressing into %1.").arg(name);
