@@ -3,6 +3,7 @@
 #include <QDBusConnection>
 #include <QDBusMetaType>
 #include <QDBusServer>
+#include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QImage>
 #include <QJsonArray>
@@ -11,9 +12,15 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlPropertyMap>
+#include <QSemaphore>
 #include <QSignalSpy>
+#include <QThreadPool>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 #include "chooser.h"
 #include "foreignparent.h"
@@ -3317,6 +3324,126 @@ private slots:
         QPointer<QQuickWindow> closingSingle(singleWin);
         singleWin->close();
         QTRY_VERIFY(!closingSingle);
+    }
+
+    // Issue #549: background QThreadPool workers (Places mount reads, Backend
+    // details/archive listings, FolderModel listings/Recents writes, and
+    // global-pool work) must cancel and drain cleanly before teardown/exit
+    // without deadlocking on the main event loop or hanging forever on a stuck
+    // mount/disk call.
+    void backgroundPoolsDrainCleanlyBeforeExit()
+    {
+        QVERIFY(Places::drainBackgroundWork(2000));
+
+        // 1. Places: bounded wait must not hang on a stuck Disks::list() call,
+        //    and once unblocked, draining waits until the worker exits.
+        struct SlowDisks : FakeDisks {
+            QSemaphore entered;
+            QSemaphore release;
+            std::atomic<int> inFlight{0};
+            std::atomic<int> finished{0};
+
+            QList<Disk> list() override
+            {
+                inFlight.fetch_add(1, std::memory_order_acq_rel);
+                entered.release();
+                release.acquire();
+                inFlight.fetch_sub(1, std::memory_order_acq_rel);
+                finished.fetch_add(1, std::memory_order_acq_rel);
+                return {};
+            }
+        };
+
+        auto slowDisks = std::make_shared<SlowDisks>();
+        Disks::replace(slowDisks);
+        const auto restoreDisks = qScopeGuard([slowDisks] {
+            slowDisks->release.release(16);
+            Places::drainBackgroundWork(2000);
+            fakeDisks({});
+        });
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        {
+            Places places(dir.path());
+            QVERIFY(slowDisks->entered.tryAcquire(1, 3000));
+        }
+
+        QElapsedTimer bounded;
+        bounded.start();
+        QVERIFY(!Places::drainBackgroundWork(50));
+        QVERIFY(bounded.elapsed() < 1000);
+        QCOMPARE(slowDisks->inFlight.load(std::memory_order_acquire), 1);
+
+        std::thread releaser([slowDisks] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            slowDisks->release.release();
+        });
+        const bool placesDrained = Places::drainBackgroundWork(2000);
+        releaser.join();
+        QVERIFY(placesDrained);
+        QCOMPARE(slowDisks->inFlight.load(std::memory_order_acquire), 0);
+        QCOMPARE(slowDisks->finished.load(std::memory_order_acquire), 1);
+
+        // 2. Backend: destroying Backend cancels in-flight archive listing
+        //    workers and Backend::drainBackgroundWork() drains promptly.
+        const QString pidFile = dir.filePath("bsdtar.pid");
+        const QString bin = dir.filePath("bin");
+        QVERIFY(QDir().mkpath(bin));
+        const QString fakeBsdtar = bin + "/bsdtar";
+        write(fakeBsdtar,
+              "#!/bin/sh\n"
+              "printf '%s\\n' \"$$\" > \"$FOLIO_TEST_PIDFILE.tmp\"\n"
+              "mv \"$FOLIO_TEST_PIDFILE.tmp\" \"$FOLIO_TEST_PIDFILE\"\n"
+              "exec sleep 30\n");
+        QVERIFY(QFile::setPermissions(fakeBsdtar, QFile::permissions(fakeBsdtar) | QFileDevice::ExeOwner));
+        const auto pidEnvGuard = envGuard("FOLIO_TEST_PIDFILE", pidFile);
+        const auto pathGuard = pathAt(bin + QLatin1Char(':') + QString::fromLocal8Bit(qgetenv("PATH")));
+        const QString archivePath = dir.filePath("sample.tar");
+        write(archivePath, "not-empty");
+
+        pid_t childPid = 0;
+        const auto cleanupBackend = qScopeGuard([&] {
+            Backend::drainBackgroundWork(2000);
+            if (childPid > 0)
+                ::kill(childPid, SIGKILL);
+        });
+        {
+            Backend backend(dir.path());
+            backend.describe({{"path", archivePath}, {"kind", "archive"}, {"mime", "application/x-tar"}});
+            QTRY_VERIFY_WITH_TIMEOUT(!contents(pidFile).trimmed().isEmpty(), 3000);
+            childPid = pid_t(contents(pidFile).trimmed().toLongLong());
+            QVERIFY(childPid > 0);
+        }
+        QElapsedTimer backendDrain;
+        backendDrain.start();
+        QVERIFY(Backend::drainBackgroundWork(2000));
+        QVERIFY(backendDrain.elapsed() < 1500);
+        QTRY_VERIFY_WITH_TIMEOUT(ended(childPid), 1500);
+
+        // 3. FolderModel: draining cancels/finishes listings while still
+        //    flushing pending async Recents writes.
+        const auto dataGuard = dataHomeAt(dir.filePath("data"));
+        const QString recentTarget = dir.filePath("opened.txt");
+        write(recentTarget, "hello");
+        {
+            FolderModel model;
+            model.setPath(dir.path());
+        }
+        FolderModel::recordRecentAsync(recentTarget);
+        QVERIFY(FolderModel::drainBackgroundWork(2000));
+        const QVector<FolderModel::Entry> recents = FolderModel::listRecent(FolderModel::recentFile(), false);
+        QVERIFY(std::any_of(recents.cbegin(), recents.cend(), [&](const FolderModel::Entry &e) {
+            return e.path == QDir::cleanPath(recentTarget);
+        }));
+
+        // 4. Global pool: Previewer cancellation drains cleanly on global pool.
+        {
+            Previewer previewer;
+            previewer.start(recentTarget, false, "name");
+        }
+        QVERIFY(FolderModel::drainBackgroundWork(2000));
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(2000));
     }
 };
 
