@@ -22,6 +22,7 @@
   "%1 is already under Home.": "%1 is already under Home.",
   "%1 is ejected and safe to remove.": "%1 is ejected and safe to remove.",
   "%1 is no longer there.": "%1 is no longer there.",
+  "%1 is too long for a name.": "%1 is too long for a name.",
   "%1 isn't a folder.": "%1 isn't a folder.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 keeps at most %2 characters of a drive's name.",
   "%1 of %2": "%1 of %2",
@@ -39,8 +40,14 @@
     "one": "%Ln item will be deleted permanently. This can't be undone.",
     "other": "%Ln items will be deleted permanently. This can't be undone."
   },
+  "%Ln names change.": {
+    "one": "%Ln name changes.",
+    "other": "%Ln names change."
+  },
   "A folder here is already called %1.": "A folder here is already called %1.",
   "A folder, or a server's address like sftp://host/": "A folder, or a server's address like sftp://host/",
+  "A name can't be \".\" or \"..\".": "A name can't be \".\" or \"..\".",
+  "A name can't be empty.": "A name can't be empty.",
   "A name can't contain \"/\".": "A name can't contain \"/\".",
   "A screenful up or down": "A screenful up or down",
   "Add or remove one": "Add or remove one",
@@ -74,6 +81,7 @@
   "Clear Recents": "Clear Recents",
   "Clear queue": "Clear queue",
   "Clear what waits behind it": "Clear what waits behind it",
+  "Click a name to put it in Replace.": "Click a name to put it in Replace.",
   "Close": "Close",
   "Close the right pane": "Close the right pane",
   "Close this pane": "Close this pane",
@@ -159,6 +167,7 @@
   "Couldn't start a terminal: xdg-terminal-exec isn't installed.": "Couldn't start a terminal: xdg-terminal-exec isn't installed.",
   "Couldn't unmount %1: %2": "Couldn't unmount %1: %2",
   "Created": "Created",
+  "Current": "Current",
   "Cut": "Cut",
   "Delete": "Delete",
   "Delete for good?": "Delete for good?",
@@ -248,6 +257,7 @@
   "Hide": "Hide",
   "Hide Hidden Files": "Hide Hidden Files",
   "Home": "Home",
+  "Include extension": "Include extension",
   "Into a folder / back out": "Into a folder / back out",
   "Keep Both": "Keep Both",
   "Keyboard shortcuts": "Keyboard shortcuts",
@@ -298,6 +308,7 @@
   },
   "Moving around": "Moving around",
   "Name": "Name",
+  "New": "New",
   "New Folder": "New Folder",
   "New folder": "New folder",
   "New window": "New window",
@@ -310,7 +321,9 @@
   "No app is set up to open %1.": "No app is set up to open %1.",
   "No applications found.": "No applications found.",
   "No matches": "No matches",
+  "No names change.": "No names change.",
   "No preview for this type. Press ⏎ to open it.": "No preview for this type. Press ⏎ to open it.",
+  "Not a valid pattern: %1 (at character %2)": "Not a valid pattern: %1 (at character %2)",
   "Nothing matches “%1”": "Nothing matches “%1”",
   "Oldest": "Oldest",
   "Oldest first": "Oldest first",
@@ -333,6 +346,7 @@
   "Paste": "Paste",
   "Paste Into Folder": "Paste Into Folder",
   "Pause (K)": "Pause (K)",
+  "Perl-style pattern (PCRE2). \\1 is the first group.": "Perl-style pattern (PCRE2). \\1 is the first group.",
   "Permission was refused.": "Permission was refused.",
   "Permissions": "Permissions",
   "Pin": "Pin",
@@ -368,12 +382,17 @@
     "other": "Redid moving %Ln items."
   },
   "Redid renaming %1.": "Redid renaming %1.",
+  "Redid renaming %Ln items.": {
+    "one": "Redid renaming %Ln item.",
+    "other": "Redid renaming %Ln items."
+  },
   "Redo": "Redo",
   "Redoing %L1 of %Ln items…": {
     "one": "Redoing %L1 of %Ln item…",
     "other": "Redoing %L1 of %Ln items…"
   },
   "Redoing…": "Redoing…",
+  "Regex": "Regex",
   "Reload": "Reload",
   "Remember the password in the keyring": "Remember the password in the keyring",
   "Remove from the sidebar": "Remove from the sidebar",
@@ -385,6 +404,7 @@
     "one": "Replace %Ln file?",
     "other": "Replace %Ln files?"
   },
+  "Replace with": "Replace with",
   "Replacing moves the one there now to the trash.": "Replacing moves the one there now to the trash.",
   "Restore": "Restore",
   "Restore %Ln Items": {
@@ -460,17 +480,22 @@
   "The drive is gone.": "The drive is gone.",
   "The drive stopped taking data (%1).": "The drive stopped taking data (%1).",
   "The drive was changed or removed.": "The drive was changed or removed.",
+  "The pattern is too complex.": "The pattern is too complex.",
   "The preview closed unexpectedly on %1.": "The preview closed unexpectedly on %1.",
   "There's nothing in %1 to extract.": "There's nothing in %1 to extract.",
   "There's nothing to redo.": "There's nothing to redo.",
   "There's nothing to undo.": "There's nothing to undo.",
   "These already exist here: %1": "These already exist here: %1",
+  "These items aren't all in one folder.": "These items aren't all in one folder.",
   "This computer can't make %1 drives.": "This computer can't make %1 drives.",
   "This folder is empty": "This folder is empty",
   "This folder no longer exists.": "This folder no longer exists.",
   "Trash": "Trash",
   "Try again once the work under way is done.": "Try again once the work under way is done.",
+  "Two items would be named %1.": "Two items would be named %1.",
   "Type a path or a server's address": "Type a path or a server's address",
+  "Type what to replace it with.": "Type what to replace it with.",
+  "Type what to replace.": "Type what to replace.",
   "Undid compressing into %1.": "Undid compressing into %1.",
   "Undid copying %Ln items.": {
     "one": "Undid copying %Ln item.",
@@ -492,6 +517,10 @@
     "other": "Undid moving %Ln items."
   },
   "Undid renaming %1.": "Undid renaming %1.",
+  "Undid renaming %Ln items.": {
+    "one": "Undid renaming %Ln item.",
+    "other": "Undid renaming %Ln items."
+  },
   "Undo": "Undo",
   "Undo / redo": "Undo / redo",
   "Undo Compress": "Undo Compress",

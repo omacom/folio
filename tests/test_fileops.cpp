@@ -14,9 +14,12 @@
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <linux/fs.h>
 #include <random>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 
 #include "filemanager1.h"
 
@@ -3968,6 +3971,672 @@ private slots:
         // The last of them a rename, told as the others weren't.
         QCOMPARE(renamed.count(), renames + 1);
         QCOMPARE(lastRename(), dir.filePath("b.txt") + " > " + dir.filePath("a.txt"));
+    }
+
+    // Replacing text in the names of several items in one folder, as it is
+    // or as a pattern, before their extensions or in the whole names: what
+    // the preview lists for each item, then what renaming does. What's
+    // refused renames nothing and leaves nothing to undo, and the preview
+    // lists every name as it is; what only the drive can refuse (a name
+    // that's taken) the preview doesn't foresee. A name ending in "/" is a
+    // folder, made with a file in it.
+    void renameAllReplacesInEachName_data()
+    {
+        QTest::addColumn<QStringList>("names");
+        QTest::addColumn<QString>("find");
+        QTest::addColumn<QString>("replace");
+        QTest::addColumn<bool>("regex");
+        QTest::addColumn<bool>("withExtension");
+        QTest::addColumn<QStringList>("after");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QStringList>("to");
+        QTest::addColumn<QString>("problem");
+        QTest::addColumn<bool>("foreseen");
+        const QString longest = QString(251, u'x') + ".txt", tooLong = QString(128, u'é') + ".txt";
+
+        QTest::newRow("where found") << QStringList{"a 1.txt", "a 2.txt", "b.txt"} << "a " << "x-" << false << false
+                                     << QStringList{"x-1.txt", "x-2.txt", "b.txt"} << 2
+                                     << QStringList{"x-1.txt", "x-2.txt", "b.txt"} << "" << true;
+        QTest::newRow("every time") << QStringList{"a-a.txt"} << "a" << "b" << false << false << QStringList{"b-b.txt"}
+                                    << 1 << QStringList{"b-b.txt"} << "" << true;
+        QTest::newRow("dot as it is") << QStringList{"a.b.txt", "abc"} << "." << "_" << false << true
+                                      << QStringList{"a_b_txt", "abc"} << 1 << QStringList{"a_b_txt", "abc"} << ""
+                                      << true;
+        QTest::newRow("pattern characters as they are") << QStringList{"x (1) [x]*\\.txt", "x 1 x.txt"} << "(1) [x]*\\"
+                                                        << "y" << false << false << QStringList{"x y.txt", "x 1 x.txt"}
+                                                        << 1 << QStringList{"x y.txt", "x 1 x.txt"} << "" << true;
+        QTest::newRow("groups as they are") << QStringList{"a.txt"} << "a" << "\\1$1" << false << false
+                                            << QStringList{"\\1$1.txt"} << 1 << QStringList{"\\1$1.txt"} << "" << true;
+        QTest::newRow("case heeded") << QStringList{"a.txt", "A.txt"} << "A" << "B" << false << false
+                                     << QStringList{"a.txt", "B.txt"} << 1 << QStringList{"a.txt", "B.txt"} << ""
+                                     << true;
+        QTest::newRow("case only") << QStringList{"IMG.JPG"} << "IMG.JPG" << "img.jpg" << false << true
+                                   << QStringList{"img.jpg"} << 1 << QStringList{"img.jpg"} << "" << true;
+        QTest::newRow("spaces at the ends kept") << QStringList{" a b.txt "} << "b" << "c" << false << false
+                                                 << QStringList{" a c.txt "} << 1 << QStringList{" a c.txt "} << ""
+                                                 << true;
+        QTest::newRow("beyond ASCII") << QStringList{"café.txt", "naïve.txt"} << "é" << "e" << false << false
+                                      << QStringList{"cafe.txt", "naïve.txt"} << 1
+                                      << QStringList{"cafe.txt", "naïve.txt"} << "" << true;
+        QTest::newRow("folders") << QStringList{"Album 1/", "Album 2/", "Album notes.txt"} << "Album" << "Photos"
+                                 << false << false << QStringList{"Photos 1", "Photos 2", "Photos notes.txt"} << 3
+                                 << QStringList{"Photos 1", "Photos 2", "Photos notes.txt"} << "" << true;
+        // 255 bytes, the extension counted.
+        QTest::newRow("longest name") << QStringList{"a.txt"} << "a" << QString(251, u'x') << false << false
+                                      << QStringList{longest} << 1 << QStringList{longest} << "" << true;
+
+        // The extension is left alone unless it's asked for: the last one,
+        // ".tar" kept with what follows it, as single rename selects them.
+        QTest::newRow("extension left alone") << QStringList{"photo.txt", "txt notes.md"} << "txt" << "doc" << false
+                                              << false << QStringList{"photo.txt", "doc notes.md"} << 1
+                                              << QStringList{"photo.txt", "doc notes.md"} << "" << true;
+        QTest::newRow("extension included") << QStringList{"photo.txt", "txt notes.md"} << "txt" << "doc" << false
+                                            << true << QStringList{"photo.doc", "doc notes.md"} << 2
+                                            << QStringList{"photo.doc", "doc notes.md"} << "" << true;
+        QTest::newRow("only in the extensions") << QStringList{"a.txt", "b.txt"} << "txt" << "md" << false << false
+                                                << QStringList{"a.txt", "b.txt"} << 0 << QStringList{"a.txt", "b.txt"}
+                                                << "" << true;
+        QTest::newRow("dot before the extension") << QStringList{"a.b.txt", "abc"} << "." << "_" << false << false
+                                                  << QStringList{"a_b.txt", "abc"} << 1
+                                                  << QStringList{"a_b.txt", "abc"} << "" << true;
+        QTest::newRow(".tar.gz kept whole") << QStringList{"archive.tar.gz", "tar.gz.txt"} << "tar" << "TAR" << false
+                                            << false << QStringList{"archive.tar.gz", "TAR.gz.txt"} << 1
+                                            << QStringList{"archive.tar.gz", "TAR.gz.txt"} << "" << true;
+        QTest::newRow("a folder's dot") << QStringList{"my.dir/", "my.txt"} << "." << "_" << false << false
+                                        << QStringList{"my_dir", "my.txt"} << 1 << QStringList{"my_dir", "my.txt"}
+                                        << "" << true;
+        QTest::newRow("regex: extension left alone") << QStringList{"test.txt"} << "t" << "T" << true << false
+                                                     << QStringList{"TesT.txt"} << 1 << QStringList{"TesT.txt"} << ""
+                                                     << true;
+        QTest::newRow("regex: extension included") << QStringList{"test.txt"} << "t" << "T" << true << true
+                                                   << QStringList{"TesT.TxT"} << 1 << QStringList{"TesT.TxT"} << ""
+                                                   << true;
+        // The hint's "$ → -v2"; a dotfile's name is all name.
+        QTest::newRow("regex: end before the extension") << QStringList{".bashrc", "notes.txt"} << "$" << "-v2" << true
+                                                         << false << QStringList{".bashrc-v2", "notes-v2.txt"} << 2
+                                                         << QStringList{".bashrc-v2", "notes-v2.txt"} << "" << true;
+        QTest::newRow("regex: both ends before the extension") << QStringList{"a.txt", "ab.txt"} << "^a$" << "b" << true
+                                                               << false << QStringList{"b.txt", "ab.txt"} << 1
+                                                               << QStringList{"b.txt", "ab.txt"} << "" << true;
+        QTest::newRow("regex: both ends with the extension") << QStringList{"a.txt", "ab.txt"} << "^a$" << "b" << true
+                                                             << true << QStringList{"a.txt", "ab.txt"} << 0
+                                                             << QStringList{"a.txt", "ab.txt"} << "" << true;
+        QTest::newRow("regex: the same before other extensions") << QStringList{"a.txt", "b.md"} << "[ab]" << "x"
+                                                                 << true << false << QStringList{"x.txt", "x.md"} << 2
+                                                                 << QStringList{"x.txt", "x.md"} << "" << true;
+        // Found in the name and in the extension: only the name changes, or
+        // with the extension asked for, both.
+        QTest::newRow("in name and extension") << QStringList{"txt.txt"} << "txt" << "md" << false << false
+                                               << QStringList{"md.txt"} << 1 << QStringList{"md.txt"} << "" << true;
+        QTest::newRow("in name and extension, included") << QStringList{"txt.txt"} << "txt" << "md" << false << true
+                                                         << QStringList{"md.md"} << 1 << QStringList{"md.md"} << ""
+                                                         << true;
+        QTest::newRow("regex: in name and extension") << QStringList{"jpg-jpg.jpg"} << "jpg" << "png" << true << false
+                                                      << QStringList{"png-png.jpg"} << 1 << QStringList{"png-png.jpg"}
+                                                      << "" << true;
+        QTest::newRow("regex: in name and extension, included") << QStringList{"jpg-jpg.jpg"} << "jpg" << "png" << true
+                                                                << true << QStringList{"png-png.png"} << 1
+                                                                << QStringList{"png-png.png"} << "" << true;
+        // Several dots, the last ending the name, one starting it, none: the
+        // extension is from the last dot that doesn't start the name.
+        const QStringList dotted{"a.b.c.txt", "name.", ".bashrc", ".config.bak", "README"};
+        QTest::newRow("dots") << dotted << "." << "_" << false << false
+                              << QStringList{"a_b_c.txt", "name.", "_bashrc", "_config.bak", "README"} << 3
+                              << QStringList{"a_b_c.txt", "name.", "_bashrc", "_config.bak", "README"} << "" << true;
+        QTest::newRow("dots, included") << dotted << "." << "_" << false << true
+                                        << QStringList{"a_b_c_txt", "name_", "_bashrc", "_config_bak", "README"} << 4
+                                        << QStringList{"a_b_c_txt", "name_", "_bashrc", "_config_bak", "README"} << ""
+                                        << true;
+        QTest::newRow("regex: dots") << dotted << "$" << "-1" << true << false
+                                     << QStringList{"a.b.c-1.txt", "name-1.", ".bashrc-1", ".config-1.bak", "README-1"}
+                                     << 5
+                                     << QStringList{"a.b.c-1.txt", "name-1.", ".bashrc-1", ".config-1.bak", "README-1"}
+                                     << "" << true;
+        QTest::newRow("regex: dots, included")
+            << dotted << "$" << "-1" << true << true
+            << QStringList{"a.b.c.txt-1", "name.-1", ".bashrc-1", ".config.bak-1", "README-1"} << 5
+            << QStringList{"a.b.c.txt-1", "name.-1", ".bashrc-1", ".config.bak-1", "README-1"} << "" << true;
+
+        QTest::newRow("regex: at the end") << QStringList{"a.jpeg", "b.jpeg.txt"} << "\\.jpeg$" << ".jpg" << true
+                                           << true << QStringList{"a.jpg", "b.jpeg.txt"} << 1
+                                           << QStringList{"a.jpg", "b.jpeg.txt"} << "" << true;
+        // The hint's "^ → 2026-".
+        QTest::newRow("regex: at the start") << QStringList{"a.txt", "b.txt"} << "^" << "2026-" << true << false
+                                             << QStringList{"2026-a.txt", "2026-b.txt"} << 2
+                                             << QStringList{"2026-a.txt", "2026-b.txt"} << "" << true;
+        QTest::newRow("regex: groups") << QStringList{"foo-bar.txt"} << "^(\\w+)-(\\w+)" << "\\2-\\1" << true << false
+                                       << QStringList{"bar-foo.txt"} << 1 << QStringList{"bar-foo.txt"} << "" << true;
+        // The hint's "(\w+)-(\w+) → \2-\1", before ".tar.gz" too.
+        QTest::newRow("regex: the hint's groups") << QStringList{"foo-bar.txt", "a-b-c.tar.gz"} << "(\\w+)-(\\w+)"
+                                                  << "\\2-\\1" << true << false
+                                                  << QStringList{"bar-foo.txt", "b-a-c.tar.gz"} << 2
+                                                  << QStringList{"bar-foo.txt", "b-a-c.tar.gz"} << "" << true;
+        // Qt's rule: a group the pattern doesn't have is left as written.
+        QTest::newRow("regex: no such group") << QStringList{"foo-bar.txt"} << "^(\\w+)-(\\w+)" << "\\3" << true
+                                              << false << QStringList{"\\3.txt"} << 1 << QStringList{"\\3.txt"} << ""
+                                              << true;
+        QTest::newRow("regex: empty matches") << QStringList{"abc"} << "x*" << "-" << true << false
+                                              << QStringList{"-a-b-c-"} << 1 << QStringList{"-a-b-c-"} << "" << true;
+        QTest::newRow("regex: at the very end") << QStringList{"a.txt"} << "$" << ".bak" << true << true
+                                                << QStringList{"a.txt.bak"} << 1 << QStringList{"a.txt.bak"} << ""
+                                                << true;
+        QTest::newRow("regex: no match") << QStringList{"a.txt"} << "z" << "y" << true << false << QStringList{"a.txt"}
+                                         << 0 << QStringList{"a.txt"} << "" << true;
+
+        QTest::newRow("nothing to find") << QStringList{"a.txt"} << "" << "x" << false << false << QStringList{"a.txt"}
+                                         << 0 << QStringList{"a.txt"} << "Type what to replace." << true;
+        QTest::newRow("regex: nothing to find") << QStringList{"a.txt"} << "" << "x" << true << false
+                                                << QStringList{"a.txt"} << 0 << QStringList{"a.txt"}
+                                                << "Type what to replace." << true;
+        QTest::newRow("slash up") << QStringList{"a.txt"} << "a" << "../a" << false << false << QStringList{"a.txt"} << 0
+                                  << QStringList{"a.txt"} << "A name can't contain \"/\"." << true;
+        QTest::newRow("slash down") << QStringList{"a.txt"} << "a" << "x/a" << false << false << QStringList{"a.txt"}
+                                    << 0 << QStringList{"a.txt"} << "A name can't contain \"/\"." << true;
+        QTest::newRow("regex: slash") << QStringList{"a.txt"} << "^" << "/etc/" << true << false << QStringList{"a.txt"}
+                                      << 0 << QStringList{"a.txt"} << "A name can't contain \"/\"." << true;
+        QTest::newRow("empty") << QStringList{"a.txt"} << "a.txt" << "" << false << true << QStringList{"a.txt"} << 0
+                               << QStringList{"a.txt"} << "A name can't be empty." << true;
+        QTest::newRow("only spaces") << QStringList{"a.txt"} << "a.txt" << "  " << false << true << QStringList{"a.txt"}
+                                     << 0 << QStringList{"a.txt"} << "A name can't be empty." << true;
+        // Nor is an extension left with nothing before it.
+        QTest::newRow("empty before the extension") << QStringList{"a.txt", "b.txt"} << "a" << "" << false << false
+                                                    << QStringList{"a.txt", "b.txt"} << 0
+                                                    << QStringList{"a.txt", "b.txt"} << "A name can't be empty." << true;
+        QTest::newRow("only spaces before the extension") << QStringList{"a.txt"} << "a" << " " << false << false
+                                                          << QStringList{"a.txt"} << 0 << QStringList{"a.txt"}
+                                                          << "A name can't be empty." << true;
+        QTest::newRow("regex: empty before the extension") << QStringList{"a.txt"} << "^.*$" << "" << true << false
+                                                           << QStringList{"a.txt"} << 0 << QStringList{"a.txt"}
+                                                           << "A name can't be empty." << true;
+        QTest::newRow("dot") << QStringList{"a.txt"} << "a.txt" << "." << false << true << QStringList{"a.txt"} << 0
+                             << QStringList{"a.txt"} << "A name can't be \".\" or \"..\"." << true;
+        QTest::newRow("regex: dot dot") << QStringList{"a.txt"} << "^.*$" << ".." << true << true
+                                        << QStringList{"a.txt"} << 0 << QStringList{"a.txt"}
+                                        << "A name can't be \".\" or \"..\"." << true;
+        // Two dots once the trailing one is back.
+        QTest::newRow("dot before a trailing dot") << QStringList{"name."} << "name" << "." << false << false
+                                                   << QStringList{"name."} << 0 << QStringList{"name."}
+                                                   << "A name can't be \".\" or \"..\"." << true;
+        // QFile::rename() would cut the name short there.
+        QTest::newRow("NUL") << QStringList{"a.txt"} << "a" << QString("b") + QChar::Null + "c" << false << false
+                             << QStringList{"a.txt"} << 0 << QStringList{"a.txt"} << "Couldn't rename a.txt." << true;
+        QTest::newRow("too long") << QStringList{"a.txt"} << "a" << QString(128, u'é') << false << false
+                                  << QStringList{"a.txt"} << 0 << QStringList{"a.txt"}
+                                  << QString("%1 is too long for a name.").arg(tooLong) << true;
+        // 256 bytes once the extension is back.
+        QTest::newRow("too long with the extension") << QStringList{"a.txt"} << "a" << QString(252, u'x') << false
+                                                     << false << QStringList{"a.txt"} << 0 << QStringList{"a.txt"}
+                                                     << QString("%1 is too long for a name.")
+                                                            .arg(QString(252, u'x') + ".txt")
+                                                     << true;
+        QTest::newRow("taken") << QStringList{"a.txt", "b.txt"} << "a" << "b" << false << false
+                               << QStringList{"a.txt", "b.txt"} << 1 << QStringList{"b.txt", "b.txt"}
+                               << "b.txt already exists here." << false;
+        // Not even the renames before the one whose name is taken.
+        QTest::newRow("taken later") << QStringList{"a1.txt", "a2.txt", "x2.txt"} << "a" << "x" << false << false
+                                     << QStringList{"a1.txt", "a2.txt", "x2.txt"} << 2
+                                     << QStringList{"x1.txt", "x2.txt", "x2.txt"} << "x2.txt already exists here."
+                                     << false;
+        QTest::newRow("regex: two the same") << QStringList{"a1.txt", "a2.txt"} << "\\d" << "" << true << false
+                                             << QStringList{"a1.txt", "a2.txt"} << 0 << QStringList{"a1.txt", "a2.txt"}
+                                             << "Two items would be named a.txt." << true;
+        // Told by the whole name, extension and all.
+        QTest::newRow("regex: the same with the extension back") << QStringList{"a.txt", "b.txt"} << "[ab]" << "x"
+                                                                 << true << false << QStringList{"a.txt", "b.txt"}
+                                                                 << 0 << QStringList{"a.txt", "b.txt"}
+                                                                 << "Two items would be named x.txt." << true;
+        QTest::newRow("chain") << QStringList{"1.txt", "11.txt"} << "1" << "11" << false << false
+                               << QStringList{"1.txt", "11.txt"} << 2 << QStringList{"11.txt", "1111.txt"}
+                               << "11.txt already exists here." << false;
+        QTest::newRow("two folders") << QStringList{"a.txt", "sub/b.txt"} << "a" << "b" << false << false
+                                     << QStringList{"a.txt", "sub"} << 0 << QStringList{"a.txt", "b.txt"}
+                                     << "These items aren't all in one folder." << true;
+        QTest::newRow("folder and inside") << QStringList{"sub/", "sub/a.txt"} << "a" << "b" << false << false
+                                           << QStringList{"sub"} << 0 << QStringList{"sub", "a.txt"}
+                                           << "These items aren't all in one folder." << true;
+        // PCRE2 gives up on it (outcome only, never timed).
+        QTest::newRow("regex: too complex") << QStringList{QString(200, u'a') + "b"} << "(a+)+$" << "x" << true << false
+                                            << QStringList{QString(200, u'a') + "b"} << 0
+                                            << QStringList{QString(200, u'a') + "b"} << "The pattern is too complex."
+                                            << true;
+        // Given up on after "b" was found, which isn't replaced either.
+        const QString givenUp = "b" + QString(200, u'a') + "c";
+        QTest::newRow("regex: too complex after a match") << QStringList{givenUp} << "b|(a+)+$" << "x" << true << false
+                                                          << QStringList{givenUp} << 0 << QStringList{givenUp}
+                                                          << "The pattern is too complex." << true;
+    }
+
+    void renameAllReplacesInEachName()
+    {
+        QFETCH(QStringList, names);
+        QFETCH(QString, find);
+        QFETCH(QString, replace);
+        QFETCH(bool, regex);
+        QFETCH(bool, withExtension);
+        QFETCH(QStringList, after);
+        QFETCH(int, count);
+        QFETCH(QStringList, to);
+        QFETCH(QString, problem);
+        QFETCH(bool, foreseen);
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        QStringList paths, from;
+        for (const QString &name : names) {
+            const bool folder = name.endsWith('/');
+            const QString path = dir.filePath(folder ? name.chopped(1) : name);
+            QVERIFY(QDir().mkpath(folder ? path : QFileInfo(path).absolutePath()));
+            from << QFileInfo(path).fileName();
+            // What's in it is its name, so it can be followed.
+            write(folder ? path + "/inside.txt" : path, from.last().toUtf8());
+            paths << path;
+        }
+        FileOps ops;
+        QSignalSpy renamed(&ops, &FileOps::renamed), done(&ops, &FileOps::done), failed(&ops, &FileOps::failed);
+
+        const QVariantMap preview = ops.renamePreview(paths, find, replace, regex, withExtension);
+        QCOMPARE(preview.value("problem").toString(), foreseen ? problem : QString());
+        QCOMPARE(preview.value("count").toInt(), count);
+        // Said apart from the words, which are translated.
+        QCOMPARE(preview.value("empty").toBool(), foreseen && problem == "A name can't be empty.");
+        // Every item, in order, those whose name stays the same too.
+        QStringList listedFrom, listedTo;
+        for (const QVariant &row : preview.value("names").toList()) {
+            const QVariantMap name = row.toMap();
+            listedFrom << name.value("from").toString();
+            listedTo << name.value("to").toString();
+        }
+        QCOMPARE(listedFrom, from);
+        QCOMPARE(listedTo, to);
+
+        QCOMPARE(ops.renameAll(paths, find, replace, regex, withExtension), problem);
+        QStringList listing = QDir(dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+        listing.sort();
+        after.sort();
+        QCOMPARE(listing, after);
+        // Each item is where the preview said it would be, renamed or not:
+        // the preview and renaming agree item by item. A folder takes
+        // what's in it along. Refused, each is where it was.
+        for (qsizetype i = 0; i < paths.size(); ++i) {
+            const QString at = problem.isEmpty() ? QFileInfo(paths[i]).absolutePath() + '/' + listedTo[i] : paths[i];
+            QCOMPARE(contents(QFileInfo(at).isDir() ? at + "/inside.txt" : at), from[i].toUtf8());
+        }
+        const bool renamedAny = problem.isEmpty() && count > 0;
+        QCOMPARE(ops.undoName(), renamedAny ? QString("Undo Rename") : QString());
+        QCOMPARE(renamed.count(), renamedAny ? count : 0);
+        QCOMPARE(done.count(), renamedAny ? 1 : 0);
+        if (renamedAny) {
+            qsizetype first = 0;
+            while (to.at(first) == from.at(first))
+                ++first;
+            QCOMPARE(done.last().at(1).toString(), to.at(first));
+        }
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void searchedPartIsWhatsReplacedIn()
+    {
+        // What a click on a listed name puts in Replace: what single rename
+        // selects of it, before its extension, or all of it with its
+        // extension. A folder has none, nor has a name whose only dot starts
+        // it; one ending in a dot has that dot for one.
+        QTemporaryDir dir;
+        const QStringList names{"a.txt", "archive.tar.gz", "my.dir", ".bashrc", "plain",
+                                "a.b.c.txt", "name.", ".config.bak", "x.tar"};
+        const QStringList beforeExtension{"a", "archive", "my.dir", ".bashrc", "plain", "a.b.c", "name", ".config", "x"};
+        QVERIFY(QDir().mkpath(dir.filePath("my.dir")));
+        for (const QString &name : names)
+            if (name != "my.dir")
+                write(dir.filePath(name), "x");
+        for (qsizetype i = 0; i < names.size(); ++i) {
+            QCOMPARE(FileOps::searchedPart(dir.filePath(names[i]), false), beforeExtension[i]);
+            QCOMPARE(FileOps::searchedPart(dir.filePath(names[i]), true), names[i]);
+        }
+    }
+
+    void renameAllPutsEachExtensionBackAsItWas()
+    {
+        // Left out, an extension in another case or script, ".tar.gz" or a
+        // lone last dot goes back on the new name as it was, where the
+        // preview said; one undo brings back every whole name, one redo the
+        // new ones.
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        const QStringList before{"photo 1.JPG", "photo 2.jpéG", "photo 3.tar.gz", "photo 4.", "photo 5"};
+        const QStringList after{"pic 1.JPG", "pic 2.jpéG", "pic 3.tar.gz", "pic 4.", "pic 5"};
+        QStringList paths;
+        for (const QString &name : before) {
+            paths << dir.filePath(name);
+            write(paths.last(), name.toUtf8());
+        }
+        const auto listing = [&] {
+            QStringList names = QDir(dir.path()).entryList(QDir::Files);
+            names.sort();
+            return names;
+        };
+        FileOps ops;
+        QSignalSpy notice(&ops, &FileOps::notice), failed(&ops, &FileOps::failed);
+        QStringList to;
+        for (const QVariant &row : ops.renamePreview(paths, "photo", "pic", false, false).value("names").toList())
+            to << row.toMap().value("to").toString();
+        QCOMPARE(to, after);
+        QCOMPARE(ops.renameAll(paths, "photo", "pic", false, false), QString());
+        QCOMPARE(listing(), after);
+        for (qsizetype i = 0; i < before.size(); ++i)
+            QCOMPARE(contents(dir.filePath(after[i])), before[i].toUtf8());
+
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(notice.last().first().toString(), QString("Undid renaming 5 items."));
+        QCOMPARE(listing(), before);
+        for (const QString &name : before)
+            QCOMPARE(contents(dir.filePath(name)), name.toUtf8());
+        ops.redo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(listing(), after);
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void renameAllSaysWhyAPatternIsntValid()
+    {
+        // The parser's own words, and where in the pattern it stopped. As
+        // plain text the same is no problem, just found nowhere.
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        write(dir.filePath("a.txt"), "a");
+        const QStringList paths{dir.filePath("a.txt")};
+        FileOps ops;
+        static const QRegularExpression said(R"(^Not a valid pattern: (.+) \(at character (\d+)\)$)");
+        for (const QString &pattern : {QString("("), QString("[a"), QString("\\i")}) {
+            const QString problem = ops.renamePreview(paths, pattern, "b", true, false).value("problem").toString();
+            const QRegularExpressionMatch match = said.match(problem);
+            QVERIFY2(match.hasMatch(), qPrintable(problem));
+            QVERIFY(!match.captured(1).trimmed().isEmpty());
+            QVERIFY(match.captured(2).toInt() <= pattern.size());
+            QCOMPARE(ops.renameAll(paths, pattern, "b", true, false), problem);
+            QCOMPARE(ops.renamePreview(paths, pattern, "b", false, false).value("problem").toString(), QString());
+        }
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"a.txt"}));
+        QCOMPARE(ops.undoName(), QString());
+    }
+
+    void renameAllNeverReplacesALinkAndRenamesLinksNotTargets()
+    {
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        write(dir.filePath("a.txt"), "a");
+        write(dir.filePath("target.txt"), "t");
+        QVERIFY(QFile::link(dir.filePath("target.txt"), dir.filePath("a link")));
+        QVERIFY(QFile::link(dir.filePath("gone"), dir.filePath("b.txt")));
+        const QStringList paths{dir.filePath("a.txt"), dir.filePath("a link")};
+        FileOps ops;
+        // A link that leads nowhere still holds its name, which only
+        // renaming looks at the drive to find.
+        QCOMPARE(ops.renamePreview(paths, "a", "b", false, false).value("problem").toString(), QString());
+        QCOMPARE(ops.renameAll(paths, "a", "b", false, false), QString("b.txt already exists here."));
+        QCOMPARE(QFileInfo(dir.filePath("b.txt")).symLinkTarget(), dir.filePath("gone"));
+        QCOMPARE(contents(dir.filePath("a.txt")), QByteArray("a"));
+        QVERIFY(QFileInfo(dir.filePath("a link")).isSymLink());
+        QCOMPARE(ops.undoName(), QString());
+
+        // A link is renamed as a link: it leads where it did, and what it
+        // leads to keeps its name.
+        QCOMPARE(ops.renameAll(paths, "a", "c", false, false), QString());
+        QVERIFY(QFileInfo(dir.filePath("c link")).isSymLink());
+        QCOMPARE(QFileInfo(dir.filePath("c link")).symLinkTarget(), dir.filePath("target.txt"));
+        QCOMPARE(contents(dir.filePath("target.txt")), QByteArray("t"));
+        QCOMPARE(contents(dir.filePath("c.txt")), QByteArray("a"));
+    }
+
+    void renameAllRefusedByTheFolderRenamesNothing()
+    {
+        if (::geteuid() == 0)
+            QSKIP("root can rename in a read-only folder");
+
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        const QString locked = dir.filePath("locked");
+        QVERIFY(QDir().mkpath(locked));
+        write(locked + "/a 1.txt", "1");
+        write(locked + "/a 2.txt", "2");
+        const QByteArray encodedLocked = QFile::encodeName(locked);
+        QCOMPARE(::chmod(encodedLocked.constData(), 0555), 0);
+        const auto restore = qScopeGuard([encodedLocked] { ::chmod(encodedLocked.constData(), 0700); });
+        const QStringList paths{locked + "/a 1.txt", locked + "/a 2.txt"};
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QCOMPARE(ops.renamePreview(paths, "a ", "x-", false, false).value("problem").toString(), QString());
+        QCOMPARE(ops.renameAll(paths, "a ", "x-", false, false), QString("Couldn't rename a 1.txt."));
+        QCOMPARE(QDir(locked).entryList(QDir::Files), QStringList({"a 1.txt", "a 2.txt"}));
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(ops.undoName(), QString());
+    }
+
+    void renameAllWaitsForWorkUnderWay()
+    {
+        // Not while a copy reads one of them, nor while an undo runs, in any
+        // pane; the preview has nothing against it.
+        QTemporaryDir data, dir, to;
+        const auto restore = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+        write(dir.filePath("a 1.txt"), "1");
+        write(dir.filePath("a 2.txt"), "2");
+        const QStringList paths{dir.filePath("a 1.txt"), dir.filePath("a 2.txt")};
+        FileOps copying, ops;
+        copying.copy({paths.first()});
+        copying.paste(to.path());
+        QVERIFY(!copying.busy().isEmpty());
+        QCOMPARE(ops.renamePreview(paths, "a ", "x-", false, false).value("problem").toString(), QString());
+        QCOMPARE(ops.renameAll(paths, "a ", "x-", false, false), QString("Try again once the work under way is done."));
+        QTRY_VERIFY(copying.busy().isEmpty());
+
+        copying.undo();
+        QVERIFY(!copying.busy().isEmpty());
+        QCOMPARE(ops.renameAll(paths, "a ", "x-", false, false), QString("Try again once the work under way is done."));
+        QTRY_VERIFY(copying.busy().isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"a 1.txt", "a 2.txt"}));
+
+        // Once it's done, they're renamed.
+        QCOMPARE(ops.renameAll(paths, "a ", "x-", false, false), QString());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"x-1.txt", "x-2.txt"}));
+
+        // Nor while a copy is on its way to one of the new names.
+        QTemporaryDir from;
+        write(from.filePath("y-1.txt"), "y");
+        copying.copy({from.filePath("y-1.txt")});
+        copying.paste(dir.path());
+        QVERIFY(!copying.busy().isEmpty());
+        const QStringList renamedPaths{dir.filePath("x-1.txt"), dir.filePath("x-2.txt")};
+        QCOMPARE(ops.renameAll(renamedPaths, "x-", "y-", false, false),
+                 QString("Try again once the work under way is done."));
+        QTRY_VERIFY(copying.busy().isEmpty());
+        QCOMPARE(ops.renameAll(renamedPaths, "x-", "y-", false, false), QString("y-1.txt already exists here."));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"x-1.txt", "x-2.txt", "y-1.txt"}));
+    }
+
+    void renameAllKeepsNamesThatDifferInCaseApartWhereCaseCounts()
+    {
+        // Where case counts, a.txt and A.txt are two names.
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        write(dir.filePath("a1.txt"), "1");
+        write(dir.filePath("A2.txt"), "2");
+        const QStringList paths{dir.filePath("a1.txt"), dir.filePath("A2.txt")};
+        FileOps ops;
+        QCOMPARE(ops.renamePreview(paths, "\\d", "", true, false).value("problem").toString(), QString());
+        QCOMPARE(ops.renamePreview(paths, "\\d", "", true, false).value("count").toInt(), 2);
+
+        // Still so with a hard link named as the first item in capitals: it
+        // reaches that item, as the name would on a drive that takes the two
+        // for one, but it's an entry of its own in the folder.
+        QCOMPARE(::link(QFile::encodeName(paths.first()).constData(),
+                        QFile::encodeName(dir.filePath("A1.TXT")).constData()),
+                 0);
+        QCOMPARE(ops.renamePreview(paths, "\\d", "", true, false).value("problem").toString(), QString());
+        QCOMPARE(ops.renameAll(paths, "\\d", "", true, false), QString());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files, QDir::Name), QStringList({"A.txt", "A1.TXT", "a.txt"}));
+        QCOMPARE(contents(dir.filePath("a.txt")), QByteArray("1"));
+        QCOMPARE(contents(dir.filePath("A.txt")), QByteArray("2"));
+        QCOMPARE(contents(dir.filePath("A1.TXT")), QByteArray("1"));
+
+        // Folders too.
+        QVERIFY(QDir(dir.path()).mkdir("d1"));
+        QVERIFY(QDir(dir.path()).mkdir("D2"));
+        QCOMPARE(ops.renameAll({dir.filePath("d1"), dir.filePath("D2")}, "\\d", "", true, false), QString());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name), QStringList({"D", "d"}));
+    }
+
+    void renameAllRefusesNamesTheDriveTakesForOne()
+    {
+        // On a drive that takes names differing only in case for one (exFAT),
+        // the second would be refused with the first already renamed. A
+        // folder that folds case, as ext4 and tmpfs can make, is one.
+        QTemporaryDir dir;
+        const auto folding = [&](const QString &name) {
+            if (!QDir(dir.path()).mkdir(name))
+                return false;
+            const int fd = ::open(QFile::encodeName(dir.filePath(name)).constData(), O_RDONLY | O_DIRECTORY);
+            int flags = 0;
+            bool set = fd >= 0 && ::ioctl(fd, FS_IOC_GETFLAGS, &flags) == 0;
+            flags |= FS_CASEFOLD_FL;
+            set = set && ::ioctl(fd, FS_IOC_SETFLAGS, &flags) == 0;
+            if (fd >= 0)
+                ::close(fd);
+            return set;
+        };
+        if (!folding("one"))
+            QSKIP("Needs a filesystem that folds case in a folder (ext4 or tmpfs with casefold).");
+        QDir one(dir.filePath("one"));
+        FileOps::forgetHistory();
+        write(one.filePath("a1.txt"), "1");
+        write(one.filePath("A2.txt"), "2");
+        QVERIFY(QFileInfo::exists(one.filePath("A1.TXT")));
+        const QStringList paths{one.filePath("a1.txt"), one.filePath("A2.txt")};
+        FileOps ops;
+        const QString clash("Two items would be named A.txt.");
+        QCOMPARE(ops.renamePreview(paths, "\\d", "", true, false).value("problem").toString(), clash);
+        QCOMPARE(ops.renameAll(paths, "\\d", "", true, false), clash);
+        QCOMPARE(one.entryList(QDir::Files, QDir::Name), QStringList({"A2.txt", "a1.txt"}));
+        QCOMPARE(ops.undoName(), QString());
+
+        QCOMPARE(ops.renamePreview(paths, "\\d", "x", true, false).value("problem").toString(),
+                 QString("Two items would be named Ax.txt."));
+        // Names that differ in more than case are still two there.
+        QCOMPARE(ops.renamePreview(paths, "^a", "b", true, false).value("problem").toString(), QString());
+        QCOMPARE(ops.renamePreview(paths, "^a", "b", true, false).value("count").toInt(), 1);
+
+        // With a second link each, here in another folder, either could be
+        // reached through a hard link named in turned case; the folder's
+        // listing, which holds neither such name, tells.
+        for (const QString &path : paths)
+            QCOMPARE(::link(QFile::encodeName(path).constData(),
+                            QFile::encodeName(dir.filePath("linked " + QFileInfo(path).fileName())).constData()),
+                     0);
+        QCOMPARE(ops.renamePreview(paths, "\\d", "", true, false).value("problem").toString(), clash);
+
+        // The drive is asked with a name that has a letter to turn, past
+        // one that has none, and with other letters where there's no a to z.
+        QVERIFY(folding("digits"));
+        QDir digits(dir.filePath("digits"));
+        for (const char *name : {"123", "a-x.txt", "A-y.txt"})
+            write(digits.filePath(name), name);
+        QCOMPARE(ops.renamePreview({digits.filePath("123"), digits.filePath("a-x.txt"), digits.filePath("A-y.txt")},
+                                   "-.", "", true, false)
+                     .value("problem")
+                     .toString(),
+                 clash);
+        QVERIFY(folding("cyrillic"));
+        QDir cyrillic(dir.filePath("cyrillic"));
+        write(cyrillic.filePath(QStringLiteral("файл1")), "1");
+        write(cyrillic.filePath(QStringLiteral("ФАЙЛ2")), "2");
+        const QStringList named{cyrillic.filePath(QStringLiteral("файл1")), cyrillic.filePath(QStringLiteral("ФАЙЛ2"))};
+        QCOMPARE(ops.renamePreview(named, "\\d", "", true, false).value("problem").toString(),
+                 QStringLiteral("Two items would be named ФАЙЛ."));
+    }
+
+    void renameAllStoppedPartwayCanBeUndone()
+    {
+        // An item gone since it was picked stops the renaming there: what's
+        // renamed stays so, and is one undo.
+        QTemporaryDir dir, away;
+        FileOps::forgetHistory();
+        for (const char *name : {"a 1.txt", "a 2.txt", "a 3.txt"})
+            write(dir.filePath(name), name);
+        const QStringList paths{dir.filePath("a 1.txt"), dir.filePath("a 2.txt"), dir.filePath("a 3.txt")};
+        QVERIFY(QFile::rename(paths[1], away.filePath("a 2.txt")));
+        FileOps ops;
+        QSignalSpy notice(&ops, &FileOps::notice), failed(&ops, &FileOps::failed);
+        QSignalSpy renamed(&ops, &FileOps::renamed), done(&ops, &FileOps::done);
+        QCOMPARE(ops.renamePreview(paths, "a ", "x-", false, false).value("count").toInt(), 3);
+        QCOMPARE(ops.renameAll(paths, "a ", "x-", false, false), QString());
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.last().first().toString(), QString("Couldn't rename a 2.txt."));
+        QCOMPARE(renamed.count(), 1);
+        QCOMPARE(renamed.last().at(1).toString(), dir.filePath("x-1.txt"));
+        QCOMPARE(done.count(), 0);
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"a 3.txt", "x-1.txt"}));
+
+        QCOMPARE(ops.undoName(), QString("Undo Rename"));
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"a 1.txt", "a 3.txt"}));
+        QCOMPARE(contents(dir.filePath("a 1.txt")), QByteArray("a 1.txt"));
+        QCOMPARE(notice.last().first().toString(), QString("Undid renaming a 1.txt."));
+        QCOMPARE(ops.undoName(), QString());
+    }
+
+    void undoAndRedoRenameAll()
+    {
+        // One undo puts every name back, and one redo renames them again,
+        // each told so the sidebar's pins follow.
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        for (const char *name : {"a 1.txt", "a 2.txt", "b.txt"})
+            write(dir.filePath(name), name);
+        const QStringList paths{dir.filePath("a 1.txt"), dir.filePath("a 2.txt"), dir.filePath("b.txt")};
+        FileOps ops;
+        QSignalSpy notice(&ops, &FileOps::notice), failed(&ops, &FileOps::failed), renamed(&ops, &FileOps::renamed);
+        QCOMPARE(ops.renameAll(paths, "a ", "x-", false, false), QString());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"b.txt", "x-1.txt", "x-2.txt"}));
+        QCOMPARE(ops.undoName(), QString("Undo Rename"));
+
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"a 1.txt", "a 2.txt", "b.txt"}));
+        QCOMPARE(contents(dir.filePath("a 2.txt")), QByteArray("a 2.txt"));
+        QCOMPARE(notice.last().first().toString(), QString("Undid renaming 2 items."));
+        QCOMPARE(renamed.count(), 4);
+
+        ops.redo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"b.txt", "x-1.txt", "x-2.txt"}));
+        QCOMPARE(notice.last().first().toString(), QString("Redid renaming 2 items."));
+        QCOMPARE(renamed.count(), 6);
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void namesStartingWithAColonStayInTheirFolder()
+    {
+        // Qt reads a path starting with ":" as a resource's, so the name
+        // alone would be renamed to in the working folder, which Folio moves.
+        QTemporaryDir dir, elsewhere;
+        FileOps::forgetHistory();
+        for (const char *name : {"a.txt", "b.txt", "c.txt"})
+            write(dir.filePath(name), name);
+        const QString previous = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(elsewhere.path()));
+        const auto restore = qScopeGuard([previous] { QDir::setCurrent(previous); });
+        FileOps ops;
+        QCOMPARE(ops.renameAll({dir.filePath("a.txt"), dir.filePath("b.txt")}, "^", ":", true, false), QString());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({":a.txt", ":b.txt", "c.txt"}));
+        QVERIFY(QDir(elsewhere.path()).isEmpty());
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({"a.txt", "b.txt", "c.txt"}));
+        QCOMPARE(contents(dir.filePath("a.txt")), QByteArray("a.txt"));
+
+        QCOMPARE(ops.rename(dir.filePath("c.txt"), ":x"), QString());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({":x", "a.txt", "b.txt"}));
+        QVERIFY(QDir(elsewhere.path()).isEmpty());
     }
 
     void undoAndRedoPasteAndReplace()

@@ -170,6 +170,26 @@ public:
     Q_INVOKABLE int trashCount() const;
     // Empty string on success, or why not.
     Q_INVOKABLE QString rename(const QString &path, const QString &name);
+    // Replacing `find` with `replace` in the names of items in one folder,
+    // as a regular expression when `regex` (\1 is its first group), and
+    // only before their extension (extensionStart()) unless `withExtension`:
+    // {count, names, problem, empty}, how many names it changes, each item's
+    // as {from, to}, now and after (as now while there's a problem), why it
+    // can't, and whether that's a name left empty. Unless `withExtension`,
+    // it asks the drive once for each item whose name has a dot past its
+    // start whether it's a folder, which has no extension, and, of two new
+    // names that differ only in case, whether the drive takes them for one,
+    // which lists the folder only for files with more than one link; it reads
+    // nothing else there.
+    Q_INVOKABLE QVariantMap renamePreview(const QStringList &paths, const QString &find, const QString &replace,
+                                          bool regex, bool withExtension) const;
+    // Renames them so, as one change to undo, never over another item.
+    // Why not when none was renamed; once one was, empty, and what stopped
+    // the rest is said by failed().
+    Q_INVOKABLE QString renameAll(const QStringList &paths, const QString &find, const QString &replace, bool regex,
+                                  bool withExtension);
+    // The part of the name at `path` that renaming several replaces text in.
+    Q_INVOKABLE static QString searchedPart(const QString &path, bool withExtension);
     // Where a name's extension begins, for renaming and "(copy)" names:
     // ".pdf" in "Report v1.2.pdf", ".tar.gz" kept whole. -1 for folders and
     // dotfiles, which have none.
@@ -421,6 +441,16 @@ protected:
 private:
     void startTransfer(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard,
                        const QHash<QString, Choice> &choices = {}, bool duplicating = false);
+    // What renamePreview() and renameAll() would rename: each item whose
+    // name changes, with its new name. Empty, with `problem` saying why,
+    // when any new name can't be had, and `empty` set when it's one left
+    // empty.
+    static QList<std::pair<QString, QString>> planRenames(const QStringList &paths, const QString &find,
+                                                          const QString &replace, bool regex, bool withExtension,
+                                                          QString *problem, bool *empty = nullptr);
+    // Renames `path` to `name` beside it, never over another item: the step
+    // that undoes it, or none, with `error` saying why.
+    static std::optional<Step> renameOne(const QString &path, const QString &name, QString *error);
     // Remembers a change for undo, forgetting what was undone before it.
     static void remember(const Change &change);
     // Has every change remembered follow the items `job` made again under
