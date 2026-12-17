@@ -921,7 +921,7 @@ bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
             continue;
         const QString path = localPath(url);
         // Not onto itself or inside itself.
-        if (path == target || inside(target, path))
+        if (QDir::cleanPath(path) == target || inside(target, path))
             return false;
         // Already there: nothing would happen.
         if (!alreadyIn(path, target))

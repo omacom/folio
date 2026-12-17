@@ -2527,6 +2527,7 @@ private slots:
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("a.txt")));
         QVERIFY(QFile::link(dir.filePath("album/inner"), dir.filePath("shortcut")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("shortcut")));
+        QVERIFY(!ops.canDrop(urls("./shortcut/"), dir.filePath("shortcut")));
         // A link is moved as a link, so it can go into the folder it leads to.
         QVERIFY(ops.canDrop(urls("shortcut"), dir.filePath("album/inner")));
         // Moving something into the folder it's in leaves it alone rather
