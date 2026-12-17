@@ -55,7 +55,8 @@ Item {
                                      : kind === "spreadsheet" || kind === "executable" ? theme.green
                                      : theme.secondaryForeground
 
-    readonly property bool textPage: backend.readsAsText(kind, mime)
+    readonly property bool textPage: (!tile.Window.window || tile.Window.window.textPreviews !== false)
+                                     && backend.readsAsText(kind, mime)
 
     // Non-document kinds without a real thumbnail show their own glyph card
     // instead of mock text lines; text-readable spreadsheets (CSV/TSV) keep text pages.
