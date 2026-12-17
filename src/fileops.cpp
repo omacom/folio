@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "mounter.h"
 #include "notifications.h"
 #include "previewer.h"
 
@@ -28,6 +29,9 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <optional>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -252,6 +256,96 @@ static bool writeAll(int fd, const char *data, qint64 size) {
     return true;
 }
 
+// Cancels a GIO call from beside it: when Stop is pressed, or once
+// `limitMs` has gone by, since a backend that stops answering sends nothing
+// that could be checked between pieces. Wakes the moment the call ends, so
+// a quick one waits for nothing.
+class GioWatch {
+public:
+    GioWatch(GCancellable *cancellable, FileOps::Job *job, int limitMs = -1)
+        : m_thread([this, cancellable, job, limitMs] {
+              const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(limitMs);
+              std::unique_lock lock(m_mutex);
+              while (!m_done) {
+                  if ((job && job->cancelled) || (limitMs >= 0 && std::chrono::steady_clock::now() >= until)) {
+                      g_cancellable_cancel(cancellable);
+                      return;
+                  }
+                  m_wake.wait_for(lock, std::chrono::milliseconds(stopCheckMs));
+              }
+          }) {}
+    ~GioWatch() {
+        {
+            std::lock_guard lock(m_mutex);
+            m_done = true;
+        }
+        m_wake.notify_all();
+        m_thread.join();
+    }
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_wake;
+    bool m_done = false;
+    std::thread m_thread;
+};
+
+// MTP devices can require a whole-file transfer. GIO hands the file to the
+// mount's backend, as `gio copy` does.
+static bool copyWithGio(const QString &from, const QString &to, FileOps::Job *job, const timespec *modified) {
+    if (job && job->cancelled)
+        return false;
+    GFile *source = g_file_new_for_path(QFile::encodeName(from).constData());
+    GFile *target = g_file_new_for_path(QFile::encodeName(to).constData());
+    GCancellable *cancellable = g_cancellable_new();
+    struct Progress {
+        FileOps::Job *job;
+        goffset counted = 0;
+    } progress{job};
+    const auto onProgress = [](goffset current, goffset, gpointer data) {
+        auto *p = static_cast<Progress *>(data);
+        if (!p->job)
+            return;
+        p->job->bytes += current - p->counted;
+        p->counted = current;
+    };
+    // GIO owns the copy. After an error it cannot say who created the destination.
+    const auto flags = GFileCopyFlags(G_FILE_COPY_NOFOLLOW_SYMLINKS
+                                     | (modified ? 0 : G_FILE_COPY_TARGET_DEFAULT_MODIFIED_TIME));
+    bool ok;
+    {
+        const GioWatch watch(cancellable, job);
+        ok = g_file_copy(source, target, flags, cancellable, onProgress, &progress, nullptr);
+    }
+    g_object_unref(cancellable);
+    if (ok && modified) {
+        GCancellable *settingTime = g_cancellable_new();
+        {
+            const GioWatch watch(settingTime, nullptr, 5000);
+            GFileInfo *time = g_file_info_new();
+            g_file_info_set_attribute_uint64(time, G_FILE_ATTRIBUTE_TIME_MODIFIED, modified->tv_sec);
+            g_file_info_set_attribute_uint32(time, G_FILE_ATTRIBUTE_TIME_MODIFIED_NSEC, modified->tv_nsec);
+            (void)g_file_set_attributes_from_info(target, time, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, settingTime, nullptr);
+            g_object_unref(time);
+        }
+        g_object_unref(settingTime);
+    }
+    g_object_unref(target);
+    g_object_unref(source);
+    return ok;
+}
+
+static QString mtpPath(const QString &path) {
+    // Other backends can create files with their default permissions during a GIO copy.
+    const QString root = Mounter::root() + "/mtp:";
+    if (path.startsWith(root))
+        return path;
+    // Give GIO the mount path when it was reached through a link to a folder.
+    const QFileInfo file(path);
+    const QString folder = QFileInfo(file.path()).canonicalFilePath() + '/';
+    return folder.startsWith(root) ? folder + file.fileName() : QString();
+}
+
 // Copies a file a piece at a time, so a big one can be stopped partway (and
 // is then removed), counting what's copied. copy_file_range lets the kernel
 // do the copying, which on btrfs shares the blocks rather than copying them;
@@ -260,6 +354,12 @@ static bool writeAll(int fd, const char *data, qint64 size) {
 // it's made with them, so a private file is never open to others while it's
 // copied.
 static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, const timespec *modified = nullptr) {
+    if (FileOps::copiesThroughGio)
+        return copyWithGio(from, to, job, modified);
+    const QString mtpFrom = mtpPath(from);
+    const QString mtpTo = mtpPath(to);
+    if (!mtpFrom.isEmpty() || !mtpTo.isEmpty())
+        return copyWithGio(mtpFrom.isEmpty() ? from : mtpFrom, mtpTo.isEmpty() ? to : mtpTo, job, modified);
     QFile in, out(to);
     // An open that waits would hold a pipe nobody writes to, or a file another program holds a lease on, out of Stop's reach; the lease is asked for again until it's given up.
     int source;

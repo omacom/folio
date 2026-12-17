@@ -3186,6 +3186,86 @@ private slots:
         QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("zdir"));
     }
 
+    void copyThroughGioKeepsWhatAFileCopyKeeps()
+    {
+        // As a copy to an MTP phone goes: through GIO, not GVfs's folder.
+        FileOps::copiesThroughGio = true;
+        const auto reset = qScopeGuard([] { FileOps::copiesThroughGio = false; });
+        QTemporaryDir dir;
+        const QByteArray data(3 << 20, 'x');
+        write(dir.filePath("big.bin"), data);
+        QFile::setPermissions(dir.filePath("big.bin"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        FileOps::Job job;
+        QString error;
+        QVERIFY2(FileOps::copyRecursively(dir.filePath("big.bin"), dir.filePath("copy.bin"), &error, false, &job),
+                 qPrintable(error));
+        QCOMPARE(job.bytes.load(), qint64(data.size()));
+        QFile copy(dir.filePath("copy.bin"));
+        QVERIFY(copy.open(QIODevice::ReadOnly));
+        QVERIFY(copy.readAll() == data);
+        QCOMPARE(copy.permissions(), QFile::permissions(dir.filePath("big.bin")));
+
+        // Never over a file that's there, which is left as it was.
+        write(dir.filePath("there.bin"), "mine");
+        QVERIFY(!FileOps::copyRecursively(dir.filePath("big.bin"), dir.filePath("there.bin"), &error));
+        QFile there(dir.filePath("there.bin"));
+        QVERIFY(there.open(QIODevice::ReadOnly));
+        QCOMPARE(there.readAll(), QByteArray("mine"));
+
+        // Stopped, it leaves nothing behind.
+        FileOps::Job stopped;
+        stopped.cancelled = true;
+        QVERIFY(!FileOps::copyRecursively(dir.filePath("big.bin"), dir.filePath("stopped.bin"), &error, false, &stopped));
+        QVERIFY(!QFile::exists(dir.filePath("stopped.bin")));
+        // Nor does it touch a file already there.
+        QVERIFY(!FileOps::copyRecursively(dir.filePath("big.bin"), dir.filePath("there.bin"), &error, false, &stopped));
+        QVERIFY(there.seek(0));
+        QCOMPARE(there.readAll(), QByteArray("mine"));
+        // Nor when the source can't be read, or is gone, before GIO gets as
+        // far as asking whether the name is taken.
+        write(dir.filePath("locked.bin"), "secret");
+        QVERIFY(QFile::setPermissions(dir.filePath("locked.bin"), QFileDevice::Permissions()));
+        // (Read afresh: `there` open would still read a file taken away.)
+        const auto stillMine = [&] {
+            QFile again(dir.filePath("there.bin"));
+            return again.open(QIODevice::ReadOnly) && again.readAll() == "mine";
+        };
+        if (!QFile(dir.filePath("locked.bin")).open(QIODevice::ReadOnly)) {
+            QVERIFY(!FileOps::copyRecursively(dir.filePath("locked.bin"), dir.filePath("there.bin"), &error));
+            QVERIFY(stillMine());
+        }
+        QFile::setPermissions(dir.filePath("locked.bin"), QFile::ReadOwner | QFile::WriteOwner);
+        QVERIFY(!FileOps::copyRecursively(dir.filePath("gone.bin"), dir.filePath("there.bin"), &error));
+        QVERIFY(stillMine());
+
+        // Watching for Stop holds up no copy: a folder of small files goes
+        // as fast as GIO takes them, not one Stop check apart.
+        QVERIFY(QDir(dir.path()).mkdir("small"));
+        for (int i = 0; i < 30; ++i)
+            write(dir.filePath(QString("small/%1.txt").arg(i)), "x");
+        FileOps::Job many;
+        QElapsedTimer clock;
+        clock.start();
+        QVERIFY2(FileOps::copyRecursively(dir.filePath("small"), dir.filePath("small copy"), &error, false, &many),
+                 qPrintable(error));
+        QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+
+        // Moved, it keeps its modified time.
+        write(dir.filePath("old.txt"), "old");
+        const QDateTime then = QDateTime::fromMSecsSinceEpoch(1000000000123, QTimeZone::UTC);
+        {
+            QFile old(dir.filePath("old.txt"));
+            QVERIFY(old.open(QIODevice::ReadWrite));
+            QVERIFY(old.setFileTime(then, QFileDevice::FileModificationTime));
+        }
+        QVERIFY(QDir(dir.path()).mkdir("into"));
+        QVERIFY2(FileOps::copyRecursively(dir.filePath("old.txt"), dir.filePath("into/old.txt"), &error, true),
+                 qPrintable(error));
+        QVERIFY(!QFile::exists(dir.filePath("old.txt")));
+        QCOMPARE(QFileInfo(dir.filePath("into/old.txt")).lastModified(QTimeZone::UTC), then);
+    }
+
     void folderSortsAsTheCollatorCompares()
     {
         // Names that differ in case, accents, numbers and nothing at all,
