@@ -13,9 +13,15 @@ printf '%s\n' "$status" | jq -c '
     else
       [(.Peer // {})[]
        | ((.DNSName // "") | rtrimstr(".")) as $host
+       # MagicDNS may be disabled locally. Keep the name for Taildrop and
+       # identity, but give SFTP a peer address it need not resolve.
+       | (.TailscaleIPs // []) as $ips
+       | (first($ips[] | select(contains(":") | not)) // $ips[0] // "") as $ip
+       | (if $host != "" then $host else $ip end) as $id
+       | (if $ip == "" then $host elif ($ip | contains(":")) then "[\($ip)]" else $ip end) as $address
        | select(.Online == true and (.Expired // false) != true and (.ShareeNode // false) != true
-                and (.HostName // "") != "" and $host != "" and $systems[.OS // ""] != null)
-       | {id: $host, name: .HostName, icon: "peer", subtitle: $systems[.OS],
-          details: [["Host", $host]], open: {mount: "sftp://\($host)/", verified: true}}]
+                and (.HostName // "") != "" and $id != "" and $systems[.OS // ""] != null)
+       | {id: $id, name: .HostName, icon: "peer", subtitle: $systems[.OS],
+          details: [["Host", $id]], open: {mount: "sftp://\($address)/", verified: true}}]
       | {items: sort_by(.name | ascii_downcase)}
     end'
