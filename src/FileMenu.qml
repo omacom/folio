@@ -335,7 +335,7 @@ FolioMenu {
         shown: !fileMenu.forItem
         text: backend.folder.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files")
         keys: "Ctrl+H"
-        onTriggered: backend.folder.showHidden = !backend.folder.showHidden
+        onTriggered: backend.setShowHidden(!backend.folder.showHidden)
     }
     MenuLine { shown: fileMenu.forItem && fileMenu.forFiles }
     // Moving to the trash and deleting for good are two things: Trash

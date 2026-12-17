@@ -144,6 +144,9 @@ QObject *Windows::openSplit(QObject *window, const QString &folder) {
         if (!w->split.item)
             return nullptr;
         w->split.backend->setChoosing(w->main.backend->choosing());
+        // Hidden files as the pane split from shows them, as its view and
+        // zoom are, not as last remembered.
+        w->split.backend->folder()->setShowHidden(w->main.backend->folder()->showHidden());
         // Owned here, not by QML's garbage collector, though QML holds it.
         QQmlEngine::setObjectOwnership(w->split.item, QQmlEngine::CppOwnership);
         w->split.backend->navigate(folder);
