@@ -426,30 +426,41 @@ void Backend::open(const QString &path) {
         setMessage(problem);
 }
 
-void Backend::openAll(const QStringList &paths) {
-    if (paths.isEmpty())
+void Backend::openAll(const QStringList &paths, const QString &primary) {
+    if (paths.isEmpty()) {
+        if (!primary.isEmpty())
+            open(primary);
         return;
-    if (paths.size() == 1 || m_choosing) {
+    }
+    const QString focus = !primary.isEmpty() ? primary : paths.constFirst();
+    if (m_choosing || focus.startsWith("plugin:")) {
+        open(focus);
+        return;
+    }
+    if (paths.size() == 1) {
         open(paths.constFirst());
         return;
     }
     // Skip folders and views when opening several items at once so the pane
-    // stays in the current folder instead of navigating away. Batch
-    // extractable archives into one FileOps::extract() call since it ignores
-    // calls while busy.
+    // stays in the current folder instead of navigating away. Start archive
+    // extraction before opening other files so FileOps::asked() doesn't
+    // dismiss errors reported while opening them.
     QStringList archives;
+    QStringList files;
     for (const QString &path : paths) {
-        if (FolderModel::isView(path) || (!path.startsWith("plugin:") && QFileInfo(path).isDir()))
+        if (path.startsWith("plugin:") || FolderModel::isView(path) || QFileInfo(path).isDir())
             continue;
-        if (!path.startsWith("plugin:") && FileOps::linkProblem(path).isEmpty()
+        if (FileOps::linkProblem(path).isEmpty()
             && m_fileOps && m_fileOps->canExtract({path}) && !m_fileOps->inTrash(path)) {
             archives << path;
-            continue;
+        } else {
+            files << path;
         }
-        open(path);
     }
     if (!archives.isEmpty())
         m_fileOps->extract(archives);
+    for (const QString &file : files)
+        open(file);
 }
 
 void Backend::goUp() {

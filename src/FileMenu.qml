@@ -44,10 +44,12 @@ FolioMenu {
     // synchronous content sniffing on the UI thread).
     property string targetMime: ""
     property var apps: []
+    readonly property bool multiOpen: forSelection && forFiles && !chooser
     // Opening an archive extracts it (as Backend::open does), so Open says
     // Extract; a file chooser picks it instead, and a plugin opens its own.
-    readonly property bool extractsOnOpen: forItem && forFiles && !forFolder && !chooser && fileOps.canExtract([target.path])
-                                           && !fileOps.inTrash(target.path)
+    readonly property bool extractsOnOpen: forItem && forFiles && !chooser
+                                           && (multiOpen ? archives && paths.every(p => !fileOps.inTrash(p))
+                                                         : !forFolder && fileOps.canExtract([target.path]) && !fileOps.inTrash(target.path))
     // A file or a folder opens in any app that takes one: a folder too, so
     // a project opens in an editor from here, and the dialog is there even
     // when no app claims the type.
@@ -56,6 +58,7 @@ FolioMenu {
     // selection, so Copy, Compress or Delete act on all of it. Computed as
     // the menu opens rather than on a binding to a stale item snapshot.
     property bool forSelection: false
+    property bool hasSelectedFiles: false
     property var paths: []
     // One disk image, and the drives it could be burned to, asked of udisks
     // as the menu opens rather than on every binding.
@@ -80,6 +83,14 @@ FolioMenu {
         forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
+        hasSelectedFiles = forSelection && forFiles && !chooser && typeof backend.folder.get === "function"
+                           && paths.some(p => {
+                               const idx = backend.folder.indexOfPath(p)
+                               if (idx < 0)
+                                   return false
+                               const entry = backend.folder.get(idx)
+                               return !entry.isDir && entry.mime !== "inode/symlink"
+                           })
         syncShift(ignoreInitialShift)
         // Not in the trash, where the menu is about getting things back.
         actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
@@ -125,14 +136,16 @@ FolioMenu {
         onTriggered: fileMenu.emptyTrashRequested()
     }
     FolioMenuItem {
-        shown: fileMenu.forItem && fileMenu.targetMime !== "inode/symlink"
+        shown: fileMenu.forItem && (fileMenu.multiOpen ? fileMenu.hasSelectedFiles : fileMenu.targetMime !== "inode/symlink")
         // Names the app it opens in: "Open with Plain".
-        readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.targetMime) : ""
+        readonly property string app: fileMenu.forItem && !fileMenu.forFolder && !fileMenu.multiOpen ? fileOps.defaultAppName(fileMenu.targetMime) : ""
         //: %1 is the name of the app the file opens in, like "Plain".
-        text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.extractsOnOpen ? qsTr("Extract")
+        text: fileMenu.extractsOnOpen ? qsTr("Extract")
+              : fileMenu.multiOpen ? qsTr("Open")
+              : fileMenu.forFolder ? qsTr("Open Folder")
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
-        onTriggered: backend.openAll(fileMenu.paths)
+        onTriggered: backend.openAll(fileMenu.paths, fileMenu.target.path)
     }
     // Every app that says it can open this type, the default first.
     FolioMenu {
@@ -227,9 +240,9 @@ FolioMenu {
         text: qsTr("Compress")
         onTriggered: fileOps.compress(fileMenu.paths)
     }
-    // Open says Extract already for one archive; this is for several.
+    // Open says Extract already when Return extracts the selection; this covers chooser mode.
     FolioMenuItem {
-        shown: fileMenu.archives && !(fileMenu.extractsOnOpen && !fileMenu.forSelection)
+        shown: fileMenu.archives && !fileMenu.extractsOnOpen
         text: qsTr("Extract")
         onTriggered: fileOps.extract(fileMenu.paths)
     }
