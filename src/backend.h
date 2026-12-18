@@ -40,6 +40,9 @@ class Backend : public QObject {
     // Changes whenever an order is chosen, for what shows other folders
     // than the one shown (the columns) to look their orders up again.
     Q_PROPERTY(int sortsRevision READ sortsRevision NOTIFY sortsChanged)
+    // Whether the list view's Modified column shows both date and time,
+    // rather than only the time for today and the date for earlier days.
+    Q_PROPERTY(bool showDateTime READ showDateTime WRITE setShowDateTime NOTIFY showDateTimeChanged)
     Q_PROPERTY(QVariantMap details READ details NOTIFY detailsChanged)
     Q_PROPERTY(bool describing READ describing NOTIFY describingChanged)
     // True while go() is updating the folder and breadcrumbs together, so
@@ -69,6 +72,7 @@ public:
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
+    static bool showDateTimeDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
@@ -76,6 +80,8 @@ public:
     Q_INVOKABLE void chooseSort(const QString &sort);
     bool foldersFirst() const { return m_folder.foldersFirst(); }
     Q_INVOKABLE void setFoldersFirst(bool foldersFirst);
+    bool showDateTime() const { return m_showDateTime; }
+    Q_INVOKABLE void setShowDateTime(bool showDateTime);
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
@@ -177,6 +183,7 @@ public:
 
 signals:
     void sortsChanged();
+    void showDateTimeChanged();
     void pathChanged();
     void placeChanged();
     void messageChanged();
@@ -273,5 +280,7 @@ private:
     // The pane the working directory follows: the one used last.
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
+    bool m_showDateTime = false;
     static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
+    static void syncShowDateTime(bool showDateTime, Backend *skip = nullptr);
 };

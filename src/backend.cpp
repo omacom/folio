@@ -34,6 +34,7 @@ Backend::Backend(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home) {
     liveBackends().append(this);
     m_folder.setFoldersFirst(foldersFirstDefault());
+    m_showDateTime = showDateTimeDefault();
     m_noticeTimer.setSingleShot(true);
     m_noticeTimer.setInterval(4000);
     connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
@@ -209,11 +210,16 @@ struct FileStamp {
     }
 };
 
+struct StoredSettings {
+    QHash<QString, QString> sorts;
+    bool foldersFirst = false;
+    bool showDateTime = false;
+};
+
 struct SortsCache {
     QString file;
     FileStamp stamp;
-    QHash<QString, QString> sorts;
-    bool foldersFirst = false;
+    StoredSettings data;
 };
 
 SortsCache &sortsCache() {
@@ -232,11 +238,11 @@ const SortsCache &cachedSettings(const QString &file) {
     cache.stamp = stamp;
     if (stamp.existed) {
         QSettings settings = sortSettings(file);
-        cache.sorts = readSorts(settings);
-        cache.foldersFirst = settings.value("foldersFirst", false).toBool();
+        cache.data.sorts = readSorts(settings);
+        cache.data.foldersFirst = settings.value("foldersFirst", false).toBool();
+        cache.data.showDateTime = settings.value("showDateTime", false).toBool();
     } else {
-        cache.sorts.clear();
-        cache.foldersFirst = false;
+        cache.data = {};
     }
     return cache;
 }
@@ -254,29 +260,35 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     if (!lock.lock())
         return;
     settings.sync();
-    auto sorts = readSorts(settings);
-    bool foldersFirst = settings.value("foldersFirst", false).toBool();
-    mutate(settings, sorts, foldersFirst);
+    StoredSettings data;
+    data.sorts = readSorts(settings);
+    data.foldersFirst = settings.value("foldersFirst", false).toBool();
+    data.showDateTime = settings.value("showDateTime", false).toBool();
+    mutate(settings, data);
     settings.sync();
     auto &cache = sortsCache();
     cache.file = filePath;
     cache.stamp = FileStamp::of(filePath);
-    cache.sorts = std::move(sorts);
-    cache.foldersFirst = foldersFirst;
+    cache.data = std::move(data);
 }
 }
 
 QString Backend::sortFor(const QString &path) {
-    const auto &sorts = cachedSettings(s_settingsFile).sorts;
+    const auto &sorts = cachedSettings(s_settingsFile).data.sorts;
     return sorts.contains(path) ? sorts.value(path) : inherited(sorts, path);
 }
 
 bool Backend::foldersFirstDefault() {
-    return cachedSettings(s_settingsFile).foldersFirst;
+    return cachedSettings(s_settingsFile).data.foldersFirst;
+}
+
+bool Backend::showDateTimeDefault() {
+    return cachedSettings(s_settingsFile).data.showDateTime;
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
-    updateSettings(s_settingsFile, [&](QSettings &settings, QHash<QString, QString> &sorts, bool &) {
+    updateSettings(s_settingsFile, [&](QSettings &settings, StoredSettings &stored) {
+        auto &sorts = stored.sorts;
         // An order the folder would take anyway is left to its parent, so
         // changing the parent's later changes it too.
         if (sort == inherited(sorts, path))
@@ -318,11 +330,28 @@ void Backend::syncFoldersFirst(bool foldersFirst, Backend *skip) {
 }
 
 void Backend::setFoldersFirst(bool foldersFirst) {
-    updateSettings(s_settingsFile, [&](QSettings &settings, QHash<QString, QString> &, bool &stored) {
-        stored = foldersFirst;
+    updateSettings(s_settingsFile, [&](QSettings &settings, StoredSettings &stored) {
+        stored.foldersFirst = foldersFirst;
         settings.setValue("foldersFirst", foldersFirst);
     });
     syncFoldersFirst(foldersFirst);
+}
+
+void Backend::syncShowDateTime(bool showDateTime, Backend *skip) {
+    for (Backend *b : liveBackends()) {
+        if (b == skip || b->m_showDateTime == showDateTime)
+            continue;
+        b->m_showDateTime = showDateTime;
+        emit b->showDateTimeChanged();
+    }
+}
+
+void Backend::setShowDateTime(bool showDateTime) {
+    updateSettings(s_settingsFile, [&](QSettings &settings, StoredSettings &stored) {
+        stored.showDateTime = showDateTime;
+        settings.setValue("showDateTime", showDateTime);
+    });
+    syncShowDateTime(showDateTime);
 }
 
 void Backend::navigate(const QString &path, bool selectFirst) {
@@ -375,6 +404,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     if (previewChanged)
         m_preview.write(ff ? "folders-first 1\n" : "folders-first 0\n");
     syncFoldersFirst(ff, this);
+    syncShowDateTime(showDateTimeDefault());
     if (s_working == this)
         moveWorkingDirectory();
     emit pathChanged();
@@ -385,8 +415,9 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
 void Backend::keepWorkingDirectory() {
     s_working = this;
     moveWorkingDirectory();
-    // Pick up any foldersFirst change written by another Folio process (e.g. a file chooser).
+    // Pick up any sort/view preference written by another Folio process (e.g. a file chooser).
     syncFoldersFirst(foldersFirstDefault());
+    syncShowDateTime(showDateTimeDefault());
 }
 
 void Backend::moveWorkingDirectory() {

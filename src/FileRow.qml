@@ -50,10 +50,14 @@ Item {
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
     readonly property int metaWidth: Math.round(96 * theme.textScale)
+    // Whether the Modified column shows both date and time, and how wide it
+    // needs to be (measured once by FolderList for the active date locale).
+    property bool showDateTime: backend.showDateTime
+    property int dateWidth: showDateTime ? Math.round(168 * theme.textScale) : metaWidth
     readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
     readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12
     readonly property int minWidthForSize: leadingWidth + 120 + (12 + metaWidth) + 14
-    readonly property int minWidthForDate: minWidthForSize + (24 + metaWidth)
+    readonly property int minWidthForDate: minWidthForSize + (24 + dateWidth)
 
     // The name always gets room: in a narrow window the date goes first,
     // then the size. (The icon says what kind a file is; there's no column
@@ -194,11 +198,16 @@ Item {
             elide: Text.ElideRight
         }
         FolioText {
+            objectName: "modifiedDate"
             visible: row.showDate
-            Layout.preferredWidth: row.metaWidth
+            Layout.preferredWidth: row.dateWidth
             Layout.leftMargin: 12
             horizontalAlignment: Text.AlignLeft
-            text: Format.when(row.modified, translator.dateLocale)
+            text: {
+                translator.language // Re-read when the language (and so the default locale) changes.
+                return row.showDateTime ? Format.stamp(row.modified, translator.dateLocale)
+                                        : Format.when(row.modified, translator.dateLocale)
+            }
             color: theme.secondaryForeground
             size: 12
             elide: Text.ElideRight

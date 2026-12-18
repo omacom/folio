@@ -5953,15 +5953,15 @@ private slots:
         QVERIFY(sortBtn && sortLoader);
         QVERIFY(!sortLoader->property("active").toBool());
 
-        // 1. Opening SortMenu lazily populates all 5 sort orders + separator + Folders first
-        //    and checks the active order (with Folders first unchecked by default).
+        // 1. Opening SortMenu lazily populates all 5 sort orders + separator +
+        //    Folders first + Show date and time (list view), checking the active order.
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortLoader->property("active").toBool());
         QObject *sortMenu = sortLoader->property("item").value<QObject *>();
         QVERIFY(sortMenu);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
         QVERIFY(sortBtn->property("active").toBool());
-        QCOMPARE(sortMenu->property("count").toInt(), 7);
+        QCOMPARE(sortMenu->property("count").toInt(), 8);
 
         const QStringList expectedLabels{"Name", "Kind", "Newest", "Oldest", "Size"};
         for (int i = 0; i < expectedLabels.size(); ++i) {
@@ -5974,6 +5974,11 @@ private slots:
         QVERIFY(foldersFirstItem);
         QCOMPARE(foldersFirstItem->property("text").toString(), QStringLiteral("Folders first"));
         QVERIFY(!foldersFirstItem->property("checked").toBool());
+        QQuickItem *showDateTimeItem = menuItemAt(sortMenu, 7);
+        QVERIFY(showDateTimeItem);
+        QVERIFY(showDateTimeItem->isVisible());
+        QCOMPARE(showDateTimeItem->property("text").toString(), QStringLiteral("Show date and time"));
+        QVERIFY(!showDateTimeItem->property("checked").toBool());
 
         // First open positions SortMenu cleanly above sortButton (never overlapping it).
         auto *firstBg = sortMenu->property("background").value<QQuickItem *>();
@@ -8265,6 +8270,158 @@ private slots:
         QTRY_VERIFY(backBtn->property("pointerHovered").toBool());
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
+    }
+
+    void listViewShowDateTimeOptionAndColumnWidth()
+    {
+        const auto allGuard = envGuard("LC_ALL", QByteArray(""));
+        const auto timeGuard = envGuard("LC_TIME", QByteArray(""));
+        const auto omarchyGuard = envGuard("OMARCHY_PATH", QByteArray(""));
+
+        QTemporaryDir dir;
+        const QString pastPath = dir.filePath("past.txt");
+        const QString todayPath = dir.filePath("today.txt");
+        write(pastPath, "past");
+        write(todayPath, "today");
+
+        const auto setMtime = [](const QString &path, const QDateTime &dt) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+            QVERIFY(file.setFileTime(dt, QFileDevice::FileModificationTime));
+        };
+        const QDateTime pastTime(QDate(2025, 1, 15), QTime(14, 30, 0));
+        const QDateTime todayTime(QDate::currentDate(), QTime(9, 15, 0));
+        setMtime(pastPath, pastTime);
+        setMtime(todayPath, todayTime);
+
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1400, 680), 2, 400);
+        QVERIFY(f.ready);
+
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+
+        QQuickItem *buttons = findViewButtons(f.sidebar);
+        QVERIFY(buttons);
+        QTRY_VERIFY(buttons->mapToScene(QPointF(0, buttons->height())).y() <= f.window->height());
+        QQuickItem *sortBtn = findSortButton(buttons);
+        QQuickItem *sortLoader = findSortMenuLoader(buttons);
+        QVERIFY(sortBtn && sortLoader);
+
+        const auto spaced = [](QString text) {
+            return text.replace(QChar(0x00a0), QChar(' ')).replace(QChar(0x202f), QChar(' '));
+        };
+        const auto findRow = [](QQuickItem *pane, const QString &name) {
+            return findVisibleItem(pane, [&](QQuickItem *item) {
+                return item->property("detailed").toBool() && item->property("name").toString() == name;
+            });
+        };
+        const auto dateLabelOf = [](QQuickItem *row) {
+            return row ? row->findChild<QQuickItem *>(QStringLiteral("modifiedDate")) : nullptr;
+        };
+
+        // 1. Compact by default: past shows date only, today shows time only, compact dateWidth.
+        QVERIFY(!f.leftBackend->showDateTime());
+        QVERIFY(!f.rightBackend->showDateTime());
+
+        QQuickItem *leftPast = nullptr;
+        QQuickItem *leftToday = nullptr;
+        QQuickItem *rightPast = nullptr;
+        QTRY_VERIFY((leftPast = findRow(f.leftPane, QStringLiteral("past.txt"))) != nullptr
+                    && (leftToday = findRow(f.leftPane, QStringLiteral("today.txt"))) != nullptr
+                    && (rightPast = findRow(f.rightPane, QStringLiteral("past.txt"))) != nullptr);
+        QQuickItem *leftPastDate = dateLabelOf(leftPast);
+        QQuickItem *leftTodayDate = dateLabelOf(leftToday);
+        QQuickItem *rightPastDate = dateLabelOf(rightPast);
+        QVERIFY(leftPastDate && leftTodayDate && rightPastDate);
+
+        const QLocale enLocale(f.translator.dateLocale());
+        const QString compactPast = spaced(enLocale.toString(pastTime.date(), QLocale::ShortFormat));
+        const QString compactToday = spaced(enLocale.toString(todayTime.time(), QLocale::ShortFormat));
+        const QString fullPast = spaced(enLocale.toString(pastTime, QLocale::ShortFormat));
+        const QString fullToday = spaced(enLocale.toString(todayTime, QLocale::ShortFormat));
+
+        QTRY_VERIFY(leftPast->property("showDate").toBool() && leftToday->property("showDate").toBool());
+        QCOMPARE(leftPast->property("dateWidth").toInt(), leftPast->property("metaWidth").toInt());
+        QCOMPARE(leftPastDate->property("text").toString(), compactPast);
+        QCOMPARE(leftTodayDate->property("text").toString(), compactToday);
+        QCOMPARE(rightPastDate->property("text").toString(), compactPast);
+
+        // 2. Enabling "Show date and time" in SortMenu updates both split panes immediately
+        //    and widens the Modified column so localized date+time stamps are not truncated.
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortLoader->property("active").toBool());
+        QObject *sortMenu = sortLoader->property("item").value<QObject *>();
+        QVERIFY(sortMenu);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        QQuickItem *toggleItem = menuItemAt(sortMenu, 7);
+        QVERIFY(toggleItem && toggleItem->isVisible());
+        QCOMPARE(toggleItem->property("text").toString(), QStringLiteral("Show date and time"));
+        QVERIFY(!toggleItem->property("checked").toBool());
+
+        clickMenuItem(f.window, sortMenu, 7);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_VERIFY(f.leftBackend->showDateTime());
+        QVERIFY(f.rightBackend->showDateTime());
+        QVERIFY(Backend::showDateTimeDefault());
+
+        QTRY_COMPARE(leftPastDate->property("text").toString(), fullPast);
+        QTRY_COMPARE(leftTodayDate->property("text").toString(), fullToday);
+        QTRY_COMPARE(rightPastDate->property("text").toString(), fullPast);
+
+        const int metaWidth = leftPast->property("metaWidth").toInt();
+        QTRY_VERIFY(leftPast->property("dateWidth").toInt() > metaWidth);
+        QTRY_COMPARE(leftPastDate->width(), qreal(leftPast->property("dateWidth").toInt()));
+        QVERIFY2(leftPastDate->width() >= leftPastDate->implicitWidth(),
+                 qPrintable(QString("date column width %1 < implicitWidth %2")
+                                .arg(leftPastDate->width()).arg(leftPastDate->implicitWidth())));
+        QVERIFY(!leftPastDate->property("truncated").toBool());
+        QVERIFY(!leftTodayDate->property("truncated").toBool());
+
+        // 3. The toggle is hidden in columns and grid views, and shown again in list view.
+        for (const QString &mode : {QStringLiteral("columns"), QStringLiteral("grid")}) {
+            f.leftPane->setProperty("viewMode", mode);
+            QTRY_COMPARE(f.leftPane->property("viewMode").toString(), mode);
+            clickItem(f.window, sortBtn);
+            QTRY_VERIFY(sortMenu->property("visible").toBool());
+            QVERIFY(!toggleItem->isVisible());
+            QCOMPARE(toggleItem->height(), 0.0);
+            QTest::keyClick(f.window, Qt::Key_Escape);
+            QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        }
+
+        f.leftPane->setProperty("viewMode", QStringLiteral("list"));
+        QTRY_COMPARE(f.leftPane->property("viewMode").toString(), QStringLiteral("list"));
+        QTRY_VERIFY((leftPast = findRow(f.leftPane, QStringLiteral("past.txt"))) != nullptr);
+        leftPastDate = dateLabelOf(leftPast);
+        QVERIFY(leftPastDate);
+        QTRY_COMPARE(leftPastDate->property("text").toString(), fullPast);
+
+        // 4. Switching language / dateLocale live reformats the Modified column without truncation.
+        write(f.config.filePath("language"), "de\n");
+        QTRY_COMPARE(f.translator.language(), QStringLiteral("de"));
+        const QLocale deLocale(f.translator.dateLocale());
+        const QString deFullPast = spaced(deLocale.toString(pastTime, QLocale::ShortFormat));
+        QTRY_VERIFY((leftPast = findRow(f.leftPane, QStringLiteral("past.txt"))) != nullptr);
+        leftPastDate = dateLabelOf(leftPast);
+        QVERIFY(leftPastDate);
+        QTRY_COMPARE(leftPastDate->property("text").toString(), deFullPast);
+        QTRY_COMPARE(leftPastDate->width(), qreal(leftPast->property("dateWidth").toInt()));
+        QVERIFY(!leftPastDate->property("truncated").toBool());
+
+        // 5. Toggling back off via SortMenu restores compact dates and compact column width.
+        clickItem(f.window, sortBtn);
+        QTRY_VERIFY(sortMenu->property("visible").toBool());
+        QVERIFY(toggleItem->isVisible());
+        QVERIFY(toggleItem->property("checked").toBool());
+        clickMenuItem(f.window, sortMenu, 7);
+        QTRY_VERIFY(!sortMenu->property("visible").toBool());
+        QTRY_VERIFY(!f.leftBackend->showDateTime());
+        QVERIFY(!f.rightBackend->showDateTime());
+        QVERIFY(!Backend::showDateTimeDefault());
+
+        const QString deCompactPast = spaced(deLocale.toString(pastTime.date(), QLocale::ShortFormat));
+        QTRY_COMPARE(leftPastDate->property("text").toString(), deCompactPast);
+        QTRY_COMPARE(leftPast->property("dateWidth").toInt(), leftPast->property("metaWidth").toInt());
     }
 };
 

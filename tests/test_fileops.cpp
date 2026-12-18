@@ -3186,6 +3186,62 @@ private slots:
         QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("zdir"));
     }
 
+    void backendRemembersShowDateTime()
+    {
+        QTemporaryDir home, config;
+        const QString settings = config.filePath("folio.conf");
+        Backend::setSettingsFile(settings);
+        const auto reset = qScopeGuard([] { Backend::setSettingsFile({}); });
+
+        Backend a(home.path()), b(home.path());
+        QVERIFY(!a.showDateTime());
+        QVERIFY(!b.showDateTime());
+        QVERIFY(!Backend::showDateTimeDefault());
+
+        QSignalSpy aChanged(&a, &Backend::showDateTimeChanged);
+        QSignalSpy bChanged(&b, &Backend::showDateTimeChanged);
+
+        // Enabling showDateTime updates all live backends and persists to settings.
+        a.setShowDateTime(true);
+        QVERIFY(a.showDateTime());
+        QVERIFY(b.showDateTime());
+        QVERIFY(Backend::showDateTimeDefault());
+        QCOMPARE(aChanged.count(), 1);
+        QCOMPARE(bChanged.count(), 1);
+
+        // Re-setting the same value does not emit redundant notifications.
+        a.setShowDateTime(true);
+        QCOMPARE(aChanged.count(), 1);
+        QCOMPARE(bChanged.count(), 1);
+
+        // A fresh backend picks up the persisted preference.
+        Backend c(home.path());
+        QVERIFY(c.showDateTime());
+
+        // Toggling back off persists and updates every live backend.
+        c.setShowDateTime(false);
+        QVERIFY(!a.showDateTime());
+        QVERIFY(!b.showDateTime());
+        QVERIFY(!c.showDateTime());
+        QVERIFY(!Backend::showDateTimeDefault());
+        QCOMPARE(aChanged.count(), 2);
+        QCOMPARE(bChanged.count(), 2);
+
+        // An external Folio process (e.g. a portal file chooser) changing the
+        // preference on disk syncs across all live panes when activated.
+        {
+            QSettings ext(settings, QSettings::IniFormat);
+            ext.setValue("showDateTime", true);
+            ext.sync();
+        }
+        a.keepWorkingDirectory();
+        QVERIFY(a.showDateTime());
+        QVERIFY(b.showDateTime());
+        QVERIFY(c.showDateTime());
+        QCOMPARE(aChanged.count(), 3);
+        QCOMPARE(bChanged.count(), 3);
+    }
+
     void folderSortsAsTheCollatorCompares()
     {
         // Names that differ in case, accents, numbers and nothing at all,
