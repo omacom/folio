@@ -98,6 +98,7 @@ FocusScope {
     signal contextMenu(var item, string folder, point at)
 
     readonly property var crumbs: backend.crumbs
+    readonly property bool answersHere: typeof chooser !== "undefined" && !!chooser && chooser.mode !== "open"
 
     // The folders on the way here, kept as a list model that is only trimmed
     // and extended: moving one folder deeper or back out adds or drops one
@@ -538,6 +539,7 @@ FocusScope {
                             zoom: view.zoom
                             chevron: true
                             trail: name === ancestor.next
+                            current: view.answersHere && path === backend.path && backend.folder.selectedCount === 0
                             onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                             onActivated: backend.open(path)
                         }

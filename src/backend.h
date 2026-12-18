@@ -139,7 +139,7 @@ public:
     // server's address, connecting to it), and completing the last part of
     // one to a folder name.
     Q_INVOKABLE QString typedPath() const;
-    Q_INVOKABLE bool goTyped(const QString &text);
+    Q_INVOKABLE bool goTyped(const QString &text, const QString &relativeTo = {});
     Q_INVOKABLE QString completePath(const QString &text) const;
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.

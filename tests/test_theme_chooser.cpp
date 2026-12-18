@@ -1021,6 +1021,56 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("a.txt")}}}));
 
+        // A single selected folder takes the save and its Replace prompt.
+        replies.clear();
+        write(home.filePath("sub/a.txt"), "x");
+        request.title = "Save into the selected folder";
+        window = open(request);
+        QVERIFY(window);
+        QTRY_VERIFY(listed(window).contains("sub"));
+        paneOf(window)->showItem(home.filePath("sub"));
+        QTRY_COMPARE(cursor(window), home.filePath("sub"));
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(window->activeFocusItem()->property("text").toString(), QString("Replace"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("sub/a.txt")}}}));
+
+        // A cursor without selection leaves the save in the shown folder.
+        replies.clear();
+        request.title = "Save beside a deselected folder";
+        request.name = "fresh.txt";
+        window = open(request);
+        QVERIFY(window);
+        QTRY_VERIFY(listed(window).contains("sub"));
+        paneOf(window)->showItem(home.filePath("sub"));
+        QTRY_COMPARE(cursor(window), home.filePath("sub"));
+        paneOf(window)->folder()->selectOnly(-1);
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("fresh.txt")}}}));
+
+        // A relative directory uses the selection as its base. A pasted
+        // file URL still points to its own directory, even with spaces.
+        QDir(home.path()).mkpath("sub/nested");
+        for (const auto &[typed, destination] : QList<std::pair<QString, QString>>{
+                 {" nested/ ", "sub/nested"}, {" " + uri("pick") + " ", "pick"}}) {
+            replies.clear();
+            request.title = "Navigate from the save name";
+            request.name = typed;
+            window = open(request);
+            QVERIFY(window);
+            QTRY_VERIFY(listed(window).contains("sub"));
+            paneOf(window)->showItem(home.filePath("sub"));
+            QTRY_COMPARE(cursor(window), home.filePath("sub"));
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+            QTRY_COMPARE(paneOf(window)->path(), home.filePath(destination));
+            QVERIFY(replies.isEmpty());
+            window->close();
+            QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
+        }
+
+        QCOMPARE(ChooserDialog::destination(home.path(), {home.filePath("a.txt")}), home.path());
+        QCOMPARE(ChooserDialog::destination(home.path(), {home.filePath("sub"), home.filePath("pick")}), home.path());
+
         // Saving files whose name a folder here has: no file can replace a
         // folder, so it neither answers nor offers to.
         replies.clear();
@@ -1039,14 +1089,29 @@ private slots:
         window->close();
         QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
 
-        // With nothing in the way, the files go into the folder shown.
+        // Navigating leaves the selection behind and saves in the new folder.
         replies.clear();
         files.title = "Save more files";
         files.files = {"new.txt", "other.txt"};
         window = open(files);
         QVERIFY(window);
+        QTRY_VERIFY(listed(window).contains("sub"));
+        paneOf(window)->showItem(home.filePath("sub"));
+        QTRY_COMPARE(paneOf(window)->folder()->selectedPaths(), QStringList{home.filePath("sub")});
+        paneOf(window)->navigate(home.filePath("pick"));
+        QTRY_VERIFY(listed(window).contains("inner"));
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
-        QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("new.txt"), uri("other.txt")}}}));
+        QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("pick/new.txt"), uri("pick/other.txt")}}}));
+
+        replies.clear();
+        files.title = "Save several files into the selected folder";
+        window = open(files);
+        QVERIFY(window);
+        QTRY_VERIFY(listed(window).contains("sub"));
+        paneOf(window)->showItem(home.filePath("sub"));
+        QTRY_COMPARE(cursor(window), home.filePath("sub"));
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri("sub/new.txt"), uri("sub/other.txt")}}}));
 
         // A folder's name typed to save under goes into that folder, spaces
         // and all, as a file's name is kept.
