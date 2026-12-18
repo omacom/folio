@@ -17,6 +17,12 @@
 #include <utility>
 #include <fontconfig/fontconfig.h>
 
+// GIO's headers use `signals` as a struct member, which Qt defines as a
+// keyword.
+#undef signals
+#include <gio/gio.h>
+#define signals Q_SIGNALS
+
 namespace {
 
 // Used when Omarchy isn't installed: a neutral dark surface with Omarchy's
@@ -188,6 +194,10 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
 }
 
 Theme::~Theme() {
+    if (m_interfaceSettings) {
+        g_signal_handlers_disconnect_by_data(m_interfaceSettings, this);
+        g_object_unref(m_interfaceSettings);
+    }
     // Ending a read here must not start another, nor reach members
     // already gone.
     disconnect(&m_roundingProcess, nullptr, this, nullptr);
@@ -385,6 +395,36 @@ void Theme::followSystemFont() {
     // At startup Qt has already loaded the current fontconfig; only live
     // changes need to parse fontconfig and all system fonts afresh.
     readSystemFont(false);
+}
+
+void Theme::followSystemScrolling() {
+    if (m_interfaceSettings)
+        return;
+    // g_settings_new() aborts on a schema that isn't installed, so look
+    // first: without GNOME's schemas, scroll bars keep showing only while
+    // scrolling.
+    GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+    GSettingsSchema *schema = source ? g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE)
+                                     : nullptr;
+    if (!schema)
+        return;
+    const bool known = g_settings_schema_has_key(schema, "overlay-scrolling");
+    g_settings_schema_unref(schema);
+    if (!known)
+        return;
+    auto *settings = g_settings_new("org.gnome.desktop.interface");
+    m_interfaceSettings = settings;
+    const auto read = [](GSettings *settings, const gchar *, gpointer data) {
+        auto *theme = static_cast<Theme *>(data);
+        const bool shown = !g_settings_get_boolean(settings, "overlay-scrolling");
+        if (shown != theme->m_scrollBarsShown) {
+            theme->m_scrollBarsShown = shown;
+            emit theme->scrollingChanged();
+        }
+    };
+    g_signal_connect(settings, "changed::overlay-scrolling",
+                     G_CALLBACK(+static_cast<void (*)(GSettings *, const gchar *, gpointer)>(read)), this);
+    read(settings, nullptr, this);
 }
 
 bool Theme::eventFilter(QObject *watched, QEvent *event) {

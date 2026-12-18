@@ -2,10 +2,13 @@ import QtQuick
 import QtQuick.Controls
 
 // A thin scroll bar that shows while scrolling or hovered (or when its
-// policy keeps it on), and simply appears and disappears: no fading.
+// policy keeps it on), and simply appears and disappears: no fading. Where
+// the desktop turns overlay scrolling off, it stays up whenever there's more
+// to scroll.
 ScrollBar {
     id: bar
     padding: 2
+    policy: theme.scrollBarsShown ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
     contentItem: Rectangle {
         implicitWidth: 4
         implicitHeight: 4

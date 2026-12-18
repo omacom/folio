@@ -8266,6 +8266,41 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    // With the desktop's overlay scrolling off, the list's scroll bar shows
+    // without hovering it or scrolling first, and goes again when it's back on.
+    void listScrollBarFollowsOverlayScrolling()
+    {
+        GSettings *settings = memoryInterfaceSettings();
+        if (!settings)
+            QSKIP("GNOME's org.gnome.desktop.interface schema isn't installed");
+        const auto unref = qScopeGuard([&] {
+            g_settings_reset(settings, "overlay-scrolling");
+            g_object_unref(settings);
+        });
+        g_settings_set_boolean(settings, "overlay-scrolling", FALSE);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (int i = 0; i < 80; ++i)
+            write(dir.filePath(QString("file-%1.txt").arg(i, 2, 10, QChar('0'))), "x");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 640), 80);
+        QVERIFY(f.ready);
+        f.theme.followSystemScrolling();
+
+        QQuickItem *bar = findVisibleItem(f.pane, [](QQuickItem *item) {
+            return item->inherits("QQuickScrollBar") && item->property("orientation").toInt() == Qt::Vertical
+                && item->property("size").toReal() < 1;
+        });
+        QVERIFY(bar);
+        auto *thumb = bar->property("contentItem").value<QQuickItem *>();
+        QVERIFY(thumb);
+        QVERIFY(!bar->property("hovered").toBool());
+        QTRY_VERIFY(thumb->isVisible());
+
+        g_settings_set_boolean(settings, "overlay-scrolling", TRUE);
+        QTRY_VERIFY(!thumb->isVisible());
+    }
 };
 
 QTEST_MAIN(UiTests)
