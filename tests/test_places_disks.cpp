@@ -230,6 +230,43 @@ private slots:
         QCOMPARE(pins[2].toMap().value("path").toString(), local);
     }
 
+    void linkedNetworkFoldersStayInHomeAndPinsWithoutAnActiveMount()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Work/Local"));
+        const QString remote = Mounter::root() + "/smb-share:server=nas,share=projects";
+        const QString homeLink = home.filePath("Remote");
+        const QString pinLink = home.filePath("Work/Remote");
+        QCOMPARE(::symlink(QFile::encodeName(remote).constData(), QFile::encodeName(homeLink).constData()), 0);
+        QCOMPARE(::symlink("../Remote", QFile::encodeName(pinLink).constData()), 0);
+        QCOMPARE(::symlink("missing", QFile::encodeName(home.filePath("Broken")).constData()), 0);
+
+        Places places(home.path());
+        const QString local = home.filePath("Work/Local");
+        QVERIFY(places.writeBookmarks({
+            {QUrl::fromLocalFile(pinLink).toString(), pinLink, "Remote Pin"},
+            {QUrl::fromLocalFile(local).toString(), local, {}}
+        }));
+        places.refresh();
+        QStringList homes;
+        for (const auto &entry : places.places())
+            homes << entry.toMap().value("path").toString();
+        QVERIFY(homes.contains(homeLink));
+        QVERIFY(!homes.contains(home.filePath("Broken")));
+        QCOMPARE(places.pinned().size(), 2);
+        QCOMPARE(places.pinned().first().toMap().value("name").toString(), QString("Remote Pin"));
+        QVERIFY(places.movePin(pinLink, local));
+        QCOMPARE(places.pinned().last().toMap().value("path").toString(), pinLink);
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        backend.navigatePlace(pinLink);
+        QVERIFY(!backend.busy().isEmpty());
+        backend.cancelPlaceNavigation();
+        QCOMPARE(backend.path(), home.path());
+    }
+
     void sidebarMountWaitKeepsProcessingEventsAndCanBeSuperseded()
     {
         QTemporaryDir home;

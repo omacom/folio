@@ -334,7 +334,7 @@ void Backend::navigate(const QString &path, bool selectFirst) {
 // accessibility check off the window's thread, and let another navigation
 // supersede it rather than taking the user back when the mount finishes.
 void Backend::navigatePlace(const QString &path) {
-    if (!NetworkPaths::contains(path)) {
+    if (path == trashPath() || !NetworkPaths::contains(path)) {
         navigate(path);
         return;
     }
@@ -368,7 +368,7 @@ void Backend::probePlace(const QString &path, std::function<bool()> accessible, 
         m_placeProbe = {};
         setBusy({});
         if (accessible)
-            navigate(path);
+            go(path, true, Arrival::First, {}, true);
         else
             setMessage(tr("%1 isn't a folder.").arg(path));
     });
@@ -384,7 +384,7 @@ void Backend::probePlace(const QString &path, std::function<bool()> accessible, 
     watcher->setFuture(m_placeProbe);
 }
 
-bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
+bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection, bool directoryChecked) {
     cancelPlaceNavigation();
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
@@ -398,7 +398,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     }
     // A relative path (from a plugin) would be taken from wherever Folio
     // was started, which means nothing here.
-    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !QFileInfo(clean).isDir())) {
+    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || (!directoryChecked && !QFileInfo(clean).isDir()))) {
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
@@ -452,6 +452,7 @@ void Backend::moveWorkingDirectory() {
 }
 
 void Backend::open(const QString &path) {
+    cancelPlaceNavigation();
     if (path.startsWith("plugin:") && !FolderModel::isView(path)) {
         openItem(path);
         return;
@@ -565,6 +566,7 @@ void Backend::openItem(const QString &path) {
 }
 
 void Backend::mount(const QString &url, const QString &name, bool verified) {
+    cancelPlaceNavigation();
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
     // Mounted already (by Folio or another app): straight there.

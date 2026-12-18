@@ -215,7 +215,8 @@ private:
     QString trashPath() const;
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
-    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});
+    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {},
+            bool directoryChecked = false);
     void setMessage(const QString &message);
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.

@@ -13,12 +13,14 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QUrl>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QtConcurrent>
 #include <algorithm>
+#include <dirent.h>
 #include <memory>
 
 namespace {
@@ -32,8 +34,33 @@ bool inHome(const QString &path, const QString &home) {
 // Home (as refreshPlaces lists them), are already under Home.
 bool listedUnderHome(const QString &path, const QString &home, const QStringList &hidden) {
     const QString clean = QDir::cleanPath(home);
-    const QFileInfo info(path);
-    return path == clean || (inHome(path, home) && !info.isHidden() && !hidden.contains(info.fileName()));
+    const QString name = QFileInfo(path).fileName();
+    return path == clean || (inHome(path, home) && !name.startsWith('.') && !hidden.contains(name));
+}
+
+bool isSidebarDirectory(const QString &path, const QStringList &networkRoots) {
+    return NetworkPaths::contains(path, networkRoots) || QFileInfo(path).isDir();
+}
+
+QStringList homeDirectoryNames(const QString &home, const QStringList &hidden, const QStringList &networkRoots) {
+    DIR *dir = ::opendir(QFile::encodeName(home).constData());
+    if (!dir)
+        return {};
+    const auto close = qScopeGuard([dir] { ::closedir(dir); });
+    const QDir homeDir(home);
+    QStringList names;
+    while (const auto *entry = ::readdir(dir)) {
+        if (entry->d_name[0] == '.')
+            continue;
+        const QString name = QFile::decodeName(entry->d_name);
+        if (hidden.contains(name))
+            continue;
+        if (entry->d_type == DT_DIR
+            || ((entry->d_type == DT_LNK || entry->d_type == DT_UNKNOWN)
+                && isSidebarDirectory(homeDir.filePath(name), networkRoots)))
+            names << name;
+    }
+    return names;
 }
 
 // Home's folders read capitalized there, as the XDG ones are: go as Go,
@@ -132,7 +159,7 @@ QVariantList Places::pinnedBookmarks(const QList<FolioBookmark> &bookmarks, cons
         // A saved network pin need not be online to be shown. stat() here
         // would wake automounts, blocking startup and each sidebar refresh.
         if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
-            || (!NetworkPaths::contains(entry.localPath, networkRoots) && !QFileInfo(entry.localPath).isDir()))
+            || !isSidebarDirectory(entry.localPath, networkRoots))
             continue;
         seen << entry.localPath;
         const QString label = entry.label.trimmed();
@@ -192,7 +219,8 @@ void Places::refreshPlaces() {
         {userDirectory(QStandardPaths::MoviesLocation, "Videos"), "videos"},
     };
 
-    QStringList names = QDir(m_home).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort);
+    m_hidden = readHidden();
+    QStringList names = homeDirectoryNames(m_home, m_hidden, NetworkPaths::roots());
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -200,8 +228,6 @@ void Places::refreshPlaces() {
         const int cmp = collator.compare(a, b);
         return cmp != 0 ? cmp < 0 : a < b;
     });
-    m_hidden = readHidden();
-    names.removeIf([&](const QString &name) { return m_hidden.contains(name); });
     // Capitalize home folders unless two visible ones would share a label
     // (e.g. Work and work), in which case keep their exact names.
     QHash<QString, int> labelCounts;
@@ -504,9 +530,10 @@ void Places::unpin(const QString &path) {
 bool Places::movePin(const QString &path, const QString &destination) {
     const QString fromPath = QDir::cleanPath(path);
     const QString toPath = QDir::cleanPath(destination);
+    const QStringList networkRoots = NetworkPaths::roots();
     auto isPin = [&](const QString &candidate) {
         return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
+               && isSidebarDirectory(candidate, networkRoots);
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
