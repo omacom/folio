@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QEventLoopLocker>
+#include <QMutex>
 #include <QObject>
 #include <QSet>
 #include <QStringList>
@@ -29,6 +30,9 @@ class FileOps : public QObject {
     Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
     Q_PROPERTY(int cutCount READ cutCount NOTIFY clipboardChanged)
     Q_PROPERTY(QVariantMap clash READ clash NOTIFY clashChanged)
+    // The archive whose password is needed before it can be extracted:
+    // {name, wrong (the last one given didn't open it)}, or empty.
+    Q_PROPERTY(QVariantMap lockedArchive READ lockedArchive NOTIFY lockedArchiveChanged)
     Q_PROPERTY(QString undoName READ undoName NOTIFY historyChanged)
     // The copies and moves waiting for the work under way to finish, each
     // said as what it will do ("Copy a.mov to Footage"), in their order.
@@ -62,6 +66,13 @@ public:
         // Bytes copied so far, and total bytes to copy (-1 while measuring
         // folders before copying starts, 0 when not measured in bytes).
         std::atomic<qint64> bytes = 0, totalBytes = 0;
+        // An archive waiting for its password (its name, and whether the one
+        // given before was wrong), and the answer, all under the mutex. With
+        // its pane closed there's no one to ask.
+        mutable QMutex mutex;
+        QString locked, password;
+        bool wrongPassword = false;
+        std::atomic<bool> unattended = false;
         // A single folder counts what's in it as its items, set by the
         // worker once it has listed it.
         QString countIn;
@@ -145,6 +156,12 @@ public:
     // Unpacks each archive beside itself: an archive of one item gives
     // that item, one of several a folder named after the archive.
     Q_INVOKABLE void extract(const QStringList &paths);
+    QVariantMap lockedArchive() const { return m_lockedArchive; }
+    // The password lockedArchive waits for; cancel() gives none.
+    Q_INVOKABLE void answerPassword(const QString &password);
+    // The first part of an archive in parts ("a.part2.rar" is read from
+    // "a.part1.rar"), when it's there; any other path as it is.
+    static QString firstPart(const QString &path);
     // Whether these are all files of one's own that can be made to run or
     // not: never a folder, whose x means something else, nor a link.
     Q_INVOKABLE bool canSetExecutable(const QStringList &paths) const;
@@ -350,6 +367,7 @@ signals:
     // A notification about this work was clicked: its window comes forward.
     void activateRequested();
     void clashChanged();
+    void lockedArchiveChanged();
     void historyChanged();
     void queuedChanged();
     void dropHintChanged();
@@ -367,6 +385,7 @@ signals:
 private:
     void setBusy(const QString &busy);
     void setProgress(qreal progress);
+    void setLockedArchive(const QVariantMap &locked);
     void deleteIfDone();
     // What a piece of work takes part in beside other panes' (see
     // canStart()): file work, an undo or redo, or changing a drive.
@@ -450,6 +469,7 @@ private:
     DropAction m_hoverUnkeyed = Copies;
     QString m_dropHint;
     QTimer m_hoverKeys;
+    QVariantMap m_lockedArchive;
     // The clipboard's cut items, read once each time it changes.
     QSet<QString> m_cut;
     std::shared_ptr<Job> m_job;

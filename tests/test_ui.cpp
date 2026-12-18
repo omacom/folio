@@ -4297,6 +4297,49 @@ private slots:
         host.window->close();
     }
 
+    void archivePasswordDialogAsksAndAnswers()
+    {
+        if (QStandardPaths::findExecutable("7z").isEmpty() || QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Archives with a password need 7z and bsdtar.");
+        QTemporaryDir dir;
+        write(dir.filePath("a.txt"), "secret");
+        QCOMPARE(QProcess::execute("7z", {"a", "-bso0", "-px", dir.filePath("locked.7z"), dir.filePath("a.txt")}), 0);
+        QFile::remove(dir.filePath("a.txt"));
+
+        FileOps fileOps;
+        Theme theme(slotConfig->filePath("theme"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/ArchivePassword.qml"),
+                                         QStringLiteral("!!fileOps.lockedArchive.name"), true);
+        QVERIFY(host.window && host.fallback->hasActiveFocus());
+        const auto field = [&] { return host.window->activeFocusItem(); };
+
+        // It takes the keyboard, and Escape stops the extraction.
+        fileOps.extract({dir.filePath("locked.7z")});
+        QTRY_VERIFY(field() && field()->objectName() == "archivePassword");
+        QTest::keyClick(host.window, Qt::Key_Escape);
+        QTRY_VERIFY(fileOps.busy().isEmpty() && host.fallback->hasActiveFocus());
+
+        // Return with nothing typed isn't an answer; after a wrong one it
+        // asks again from an empty field.
+        fileOps.extract({dir.filePath("locked.7z")});
+        QTRY_VERIFY(field() && field()->objectName() == "archivePassword");
+        QTest::keyClick(host.window, Qt::Key_Return);
+        QVERIFY(!fileOps.lockedArchive().isEmpty());
+        QTest::keyClick(host.window, Qt::Key_Y);
+        QTest::keyClick(host.window, Qt::Key_Return);
+        QTRY_VERIFY(fileOps.lockedArchive().value("wrong").toBool());
+        QTRY_VERIFY(field() && field()->objectName() == "archivePassword");
+        QCOMPARE(field()->property("text").toString(), QString());
+        QTest::keyClick(host.window, Qt::Key_X);
+        QTest::keyClick(host.window, Qt::Key_Return);
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("a.txt")));
+        QTRY_VERIFY(host.fallback->hasActiveFocus());
+        host.window->close();
+    }
+
     void fileMenuPassesResolvedMimeToAppsForAndDefaultAppName()
     {
         QTemporaryDir home;
@@ -4838,6 +4881,7 @@ private slots:
                     signal drivesChanged()
                     property string busy: ""
                     property var clash: ({})
+                    property var lockedArchive: ({})
                     property bool canPaste: false
                     property string undoName: ""
                     function shiftHeld() { return win.shiftDown }
