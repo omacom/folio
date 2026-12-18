@@ -8271,10 +8271,14 @@ private slots:
     {
         QTemporaryDir data, home;
         const auto restore = dataHomeAt(data.path());
-        QVERIFY(QDir().mkpath(data.filePath("Trash/files/old-folder")));
+        const QString prefix = QFileInfo(data.path()).fileName() + "-";
+        const QString folderName = prefix + "old-folder";
+        const QString fileName = prefix + "notes.txt";
+        const QString trash = data.filePath("Trash/files");
+        QVERIFY(QDir().mkpath(trash + "/" + folderName));
         QVERIFY(QDir().mkpath(data.filePath("Trash/info")));
 
-        const QString trashedFile = data.filePath("Trash/files/notes.txt");
+        const QString trashedFile = trash + "/" + fileName;
         write(trashedFile, "hello");
         const QDateTime oldMtime(QDate(2020, 1, 2), QTime(8, 0));
         {
@@ -8282,9 +8286,9 @@ private slots:
             QVERIFY(f.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
             QVERIFY(f.setFileTime(oldMtime, QFileDevice::FileModificationTime));
         }
-        write(data.filePath("Trash/info/notes.txt.trashinfo"),
+        write(data.filePath("Trash/info/" + fileName + ".trashinfo"),
               "[Trash Info]\nPath=/tmp/notes.txt\nDeletionDate=2025-11-10T14:25:00\n");
-        write(data.filePath("Trash/info/old-folder.trashinfo"),
+        write(data.filePath("Trash/info/" + folderName + ".trashinfo"),
               "[Trash Info]\nPath=/tmp/old-folder\nDeletionDate=2025-11-12T09:15:00\n");
 
         Backend backend(home.path());
@@ -8300,14 +8304,19 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("plugins", plugins.get());
 
-        const QString trash = data.filePath("Trash/files");
         backend.navigate(trash);
+        // Trash also reads mounted volumes, so only show the test's fixtures.
+        backend.folder()->setNarrow(prefix);
         QTRY_COMPARE(backend.folder()->count(), 2);
         QCOMPARE(backend.folder()->sortMode(), QString("modified"));
         // Most recently deleted (old-folder on Nov 12) comes before notes.txt (Nov 10).
-        QCOMPARE(backend.folder()->get(0).value("name").toString(), QString("old-folder"));
-        QCOMPARE(backend.folder()->get(1).value("name").toString(), QString("notes.txt"));
+        QCOMPARE(backend.folder()->get(0).value("name").toString(), folderName);
+        QCOMPARE(backend.folder()->get(1).value("name").toString(), fileName);
 
+        const QLocale dateLocale(translator.dateLocale());
+        const QString folderDate = dateLocale.toString(QDate(2025, 11, 12), QLocale::ShortFormat);
+        const QString fileDate = dateLocale.toString(QDate(2025, 11, 10), QLocale::ShortFormat);
+        const QString fileMtime = dateLocale.toString(oldMtime.date(), QLocale::ShortFormat);
         // Verify both FolderList (FileRow) and FolderGrid (FileTile) bind the deleted role
         // and display DeletionDate instead of the 2020 mtime.
         for (const QString &viewType : {QString("FolderList"), QString("FolderGrid")}) {
@@ -8342,9 +8351,9 @@ private slots:
             QTRY_VERIFY(!textsIn(0).isEmpty() && !textsIn(1).isEmpty());
             const QString folderText = textsIn(0).join(" | ");
             const QString fileText = textsIn(1).join(" | ");
-            QVERIFY2(folderText.contains("25") && !folderText.contains("20"),
+            QVERIFY2(folderText.contains(folderDate),
                      qPrintable(viewType + " folder: " + folderText));
-            QVERIFY2(fileText.contains("25") && !fileText.contains("20"),
+            QVERIFY2(fileText.contains(fileDate) && !fileText.contains(fileMtime),
                      qPrintable(viewType + " file: " + fileText));
         }
     }
