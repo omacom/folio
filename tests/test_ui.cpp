@@ -5573,6 +5573,375 @@ private slots:
         QTRY_VERIFY(outerV->property("contentY").toReal() > beforeOuterV + 50);
     }
 
+    void kineticScrollClearsDragStateOnScrollEnd()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            import Folio 1.0
+            Window {
+                width: 300; height: 200; visible: true
+                Flickable {
+                    id: outer
+                    objectName: "outer"
+                    anchors.fill: parent
+                    contentWidth: 4000
+                    contentHeight: height
+                    acceptedButtons: Qt.NoButton
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 1800
+                    maximumFlickVelocity: 5000
+                    KineticScroll { target: outer; horizontal: true }
+                    Flickable {
+                        id: inner
+                        objectName: "inner"
+                        width: 4000; height: parent.height
+                        contentWidth: width
+                        contentHeight: 6000
+                        acceptedButtons: Qt.NoButton
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickDeceleration: 1800
+                        maximumFlickVelocity: 5000
+                        KineticScroll { target: inner }
+                        ScrollBar.vertical: ScrollBar { objectName: "vbar" }
+                    }
+                }
+            }
+        )", QUrl("file:///KineticScrollEndStateTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *outer = window->findChild<QQuickItem *>("outer");
+        auto *inner = window->findChild<QQuickItem *>("inner");
+        auto *vbar = window->findChild<QQuickItem *>("vbar");
+        QVERIFY(outer && inner && vbar);
+
+        const QPointF center(150, 100);
+        QPointingDevice pad(QStringLiteral("touchpad"), 4244, QInputDevice::DeviceType::TouchPad,
+                            QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position, 1, 0);
+        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, Qt::ScrollPhase phase,
+                                   Qt::MouseEventSource source, quint64 ts) {
+            QWheelEvent ev(center, window->mapToGlobal(center), pixelDelta, angleDelta,
+                           Qt::NoButton, Qt::NoModifier, phase, false, source, &pad);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+        const auto swipe = [&](QPoint step, int updates, quint64 &ts) {
+            sendWheel(QPoint(), QPoint(), Qt::ScrollBegin, Qt::MouseEventNotSynthesized, ts);
+            sendWheel(step, step * 12, Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, ts);
+            for (int i = 0; i < updates; ++i) {
+                ts += 8;
+                sendWheel(step, step * 12, Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, ts);
+            }
+            ts += 8;
+            sendWheel(QPoint(), QPoint(), Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem, ts);
+        };
+
+        // 1) A coasting vertical touchpad flick must let Flickable finish its
+        // ScrollEnd drag state so dragging clears immediately and moving /
+        // ScrollBar.active clear once the coast finishes.
+        quint64 ts = 1000;
+        outer->setProperty("contentX", 1500);
+        inner->setProperty("contentY", 500);
+        swipe(QPoint(0, -10), 6, ts);
+        const qreal afterLiftY = inner->property("contentY").toReal();
+        QVERIFY(inner->property("flicking").toBool());
+        QVERIFY(!inner->property("dragging").toBool());
+        QTRY_VERIFY(inner->property("contentY").toReal() > afterLiftY + 80);
+        QTRY_VERIFY(!inner->property("flicking").toBool());
+        QVERIFY(!inner->property("moving").toBool());
+        QVERIFY(!inner->property("dragging").toBool());
+        QVERIFY(!vbar->property("active").toBool());
+
+        // 2) After a vertical flick has finished, a horizontal swipe over the
+        // nested column must immediately scroll the outer horizontal Flickable
+        // instead of being swallowed by a stuck inner.moving state.
+        ts += 200;
+        const qreal beforeHorizX = outer->property("contentX").toReal();
+        swipe(QPoint(20, 0), 6, ts);
+        const qreal afterHorizSwipeX = outer->property("contentX").toReal();
+        QVERIFY2(afterHorizSwipeX < beforeHorizX - 60,
+                 qPrintable(QString("horizontal swipe moved outer by only %1 px").arg(beforeHorizX - afterHorizSwipeX)));
+        QTRY_VERIFY(outer->property("contentX").toReal() < afterHorizSwipeX - 80);
+        QTRY_VERIFY(!outer->property("flicking").toBool());
+        QVERIFY(!outer->property("moving").toBool());
+        QVERIFY(!outer->property("dragging").toBool());
+
+        // 3) Even while inner is still coasting vertically, a horizontal swipe
+        // cancels the vertical coast cleanly (clearing inner.moving) and scrolls
+        // outer immediately.
+        ts += 200;
+        inner->setProperty("contentY", 500);
+        outer->setProperty("contentX", 1500);
+        swipe(QPoint(0, -15), 6, ts);
+        QVERIFY(inner->property("flicking").toBool());
+        QTest::qWait(80);
+        ts += 80;
+        QVERIFY(inner->property("flicking").toBool());
+        const qreal beforeMidHorizX = outer->property("contentX").toReal();
+        swipe(QPoint(20, 0), 6, ts);
+        const qreal afterMidHorizX = outer->property("contentX").toReal();
+        QVERIFY2(afterMidHorizX < beforeMidHorizX - 60,
+                 qPrintable(QString("mid-coast horizontal swipe moved outer by only %1 px")
+                                .arg(beforeMidHorizX - afterMidHorizX)));
+        QTRY_VERIFY(!outer->property("flicking").toBool());
+        QVERIFY(!outer->property("moving").toBool());
+
+        // 4) Second vertical swipe in the same direction, reverse swipe, and
+        // two-finger rest while coasting continue to work cleanly.
+        ts += 200;
+        inner->setProperty("contentY", 500);
+        swipe(QPoint(0, -20), 6, ts);
+        QTest::qWait(80);
+        ts += 80;
+        QVERIFY(inner->property("flicking").toBool());
+        const qreal beforeSecondY = inner->property("contentY").toReal();
+        swipe(QPoint(0, -20), 6, ts);
+        const qreal afterSecondSwipeY = inner->property("contentY").toReal();
+        QVERIFY(afterSecondSwipeY > beforeSecondY + 60);
+        QTRY_VERIFY(inner->property("contentY").toReal() > afterSecondSwipeY + 80);
+
+        // Two-finger rest stops coasting cleanly with moving/dragging cleared.
+        ts += 80;
+        sendWheel(QPoint(), QPoint(), Qt::ScrollBegin, Qt::MouseEventNotSynthesized, ts);
+        ts += 16;
+        sendWheel(QPoint(), QPoint(), Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem, ts);
+        QVERIFY(!inner->property("flicking").toBool());
+        QVERIFY(!inner->property("moving").toBool());
+        QVERIFY(!inner->property("dragging").toBool());
+
+        // Reverse swipe while coasting downward immediately scrolls upward and coasts up.
+        ts += 80;
+        inner->setProperty("contentY", 2000);
+        swipe(QPoint(0, -20), 6, ts);
+        QTest::qWait(80);
+        ts += 80;
+        QVERIFY(inner->property("flicking").toBool());
+        const qreal beforeReverseY = inner->property("contentY").toReal();
+        swipe(QPoint(0, 20), 6, ts);
+        const qreal afterReverseSwipeY = inner->property("contentY").toReal();
+        QVERIFY(afterReverseSwipeY < beforeReverseY - 60);
+        QTRY_VERIFY(inner->property("contentY").toReal() < afterReverseSwipeY - 80);
+        QMetaObject::invokeMethod(inner, "cancelFlick");
+        QVERIFY(!inner->property("moving").toBool());
+    }
+
+    void kineticScrollHandlesDuplicateWaylandScrollEnd()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            import Folio 1.0
+            Window {
+                width: 300; height: 200; visible: true
+                Flickable {
+                    id: outer
+                    objectName: "outer"
+                    anchors.fill: parent
+                    contentWidth: 4000
+                    contentHeight: height
+                    acceptedButtons: Qt.NoButton
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickDeceleration: 1800
+                    maximumFlickVelocity: 5000
+                    KineticScroll { target: outer; horizontal: true }
+                    ListView {
+                        id: inner
+                        objectName: "inner"
+                        x: 1500
+                        width: 300; height: parent.height
+                        model: 400
+                        acceptedButtons: Qt.NoButton
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickDeceleration: 1800
+                        maximumFlickVelocity: 5000
+                        cacheBuffer: 0
+                        reuseItems: true
+                        delegate: Item { width: inner.width; height: 28 }
+                        KineticScroll { target: inner }
+                        ScrollBar.vertical: ScrollBar { objectName: "vbar" }
+                    }
+                }
+            }
+        )", QUrl("file:///KineticScrollDuplicateScrollEndTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *outer = window->findChild<QQuickItem *>("outer");
+        auto *inner = window->findChild<QQuickItem *>("inner");
+        QVERIFY(outer && inner);
+
+        const QPointF center(150, 100);
+        QPointingDevice pad(QStringLiteral("touchpad"), 4245, QInputDevice::DeviceType::TouchPad,
+                            QPointingDevice::PointerType::Finger,
+                            QInputDevice::Capability::Scroll | QInputDevice::Capability::Position, 10, 0);
+        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, Qt::ScrollPhase phase,
+                                   Qt::MouseEventSource source, quint64 ts) {
+            QWheelEvent ev(center, window->mapToGlobal(center), pixelDelta, angleDelta,
+                           Qt::NoButton, Qt::NoModifier, phase, false, source, &pad);
+            ev.setTimestamp(ts);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+        // Match QWindowSystemInterface::handleWheelEvent() on Wayland: a zero-delta
+        // ScrollBegin or ScrollEnd falls through the single-axis shortcuts and
+        // dispatches two consecutive QWheelEvents with the same timestamp.
+        const auto sendSplitPhase = [&](Qt::ScrollPhase phase, Qt::MouseEventSource source, quint64 ts) {
+            sendWheel(QPoint(), QPoint(), phase, source, ts);
+            sendWheel(QPoint(), QPoint(), phase, source, ts);
+        };
+        const auto swipe = [&](QPoint step, int updates, quint64 &ts) {
+            sendSplitPhase(Qt::ScrollBegin, Qt::MouseEventNotSynthesized, ts);
+            sendWheel(step, step * 12, Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, ts);
+            for (int i = 1; i < updates; ++i) {
+                ts += 8;
+                sendWheel(step, step * 12, Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, ts);
+            }
+            ts += 16;
+            sendSplitPhase(Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem, ts);
+        };
+
+        // 1) Consecutive mid-coast same-direction and reverse swipes must keep
+        // coasting instead of dead-stopping when the previous flick was interrupted
+        // at a fractional contentY and Qt dispatches the duplicate ScrollEnd.
+        quint64 ts = 2000;
+        outer->setProperty("contentX", 1500);
+        inner->setProperty("contentY", 0);
+        swipe(QPoint(0, -14), 8, ts);
+        QVERIFY(inner->property("flicking").toBool());
+        QTRY_VERIFY(inner->property("contentY").toReal() != std::round(inner->property("contentY").toReal()));
+        QTest::qWait(50);
+        ts += 80;
+        QVERIFY(inner->property("flicking").toBool());
+
+        const qreal beforeSecondY = inner->property("contentY").toReal();
+        swipe(QPoint(0, -10), 10, ts);
+        const qreal afterSecondSwipeY = inner->property("contentY").toReal();
+        QVERIFY(afterSecondSwipeY > beforeSecondY + 40);
+        QVERIFY2(inner->property("flicking").toBool(), "second mid-coast swipe stopped instead of coasting");
+        QTRY_VERIFY2(inner->property("contentY").toReal() > afterSecondSwipeY + 60,
+                     qPrintable(QString("second swipe coasted only %1 px")
+                                    .arg(inner->property("contentY").toReal() - afterSecondSwipeY)));
+
+        // Third swipe mid-coast must also coast (no alternating dead-stop).
+        ts += 80;
+        const qreal beforeThirdY = inner->property("contentY").toReal();
+        swipe(QPoint(0, -10), 10, ts);
+        const qreal afterThirdSwipeY = inner->property("contentY").toReal();
+        QVERIFY(afterThirdSwipeY > beforeThirdY + 40);
+        QVERIFY(inner->property("flicking").toBool());
+        QTRY_VERIFY(inner->property("contentY").toReal() > afterThirdSwipeY + 60);
+
+        // Reverse swipe mid-coast must immediately scroll and coast upward.
+        ts += 80;
+        const qreal beforeReverseY = inner->property("contentY").toReal();
+        swipe(QPoint(0, 12), 10, ts);
+        const qreal afterReverseSwipeY = inner->property("contentY").toReal();
+        QVERIFY(afterReverseSwipeY < beforeReverseY - 40);
+        QVERIFY(inner->property("flicking").toBool());
+        QTRY_VERIFY(inner->property("contentY").toReal() < afterReverseSwipeY - 60);
+
+        // 2) Duplicate ScrollEnd must not wipe m_coasting: while inner is actively
+        // coasting vertically, a horizontal swipe must cancel inner's coast on
+        // ScrollBegin and scroll outer immediately.
+        ts += 100;
+        outer->setProperty("contentX", 1500);
+        inner->setProperty("contentY", 500);
+        swipe(QPoint(0, -15), 6, ts);
+        QVERIFY(inner->property("flicking").toBool());
+        QTest::qWait(80);
+        ts += 80;
+        QVERIFY(inner->property("flicking").toBool());
+        const qreal beforeMidHorizX = outer->property("contentX").toReal();
+        swipe(QPoint(20, 0), 6, ts);
+        const qreal afterMidHorizX = outer->property("contentX").toReal();
+        QVERIFY2(afterMidHorizX < beforeMidHorizX - 40,
+                 qPrintable(QString("mid-coast horizontal swipe moved outer by only %1 px")
+                                .arg(beforeMidHorizX - afterMidHorizX)));
+        QVERIFY(outer->property("flicking").toBool());
+        QTest::qWait(80);
+        ts += 80;
+
+        // Horizontal repeat swipe while outer is mid-coast must also keep coasting.
+        const qreal beforeSecondHorizX = outer->property("contentX").toReal();
+        swipe(QPoint(20, 0), 6, ts);
+        const qreal afterSecondHorizX = outer->property("contentX").toReal();
+        QVERIFY(afterSecondHorizX < beforeSecondHorizX - 40);
+        QVERIFY(outer->property("flicking").toBool());
+        QTRY_VERIFY(outer->property("contentX").toReal() < afterSecondHorizX - 60);
+        QMetaObject::invokeMethod(outer, "cancelFlick");
+
+        // 3) Duplicate ScrollEnd must not run returnToBounds() after flick()
+        // starts on a short fast swipe from the top or bottom bound (where
+        // dragStartOffset leaves contentY at the bound when ScrollEnd arrives).
+        ts += 200;
+        outer->setProperty("contentX", 1500);
+        inner->setProperty("contentY", 0);
+        swipe(QPoint(0, -15), 2, ts);
+        QVERIFY(inner->property("flicking").toBool());
+        QTRY_VERIFY2(inner->property("contentY").toReal() > 50,
+                     qPrintable(QString("short fast flick from top bound coasted only %1 px")
+                                    .arg(inner->property("contentY").toReal())));
+        QMetaObject::invokeMethod(inner, "cancelFlick");
+
+        ts += 200;
+        const qreal maxY = inner->property("contentHeight").toReal() - inner->property("height").toReal();
+        inner->setProperty("contentY", maxY);
+        swipe(QPoint(0, 15), 2, ts);
+        QVERIFY(inner->property("flicking").toBool());
+        QTRY_VERIFY2(inner->property("contentY").toReal() < maxY - 50,
+                     qPrintable(QString("short fast flick from bottom bound coasted only %1 px")
+                                    .arg(maxY - inner->property("contentY").toReal())));
+        QMetaObject::invokeMethod(inner, "cancelFlick");
+
+        // 4) The duplicate-ScrollEnd guard is one-shot and timestamp-matched so
+        // it never swallows a legitimate later gesture's ScrollEnd:
+        // a) two-finger rest stops coasting and clears moving/dragging cleanly.
+        ts += 200;
+        inner->setProperty("contentY", 500);
+        swipe(QPoint(0, -15), 6, ts);
+        QTest::qWait(60);
+        ts += 60;
+        QVERIFY(inner->property("flicking").toBool());
+        sendSplitPhase(Qt::ScrollBegin, Qt::MouseEventNotSynthesized, ts);
+        ts += 16;
+        sendSplitPhase(Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem, ts);
+        QVERIFY(!inner->property("flicking").toBool());
+        QVERIFY(!inner->property("moving").toBool());
+        QVERIFY(!inner->property("dragging").toBool());
+
+        // b) Even before a duplicate ScrollEnd has been seen, a later ScrollEnd
+        // with a different timestamp is not treated as the companion event and
+        // reaches Flickable normally.
+        ts += 100;
+        inner->setProperty("contentY", 500);
+        sendWheel(QPoint(), QPoint(), Qt::ScrollBegin, Qt::MouseEventNotSynthesized, ts);
+        sendWheel(QPoint(0, -15), QPoint(0, -180), Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, ts);
+        for (int i = 1; i < 6; ++i) {
+            ts += 8;
+            sendWheel(QPoint(0, -15), QPoint(0, -180), Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem, ts);
+        }
+        ts += 16;
+        sendWheel(QPoint(), QPoint(), Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem, ts);
+        QVERIFY(inner->property("flicking").toBool());
+        QTRY_VERIFY(inner->property("contentY").toReal() != std::round(inner->property("contentY").toReal()));
+        // Mid-coast contentY is fractional, so an unswallowed ScrollEnd snaps
+        // it via returnToBounds() and stops the flick.
+        sendWheel(QPoint(), QPoint(), Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem, ts + 60);
+        QVERIFY(!inner->property("flicking").toBool());
+        QVERIFY(!inner->property("moving").toBool());
+        QVERIFY(!inner->property("dragging").toBool());
+    }
+
     void viewButtonsCycleViewAndShortcuts()
     {
         QTemporaryDir dir;

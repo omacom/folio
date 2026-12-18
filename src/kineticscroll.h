@@ -8,6 +8,8 @@
 #include <QVariantAnimation>
 #include <QVector>
 
+#include <optional>
+
 // Adds kinetic momentum after touchpad scroll gestures (Qt::ScrollEnd) and
 // smooth easing for discrete mouse-wheel notches on a Flickable (ListView,
 // GridView, or horizontal columns Flickable). Ctrl+wheel is left untouched
@@ -54,4 +56,6 @@ private:
     qreal m_lastAnimatedValue = 0;
     bool m_animatingHorizontal = false;
     bool m_coasting = false;
+    std::optional<ulong> m_duplicateScrollEndTimestamp;
+    const QEvent *m_forwardingEvent = nullptr;
 };
