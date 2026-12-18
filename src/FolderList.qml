@@ -4,7 +4,8 @@ import QtQuick.Controls
 // The folder as a list, and a tree, as in the Finder: name, size and date
 // (the date, then the size, step aside in a narrow window), and an arrow on
 // each folder that opens it in place, its items listed under it a level
-// in. No headings: the sort menu and S sort it.
+// in. Sorted by date, it is headed in groups, as Windows does: Today,
+// Yesterday, Earlier this week, Last week and on to A long time ago.
 FileListView {
     id: list
 
@@ -24,12 +25,118 @@ FileListView {
     property real zoom: 1
     readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
     // The rows reflow, so bring the cursor's row back into view.
-    onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
+    onRowHeightChanged: {
+        relayOut()
+        Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
+    }
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
     Keys.onPressed: (event) => selecting.handleKey(event)
 
-    Band { view: list; rowHeight: list.rowHeight }
+    // Sorted by date, the rows are headed by when they were changed. The
+    // headings are ListView sections on the model's dateGroup.
+    readonly property bool grouped: backend.folder.sortMode === "modified" || backend.folder.sortMode === "oldest"
+    readonly property int headingHeight: Math.round(30 * theme.textScale)
+    readonly property var headings: ({
+        "folders": qsTr("Folders"),
+        "later": qsTr("Later"),
+        "today": qsTr("Today"),
+        "yesterday": qsTr("Yesterday"),
+        "week": qsTr("Earlier this week"),
+        "lastWeek": qsTr("Last week"),
+        "month": qsTr("Earlier this month"),
+        "lastMonth": qsTr("Last month"),
+        "year": qsTr("Earlier this year"),
+        "older": qsTr("A long time ago")
+    })
+    section.property: grouped ? "dateGroup" : ""
+    section.criteria: ViewSection.FullString
+    section.delegate: Item {
+        id: sectionItem
+        // Qt hands headings it made before to other groups, updating
+        // `section` but not a property declared here (Qt 6.12).
+        readonly property string group: section
+        width: list.width
+        height: group ? list.headingHeight : 0
+        visible: !!group
+        FolioText {
+            id: heading
+            anchors.left: parent.left
+            anchors.leftMargin: 14
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Math.round(6 * theme.textScale)
+            text: list.headings[sectionItem.group] || ""
+            size: 12
+            color: theme.accent
+            font.bold: true
+        }
+        Rectangle {
+            anchors.left: heading.right
+            anchors.leftMargin: 10
+            anchors.right: parent.right
+            anchors.rightMargin: 14
+            anchors.verticalCenter: heading.verticalCenter
+            height: 1
+            color: theme.secondaryForeground
+            opacity: 0.3
+        }
+    }
+    // Where each row starts once headings sit between them, for the band.
+    property var rowTops: []
+    function layOutRows() {
+        if (!grouped) {
+            rowTops = []
+            return
+        }
+        const groups = backend.folder.dateGroups()
+        const tops = new Array(groups.length)
+        let y = 0
+        for (let i = 0; i < groups.length; ++i) {
+            if (groups[i] && (i === 0 || groups[i] !== groups[i - 1]))
+                y += headingHeight
+            tops[i] = y
+            y += rowHeight
+        }
+        rowTops = tops
+    }
+    function relayOut() { Qt.callLater(layOutRows) }
+    onGroupedChanged: relayOut()
+    onHeadingHeightChanged: relayOut()
+    Component.onCompleted: relayOut()
+    Connections {
+        target: backend.folder
+        function onModelReset() { list.relayOut() }
+        function onRowsInserted() { list.relayOut() }
+        function onRowsRemoved() { list.relayOut() }
+        function onRowsMoved() { list.relayOut() }
+        function onLayoutChanged() { list.relayOut() }
+        function onDataChanged() { list.relayOut() }
+    }
+    function rowTop(i) { return i < rowTops.length ? rowTops[i] : i * rowHeight }
+
+    Band {
+        view: list
+        rowHeight: list.grouped ? 0 : list.rowHeight
+        rectOf: list.grouped
+            ? (i) => Qt.rect(0, list.rowTop(i), list.width, list.rowHeight)
+            : (i) => Qt.rect(0, i * list.rowHeight, list.width, list.rowHeight)
+        rangeFor: (area) => {
+            // The first row ending below the band's top, to the last
+            // starting above its bottom.
+            const last = list.count - 1
+            if (last < 0)
+                return [0, -1]
+            let lo = 0, hi = last
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1
+                if (list.rowTop(mid) + list.rowHeight <= area.y) lo = mid + 1; else hi = mid
+            }
+            let end = lo
+            while (end < last && list.rowTop(end + 1) < area.y + area.height)
+                ++end
+            return [lo, end]
+        }
+    }
 
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item

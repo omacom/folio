@@ -62,6 +62,11 @@ public:
         IconRole,
         DepthRole,
         ExpandedRole,
+        // When it was changed, as a group the list heads it with in a date
+        // order ("today", "yesterday", ... see dateGroup()); "folders" for a
+        // folder kept ahead of the files. An item in a folder opened in place
+        // goes with its folder.
+        DateGroupRole,
     };
 
     struct Entry {
@@ -175,6 +180,14 @@ public:
     // it's -1 (unknown).
     static int itemCount(const QString &folder, bool showHidden, const std::function<bool()> &stop = {});
     static QStringList sortModes();
+    // The group a date falls in, seen from `today`, as Windows heads a list
+    // sorted by date: "later" (a date to come), "today", "yesterday", "week"
+    // (earlier this week), "lastWeek", "month" (earlier this month),
+    // "lastMonth", "year" (earlier this year) or "older"; "" for no date.
+    // Weeks start on the locale's first day.
+    static QString dateGroup(const QDateTime &when, const QDate &today, const QLocale &locale = QLocale());
+    // Every row's DateGroupRole, for laying out the list's headings.
+    Q_INVOKABLE QStringList dateGroups() const;
     static void sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale = QLocale(),
                             bool foldersFirst = false);
     // The order sortEntries() sorts by: whether `a` comes before `b`.
@@ -259,6 +272,7 @@ signals:
     void expandFailed(const QString &message);
 
 private:
+    QString dateGroupAt(int row, const QDate &today) const;
     void setLoading(bool loading);
     void loadPath();
     // A search of the folder and below, its matches shown as they're found.
