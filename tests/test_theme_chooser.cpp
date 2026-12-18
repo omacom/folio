@@ -1,5 +1,6 @@
 #include "test_helpers.h"
 
+#include <QClipboard>
 #include <QDBusConnection>
 #include <QDBusMetaType>
 #include <QDBusServer>
@@ -3317,6 +3318,388 @@ private slots:
         QPointer<QQuickWindow> closingSingle(singleWin);
         singleWin->close();
         QTRY_VERIFY(!closingSingle);
+    }
+
+    void chooserPathBarPastedFilePath()
+    {
+        QTemporaryDir home, plugins;
+        QVERIFY(QDir(home.path()).mkpath("Downloads"));
+        QVERIFY(QDir(home.path()).mkpath("work/logs/sub"));
+        QVERIFY(QDir(home.path()).mkpath("work/cached"));
+        const QString archive = home.filePath("Downloads/archive.tar.gz");
+        const QString logFile = home.filePath("work/logs/hyprland-repro.log");
+        const QString picFile = home.filePath("work/logs/other.png");
+        const QString dotFile = home.filePath("work/logs/.hidden.log");
+        write(archive, "archive");
+        write(logFile, "log");
+        write(picFile, "png");
+        write(dotFile, "secret");
+        write(home.filePath("work/cached/aaa.txt"), "a");
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+
+        QList<std::pair<uint, QStringList>> replies;
+        Windows windows(&engine, &plugged);
+
+        const auto openChooser = [&](const ChooserRequest &request) -> QQuickWindow * {
+            auto *dialog = new ChooserDialog(request, ":1.1", [&](uint response, const QVariantMap &results) {
+                replies.append({response, results.value("uris").toStringList()});
+            });
+            Backend *backend = windows.open(request.folder, {}, dialog);
+            if (!backend)
+                return nullptr;
+            dialog->setParent(backend);
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->title() == request.title)
+                    window = qobject_cast<QQuickWindow *>(each);
+            if (window) {
+                window->requestActivate();
+                if (!QTest::qWaitForWindowFocused(window) || !QTest::qWaitFor([&] { return window->property("settled").toBool(); }))
+                    return nullptr;
+            }
+            return window;
+        };
+        const auto uri = [](const QString &path) { return QUrl::fromLocalFile(path).toString(); };
+        const auto sendKey = [](QQuickWindow *win, Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            QKeyEvent press(QEvent::KeyPress, key, mods);
+            QKeyEvent release(QEvent::KeyRelease, key, mods);
+            QCoreApplication::sendEvent(win, &press);
+            QCoreApplication::sendEvent(win, &release);
+        };
+        const auto findPathBarCrumb = [&](QQuickWindow *w, const QString &label) -> QQuickItem * {
+            QQuickItem *paneItem = w->property("activePane").value<QQuickItem *>();
+            return findVisibleItem(paneItem, [&](QQuickItem *item) {
+                return item->property("text").toString() == label && item->mapToScene(QPointF(0, 0)).y() < 60;
+            });
+        };
+        const auto findButton = [&](QQuickWindow *w, const QString &label) -> QQuickItem * {
+            return findVisibleItem(w->contentItem(), [&](QQuickItem *item) {
+                return item->property("text").toString() == label && item->property("primary").isValid();
+            });
+        };
+
+        // 1. Open dialog in Downloads (archive.tar.gz under cursor): clicking
+        //    the path bar, pasting a file path from work/logs, and pressing
+        //    Return must navigate to work/logs with that file selected, and a
+        //    Return arriving while work/logs is still loading must NOT answer
+        //    with Downloads/archive.tar.gz.
+        {
+            replies.clear();
+            ChooserRequest req;
+            req.mode = ChooserRequest::Open;
+            req.title = QStringLiteral("Open Pasted File");
+            req.folder = home.filePath("Downloads");
+            QQuickWindow *win = openChooser(req);
+            QVERIFY(win);
+            QObject *pane = win->property("activePane").value<QObject *>();
+            Backend *backend = pane->property("paneBackend").value<Backend *>();
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("Downloads"));
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), archive);
+
+            QQuickItem *crumb = findPathBarCrumb(win, "Downloads");
+            QVERIFY(crumb);
+            QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier,
+                              crumb->mapToScene(QPointF(crumb->width() / 2, crumb->height() / 2)).toPoint());
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(logFile);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QCOMPARE(win->activeFocusItem()->property("text").toString(), logFile);
+
+            // Commit the path bar and immediately send another Return before
+            // the async listing for work/logs finishes.
+            sendKey(win, Qt::Key_Return);
+            QCOMPARE(backend->path(), home.filePath("work/logs"));
+            QVERIFY(!pane->property("editingPath").toBool());
+            QCOMPARE(pane->property("loadedPath").toString(), home.filePath("Downloads"));
+            sendKey(win, Qt::Key_Return);
+            QVERIFY2(replies.isEmpty(), "Return during async folder load answered with stale file from folder A");
+
+            // Once work/logs loads, hyprland-repro.log is selected and normal
+            // Return answers with it.
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), logFile);
+            QPointer<QQuickWindow> closing(win);
+            QTest::keyClick(win, Qt::Key_Return);
+            QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri(logFile)}}}));
+            QTRY_VERIFY(!closing);
+        }
+
+        // 2. Ctrl+Return (or clicking Open) while editing the path bar with a
+        //    pasted file path must commit the path bar instead of answering
+        //    with folder A's previously selected file.
+        {
+            replies.clear();
+            ChooserRequest req;
+            req.mode = ChooserRequest::Open;
+            req.title = QStringLiteral("Open Ctrl+Return PathBar");
+            req.folder = home.filePath("Downloads");
+            QQuickWindow *win = openChooser(req);
+            QVERIFY(win);
+            QObject *pane = win->property("activePane").value<QObject *>();
+            Backend *backend = pane->property("paneBackend").value<Backend *>();
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), archive);
+
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(logFile);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY2(replies.isEmpty(), "Ctrl+Return while editing path bar answered with stale file from folder A");
+            QTRY_COMPARE(backend->path(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), logFile);
+
+            // Navigate back to Downloads and test clicking the Open button
+            // while editing the path bar.
+            backend->navigate(home.filePath("Downloads"));
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("Downloads"));
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), archive);
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(logFile);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QQuickItem *openBtn = findButton(win, "Open");
+            QVERIFY(openBtn);
+            QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier,
+                              openBtn->mapToScene(QPointF(openBtn->width() / 2, openBtn->height() / 2)).toPoint());
+            QCoreApplication::processEvents();
+            QVERIFY2(replies.isEmpty(), "Clicking Open while editing path bar answered with stale file from folder A");
+            QTRY_COMPARE(backend->path(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), logFile);
+
+            QPointer<QQuickWindow> closing(win);
+            win->close();
+            QTRY_VERIFY(!closing);
+        }
+
+        // 3. Pasting a directory path or a nonexistent path in the Open dialog
+        //    must never falsely close with folder A's stale file.
+        {
+            replies.clear();
+            ChooserRequest req;
+            req.mode = ChooserRequest::Open;
+            req.title = QStringLiteral("Open Dir And Nonexistent");
+            req.folder = home.filePath("Downloads");
+            QQuickWindow *win = openChooser(req);
+            QVERIFY(win);
+            QObject *pane = win->property("activePane").value<QObject *>();
+            Backend *backend = pane->property("paneBackend").value<Backend *>();
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), archive);
+
+            // Nonexistent path: stays in edit mode with an error, does not answer.
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            const QString missing = home.filePath("work/logs/does-not-exist.log");
+            QGuiApplication::clipboard()->setText(missing);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return);
+            QCoreApplication::processEvents();
+            QVERIFY(replies.isEmpty());
+            QVERIFY(pane->property("editingPath").toBool());
+            QVERIFY(backend->message().contains("does-not-exist.log"));
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(replies.isEmpty());
+            QVERIFY(pane->property("editingPath").toBool());
+
+            // Pasting a directory path with trailing slash and confirming with
+            // numpad Enter (KeypadModifier): navigates without closing.
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QGuiApplication::clipboard()->setText(home.filePath("work/logs") + "/");
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Enter, Qt::KeypadModifier);
+            QTRY_COMPARE(backend->path(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("work/logs"));
+            QVERIFY(!pane->property("editingPath").toBool());
+            QVERIFY(replies.isEmpty());
+
+            // Relative path back to archive.tar.gz selects it without closing.
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(QStringLiteral("../../Downloads/archive.tar.gz"));
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return);
+            QTRY_COMPARE(backend->path(), home.filePath("Downloads"));
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), archive);
+            QVERIFY(replies.isEmpty());
+
+            // Pasting a hidden dotfile enables showHidden and selects it.
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(dotFile);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return);
+            QTRY_VERIFY(backend->folder()->showHidden());
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), dotFile);
+            QVERIFY(replies.isEmpty());
+
+            // Pasting a newly created file in a previously cached folder still
+            // selects that new file after the refresh finishes.
+            backend->navigate(home.filePath("work/cached"));
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("work/cached"));
+            backend->navigate(home.filePath("Downloads"));
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("Downloads"));
+            const QString fresh = home.filePath("work/cached/zzz-new.txt");
+            write(fresh, "fresh");
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(fresh);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return);
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), fresh);
+            QVERIFY(replies.isEmpty());
+
+            QPointer<QQuickWindow> closing(win);
+            win->close();
+            QTRY_VERIFY(!closing);
+        }
+
+        // 4. Filter mismatch: pasting a file hidden by the app's active filter
+        //    navigates to its folder without silently selecting an unrelated
+        //    file at row 0, and pressing Enter must not answer with that file.
+        {
+            replies.clear();
+            ChooserRequest req;
+            req.mode = ChooserRequest::Open;
+            req.title = QStringLiteral("Open Filtered Pasted File");
+            req.folder = home.filePath("Downloads");
+            req.filters = {{QStringLiteral("Pictures"), {{1, QStringLiteral("image/*")}}}};
+            req.filter = 0;
+            QQuickWindow *win = openChooser(req);
+            QVERIFY(win);
+            QObject *pane = win->property("activePane").value<QObject *>();
+            Backend *backend = pane->property("paneBackend").value<Backend *>();
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("Downloads"));
+
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(logFile);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return);
+            QTRY_COMPARE(backend->path(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("work/logs"));
+            QCOMPARE(pane->property("current").toMap().value("path").toString(), QString());
+            QTest::keyClick(win, Qt::Key_Return);
+            QCoreApplication::processEvents();
+            QVERIFY2(replies.isEmpty(), "Enter after pasting filtered-out file answered with an unrelated file");
+
+            QPointer<QQuickWindow> closing(win);
+            win->close();
+            QTRY_VERIFY(!closing);
+        }
+
+        // 5. Directory (folder-only) and Save dialogs: pasting a path in the
+        //    path bar navigates without falsely answering with folder A or
+        //    selecting an unintended subfolder.
+        {
+            replies.clear();
+            ChooserRequest dirReq;
+            dirReq.mode = ChooserRequest::Open;
+            dirReq.directory = true;
+            dirReq.title = QStringLiteral("Pick Folder Via PathBar");
+            dirReq.folder = home.filePath("Downloads");
+            QQuickWindow *win = openChooser(dirReq);
+            QVERIFY(win);
+            QObject *pane = win->property("activePane").value<QObject *>();
+            Backend *backend = pane->property("paneBackend").value<Backend *>();
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("Downloads"));
+
+            // Pasting a file path in directory mode goes to its parent folder
+            // with no subfolder selected, so Choose answers with work/logs.
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(logFile);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY2(replies.isEmpty(), "Ctrl+Return in directory chooser path bar answered with folder A");
+            QTRY_COMPARE(backend->path(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("work/logs"));
+            QCOMPARE(pane->property("current").toMap().value("path").toString(), QString());
+
+            QPointer<QQuickWindow> closing(win);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri(home.filePath("work/logs"))}}}));
+            QTRY_VERIFY(!closing);
+        }
+
+        {
+            replies.clear();
+            ChooserRequest saveReq;
+            saveReq.mode = ChooserRequest::Save;
+            saveReq.title = QStringLiteral("Save Via PathBar");
+            saveReq.folder = home.filePath("Downloads");
+            saveReq.name = QStringLiteral("out.txt");
+            QQuickWindow *win = openChooser(saveReq);
+            QVERIFY(win);
+            QObject *pane = win->property("activePane").value<QObject *>();
+            Backend *backend = pane->property("paneBackend").value<Backend *>();
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("Downloads"));
+
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(home.filePath("work/logs"));
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY2(replies.isEmpty(), "Ctrl+Return in save chooser path bar saved into folder A");
+            QTRY_COMPARE(backend->path(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("work/logs"));
+
+            QPointer<QQuickWindow> closing(win);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri(home.filePath("work/logs/out.txt"))}}}));
+            QTRY_VERIFY(!closing);
+        }
+
+        // 6. Open multiple: selecting multiple files in folder A then pasting
+        //    a file path in folder B via the path bar must clear folder A's
+        //    selection and answer only with folder B's file when confirmed.
+        {
+            const QString secondDownload = home.filePath("Downloads/second.tar.gz");
+            write(secondDownload, "second");
+            replies.clear();
+            ChooserRequest multiReq;
+            multiReq.mode = ChooserRequest::Open;
+            multiReq.multiple = true;
+            multiReq.title = QStringLiteral("Open Multiple Via PathBar");
+            multiReq.folder = home.filePath("Downloads");
+            QQuickWindow *win = openChooser(multiReq);
+            QVERIFY(win);
+            QObject *pane = win->property("activePane").value<QObject *>();
+            Backend *backend = pane->property("paneBackend").value<Backend *>();
+            QTRY_COMPARE(backend->folder()->rowCount(), 2);
+            backend->folder()->selectAll();
+            QCOMPARE(backend->folder()->selectedPaths().size(), 2);
+
+            QTest::keyClick(win, Qt::Key_L, Qt::ControlModifier);
+            QTRY_VERIFY(pane->property("editingPath").toBool());
+            QGuiApplication::clipboard()->setText(logFile);
+            QTest::keyClick(win, Qt::Key_V, Qt::ControlModifier);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCoreApplication::processEvents();
+            QVERIFY(replies.isEmpty());
+            QTRY_COMPARE(pane->property("loadedPath").toString(), home.filePath("work/logs"));
+            QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), logFile);
+
+            QPointer<QQuickWindow> closing(win);
+            QTest::keyClick(win, Qt::Key_Return);
+            QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri(logFile)}}}));
+            QTRY_VERIFY(!closing);
+        }
     }
 };
 
