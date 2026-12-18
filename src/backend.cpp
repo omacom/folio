@@ -1088,10 +1088,9 @@ void Backend::previewSaid(const QString &shown) {
         return;
     }
     m_previewed = shown;
-    // Any file in the folder shown or below it: one in a folder opened in
-    // place (the list's tree) is a row too, and the cursor goes to it, so
-    // ↑ and ↓ step from there.
-    const QString here = path().endsWith('/') ? path() : path() + '/';
-    if (shown.startsWith(here))
+    // Trash rows can belong to another drive, outside the folder's path.
+    const QString folder = path();
+    const QString here = folder.endsWith('/') ? folder : folder + '/';
+    if (shown.startsWith(here) || (FolderModel::isTrash(folder) && m_folder.indexOfPath(shown) >= 0))
         emit selectPathRequested(shown);
 }
