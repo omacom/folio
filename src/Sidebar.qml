@@ -475,6 +475,7 @@ Rectangle {
 
     Flickable {
         id: flick
+        objectName: "sidebarFlick"
         anchors.fill: parent
         // A long sidebar scrolls to just above the buttons at its foot,
         // with room under the last row for the fade there.
@@ -483,6 +484,10 @@ Rectangle {
         clip: true
         acceptedButtons: Qt.NoButton
         boundsBehavior: Flickable.StopAtBounds
+        // Wheel and touchpad scroll as in the folder views.
+        flickDeceleration: 1800
+        maximumFlickVelocity: 5000
+        KineticScroll { target: flick }
 
         ColumnLayout {
             id: column
