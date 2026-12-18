@@ -1,6 +1,7 @@
 #include "test_helpers.h"
 
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QImage>
 #include <QMimeData>
 #include <QPainter>
@@ -3524,6 +3525,138 @@ private slots:
         QTRY_VERIFY(!window->property("helpVisible").toBool());
 
         closeAndFlush(window);
+    }
+
+    void pastedPathDropsLineBreaks_data()
+    {
+        QTest::addColumn<QString>("clipboardName");
+        QTest::addColumn<bool>("complete");
+        QTest::addColumn<bool>("append");
+        QTest::newRow("LF") << QString("\na \nfolder") << false << false;
+        QTest::newRow("CRLF-with-completion") << QString("\r\na fol") << true << false;
+        QTest::newRow("single-line-with-completion") << QString("a fol") << true << false;
+        QTest::newRow("existing-line-break") << QString("\na fol") << true << true;
+    }
+
+    void pastedPathDropsLineBreaks()
+    {
+        QFETCH(QString, clipboardName);
+        QFETCH(bool, complete);
+        QFETCH(bool, append);
+        QTemporaryDir dir;
+        const QString folder = "a folder";
+        const QString parent = append ? dir.filePath("with\na break") : dir.path();
+        QVERIFY(QDir(parent).mkpath(folder));
+        FolioWindowFixture f(dir.path(), parent, QStringLiteral("columns"), QSize(900, 600), 1);
+        QVERIFY(f.ready);
+
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(f.pane->property("editingPath").toBool());
+        auto *field = f.window->activeFocusItem();
+        QVERIFY(field);
+        const QString original = field->property("text").toString();
+        auto *clipboard = QGuiApplication::clipboard();
+        if (append) {
+            const int existingBreak = original.indexOf('\n');
+            QVERIFY(existingBreak >= 0);
+            QVERIFY(field->setProperty("cursorPosition", existingBreak));
+            QTest::keyClick(f.window, Qt::Key_Delete);
+            QString withoutBreak = original;
+            withoutBreak.remove(existingBreak, 1);
+            QCOMPARE(field->property("text").toString(), withoutBreak);
+            QTest::keyClick(f.window, Qt::Key_Z, Qt::ControlModifier);
+            QCOMPARE(field->property("text").toString(), original);
+
+            QVERIFY(field->setProperty("cursorPosition", existingBreak));
+            QTest::keyClick(f.window, Qt::Key_Delete);
+            QCOMPARE(field->property("text").toString(), withoutBreak);
+            const auto clickHistory = [&](int index) {
+                const QPoint at = field->mapToScene(field->boundingRect().center()).toPoint();
+                QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, at, f.window->mapToGlobal(at));
+                QCoreApplication::sendEvent(f.window, &menuEvent);
+                const auto children = field->children();
+                const auto contextMenu = std::find_if(children.begin(), children.end(), [](const QObject *child) {
+                    return child->inherits("QQuickContextMenu");
+                });
+                QVERIFY(contextMenu != children.end());
+                auto *menu = (*contextMenu)->property("menu").value<QObject *>();
+                QVERIFY(menu);
+                QTRY_VERIFY(menu->property("opened").toBool());
+                QQuickItem *item = nullptr;
+                QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index)));
+                QVERIFY(item && item->isEnabled());
+                QTest::mouseClick(item->window(), Qt::LeftButton, Qt::NoModifier,
+                                  item->mapToScene(item->boundingRect().center()).toPoint());
+                QTRY_VERIFY(!menu->property("visible").toBool());
+                f.window->requestActivate();
+                QVERIFY(QTest::qWaitForWindowFocused(f.window));
+            };
+            clickHistory(0);
+            QTRY_COMPARE(field->property("text").toString(), original);
+
+            QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+            QTRY_COMPARE(f.window->activeFocusItem(), field);
+            clickHistory(1);
+            QTRY_COMPARE(field->property("text").toString(), withoutBreak);
+
+            QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+            QTRY_COMPARE(f.window->activeFocusItem(), field);
+            clipboard->setText(dir.filePath(folder));
+            QTest::keyClick(f.window, Qt::Key_V, Qt::ControlModifier);
+            QCOMPARE(field->property("text").toString(), dir.filePath(folder));
+            QTest::keyClick(f.window, Qt::Key_Z, Qt::ControlModifier);
+            QCOMPARE(field->property("text").toString(), original);
+
+            QVERIFY(field->setProperty("cursorPosition", existingBreak));
+            clipboard->setText("\n");
+            QTest::keyClick(f.window, Qt::Key_V, Qt::ControlModifier);
+            QCOMPARE(field->property("text").toString(), original);
+            QVERIFY(field->setProperty("cursorPosition", original.size()));
+        }
+        const QString suffix = complete ? "a fol" : folder;
+        const QString prefix = append ? original : dir.path() + "/";
+        clipboard->setText((append ? QString() : prefix) + clipboardName);
+        QTest::keyClick(f.window, Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(field->property("text").toString(), prefix + suffix);
+        QTest::keyClick(f.window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(field->property("text").toString(), original);
+        QTest::keyClick(f.window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(field->property("text").toString(), prefix + suffix);
+        if (complete) {
+            QTest::keyClick(f.window, Qt::Key_Tab);
+            QCOMPARE(field->property("text").toString(), prefix + folder + "/");
+        }
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), QDir(parent).filePath(folder));
+        closeAndFlush(f.window);
+    }
+
+    void pathBarRejectsCopiedPathLists()
+    {
+        QTemporaryDir dir;
+        const QStringList paths{dir.filePath("one"), dir.filePath("two")};
+        QVERIFY(QDir(dir.path()).mkdir("one"));
+        QVERIFY(QDir(dir.path()).mkdir("two"));
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(900, 600), 2);
+        QVERIFY(f.ready);
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(f.pane->property("editingPath").toBool());
+        const auto *field = f.window->activeFocusItem();
+        QVERIFY(field);
+        const QString original = field->property("text").toString();
+
+        FileOps ops;
+        ops.yank(paths);
+        QTest::keyClick(f.window, Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(field->property("text").toString(), original);
+        QCOMPARE(QGuiApplication::clipboard()->text(), paths.join('\n'));
+        QVERIFY(!ops.canPaste());
+        QVERIFY(!f.backend->message().isEmpty());
+
+        ops.copy(paths);
+        QTest::keyClick(f.window, Qt::Key_Insert, Qt::ShiftModifier);
+        QCOMPARE(field->property("text").toString(), original);
+        closeAndFlush(f.window);
     }
 
     void columnsKeepActiveColumnVisibleInNarrowAndMediumViewports_data()
