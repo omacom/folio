@@ -127,6 +127,7 @@ signals:
 private:
     friend class PlacesDisksTests;
     void refreshPlaces();
+    void setHomePlaces(QStringList names);
     void refreshDevices();
     // Every mount and its free space, read off the UI thread: reading them
     // asks each filesystem, and a network one (an NFS or SMB server that's
@@ -153,6 +154,8 @@ private:
     // The names of home's folders left out of its section.
     QStringList m_hidden;
     QTimer m_poll;
+    QFutureWatcher<QStringList> *m_homeRead = nullptr;
+    bool m_rereadHome = false;
     QFutureWatcher<QList<Mount>> m_mounts;
     // Another refresh was asked for while one was reading.
     bool m_rereadMounts = false;

@@ -206,6 +206,40 @@ QString Places::userDirectory(int location, const QString &fallback) const {
 // at the top of their home (Work, omarchy, Dropbox) is one click away
 // without pinning it.
 void Places::refreshPlaces() {
+    m_hidden = readHidden();
+    m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
+               QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
+    const QStringList networkRoots = NetworkPaths::roots();
+    if (!NetworkPaths::contains(m_home, networkRoots)) {
+        delete std::exchange(m_homeRead, nullptr);
+        m_rereadHome = false;
+        setHomePlaces(homeDirectoryNames(m_home, m_hidden, networkRoots));
+        return;
+    }
+    if (m_homeRead) {
+        m_rereadHome = true;
+        return;
+    }
+
+    // Remote Home may need a lookup to tell files from folders.
+    static QThreadPool *const pool = new QThreadPool;
+    m_homeRead = new QFutureWatcher<QStringList>(this);
+    connect(m_homeRead, &QFutureWatcherBase::finished, this, [this] {
+        auto *read = std::exchange(m_homeRead, nullptr);
+        read->deleteLater();
+        const QVariantList previous = m_places;
+        setHomePlaces(read->result());
+        if (std::exchange(m_rereadHome, false))
+            refreshPlaces();
+        if (m_places != previous)
+            emit changed();
+    });
+    m_homeRead->setFuture(QtConcurrent::run(pool, [home = m_home] {
+        return QDir(home).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort);
+    }));
+}
+
+void Places::setHomePlaces(QStringList names) {
     QVariantList places;
     auto add = [&](const QString &name, const QString &path, const QString &icon) {
         places << QVariantMap{{"name", name}, {"path", path}, {"icon", icon}};
@@ -219,8 +253,7 @@ void Places::refreshPlaces() {
         {userDirectory(QStandardPaths::MoviesLocation, "Videos"), "videos"},
     };
 
-    m_hidden = readHidden();
-    QStringList names = homeDirectoryNames(m_home, m_hidden, NetworkPaths::roots());
+    names.removeIf([&](const QString &name) { return m_hidden.contains(name); });
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -242,11 +275,6 @@ void Places::refreshPlaces() {
     }
 
     m_places = places;
-
-    // Views: lists that aren't a folder of their own. The sidebar names
-    // them, so a language switch renames them at once.
-    m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
-               QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
 }
 
 QString Places::configPath() const {
