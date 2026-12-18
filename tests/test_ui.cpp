@@ -8266,6 +8266,43 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void returnOpensAllSelectedFiles()
+    {
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Extracting needs bsdtar.");
+        QTemporaryDir home, source;
+        const QString work = home.filePath("Work");
+        QVERIFY(QDir().mkpath(work + "/sub"));
+        write(source.filePath("a.txt"), "alpha");
+        write(source.filePath("b.txt"), "beta");
+        auto packZip = [&](const QString &archive, const QString &entry) {
+            QProcess tar;
+            tar.setWorkingDirectory(source.path());
+            tar.start("bsdtar", {"-a", "-cf", archive, entry});
+            QVERIFY(tar.waitForFinished(5000));
+            QCOMPARE(tar.exitCode(), 0);
+        };
+        packZip(work + "/alpha.zip", "a.txt");
+        packZip(work + "/beta.zip", "b.txt");
+
+        FolioWindowFixture f(home.path(), work, QStringLiteral("columns"), QSize(1100, 640), 3);
+        QVERIFY(f.ready);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QCoreApplication::processEvents();
+
+        // Move onto beta.zip, then Shift+Up to select alpha.zip and beta.zip.
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList({work + "/beta.zip"}));
+        QTest::keyClick(f.window, Qt::Key_Up, Qt::ShiftModifier);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(),
+                     QStringList({work + "/alpha.zip", work + "/beta.zip"}));
+        QTest::keyClick(f.window, Qt::Key_Return);
+
+        QTRY_VERIFY(QFile::exists(work + "/a.txt"));
+        QTRY_VERIFY(QFile::exists(work + "/b.txt"));
+        QCOMPARE(f.backend->path(), work);
+    }
 };
 
 QTEST_MAIN(UiTests)

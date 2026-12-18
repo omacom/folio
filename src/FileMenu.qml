@@ -132,7 +132,7 @@ FolioMenu {
         text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.extractsOnOpen ? qsTr("Extract")
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
-        onTriggered: backend.open(fileMenu.target.path)
+        onTriggered: backend.openAll(fileMenu.paths)
     }
     // Every app that says it can open this type, the default first.
     FolioMenu {

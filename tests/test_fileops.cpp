@@ -6142,6 +6142,45 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void openAllOpensMultipleItemsAndSkipsFolders()
+    {
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Extracting needs bsdtar.");
+        QTemporaryDir dir, source;
+        write(source.filePath("a.txt"), "a");
+        write(source.filePath("b.txt"), "b");
+        pack(dir.filePath("one.zip"), source.path(), {"a.txt"});
+        pack(dir.filePath("two.zip"), source.path(), {"b.txt"});
+        QVERIFY(QDir(dir.path()).mkdir("sub"));
+
+        FileOps ops;
+        Backend backend(dir.path());
+        backend.setFileOps(&ops);
+        backend.navigate(dir.path());
+        QTRY_COMPARE(backend.path(), dir.path());
+        QSignalSpy done(&ops, &FileOps::done);
+
+        // Multiple selected items: opens every file/archive and skips folders
+        // so the pane stays in the current folder.
+        backend.openAll({dir.filePath("one.zip"), dir.filePath("sub"), dir.filePath("two.zip")});
+        QTRY_COMPARE(done.count(), 1);
+        QCOMPARE(backend.path(), dir.path());
+        QCOMPARE(contents(dir.filePath("a.txt")), QByteArray("a"));
+        QCOMPARE(contents(dir.filePath("b.txt")), QByteArray("b"));
+
+        // Chooser mode still emits chosen() once for the primary item.
+        backend.setChoosing(true);
+        QSignalSpy chosen(&backend, &Backend::chosen);
+        backend.openAll({dir.filePath("one.zip"), dir.filePath("two.zip")});
+        QCOMPARE(chosen.count(), 1);
+        QCOMPARE(chosen.constFirst().constFirst().toString(), dir.filePath("one.zip"));
+
+        // A single folder still navigates into it.
+        backend.setChoosing(false);
+        backend.openAll({dir.filePath("sub")});
+        QTRY_COMPARE(backend.path(), dir.filePath("sub"));
+    }
 };
 
 QTEST_MAIN(FileOpsTests)
