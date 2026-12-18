@@ -6142,6 +6142,80 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void favoriteFoldersSortFirstAndPersist()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("alpha"));
+        QVERIFY(QDir(dir.path()).mkdir("middle"));
+        QVERIFY(QDir(dir.path()).mkdir("zebra"));
+        QVERIFY(QDir(dir.path() + "/zebra").mkdir("nested"));
+        write(dir.filePath("a-file.txt"), "hello world");
+
+        const QString alpha = dir.filePath("alpha");
+        const QString middle = dir.filePath("middle");
+        const QString zebra = dir.filePath("zebra");
+        const QString nested = dir.filePath("zebra/nested");
+        const QString aFile = dir.filePath("a-file.txt");
+
+        auto namesOf = [&](const QString &sort, bool foldersFirst) {
+            QString err;
+            const auto entries = FolderModel::list(dir.path(), false, sort, &err, {}, QLocale(), foldersFirst);
+            QStringList names;
+            for (const auto &e : entries)
+                names << e.name;
+            return names;
+        };
+
+        // Initially sorted alphabetically: a-file.txt, alpha, middle, zebra.
+        QCOMPARE(namesOf("name", false), QStringList({"a-file.txt", "alpha", "middle", "zebra"}));
+
+        // Files cannot be marked as favorite.
+        QCOMPARE(FolderModel::setFavorites({aFile}, true), QString());
+        QVERIFY(!FolderModel::isFavorite(aFile));
+
+        // Marking one folder as favorite puts it first in every sort mode.
+        QCOMPARE(FolderModel::setFavorites({zebra}, true), QString());
+        QVERIFY(FolderModel::isFavorite(zebra));
+        QCOMPARE(namesOf("name", false).first(), QString("zebra"));
+        QCOMPARE(namesOf("name", true).first(), QString("zebra"));
+        QCOMPARE(namesOf("size", false).first(), QString("zebra"));
+        QCOMPARE(namesOf("modified", false).first(), QString("zebra"));
+        QCOMPARE(namesOf("oldest", false).first(), QString("zebra"));
+        QCOMPARE(namesOf("kind", false).first(), QString("zebra"));
+
+        // Marking multiple folders puts all of them first, ordered by the active sort mode.
+        QVERIFY(!FolderModel::allFavorites({middle, zebra}));
+        QCOMPARE(FolderModel::setFavorites({middle, zebra}, true), QString());
+        QVERIFY(FolderModel::allFavorites({middle, zebra}));
+        QCOMPARE(namesOf("name", false), QStringList({"middle", "zebra", "a-file.txt", "alpha"}));
+
+        // Live FolderModel reloads automatically and exposes the favorite role.
+        FolderModel model;
+        model.setPath(dir.path());
+        QTRY_COMPARE(model.count(), 4);
+        QCOMPARE(model.get(0).value("name").toString(), QString("middle"));
+        QCOMPARE(model.get(0).value("favorite").toBool(), true);
+        QCOMPARE(model.get(1).value("name").toString(), QString("zebra"));
+        QCOMPARE(model.get(1).value("favorite").toBool(), true);
+        QCOMPARE(model.get(2).value("favorite").toBool(), false);
+
+        // Renaming a favorite folder updates both it and favorite subfolders under it.
+        QCOMPARE(FolderModel::setFavorites({nested}, true), QString());
+        const QString renamed = dir.filePath("z-renamed");
+        QVERIFY(QDir().rename(zebra, renamed));
+        FolderModel::renameFavorite(zebra, renamed);
+        QVERIFY(!FolderModel::isFavorite(zebra));
+        QVERIFY(FolderModel::isFavorite(renamed));
+        QVERIFY(!FolderModel::isFavorite(nested));
+        QVERIFY(FolderModel::isFavorite(renamed + "/nested"));
+
+        // Unfavoriting restores normal order.
+        QCOMPARE(FolderModel::setFavorites({middle, renamed}, false), QString());
+        QTRY_COMPARE(model.get(0).value("name").toString(), QString("a-file.txt"));
+        QCOMPARE(model.get(0).value("favorite").toBool(), false);
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

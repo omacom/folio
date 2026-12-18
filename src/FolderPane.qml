@@ -211,6 +211,30 @@ FocusScope {
             backend.showMessage(problem)
     }
 
+    // Selected folders in the current pane, or the focused folder when none
+    // are selected. Used by Ctrl+D to favorite or unfavorite folders at once.
+    function selectedFolderPaths() {
+        const picked = backend.folder.selectedPaths()
+        if (picked.length > 0) {
+            return picked.filter(p => {
+                const row = backend.folder.indexOfPath(p)
+                return row >= 0 && backend.folder.get(row).isDir === true && p.startsWith("/")
+            })
+        }
+        return pane.current.isDir && pane.current.path && pane.current.path.startsWith("/") ? [pane.current.path] : []
+    }
+
+    // Marks one or several folders as favorites (sorting them to the top of
+    // their directory), or removes them when already favorited.
+    function toggleFavorite(paths, favorite) {
+        if (!paths || paths.length === 0)
+            return
+        const want = favorite === undefined ? !backend.folder.allFavorites(paths) : favorite
+        const problem = backend.folder.setFavorites(paths, want)
+        if (problem.length > 0)
+            backend.showMessage(problem)
+    }
+
     Shortcut { sequence: "Space"; enabled: pane.fileKeys; onActivated: backend.togglePreview(pane.current.path || "") }
     Shortcut { sequences: [StandardKey.Copy]; enabled: pane.fileKeys; onActivated: fileOps.copy(pane.selectedPaths()) }
     // Ctrl+X alone: StandardKey.Cut is Shift+Delete too on Linux, which
@@ -264,6 +288,9 @@ FocusScope {
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
     Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
+    // Marks the selected folder(s) as favorite so they appear at the top of
+    // their directory; pressed again when all are favorites, removes them.
+    Shortcut { sequence: "Ctrl+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.toggleFavorite(pane.selectedFolderPaths()) }
     Shortcut { sequence: "Ctrl+1"; enabled: pane.viewKeys; onActivated: pane.viewMode = "columns" }
     Shortcut { sequence: "Ctrl+2"; enabled: pane.viewKeys; onActivated: pane.viewMode = "list" }
     Shortcut { sequence: "Ctrl+3"; enabled: pane.viewKeys; onActivated: pane.viewMode = "grid" }
@@ -358,9 +385,9 @@ FocusScope {
 
     Connections {
         target: fileOps
-        // A pinned folder's pin, or a folder hidden from Home, follows it
-        // through a rename, and through undoing and redoing one.
-        function onRenamed(from, to) { places.renamed(from, to) }
+        // A pinned folder's pin, favorite status, or a folder hidden from Home,
+        // follows it through a rename, and through undoing and redoing one.
+        function onRenamed(from, to) { places.renamed(from, to); backend.folder.renameFavorite(from, to) }
         function onDone(folder, name) {
             // Done inside a folder opened in place (the list's tree): its
             // item is found by its whole path, now or once the folder's
@@ -481,6 +508,7 @@ FocusScope {
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }
+        function onFavoriteRequested(paths, favorite) { pane.toggleFavorite(paths, favorite) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
     }

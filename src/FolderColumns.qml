@@ -534,6 +534,7 @@ FocusScope {
                             function onNextChanged() { column.revealNext() }
                         }
                         delegate: FileRow {
+                            required favorite
                             width: column.width
                             zoom: view.zoom
                             chevron: true
@@ -583,6 +584,7 @@ FocusScope {
                 }
 
                 delegate: FileRow {
+                    required favorite
                     width: here.width
                     zoom: view.zoom
                     chevron: true
@@ -644,6 +646,7 @@ FocusScope {
                 }
                 ColumnDrop { items: inside; folder: view.selected.path ?? "" }
                 delegate: FileRow {
+                    required favorite
                     width: inside.width
                     zoom: view.zoom
                     chevron: true

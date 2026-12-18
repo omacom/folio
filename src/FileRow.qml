@@ -23,6 +23,7 @@ Item {
     required property bool selected
     required property int depth
     required property bool expanded
+    property bool favorite: false
 
     property bool current: false
     // The keyboard's cursor on an item that isn't selected (moved there with
@@ -178,6 +179,14 @@ Item {
             text: row.name
             color: row.cut ? theme.secondaryForeground : row.current ? theme.accent : theme.foreground
             elide: Text.ElideMiddle
+        }
+        Glyph {
+            objectName: "favoriteStar"
+            visible: row.isDir && row.favorite
+            name: "star"
+            size: 12
+            color: row.cut ? theme.secondaryForeground : theme.accent
+            fill: row.cut ? "transparent" : Qt.alpha(theme.accent, 0.25)
         }
         // The size and date columns grow with the text, so the system's text
         // size doesn't push them into the name.
