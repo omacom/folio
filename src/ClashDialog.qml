@@ -12,6 +12,7 @@ FolioDialog {
 
     readonly property var clash: fileOps.clash
     readonly property bool merge: clash.merge === true
+    readonly property bool canTrash: clash.canTrash !== false
     readonly property int others: clash.others || 0
 
     title: qsTr("“%1” already exists in %2.").arg(clash.name || "").arg(clash.folder || "")
@@ -38,8 +39,11 @@ FolioDialog {
 
     FolioText {
         Layout.fillWidth: true
-        text: dialog.merge ? qsTr("Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.")
-                           : qsTr("Replacing moves the one there now to the trash.")
+        text: dialog.canTrash
+              ? (dialog.merge ? qsTr("Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.")
+                              : qsTr("Replacing moves the one there now to the trash."))
+              : (dialog.merge ? qsTr("Merging adds what's in this folder to the one there. What has the same name inside is deleted permanently, as this drive has no trash.")
+                              : qsTr("Replacing deletes the one there now permanently, as this drive has no trash."))
         color: theme.foreground
         wrapMode: Text.Wrap
     }

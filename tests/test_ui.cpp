@@ -8132,6 +8132,107 @@ private slots:
         QTRY_VERIFY(backend->folder()->selectedPaths().isEmpty());
     }
 
+    void deleteAndReplaceOnNoTrashDriveConfirmAndWarn()
+    {
+        QTemporaryDir home, source, state;
+        QVERIFY(home.isValid() && source.isValid() && state.isValid());
+        write(home.filePath("a.txt"), "keep-until-confirmed");
+        write(home.filePath("b.txt"), "old-b");
+        write(home.filePath("c.txt"), "queued-c");
+        write(source.filePath("b.txt"), "new-b");
+
+        FileOps::drivesRefuseTrash = true;
+        const auto resetFlag = qScopeGuard([] { FileOps::drivesRefuseTrash = false; });
+
+        Translator translator;
+        Theme theme(state.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {}, state.filePath("folio.conf"));
+        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins, &places);
+        Backend *backend = windows.open(home.path());
+        QVERIFY(backend);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        const auto close = qScopeGuard([&] { closeAndFlush(window); });
+        window->setProperty("viewMode", "list");
+        window->resize(900, 500);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        QTRY_COMPARE(backend->folder()->rowCount(), 3);
+
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        auto *fileOps = pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(fileOps);
+
+        // Press Delete on a.txt: must ask before permanently deleting, focus
+        // Cancel (erasing=true) so a reflexive Return cancels safely.
+        QTRY_COMPARE(pane->property("current").toMap().value("name").toString(), QString("a.txt"));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QQuickItem *confirmDialog = nullptr;
+        QTRY_VERIFY((confirmDialog = [&]() -> QQuickItem * {
+            for (QQuickItem *item : pane->findChildren<QQuickItem *>())
+                if (item->isVisible() && item->property("title").toString() == "Delete for good?")
+                    return item;
+            return nullptr;
+        }()) != nullptr);
+        QVERIFY(confirmDialog->property("erasing").toBool());
+        QVERIFY(confirmDialog->property("message").toString().contains("can't be moved to the trash"));
+        QVERIFY(QFile::exists(home.filePath("a.txt")));
+
+        // Reflexive Return hits Cancel and leaves a.txt intact.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!confirmDialog->isVisible());
+        QVERIFY(QFile::exists(home.filePath("a.txt")));
+
+        // Delete again, Tab to the destructive Delete button, and Return -> deletes a.txt.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(confirmDialog->isVisible());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCoreApplication::processEvents();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!QFile::exists(home.filePath("a.txt")));
+
+        // Paste over b.txt: ClashDialog warns that replacing deletes
+        // permanently on a no-trash drive, and choosing Replace succeeds.
+        // Also verify trashUnsupported arriving while ClashDialog is open is
+        // queued and shown once ClashDialog closes rather than dropped.
+        fileOps->copy({source.filePath("b.txt")});
+        fileOps->paste(home.path());
+        QTRY_COMPARE(fileOps->clash().value("name").toString(), QString("b.txt"));
+        QCOMPARE(fileOps->clash().value("canTrash").toBool(), false);
+        QTRY_VERIFY([&] {
+            for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+                if (item->isVisible()
+                    && item->property("text").toString()
+                           == "Replacing deletes the one there now permanently, as this drive has no trash.")
+                    return true;
+            }
+            return false;
+        }());
+        emit fileOps->trashUnsupported({home.filePath("c.txt")});
+        QCoreApplication::processEvents();
+        QVERIFY(!confirmDialog->isVisible());
+
+        fileOps->answerClash("replace", false);
+        QTRY_COMPARE(contents(home.filePath("b.txt")), QByteArray("new-b"));
+        QTRY_VERIFY(confirmDialog->isVisible());
+        QVERIFY(confirmDialog->property("message").toString().contains("c.txt"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!confirmDialog->isVisible());
+        QVERIFY(QFile::exists(home.filePath("c.txt")));
+    }
+
     // Navigating with the keyboard suppresses mouse hover highlights, and
     // navigating with the mouse suppresses keyboard-only focus highlights.
     void keyboardNavigationHidesMouseHoverAndMouseHidesKeyboardHighlights()
