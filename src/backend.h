@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QCache>
+#include <QFuture>
+#include <functional>
 #include <QObject>
 #include <QProcess>
 #include <QStringList>
@@ -14,6 +16,7 @@
 #include "previewer.h"
 
 class FileOps;
+class QThreadPool;
 
 // Where the window is and how it got there: the current folder, its
 // breadcrumbs, back/forward history, and the actions that leave the folder
@@ -92,6 +95,8 @@ public:
     bool previewing() const { return m_preview.state() != QProcess::NotRunning; }
 
     Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
+    Q_INVOKABLE void navigatePlace(const QString &path);
+    Q_INVOKABLE void cancelPlaceNavigation();
     Q_INVOKABLE void open(const QString &path);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
@@ -199,13 +204,19 @@ signals:
     void activateRequested();
 
 private:
+    friend class PlacesDisksTests;
+    void probePlace(const QString &path, std::function<bool()> accessible, QThreadPool *pool = nullptr);
+    std::shared_ptr<std::atomic<quint64>> m_placeRequest = std::make_shared<std::atomic<quint64>>(0);
+    QFuture<bool> m_placeProbe;
+    bool m_placePending = false;
     enum class Arrival { First, Unselected, Picked, LeftBehind };
 
     static QString gvfsRoot();
     QString trashPath() const;
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
-    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});
+    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {},
+            bool directoryChecked = false);
     void setMessage(const QString &message);
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.

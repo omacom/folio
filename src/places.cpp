@@ -1,4 +1,5 @@
 #include "places.h"
+#include "networkpaths.h"
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
@@ -12,12 +13,14 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QUrl>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QtConcurrent>
 #include <algorithm>
+#include <dirent.h>
 #include <memory>
 
 namespace {
@@ -31,8 +34,33 @@ bool inHome(const QString &path, const QString &home) {
 // Home (as refreshPlaces lists them), are already under Home.
 bool listedUnderHome(const QString &path, const QString &home, const QStringList &hidden) {
     const QString clean = QDir::cleanPath(home);
-    const QFileInfo info(path);
-    return path == clean || (inHome(path, home) && !info.isHidden() && !hidden.contains(info.fileName()));
+    const QString name = QFileInfo(path).fileName();
+    return path == clean || (inHome(path, home) && !name.startsWith('.') && !hidden.contains(name));
+}
+
+bool isSidebarDirectory(const QString &path, const QStringList &networkRoots) {
+    return NetworkPaths::contains(path, networkRoots) || QFileInfo(path).isDir();
+}
+
+QStringList homeDirectoryNames(const QString &home, const QStringList &hidden, const QStringList &networkRoots) {
+    DIR *dir = ::opendir(QFile::encodeName(home).constData());
+    if (!dir)
+        return {};
+    const auto close = qScopeGuard([dir] { ::closedir(dir); });
+    const QDir homeDir(home);
+    QStringList names;
+    while (const auto *entry = ::readdir(dir)) {
+        if (entry->d_name[0] == '.')
+            continue;
+        const QString name = QFile::decodeName(entry->d_name);
+        if (hidden.contains(name))
+            continue;
+        if (entry->d_type == DT_DIR
+            || ((entry->d_type == DT_LNK || entry->d_type == DT_UNKNOWN)
+                && isSidebarDirectory(homeDir.filePath(name), networkRoots)))
+            names << name;
+    }
+    return names;
 }
 
 // Home's folders read capitalized there, as the XDG ones are: go as Go,
@@ -62,27 +90,6 @@ FolioBookmark parseBookmarkLine(const QString &line) {
     const qsizetype space = line.indexOf(QLatin1Char(' '), start);
     const QString uri = (space < 0 ? line.mid(start) : line.mid(start, space - start)).trimmed();
     return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
-}
-
-// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
-// retained for plugins, but only local folders can be shown as pins today.
-QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
-    QVariantList pinned;
-    QStringList seen;
-    for (const FolioBookmark &entry : bookmarks) {
-        if (entry.localPath.isEmpty())
-            continue;
-        // Home's visible folders are already under Home; Omarchy also seeds
-        // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
-            || !QFileInfo(entry.localPath).isDir())
-            continue;
-        seen << entry.localPath;
-        const QString label = entry.label.trimmed();
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
-                              {"path", entry.localPath}, {"icon", "folder"}};
-    }
-    return pinned;
 }
 
 // Whether `device` is a real block device (not loop, zram, or a USB bus node).
@@ -138,6 +145,30 @@ QString volumeKeyFor(const Disk::Volume &volume) {
 
 } // namespace
 
+// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
+// retained for plugins, but only local folders can be shown as pins today.
+QVariantList Places::pinnedBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home,
+                                     const QStringList &hidden, const QStringList &networkRoots) {
+    QVariantList pinned;
+    QStringList seen;
+    for (const FolioBookmark &entry : bookmarks) {
+        if (entry.localPath.isEmpty())
+            continue;
+        // Home's visible folders are already under Home; Omarchy also seeds
+        // a few of those as bookmarks for the file dialogs.
+        // A saved network pin need not be online to be shown. stat() here
+        // would wake automounts, blocking startup and each sidebar refresh.
+        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
+            || !isSidebarDirectory(entry.localPath, networkRoots))
+            continue;
+        seen << entry.localPath;
+        const QString label = entry.label.trimmed();
+        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
+                              {"path", entry.localPath}, {"icon", "folder"}};
+    }
+    return pinned;
+}
+
 Places::Places(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home), m_realHome(home.isEmpty()) {
     // Drives get plugged in and folders come and go: a gentle poll keeps
@@ -175,6 +206,40 @@ QString Places::userDirectory(int location, const QString &fallback) const {
 // at the top of their home (Work, omarchy, Dropbox) is one click away
 // without pinning it.
 void Places::refreshPlaces() {
+    m_hidden = readHidden();
+    m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
+               QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
+    const QStringList networkRoots = NetworkPaths::roots();
+    if (!NetworkPaths::contains(m_home, networkRoots)) {
+        delete std::exchange(m_homeRead, nullptr);
+        m_rereadHome = false;
+        setHomePlaces(homeDirectoryNames(m_home, m_hidden, networkRoots));
+        return;
+    }
+    if (m_homeRead) {
+        m_rereadHome = true;
+        return;
+    }
+
+    // Remote Home may need a lookup to tell files from folders.
+    static QThreadPool *const pool = new QThreadPool;
+    m_homeRead = new QFutureWatcher<QStringList>(this);
+    connect(m_homeRead, &QFutureWatcherBase::finished, this, [this] {
+        auto *read = std::exchange(m_homeRead, nullptr);
+        read->deleteLater();
+        const QVariantList previous = m_places;
+        setHomePlaces(read->result());
+        if (std::exchange(m_rereadHome, false))
+            refreshPlaces();
+        if (m_places != previous)
+            emit changed();
+    });
+    m_homeRead->setFuture(QtConcurrent::run(pool, [home = m_home] {
+        return QDir(home).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort);
+    }));
+}
+
+void Places::setHomePlaces(QStringList names) {
     QVariantList places;
     auto add = [&](const QString &name, const QString &path, const QString &icon) {
         places << QVariantMap{{"name", name}, {"path", path}, {"icon", icon}};
@@ -188,7 +253,7 @@ void Places::refreshPlaces() {
         {userDirectory(QStandardPaths::MoviesLocation, "Videos"), "videos"},
     };
 
-    QStringList names = QDir(m_home).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort);
+    names.removeIf([&](const QString &name) { return m_hidden.contains(name); });
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -196,8 +261,6 @@ void Places::refreshPlaces() {
         const int cmp = collator.compare(a, b);
         return cmp != 0 ? cmp < 0 : a < b;
     });
-    m_hidden = readHidden();
-    names.removeIf([&](const QString &name) { return m_hidden.contains(name); });
     // Capitalize home folders unless two visible ones would share a label
     // (e.g. Work and work), in which case keep their exact names.
     QHash<QString, int> labelCounts;
@@ -212,11 +275,6 @@ void Places::refreshPlaces() {
     }
 
     m_places = places;
-
-    // Views: lists that aren't a folder of their own. The sidebar names
-    // them, so a language switch renames them at once.
-    m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
-               QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
 }
 
 QString Places::configPath() const {
@@ -443,7 +501,7 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    m_pinned = pinnedBookmarks(bookmarks, m_home, m_hidden, NetworkPaths::roots());
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -500,9 +558,10 @@ void Places::unpin(const QString &path) {
 bool Places::movePin(const QString &path, const QString &destination) {
     const QString fromPath = QDir::cleanPath(path);
     const QString toPath = QDir::cleanPath(destination);
+    const QStringList networkRoots = NetworkPaths::roots();
     auto isPin = [&](const QString &candidate) {
         return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
+               && isSidebarDirectory(candidate, networkRoots);
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
