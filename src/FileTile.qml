@@ -23,6 +23,7 @@ Item {
     required property string icon
     required property var size
     required property var modified
+    property var deleted: null
     required property bool selected
 
     property bool current: false
@@ -121,8 +122,11 @@ Item {
                 return tile.extension
             const size = tile.isDir ? Format.count(tile.itemCount) : Format.size(tile.size)
             // A folder's own date says little (it changes when anything in
-            // it is added or removed), so only files show one.
-            const date = tile.isDir ? "" : Format.when(tile.modified, translator.dateLocale)
+            // it is added or removed), so only files show one — except in Trash,
+            // where a folder's deletion date tells when it was trashed.
+            const hasDeleted = tile.deleted && !isNaN(tile.deleted.getTime())
+            const date = hasDeleted ? Format.when(tile.deleted, translator.dateLocale)
+                       : tile.isDir ? "" : Format.when(tile.modified, translator.dateLocale)
             return size && date ? qsTr("%1 · %2").arg(size).arg(date) : size || date
         }
         color: theme.secondaryForeground

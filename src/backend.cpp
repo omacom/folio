@@ -177,14 +177,19 @@ QHash<QString, QString> readSorts(QSettings &settings) {
 }
 
 // What `path` takes from the folders above it. Views (Recents, plugins')
-// have nothing above them.
+// have nothing above them; Trash defaults to newest first (most recently
+// deleted) rather than inheriting ~'s order.
 QString inherited(const QHash<QString, QString> &sorts, QString path) {
+    if (FolderModel::isTrash(path))
+        return "modified";
     if (FolderModel::isView(path) || !path.startsWith('/'))
         return "name";
     while (path != "/") {
         path = QFileInfo(path).path();
         if (sorts.contains(path))
             return sorts.value(path);
+        if (FolderModel::isTrash(path))
+            return "name";
     }
     return "name";
 }
@@ -1083,10 +1088,9 @@ void Backend::previewSaid(const QString &shown) {
         return;
     }
     m_previewed = shown;
-    // Any file in the folder shown or below it: one in a folder opened in
-    // place (the list's tree) is a row too, and the cursor goes to it, so
-    // ↑ and ↓ step from there.
-    const QString here = path().endsWith('/') ? path() : path() + '/';
-    if (shown.startsWith(here))
+    // Trash rows can belong to another drive, outside the folder's path.
+    const QString folder = path();
+    const QString here = folder.endsWith('/') ? folder : folder + '/';
+    if (shown.startsWith(here) || (FolderModel::isTrash(folder) && m_folder.indexOfPath(shown) >= 0))
         emit selectPathRequested(shown);
 }
