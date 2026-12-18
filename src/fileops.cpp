@@ -1578,10 +1578,25 @@ void FileOps::setExecutable(const QStringList &paths, bool on) {
                         .arg(QLocale().createSeparatedList(failures)));
 }
 
+/** @brief Select a stream decoder by name, leaving compressed TARs to bsdtar. */
+static QStringList streamDecoder(const QString &path) {
+    static const QHash<QString, QStringList> decoders{
+        {"bz2", {"bzip2", "-dc"}}, {"gz", {"gzip", "-dc"}},
+        {"xz", {"xz", "-dc", "--format=xz"}}, {"lzma", {"xz", "-dc", "--format=lzma"}},
+        {"lz", {"xz", "-dc", "--format=lzip"}}, {"lz4", {"lz4", "-dc"}},
+        {"zst", {"zstd", "-dc"}}, {"zstd", {"zstd", "-dc"}}, {"br", {"brotli", "-dc"}}
+    };
+    const QFileInfo info(path);
+    const QString suffix = info.suffix().toLower();
+    // libarchive cannot decode Brotli. A .tar.br first expands to a .tar.
+    if (suffix != "br" && info.completeBaseName().endsWith(".tar", Qt::CaseInsensitive))
+        return {};
+    return decoders.value(suffix);
+}
+
 bool FileOps::isExtractableName(const QString &path) {
-    // Only multi-file archives: kindForMime != "archive" excludes ISOs (which
-    // listsArchive accepts for previewing, but canExtract does not unpack),
-    // and listsArchive rejects lone compressed streams like notes.txt.gz.
+    if (!streamDecoder(path).isEmpty())
+        return true;
     // Extension-only matching keeps UI bindings, context menus and double-click
     // Backend::open() calls from reading file bytes or statting on the UI thread.
     const QString mime = QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchExtension).name();
@@ -1607,6 +1622,43 @@ static QString whyNot(const QString &name, const QString &said) {
     return FileOps::tr("Couldn't extract %1: it's damaged, or isn't an archive Folio can read.").arg(name);
 }
 
+/** @brief Stream one compressed file into the extraction job's private staging directory. */
+static QString unpackStream(const QString &archive, const QString &output, const QStringList &command,
+                            FileOps::Job &job, QString *error) {
+    QProcess decoder;
+    // User defaults such as --force must not turn a damaged stream into a successful copy.
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.remove("BZIP");
+    environment.remove("BZIP2");
+    environment.remove("GZIP");
+    environment.remove("XZ_DEFAULTS");
+    environment.remove("XZ_OPT");
+    decoder.setProcessEnvironment(environment);
+    decoder.setStandardInputFile(archive);
+    decoder.setStandardOutputFile(output);
+    decoder.start(command.first(), command.mid(1));
+    const QString name = QFileInfo(archive).fileName();
+    if (!decoder.waitForStarted()) {
+        *error = FileOps::tr("Couldn't extract %1: %2").arg(name, command.first() + ": " + decoder.errorString());
+        return {};
+    }
+    while (!decoder.waitForFinished(stopCheckMs) && decoder.state() != QProcess::NotRunning) {
+        if (job.cancelled) {
+            decoder.kill();
+            decoder.waitForFinished();
+            return {};
+        }
+    }
+    if (job.cancelled)
+        return {};
+    const QString message = QString::fromLocal8Bit(decoder.readAllStandardError()).trimmed();
+    if (decoder.exitStatus() != QProcess::NormalExit || decoder.exitCode() != 0 || !message.isEmpty()) {
+        *error = message.isEmpty() ? whyNot(name, {}) : FileOps::tr("Couldn't extract %1: %2").arg(name, message);
+        return {};
+    }
+    return output;
+}
+
 // Unpacks `archive` into a folder named after it in `into`. bsdtar runs as a
 // program of its own, so an archive made to crash it can't take Folio along,
 // and a cancel can stop it. Returns what goes beside the archive: the one
@@ -1615,12 +1667,15 @@ static QString whyNot(const QString &name, const QString &said) {
 static QString unpack(const QString &archive, const QString &into, FileOps::Job &job, bool countEntries,
                       QString *error) {
     const QString name = QFileInfo(archive).fileName();
-    const int dot = FileOps::extensionStart(name, false);
+    const QStringList decoder = streamDecoder(name);
+    const int dot = decoder.isEmpty() ? FileOps::extensionStart(name, false) : name.lastIndexOf('.');
     // "...tar" would leave "..", the folder beside the archive.
     QString base = dot > 0 ? name.left(dot) : name;
-    if (base == "." || base == "..")
+    if (base == "." || base == ".." || (dot <= 0 && !decoder.isEmpty()))
         base = FileOps::tr("%1 contents").arg(name);
     const QString folder = QDir(into).filePath(base);
+    if (!decoder.isEmpty())
+        return unpackStream(archive, folder, decoder, job, error);
     QDir().mkdir(folder);
     // bsdtar refuses absolute paths, "..", and writing through a link, unless
     // told otherwise (-P), which it never is here. Owners and the setuid,

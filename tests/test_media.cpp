@@ -2585,7 +2585,7 @@ private slots:
         QVERIFY(ops.canExtract({lockedZip}));
         QVERIFY(ops.canExtract({lockedTarZst}));
         QVERIFY(ops.canExtract({lockedZip, lockedTarZst}));
-        QVERIFY(!ops.canExtract({lockedTxtGz}));
+        QVERIFY(ops.canExtract({lockedTxtGz}));
         QVERIFY(!ops.canExtract({lockedIso}));
         QVERIFY(ops.canBurn(lockedIso));
         QVERIFY(ops.canBurn(lockedImg));
@@ -2967,7 +2967,7 @@ private slots:
 
         // 3. Exact parity with Backend::open() / FileOps::canExtract():
         //    - A FIFO named "fake.zip" is NOT a regular file -> keeps "Open with Archive Manager".
-        //    - ISO and lone .txt.gz streams are NOT extractable -> keep "Open with <app>".
+        //    - ISO keeps "Open with <app>"; standalone .txt.gz streams extract.
         //    - A directory named "*.zip" keeps "Open folder".
         const QString fifoPath = dir.filePath("fake.zip");
         QCOMPARE(::mkfifo(QFile::encodeName(fifoPath).constData(), 0600), 0);
@@ -2985,10 +2985,10 @@ private slots:
 
         const QString gzPath = dir.filePath("notes.txt.gz");
         write(gzPath, "gz");
-        QVERIFY(!fileOps.canExtract({gzPath}));
+        QVERIFY(fileOps.canExtract({gzPath}));
         select(gzPath, "archive", "application/gzip");
         QTRY_COMPARE(backend.details().value("path").toString(), gzPath);
-        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open with Gzip Viewer"));
+        QCOMPARE(openButton->property("text").toString(), QStringLiteral("Extract"));
 
         select(dir.filePath("folder.zip"), "folder", "inode/directory", true);
         QCOMPARE(openButton->property("text").toString(), QStringLiteral("Open folder"));
