@@ -8266,6 +8266,101 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void returnOpensAllSelectedFiles()
+    {
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Extracting needs bsdtar.");
+        QTemporaryDir home, source;
+        const QString work = home.filePath("Work");
+        QVERIFY(QDir().mkpath(work + "/sub1"));
+        QVERIFY(QDir().mkpath(work + "/sub2"));
+        write(source.filePath("a.txt"), "alpha");
+        write(source.filePath("b.txt"), "beta");
+        auto packZip = [&](const QString &archive, const QString &entry) {
+            QProcess tar;
+            tar.setWorkingDirectory(source.path());
+            tar.start("bsdtar", {"-a", "-cf", archive, entry});
+            QVERIFY(tar.waitForFinished(5000));
+            QCOMPARE(tar.exitCode(), 0);
+        };
+        packZip(work + "/alpha.zip", "a.txt");
+        packZip(work + "/beta.zip", "b.txt");
+
+        FolioWindowFixture f(home.path(), work, QStringLiteral("columns"), QSize(1100, 640), 4);
+        QVERIFY(f.ready);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QCoreApplication::processEvents();
+
+        const auto findMenu = [&]() -> QObject * {
+            for (QObject *child : f.pane->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("forSelection") >= 0)
+                    return child;
+            return nullptr;
+        };
+        const auto shownTexts = [&](QObject *menu) {
+            QStringList texts;
+            const int count = menu->property("count").toInt();
+            for (int i = 0; i < count; ++i) {
+                QQuickItem *item = nullptr;
+                QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i));
+                if (item && item->property("shown").toBool() && !item->property("text").toString().isEmpty())
+                    texts << item->property("text").toString();
+            }
+            return texts;
+        };
+
+        // Selecting two folders hides the Open entry in the context menu.
+        const int sub1Idx = f.backend->folder()->indexOf("sub1");
+        const int sub2Idx = f.backend->folder()->indexOf("sub2");
+        QVERIFY(sub1Idx >= 0 && sub2Idx >= 0);
+        f.backend->folder()->selectOnly(sub1Idx);
+        f.backend->folder()->toggleSelected(sub2Idx);
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList({work + "/sub1", work + "/sub2"}));
+        const QVariantMap sub1Map{{"path", work + "/sub1"}, {"name", "sub1"}, {"isDir", true}};
+        QVERIFY(QMetaObject::invokeMethod(f.pane, "showFileMenu",
+                                          Q_ARG(QVariant, sub1Map),
+                                          Q_ARG(QVariant, work),
+                                          Q_ARG(QVariant, QVariant::fromValue<QObject *>(nullptr)),
+                                          Q_ARG(QVariant, QPointF(20, 20)),
+                                          Q_ARG(QVariant, false)));
+        QObject *menu = nullptr;
+        QTRY_VERIFY((menu = findMenu()) && menu->property("visible").toBool());
+        const QStringList folderMenuTexts = shownTexts(menu);
+        QVERIFY(!folderMenuTexts.contains(QStringLiteral("Open Folder")));
+        QVERIFY(!folderMenuTexts.contains(QStringLiteral("Open")));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // Selecting two archives shows a single Extract entry in the context menu
+        // and pressing Return extracts both without navigating away.
+        const int alphaIdx = f.backend->folder()->indexOf("alpha.zip");
+        const int betaIdx = f.backend->folder()->indexOf("beta.zip");
+        QVERIFY(alphaIdx >= 0 && betaIdx >= 0);
+        f.backend->folder()->selectOnly(alphaIdx);
+        f.backend->folder()->toggleSelected(betaIdx);
+        QCOMPARE(f.backend->folder()->selectedPaths(),
+                 QStringList({work + "/alpha.zip", work + "/beta.zip"}));
+        const QVariantMap alphaMap{{"path", work + "/alpha.zip"}, {"name", "alpha.zip"}, {"isDir", false}};
+        QVERIFY(QMetaObject::invokeMethod(f.pane, "showFileMenu",
+                                          Q_ARG(QVariant, alphaMap),
+                                          Q_ARG(QVariant, work),
+                                          Q_ARG(QVariant, QVariant::fromValue<QObject *>(nullptr)),
+                                          Q_ARG(QVariant, QPointF(20, 20)),
+                                          Q_ARG(QVariant, false)));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(shownTexts(menu).count(QStringLiteral("Extract")), 1);
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QCoreApplication::processEvents();
+        QTest::keyClick(f.window, Qt::Key_Return);
+
+        QTRY_VERIFY(QFile::exists(work + "/a.txt"));
+        QTRY_VERIFY(QFile::exists(work + "/b.txt"));
+        QCOMPARE(f.backend->path(), work);
+    }
 };
 
 QTEST_MAIN(UiTests)
