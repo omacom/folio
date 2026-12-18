@@ -5901,6 +5901,57 @@ private slots:
         }
     }
 
+    /** @brief Check both directions of the list headers and persistent folder grouping. */
+    void listHeadersSortInBothDirections()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("folder"));
+        write(dir.filePath("alpha.txt"), "12345");
+        write(dir.filePath("beta.txt"), "1");
+        QFile older(dir.filePath("alpha.txt"));
+        QVERIFY(older.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+        QVERIFY(older.setFileTime(QDateTime::currentDateTimeUtc().addDays(-1), QFileDevice::FileModificationTime));
+        older.close();
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 640), 3);
+        QVERIFY(f.ready);
+        auto *name = f.pane->findChild<QQuickItem *>("sortByName");
+        auto *size = f.pane->findChild<QQuickItem *>("sortBySize");
+        auto *modified = f.pane->findChild<QQuickItem *>("sortByModified");
+        QVERIFY(name && size && modified);
+        FolderModel *model = f.backend->folder();
+        // A sort changes the mode before the new rows arrive. Check the full
+        // order together so a file that stayed in place cannot mask stale rows.
+        const auto names = [model] {
+            QStringList result;
+            for (int i = 0; i < model->count(); ++i)
+                result << model->get(i).value("name").toString();
+            return result;
+        };
+        const QStringList alphaFirst{"folder", "alpha.txt", "beta.txt"};
+        const QStringList betaFirst{"folder", "beta.txt", "alpha.txt"};
+        f.backend->setFoldersFirst(true);
+        QTRY_COMPARE(names(), alphaFirst);
+        clickItem(f.window, name);
+        QTRY_COMPARE(model->sortMode(), QString("name-desc"));
+        QTRY_COMPARE(names(), betaFirst);
+        clickItem(f.window, name);
+        QTRY_COMPARE(model->sortMode(), QString("name"));
+        QTRY_COMPARE(names(), alphaFirst);
+        clickItem(f.window, size);
+        QTRY_COMPARE(model->sortMode(), QString("size"));
+        QTRY_COMPARE(names(), alphaFirst);
+        clickItem(f.window, size);
+        QTRY_COMPARE(model->sortMode(), QString("smallest"));
+        QTRY_COMPARE(names(), betaFirst);
+        QCOMPARE(f.backend->sortOf(dir.path()), QString("smallest"));
+        clickItem(f.window, modified);
+        QTRY_COMPARE(model->sortMode(), QString("modified"));
+        QTRY_COMPARE(names(), betaFirst);
+        clickItem(f.window, modified);
+        QTRY_COMPARE(model->sortMode(), QString("oldest"));
+        QTRY_COMPARE(names(), alphaFirst);
+    }
+
     void viewButtonsSortMenuAndKeyboardOrdering()
     {
         QTemporaryDir dir;
