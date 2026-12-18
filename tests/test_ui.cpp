@@ -1620,10 +1620,13 @@ private slots:
                     queries,
                     allApps: (path, mime) => {
                         queries.push([path, mime])
-                        return [{ id: "editor", name: "Zebra", isDefault: true },
+                        return [{ id: "editor", name: "Zebra", isDefault: true, aliases: ["nvim"] },
                                 { id: "alpha", name: "Alpha" },
-                                { id: "viewer", name: "Viewer" }]
+                                { id: "viewer", name: "Viewer" },
+                                { id: "feh.desktop", name: "Image Tool", executable: "feh", searchOnly: true }]
                     },
+                    applicationPath: input => input === "mytool" || input === "nvim" ? "/opt/bin/" + input : "",
+                    openWithProgram: (path, program) => opened.push([path, program]),
                     openWith: (path, id) => opened.push([path, id])
                 }
             })()
@@ -1711,6 +1714,26 @@ private slots:
         QVERIFY(dialog->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!dialog->isVisible());
+
+        // An explicit query can find a launcher-hidden handler by executable.
+        open();
+        type("feh");
+        QCOMPARE(names(), QStringList({"Image Tool"}));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(lastOpened(), QStringList({path, "feh.desktop"}));
+
+        open();
+        type("mytool");
+        QCOMPARE(names(), QStringList({"/opt/bin/mytool"}));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(lastOpened(), QStringList({path, "/opt/bin/mytool"}));
+
+        open();
+        type("nvim");
+        QCOMPARE(names(), QStringList({"/opt/bin/nvim", "Zebra"}));
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(lastOpened(), QStringList({path, "editor"}));
 
         // Tab moves the keyboard to the buttons, as in every dialog, rather
         // than picking the next app; Shift+Tab brings it back to the field.

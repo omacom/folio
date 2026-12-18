@@ -184,11 +184,13 @@ public:
     // {id, name, isDefault}, the default first. When `knownMime` is given,
     // uses it directly without opening the file on the UI thread.
     Q_INVOKABLE QVariantList appsFor(const QString &path, const QString &knownMime = {}) const;
-    // Every app that shows in a launcher and takes files: {id, name}, by
-    // name. When `path` (or `knownMime`) is given, the apps that claim its
+    // File handlers with their executable names. NoDisplay entries at the
+    // end are searchOnly. When `path` (or `knownMime`) is given, apps claiming its
     // type come first (the default on top), followed by every other app by
     // name, without duplicating the Omarchy default editor handler.
     Q_INVOKABLE QVariantList allApps(const QString &path = {}, const QString &knownMime = {}) const;
+    Q_INVOKABLE QString applicationPath(const QString &input) const;
+    Q_INVOKABLE void openWithProgram(const QString &path, const QString &program);
     Q_INVOKABLE void openWith(const QString &path, const QString &appId);
     // Makes the app what the file's type opens with from now on.
     Q_INVOKABLE void setDefaultApp(const QString &path, const QString &appId);
