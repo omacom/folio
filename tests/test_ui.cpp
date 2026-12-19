@@ -1580,6 +1580,275 @@ private slots:
         QCOMPARE(around("notes.txt", "text/plain"), QStringList({"Make Executable", "Copy Git Link", "Copy To"}));
     }
 
+    void fileMenuOffersOptInPluginActionsOnEmptySpace()
+    {
+        QTemporaryDir data, home, pluginsDir;
+        QVERIFY(data.isValid() && home.isValid() && pluginsDir.isValid());
+        const auto restore = dataHomeAt(data.path());
+        const QString emptyDir = home.filePath("empty");
+        const QString populatedDir = home.filePath("populated");
+        const QString trashDir = data.filePath("Trash/files");
+        QVERIFY(QDir().mkpath(emptyDir));
+        QVERIFY(QDir().mkpath(populatedDir));
+        QVERIFY(QDir().mkpath(trashDir));
+        QVERIFY(QDir().mkpath(data.filePath("Trash/info")));
+        write(populatedDir + "/notes.txt", "hello");
+
+        writePlugin(pluginsDir.path(), "alpha", R"({
+            "folio": 1,
+            "actions": [
+                {"id": "touch", "label": "New Note", "types": ["inode/directory"], "single": true, "empty": true,
+                 "command": ["./record", "plain"]},
+                {"id": "create", "label": "Create", "types": ["inode/directory"], "single": true, "empty": true,
+                 "command": ["./record", "sub"], "targets": [{"id": "txt", "name": "New Text File"}]},
+                {"id": "share-dir", "label": "Share Folder", "menu": "share", "empty": true,
+                 "command": ["./record", "share"]},
+                {"id": "item-only", "label": "Item Only", "command": ["./record", "item"]}
+            ]
+        })", {{"record", "#!/bin/sh\nkind=\"$1\"\nshift\nprintf '%s|%s|%s' \"$kind\" \"$FOLIO_TARGET\" \"$*\" > \"ran-$kind\"\n"}});
+        writePlugin(pluginsDir.path(), "viewer",
+                    R"({"folio": 1, "poll": {"command": ["./poll"], "every": 86400},
+                        "view": {"title": "Viewer", "empty": "Nothing here"}})",
+                    {{"poll", "#!/bin/sh\necho '{\"items\": []}'\n"}});
+
+        Plugins plugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({emptyDir}, true).size(), 3);
+        QTRY_VERIFY(plugins.hasView("plugin:viewer"));
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("places", &places);
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 900; height: 620; visible: true
+                property string viewMode: "list"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property bool chooserAsking: false
+                property bool chooserTyping: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/EmptySpacePluginMenuTest.qml"), true),
+                 qPrintable(host.lastError));
+
+        auto *pane = host.root->property("paneItem").value<QQuickItem *>();
+        QVERIFY(pane);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+
+        const auto findList = [&]() -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (found)
+                    return;
+                if (item->inherits("QQuickListView") && item->property("model").value<QObject *>() == backend.folder()) {
+                    found = item;
+                    return;
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(pane);
+            return found;
+        };
+        const auto findMenu = [&]() -> QObject * {
+            for (QObject *child : pane->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("forEmptyFolder") >= 0)
+                    return child;
+            return nullptr;
+        };
+        const auto visibleEntries = [](QObject *menu) {
+            QStringList shown;
+            const int count = menu->property("count").toInt();
+            for (int i = 0; i < count; ++i) {
+                QQuickItem *entry = menuItemAt(menu, i);
+                if (!entry || !entry->property("shown").toBool())
+                    continue;
+                const QString text = entry->property("text").toString();
+                if (!text.isEmpty())
+                    shown << text;
+                else if (QObject *sub = entry->property("subMenu").value<QObject *>())
+                    shown << sub->property("title").toString();
+                else
+                    shown << QStringLiteral("-");
+            }
+            return shown;
+        };
+        const auto findEntry = [](QObject *menu, const QString &label) -> QQuickItem * {
+            const int count = menu->property("count").toInt();
+            for (int i = 0; i < count; ++i) {
+                QQuickItem *entry = menuItemAt(menu, i);
+                if (!entry || !entry->property("shown").toBool())
+                    continue;
+                if (entry->property("text").toString() == label)
+                    return entry;
+                if (QObject *sub = entry->property("subMenu").value<QObject *>())
+                    if (sub->property("title").toString() == label)
+                        return entry;
+            }
+            return nullptr;
+        };
+        const auto rightClickEmpty = [&] {
+            QQuickItem *list = nullptr;
+            QTRY_VERIFY((list = findList()) != nullptr && list->height() > 120);
+            const QPoint at = list->mapToScene(QPointF(list->width() / 2, list->height() - 40)).toPoint();
+            QTest::mouseClick(host.window, Qt::RightButton, Qt::NoModifier, at);
+        };
+
+        // 1. Right-click empty space in an empty regular folder: opted-in plain,
+        // submenu, and Share actions appear; non-opted-in actions stay hidden.
+        backend.navigate(emptyDir);
+        QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading() && backend.folder()->count() == 0);
+        rightClickEmpty();
+        QObject *menu = nullptr;
+        QTRY_VERIFY((menu = findMenu()) && menu->property("visible").toBool());
+        QCOMPARE(menu->property("forItem").toBool(), false);
+        const QStringList emptyEntries = visibleEntries(menu);
+        QVERIFY2(emptyEntries.contains("New Note"), qPrintable(emptyEntries.join(", ")));
+        QVERIFY2(emptyEntries.contains("Create"), qPrintable(emptyEntries.join(", ")));
+        QVERIFY2(emptyEntries.contains("Share"), qPrintable(emptyEntries.join(", ")));
+        QVERIFY2(!emptyEntries.contains("Item Only"), qPrintable(emptyEntries.join(", ")));
+        QVERIFY2(!emptyEntries.join(" ").contains("- -"), qPrintable(emptyEntries.join(" ")));
+        QVERIFY(emptyEntries.indexOf("New Folder") < emptyEntries.indexOf("New Note"));
+        QVERIFY(emptyEntries.indexOf("New Note") < emptyEntries.indexOf("Create"));
+        QVERIFY(emptyEntries.indexOf("Create") < emptyEntries.indexOf("Share"));
+        QVERIFY(emptyEntries.indexOf("Share") < emptyEntries.indexOf("Open Terminal Here"));
+
+        // Trigger the plain action and verify it receives the current folder path.
+        QQuickItem *plainEntry = findEntry(menu, "New Note");
+        QVERIFY(plainEntry);
+        QVERIFY(QMetaObject::invokeMethod(plainEntry, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_COMPARE(QString::fromUtf8(contents(pluginsDir.filePath("alpha/ran-plain"))), "plain||" + emptyDir);
+
+        // 2. Keyboard shortcut (Alt+Return) in an empty folder opens the same
+        // empty-space menu and runs a submenu target with the current folder path.
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+        QTest::keyClick(host.window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("forItem").toBool(), false);
+        QQuickItem *createEntry = findEntry(menu, "Create");
+        QVERIFY(createEntry);
+        QObject *createSub = createEntry->property("subMenu").value<QObject *>();
+        QVERIFY(createSub);
+        QQuickItem *txtEntry = findEntry(createSub, "New Text File");
+        QVERIFY(txtEntry);
+        QVERIFY(QMetaObject::invokeMethod(txtEntry, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_COMPARE(QString::fromUtf8(contents(pluginsDir.filePath("alpha/ran-sub"))), "sub|txt|" + emptyDir);
+
+        // 3. Right-click empty space in a populated regular folder: targets the
+        // current folder and triggers Share actions with it too.
+        backend.navigate(populatedDir);
+        QTRY_VERIFY(backend.path() == populatedDir && !backend.folder()->loading() && backend.folder()->count() == 1);
+        rightClickEmpty();
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("forItem").toBool(), false);
+        const QStringList populatedEntries = visibleEntries(menu);
+        QVERIFY(populatedEntries.contains("New Note"));
+        QVERIFY(populatedEntries.contains("Create"));
+        QVERIFY(populatedEntries.contains("Share"));
+        QVERIFY(!populatedEntries.contains("Item Only"));
+        QQuickItem *shareEntry = findEntry(menu, "Share");
+        QVERIFY(shareEntry);
+        QObject *shareSub = shareEntry->property("subMenu").value<QObject *>();
+        QVERIFY(shareSub);
+        QQuickItem *shareDirEntry = findEntry(shareSub, "Share Folder");
+        QVERIFY(shareDirEntry);
+        QVERIFY(QMetaObject::invokeMethod(shareDirEntry, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_COMPARE(QString::fromUtf8(contents(pluginsDir.filePath("alpha/ran-share"))), "share||" + populatedDir);
+
+        // 4. Active search view stays excluded on empty space.
+        backend.folder()->setQuery("notes");
+        QTRY_VERIFY(!backend.folder()->loading() && backend.folder()->count() == 1);
+        rightClickEmpty();
+        QTRY_VERIFY(menu->property("visible").toBool());
+        const QStringList searchEntries = visibleEntries(menu);
+        QVERIFY(!searchEntries.contains("New Note"));
+        QVERIFY(!searchEntries.contains("Create"));
+        QVERIFY(!searchEntries.contains("Share"));
+        QVERIFY(!searchEntries.contains("Item Only"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        backend.folder()->setQuery({});
+
+        // 5. Trash stays excluded on empty space.
+        backend.navigate(trashDir);
+        QTRY_VERIFY(backend.path() == trashDir && !backend.folder()->loading());
+        rightClickEmpty();
+        QTRY_VERIFY(menu->property("visible").toBool());
+        const QStringList trashEntries = visibleEntries(menu);
+        QVERIFY(trashEntries.contains("Empty Trash…"));
+        QVERIFY(!trashEntries.contains("New Note"));
+        QVERIFY(!trashEntries.contains("Create"));
+        QVERIFY(!trashEntries.contains("Share"));
+        QVERIFY(!trashEntries.contains("Item Only"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // 6. Recents stays excluded on empty space.
+        backend.navigate(FolderModel::recentPath());
+        QTRY_VERIFY(backend.path() == FolderModel::recentPath() && !backend.folder()->loading());
+        rightClickEmpty();
+        QTRY_VERIFY(menu->property("visible").toBool());
+        const QStringList recentEntries = visibleEntries(menu);
+        QVERIFY(!recentEntries.contains("New Note"));
+        QVERIFY(!recentEntries.contains("Create"));
+        QVERIFY(!recentEntries.contains("Share"));
+        QVERIFY(!recentEntries.contains("Item Only"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // 7. Plugin view stays excluded on empty space (menu does not open).
+        backend.navigate("plugin:viewer");
+        QTRY_VERIFY(backend.path() == "plugin:viewer" && !backend.folder()->loading());
+        rightClickEmpty();
+        QCoreApplication::processEvents();
+        QVERIFY(!menu->property("visible").toBool());
+
+        // 8. Selecting a folder item still shows non-opted-in actions alongside opted-in ones.
+        backend.navigate(home.path());
+        QTRY_VERIFY(backend.path() == home.path() && !backend.folder()->loading() && backend.folder()->count() >= 2);
+        QTRY_VERIFY(pane->property("current").toMap().value("isDir").toBool());
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+        QTest::keyClick(host.window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("forItem").toBool(), true);
+        const QStringList itemEntries = visibleEntries(menu);
+        QVERIFY(itemEntries.contains("Item Only"));
+        QVERIFY(itemEntries.contains("New Note"));
+        QVERIFY(itemEntries.contains("Create"));
+        QVERIFY(itemEntries.contains("Share"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
     void openWithDialogPicksAnyAppAndNarrowsByTyping()
     {
         // Other Application… offers every app that takes a file, not only

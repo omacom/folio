@@ -313,6 +313,7 @@ std::optional<Plugins::Manifest> Plugins::parseManifest(const QByteArray &json, 
         }
         action.files = entry.value("files").toBool();
         action.single = entry.value("single").toBool();
+        action.empty = entry.value("empty").toBool();
         action.detach = entry.value("detach").toBool();
         action.busy = entry.value("busy").toString();
         m.actions << action;
@@ -776,8 +777,9 @@ bool Plugins::available(const Manifest &plugin, const QString &action) const {
     return !actions || actions->contains(action);
 }
 
-QVariantList Plugins::actionsFor(const QStringList &paths) const {
-    if (paths.isEmpty())
+QVariantList Plugins::actionsFor(const QStringList &paths, bool empty) const {
+    if (paths.isEmpty()
+        || (empty && (paths.size() != 1 || !paths.first().startsWith('/') || !QFileInfo(paths.first()).isDir())))
         return {};
     // Types by name only: reading each file's start to tell would wait on
     // its disk while the menu opens.
@@ -796,8 +798,8 @@ QVariantList Plugins::actionsFor(const QStringList &paths) const {
     QVariantList plain, menus;
     for (const Manifest &m : m_manifests) {
         for (const Action &entry : m.actions) {
-            if (!available(m, entry.id) || (entry.single && paths.size() > 1) || (entry.files && folders)
-                || !applies(entry))
+            if (!available(m, entry.id) || (empty && !entry.empty) || (entry.single && paths.size() > 1)
+                || (entry.files && folders) || !applies(entry))
                 continue;
             QVariantMap shown{{"plugin", m.id}, {"id", entry.id}, {"label", text(m, entry.label)},
                               {"menu", entry.share ? "share" : "main"}};
