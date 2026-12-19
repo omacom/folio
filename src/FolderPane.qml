@@ -815,6 +815,13 @@ FocusScope {
                 color: theme.secondaryForeground
             }
 
+            // A folder slow to list (a cloud mount) shows it's working.
+            LoadingNotice {
+                anchors.centerIn: parent
+                active: pane.viewMode !== "columns" && backend.folder.count === 0 && backend.folder.loading
+                        && backend.folder.query.length === 0 && backend.folder.error.length === 0
+            }
+
             // The order just chosen from the keyboard (a sort order, or
             // folders first or not), for a moment, over the files' foot: its
             // icon and its name, as the sort button's tooltip and menu say
