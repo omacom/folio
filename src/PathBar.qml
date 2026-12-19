@@ -120,6 +120,7 @@ Rectangle {
     implicitHeight: Math.round(60 * theme.textScale)
 
     RowLayout {
+        id: barRow
         anchors.fill: parent
         anchors.leftMargin: 26
         anchors.rightMargin: 14
@@ -324,12 +325,43 @@ Rectangle {
             }
         }
 
+        // Short folder status from plugins' `location` commands, shown quietly
+        // before back/forward, elided in narrow panes and hidden while editing
+        // or searching.
         Item {
+            id: locationSpacer
+            visible: locationStatus.visible
+            implicitWidth: 8
+        }
+        FolioText {
+            id: locationStatus
+            objectName: "locationStatus"
+            readonly property string status: backend.locationStatus
+            readonly property real reserved: (bar.showNav ? navSpacer.implicitWidth + navRow.implicitWidth + barRow.spacing * 2 : 0)
+                                           + (bar.closable ? closeSpacer.implicitWidth + closeButton.implicitWidth + barRow.spacing * 2 : 0)
+                                           + locationSpacer.implicitWidth + barRow.spacing * 2
+            readonly property real contentRoom: Math.max(0, barRow.width - reserved)
+            readonly property real maxRoom: Math.max(0, Math.min(Math.floor(contentRoom * 0.45), contentRoom - Math.round(80 * theme.textScale)))
+            visible: !bar.editing && !bar.searching && status.length > 0 && maxRoom >= Math.round(36 * theme.textScale)
+            Layout.alignment: Qt.AlignVCenter
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: Math.min(Math.ceil(implicitWidth), maxRoom)
+            Layout.maximumWidth: maxRoom
+            text: status
+            color: theme.secondaryForeground
+            size: 12
+            maximumLineCount: 1
+            elide: Text.ElideRight
+        }
+
+        Item {
+            id: navSpacer
             visible: bar.showNav
             implicitWidth: 6
         }
         // Mirrored, back points right.
         Row {
+            id: navRow
             visible: bar.showNav
             spacing: 0
             IconButton {
@@ -357,10 +389,12 @@ Rectangle {
         }
 
         Item {
+            id: closeSpacer
             visible: bar.closable
             implicitWidth: 14
         }
         IconButton {
+            id: closeButton
             visible: bar.closable
             glyph: "close"
             text: qsTr("Close this pane")
