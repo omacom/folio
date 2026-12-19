@@ -451,21 +451,31 @@ private slots:
         QCOMPARE(plugins.opened("tailscale"), QStringList({"m3", "gone"}));
         QVERIFY(!QSettings(conf, QSettings::IniFormat).contains("opened-machines/size"));
 
-        // Only the opened ones that are among the items show, most recent
-        // first, each with a ✕, then the row for the view.
+        // Only the opened ones that are among the items show, kept in the
+        // plugin's own order so clicking a visible row doesn't reshuffle the
+        // sidebar, each with a ✕, then the row for the view.
         auto rows = [&] { return plugins.sections().value(0).toMap().value("rows").toList(); };
         QTRY_COMPARE(namesOf(rows()), QStringList({"machine3"}));
         QVERIFY(rows()[0].toMap().value("forgettable").toBool());
         QCOMPARE(plugins.sections().value(0).toMap().value("view").toMap().value("count").toInt(), 10);
         plugins.remember("plugin:tailscale/m1");
+        QCOMPARE(namesOf(rows()), QStringList({"machine1", "machine3"}));
+        // Re-opening a row that's already visible refreshes its recency
+        // without moving it in the sidebar.
         plugins.remember("plugin:tailscale/m3");
-        QCOMPARE(namesOf(rows()), QStringList({"machine3", "machine1"}));
-        // A handful at most.
+        QCOMPARE(namesOf(rows()), QStringList({"machine1", "machine3"}));
+        QCOMPARE(plugins.opened("tailscale").first(), QString("m3"));
+        // A handful at most (the most recently opened ones, in plugin order).
         for (int i = 0; i < 10; ++i)
             plugins.remember(QString("plugin:tailscale/m%1").arg(i));
-        QCOMPARE(namesOf(rows()), QStringList({"machine9", "machine8", "machine7", "machine6", "machine5", "machine4"}));
+        QCOMPARE(namesOf(rows()), QStringList({"machine4", "machine5", "machine6", "machine7", "machine8", "machine9"}));
+        // Re-opening the oldest visible row keeps it from being evicted when
+        // another item is opened.
+        plugins.remember("plugin:tailscale/m4");
+        plugins.remember("plugin:tailscale/m0");
+        QCOMPARE(namesOf(rows()), QStringList({"machine0", "machine4", "machine6", "machine7", "machine8", "machine9"}));
         plugins.forget("tailscale", "m9");
-        QCOMPARE(namesOf(rows()).first(), QString("machine8"));
+        QCOMPARE(namesOf(rows()), QStringList({"machine0", "machine4", "machine5", "machine6", "machine7", "machine8"}));
         // Kept in the settings, the 20 most recent.
         for (int i = 0; i < 25; ++i)
             plugins.remember(QString("plugin:tailscale/x%1").arg(i));
