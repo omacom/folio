@@ -13,9 +13,6 @@ Rectangle {
     property var names: []
     // The highlighted row, -1 while the list is only being shown.
     property int currentIndex: -1
-    // Bumped when another set of names is asked for, dropping a highlight
-    // left from the list still shown while they're read.
-    property int generation: 0
     // Whether another set of names is still being read: the rows stay up
     // but can't be highlighted or picked until it arrives.
     property bool pending: false
@@ -42,7 +39,6 @@ Rectangle {
     clip: true
 
     onNamesChanged: currentIndex = -1
-    onGenerationChanged: currentIndex = -1
     onPendingChanged: if (pending) currentIndex = -1
     onVisibleChanged: if (!visible) currentIndex = -1
 
@@ -102,7 +98,8 @@ Rectangle {
             }
             MouseArea {
                 anchors.fill: parent
-                enabled: !root.pending
+                // pick() ignores a click while the next names are read, and
+                // taking the click here keeps it from reaching the view behind.
                 onClicked: root.pick(index)
             }
         }

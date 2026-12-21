@@ -1195,11 +1195,31 @@ private slots:
         QQuickItem *nameField = window->activeFocusItem();
         QQuickItem *completion = window->findChild<QQuickItem *>("nameCompletion");
         QVERIFY(completion);
+        QQuickItem *list = nullptr;
+        for (QQuickItem *child : completion->findChildren<QQuickItem *>())
+            if (child->inherits("QQuickListView")) {
+                list = child;
+                break;
+            }
+        QVERIFY(list);
         const auto names = [&] { return stringsOf(completion->property("names")); };
         const auto showing = [&] { return completion->isVisible(); };
         const auto type = [&](const QByteArray &text) {
             for (const char ch : text)
                 QTest::keyClick(window, ch);
+        };
+        // A row's delegate once the list has made it (on its next layout).
+        const auto rowItem = [&](int row) {
+            QQuickItem *item = nullptr;
+            return QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row))
+                       ? item : nullptr;
+        };
+        // Clicks a suggestion row at its middle, the way a pointer does.
+        const auto clickRow = [&](int row) {
+            QTRY_VERIFY(rowItem(row));
+            QQuickItem *item = rowItem(row);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
         };
 
         // Nothing is listed until the name is edited.
@@ -1230,6 +1250,11 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(completion, "pick", Q_ARG(QVariant, 0)));
         QCOMPARE(nameField->property("text").toString(), QString("myarc.zip"));
         QVERIFY(showing());
+        // A click on a row is taken by the list and dropped there, neither
+        // filling the row nor reaching the view behind.
+        clickRow(0);
+        QCOMPARE(nameField->property("text").toString(), QString("myarc.zip"));
+        QVERIFY(showing());
         QVERIFY(chooserBar->setProperty("suggestionsPending", false));
         QTRY_VERIFY(!completion->property("pending").toBool());
 
@@ -1254,6 +1279,19 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(nameField->property("text").toString(), QString("myArchive2.zip"));
         QVERIFY(!showing());
+        QVERIFY(replies.isEmpty());
+
+        // A click on a row takes it and selects its stem, as Tab does, and
+        // the keyboard stays in the field.
+        type("myarc");
+        QTRY_VERIFY(showing());
+        QTRY_VERIFY(!completion->property("pending").toBool());
+        QCOMPARE(names(), QStringList({"myArchive1.zip", "myArchive2.zip"}));
+        clickRow(1);
+        QTRY_COMPARE(nameField->property("text").toString(), QString("myArchive2.zip"));
+        QVERIFY(!showing());
+        QCOMPARE(nameField->property("selectedText").toString(), QString("myArchive2"));
+        QCOMPARE(window->activeFocusItem(), nameField);
         QVERIFY(replies.isEmpty());
 
         // When the folder is listed again, the open list follows its changes
