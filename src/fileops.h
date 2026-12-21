@@ -26,6 +26,9 @@ class FileOps : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
+    // Whether the work under way is fetching a file to open it, which is
+    // said sooner than other work: it's what was just asked for.
+    Q_PROPERTY(bool opening READ opening NOTIFY busyChanged)
     Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
     Q_PROPERTY(int cutCount READ cutCount NOTIFY clipboardChanged)
     Q_PROPERTY(QVariantMap clash READ clash NOTIFY clashChanged)
@@ -49,6 +52,7 @@ public:
     // How far the work under way has got (0..1), or -1 when there is no
     // known fraction yet (idle, measuring folders, or open-ended work).
     qreal progress() const { return m_progress; }
+    bool opening() const { return m_opening; }
     bool canPaste() const;
     // How many items the clipboard holds cut, and whether `path` is one or inside one, which the views draw dimmer.
     int cutCount() const { return int(m_cut.size()); }
@@ -306,6 +310,15 @@ public:
     static QString linkProblem(const QString &path);
     // Opens the file in that app; a sentence saying why not when it can't.
     static QString openInDefaultApp(const QString &path);
+    // On a slow mount, a file not yet fetched leaves its app with nothing
+    // to show, often without even a window, until it has arrived: it's
+    // read through first, saying how far it's got and able to be stopped,
+    // and opened once it's in. False, having done nothing, for a file on
+    // a local disk, one too large to wait for (it's streamed instead), or
+    // while other work is under way here: it's then opened at once.
+    bool openWhenRead(const QString &path);
+    // The largest file openWhenRead() waits for.
+    static constexpr qint64 openWhenReadLimit = 256 * 1024 * 1024;
     // Whether the item at `path` is on the drive `folder` is on.
     static bool sameDrive(const QString &path, const QString &folder);
     // The home trash, where g_file_trash puts things: $XDG_DATA_HOME/Trash.
@@ -452,6 +465,7 @@ private:
 
     QString m_busy;
     qreal m_progress = -1;
+    bool m_opening = false;
     struct Queued {
         QStringList paths;
         QString folder;

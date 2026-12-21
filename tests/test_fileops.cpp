@@ -64,6 +64,38 @@ private slots:
         QVERIFY(!FileOps::onSlowMount(path));
     }
 
+    void openingFromASlowMountFetchesTheFileFirst()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("a.bin");
+        write(path, QByteArray(2 * 1024 * 1024, 'x'));
+        write(dir.filePath("empty.bin"), {});
+        FileOps ops;
+        QSignalSpy notice(&ops, &FileOps::notice);
+        QSignalSpy failed(&ops, &FileOps::failed);
+
+        // From a local disk it's opened at once, as ever.
+        QVERIFY(!ops.openWhenRead(path));
+        QVERIFY(ops.busy().isEmpty());
+
+        FileOps::everyMountSlow = true;
+        const auto restore = qScopeGuard([] { FileOps::everyMountSlow = false; });
+        // Nothing to wait for in an empty file.
+        QVERIFY(!ops.openWhenRead(dir.filePath("empty.bin")));
+        QVERIFY(ops.openWhenRead(path));
+        QVERIFY(ops.opening());
+        QVERIFY(ops.busy().startsWith("Opening a.bin"));
+        // While it's fetched, another is opened at once rather than refused.
+        QVERIFY(!ops.openWhenRead(path));
+        // Stopped, it says so and opens nothing.
+        ops.cancel();
+        QTRY_COMPARE(notice.count(), 1);
+        QCOMPARE(notice.first().first().toString(), QString("Stopped opening a.bin."));
+        QVERIFY(failed.isEmpty());
+        QVERIFY(!ops.opening());
+        QVERIFY(ops.busy().isEmpty());
+    }
+
     void foldersRememberTheirOrderAndPassItDown()
     {
         QTemporaryDir home;

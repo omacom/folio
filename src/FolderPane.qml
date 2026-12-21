@@ -517,6 +517,9 @@ FocusScope {
                 if (working) {
                     queueGap.stop()
                     last = working
+                    // A file being fetched to open it is said sooner: the
+                    // double click must be seen to have done something.
+                    interval = fileOps.opening ? 300 : 1000
                     if (!shown && !running)
                         start()
                 } else if (queued === 0 || clashing) {

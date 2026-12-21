@@ -421,7 +421,9 @@ void Backend::open(const QString &path) {
         return;
     }
     // The desktop's default app for the type, or for the nearest type it
-    // belongs to.
+    // belongs to; on a slow mount, once the file's been fetched.
+    if (m_fileOps && m_fileOps->openWhenRead(path))
+        return;
     if (const QString problem = FileOps::openInDefaultApp(path); !problem.isEmpty())
         setMessage(problem);
 }

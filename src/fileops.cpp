@@ -2845,6 +2845,43 @@ QString FileOps::openInDefaultApp(const QString &path) {
     return launchDesktopApp(path, id, missing);
 }
 
+bool FileOps::openWhenRead(const QString &path) {
+    const QFileInfo info(path);
+    const qint64 size = info.size();
+    if (!onSlowMount(path) || !info.isFile() || size <= 0 || size > openWhenReadLimit || !m_busy.isEmpty()
+        || m_pending || !canStart(Lane::Files))
+        return false;
+    const QString name = info.fileName();
+    m_opening = true;
+    inBackground(
+        [name](const Job &job) {
+            const auto bytes = [](qint64 n) { return QLocale().formattedDataSize(n, 1, QLocale::DataSizeSIFormat); };
+            const qint64 total = job.totalBytes.load();
+            const qint64 read = job.bytes.load();
+            return total > 0 && read > 0 ? tr("Opening %1: %2 of %3…").arg(name, bytes(qMin(read, total)), bytes(total))
+                                         : tr("Opening %1…").arg(name);
+        },
+        [path, size](Job &job) {
+            job.totalBytes = size;
+            QString error;
+            readThrough(path, [&job](qint64 read) {
+                job.bytes = read;
+                return !job.cancelled;
+            }, &error);
+            return error;
+        },
+        [this, path, name](const QString &error, const Job &job) {
+            m_opening = false;
+            if (job.cancelled)
+                emit notice(tr("Stopped opening %1.").arg(name));
+            else if (!error.isEmpty())
+                emit failed(tr("Couldn't open %1: %2").arg(name, error));
+            else if (const QString problem = openInDefaultApp(path); !problem.isEmpty())
+                emit failed(problem);
+        });
+    return true;
+}
+
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
     const QString mime = knownMime.isEmpty() ? mimeFor(path) : knownMime;
     if (mime.isEmpty() || mime == "inode/symlink")
