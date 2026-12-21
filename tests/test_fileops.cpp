@@ -558,6 +558,7 @@ private slots:
         write(dir.filePath("beach notes.txt"), "x");
         write(dir.filePath("Photos/2024/Beach.jpg"), "x");
         write(dir.filePath("city.jpg"), "x");
+        write(dir.filePath("international-report.txt"), "x");
         auto names = [&](const QString &query) {
             QStringList out;
             for (const auto &e : FolderModel::search(dir.path(), query, false, "name"))
@@ -565,7 +566,11 @@ private slots:
             return out.join(", ");
         };
         QCOMPARE(names("beech"), QString("beach notes.txt, Photos/2024/Beach.jpg"));
+        // A transposition is one OSA edit, not two Levenshtein edits.
+        QCOMPARE(names("baech"), QString("beach notes.txt, Photos/2024/Beach.jpg"));
         QCOMPARE(names("beech ext:jpg"), QString("Photos/2024/Beach.jpg"));
+        // Longer words fall back to trigram cosine similarity.
+        QCOMPARE(names("interantional"), QString("international-report.txt"));
         // Two letters have no typo budget, and a misspelling is no match.
         QCOMPARE(names("bx"), QString(""));
         // Spaces and punctuation keep the query exact, as typed.
@@ -585,6 +590,20 @@ private slots:
         // A space keeps the query exact: no fallback, no match.
         model.setNarrow("beech notes");
         QTRY_COMPARE(model.count(), 0);
+    }
+
+    // Fallback hits come back best match first, not in folder order.
+    void folderSearchRanksFallbackHits()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("beach.txt"), "x");
+        write(dir.filePath("beech.txt"), "x");
+        write(dir.filePath("city.txt"), "x");
+        QStringList out;
+        for (const auto &e : FolderModel::search(dir.path(), "beechh", false, "name"))
+            out << e.name;
+        // "beechh" is one edit from "beech" and two from "beach".
+        QCOMPARE(out, QStringList({"beech.txt", "beach.txt"}));
     }
 
     void folderSearchSkipsSymlinkedFolders()

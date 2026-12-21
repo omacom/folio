@@ -1,6 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
-#include "levenshtein.h"
+#include "similarity.h"
 
 #include <QCache>
 #include <QCollator>
@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QRegularExpression>
 #include <QStringConverter>
 #include <QTimeZone>
@@ -1066,10 +1067,11 @@ FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatab
 
 // What a search query asks for: a name containing some text, with one of
 // some extensions if it names them ("beach ext:jpg,png", "ext:pdf"). With
-// `fuzzy` set, a plain word also matches within its Levenshtein typo
-// budget, so "beech" finds "beach.jpg". Callers set `fuzzy` only as a
-// fallback, when the exact pass found nothing and the text is a plain
-// word, so exact results and literal punctuation stay untouched.
+// `fuzzy` set, a plain word also matches by similarity: OSA edit distance
+// for short words, trigram cosine for longer ones, so "beech" finds
+// "beach.jpg". Callers set `fuzzy` only as a fallback, when the exact pass
+// found nothing and the text is a plain word, so exact results and literal
+// punctuation stay untouched.
 struct SearchFilter {
     QString text;
     QStringList extensions;
@@ -1103,9 +1105,15 @@ struct SearchFilter {
             if (dot < 0 || !extensions.contains(name.mid(dot + 1).toLower()))
                 return false;
         }
+        return scoreName(name) >= 0.0;
+    }
+
+    // Exact substring matches score 1; fuzzy fallback scores come from the
+    // similarity module, and -1 means the name does not match.
+    double scoreName(const QString &name) const {
         if (name.contains(text, Qt::CaseInsensitive))
-            return true;
-        return fuzzy && levenshtein::matches(text, name);
+            return 1.0;
+        return fuzzy ? similarity::score(text, name) : -1.0;
     }
 };
 
@@ -1116,6 +1124,25 @@ static bool typoFallback(const SearchFilter &exact) {
     const QString &text = exact.text;
     return !text.isEmpty()
         && std::all_of(text.begin(), text.end(), [](QChar c) { return c.isLetterOrNumber(); });
+}
+
+// Fallback hits are ranked by similarity, best first; exact results keep
+// the folder's chosen sort instead.
+static void rankFallback(QVector<FolderModel::Entry> &entries, const SearchFilter &fuzzy)
+{
+    const auto baseName = [](const FolderModel::Entry &e) {
+        const qsizetype slash = e.name.lastIndexOf(QLatin1Char('/'));
+        return slash < 0 ? e.name : e.name.mid(slash + 1);
+    };
+    QHash<QString, double> scores;
+    for (const FolderModel::Entry &e : entries)
+        scores.insert(e.path, fuzzy.scoreName(baseName(e)));
+    std::stable_sort(entries.begin(), entries.end(), [&](const FolderModel::Entry &a, const FolderModel::Entry &b) {
+        const double left = scores.value(a.path), right = scores.value(b.path);
+        if (left != right)
+            return left > right;
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
 }
 
 QVector<FolderModel::Entry> FolderModel::narrowed(const QVector<Entry> &entries, const QString &narrow) {
@@ -1129,8 +1156,11 @@ QVector<FolderModel::Entry> FolderModel::narrowed(const QVector<Entry> &entries,
     const SearchFilter exact(narrow);
     QVector<Entry> rows = pick(exact);
     // A misspelling finds something only when nothing matched exactly.
-    if (rows.isEmpty() && typoFallback(exact))
-        rows = pick(SearchFilter(narrow, true));
+    if (rows.isEmpty() && typoFallback(exact)) {
+        const SearchFilter fuzzy(narrow, true);
+        rows = pick(fuzzy);
+        rankFallback(rows, fuzzy);
+    }
     return rows;
 }
 
@@ -1254,9 +1284,11 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                                                 bool foldersFirst) {
     const SearchFilter exact(query);
     QVector<Entry> entries = walkSearch(root, exact, showHidden, sort, stop, limit, locale, filter, found, foldersFirst);
-    if (entries.isEmpty() && typoFallback(exact) && !(stop && stop()))
-        entries = walkSearch(root, SearchFilter(query, true), showHidden, sort, stop, limit, locale, filter, found,
-                             foldersFirst);
+    if (entries.isEmpty() && typoFallback(exact) && !(stop && stop())) {
+        const SearchFilter fuzzy(query, true);
+        entries = walkSearch(root, fuzzy, showHidden, sort, stop, limit, locale, filter, found, foldersFirst);
+        rankFallback(entries, fuzzy);
+    }
     return entries;
 }
 

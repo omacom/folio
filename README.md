@@ -33,7 +33,7 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Tab, Shift+Tab | Sidebar, panes and details |
 | ? | Every other shortcut |
 
-Search and type-to-filter tolerate typos in plain words: when nothing matches exactly, a Levenshtein edit-distance fallback finds near misses ("beech" finds "beach.jpg"). A query that already has exact matches, or one with spaces or punctuation, stays exact, as typed.
+Search and type-to-filter tolerate typos in plain words: when nothing matches exactly, short words fall back to OSA edit distance and longer words to trigram cosine similarity, with the closest matches ranked first ("beech" finds "beach.jpg"). A query that already has exact matches, or one with spaces or punctuation, stays exact, as typed.
 
 ## Open and save dialogs
 

@@ -118,7 +118,7 @@ if(BUILD_TESTING)
   folio_add_test(NAME test_theme_chooser SOURCES tests/test_theme_chooser.cpp)
   add_dependencies(test_theme_chooser folio)
   folio_add_test(NAME test_i18n SOURCES tests/test_i18n.cpp)
-  folio_add_test(NAME test_levenshtein SOURCES tests/test_levenshtein.cpp)
+  folio_add_test(NAME test_similarity SOURCES tests/test_similarity.cpp)
 endif()
 
 # `cmake --install build` (with DESTDIR for a package) puts Folio where a
