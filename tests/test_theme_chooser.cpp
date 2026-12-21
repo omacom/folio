@@ -1211,11 +1211,27 @@ private slots:
         type("myarc");
         QCOMPARE(nameField->property("text").toString(), QString("myarc.zip"));
         QTRY_VERIFY(showing());
+        QTRY_VERIFY(!completion->property("pending").toBool());
         QCOMPARE(names(), QStringList({"myArchive1.zip", "myArchive2.zip"}));
         // The list sits above the bar, lined up with the name field.
         QCOMPARE(completion->width(), nameField->width());
         QVERIFY(completion->mapToScene(QPointF(0, completion->height())).y()
                 <= nameField->mapToScene(QPointF(0, 0)).y());
+
+        // While a fresh request is in flight the old rows stay visible but
+        // can't be highlighted or picked until the answer replaces them.
+        QQuickItem *chooserBar = completion->parentItem();
+        QVERIFY(chooserBar);
+        QVERIFY(chooserBar->setProperty("suggestionsPending", true));
+        QTRY_VERIFY(completion->property("pending").toBool());
+        QVERIFY(showing());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(completion->property("currentIndex").toInt(), -1);
+        QVERIFY(QMetaObject::invokeMethod(completion, "pick", Q_ARG(QVariant, 0)));
+        QCOMPARE(nameField->property("text").toString(), QString("myarc.zip"));
+        QVERIFY(showing());
+        QVERIFY(chooserBar->setProperty("suggestionsPending", false));
+        QTRY_VERIFY(!completion->property("pending").toBool());
 
         // Down highlights the first, and Tab takes it; the list hides until
         // the next edit, and the name's stem is selected again.

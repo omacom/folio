@@ -16,7 +16,10 @@ Rectangle {
     // Bumped when another set of names is asked for, dropping a highlight
     // left from the list still shown while they're read.
     property int generation: 0
-    readonly property bool highlighted: visible && currentIndex >= 0 && currentIndex < names.length
+    // Whether another set of names is still being read: the rows stay up
+    // but can't be highlighted or picked until it arrives.
+    property bool pending: false
+    readonly property bool highlighted: visible && !pending && currentIndex >= 0 && currentIndex < names.length
     // Rows shown before the list scrolls, and the most room it may take.
     property int maxRows: 6
     property real maxHeight: Infinity
@@ -40,12 +43,14 @@ Rectangle {
 
     onNamesChanged: currentIndex = -1
     onGenerationChanged: currentIndex = -1
+    onPendingChanged: if (pending) currentIndex = -1
     onVisibleChanged: if (!visible) currentIndex = -1
 
     // Moves the highlight one row, starting at the top or bottom when none is
-    // highlighted yet, and keeps it in view.
+    // highlighted yet, and keeps it in view. Nothing moves while the next
+    // names are still being read.
     function move(by) {
-        if (names.length === 0)
+        if (pending || names.length === 0)
             return
         if (by > 0)
             currentIndex = currentIndex < 0 ? 0 : Math.min(names.length - 1, currentIndex + 1)
@@ -59,7 +64,7 @@ Rectangle {
             pick(currentIndex)
     }
     function pick(index) {
-        if (index < 0 || index >= names.length)
+        if (pending || index < 0 || index >= names.length)
             return
         const name = names[index]
         currentIndex = -1
@@ -97,6 +102,7 @@ Rectangle {
             }
             MouseArea {
                 anchors.fill: parent
+                enabled: !root.pending
                 onClicked: root.pick(index)
             }
         }

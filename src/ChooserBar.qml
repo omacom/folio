@@ -34,6 +34,9 @@ Item {
     property string suggestionsFolder: ""
     property int suggestionRequest: 0
     property int suggestionGeneration: 0
+    // True while the next names are being read: the old list stays up but
+    // its rows can't be highlighted or picked until the answer replaces it.
+    property bool suggestionsPending: false
     property bool folderRefreshPending: false
     property bool suggestionsDismissed: true
     // The selection, or (outside directory mode) the item under the cursor.
@@ -117,6 +120,7 @@ Item {
         root.suggestionRequest = 0
         root.suggestions = []
         root.suggestionsFolder = ""
+        root.suggestionsPending = false
         root.suggestionGeneration += 1
         fileOps.cancelNameSuggestions()
     }
@@ -134,8 +138,10 @@ Item {
             root.suggestionsFolder = folder
         }
         // Keep the list up while the next answer is read, so typing doesn't
-        // make it blink, but drop the highlight since it may not match.
+        // make it blink, but drop the highlight and block picking since it
+        // may not match what's typed now.
         root.suggestionGeneration += 1
+        root.suggestionsPending = true
         root.suggestionRequest = fileOps.requestNameSuggestions(folder, nameField.text,
                                                                  root.folderRefreshPending)
     }
@@ -186,6 +192,7 @@ Item {
                 return
             root.suggestions = names
             root.suggestionsFolder = root.pane && root.pane.paneBackend ? root.pane.paneBackend.path : ""
+            root.suggestionsPending = false
             root.folderRefreshPending = false
         }
     }
@@ -309,6 +316,7 @@ Item {
         // scrolls instead of going off the window.
         maxHeight: Math.max(0, bar.y - Math.round(60 * theme.textScale) - 16)
         generation: root.suggestionGeneration
+        pending: root.suggestionsPending
         names: root.suggestions
         visible: root.naming && root.suggestions.length > 0 && nameField.activeFocus
                  && !root.suggestionsDismissed && !root.waiting
