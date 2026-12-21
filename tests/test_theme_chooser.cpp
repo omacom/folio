@@ -1643,6 +1643,107 @@ private slots:
             QVERIFY2(!r.err.contains("unknown option"), r.err.constData());
             QVERIFY2(r.err.contains("no such file: /nonexistent/file"), r.err.constData());
         }
+
+        // `folio restore` help and option validation work headlessly without a display server.
+        for (const QStringList &helpArgs : {
+                 QStringList{"restore", "--help"},
+                 QStringList{"restore", "-h"},
+                 QStringList{"-platform", "offscreen", "restore", "--help"},
+             }) {
+            const auto r = run(helpArgs, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio restore"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        {
+            const auto r = run({"restore"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("usage: folio restore"), r.err.constData());
+        }
+        {
+            const auto r = run({"restore", "--unknown"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
+        }
+        {
+            const auto r = run({"restore", "--all", "item.txt"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("--all cannot be combined"), r.err.constData());
+        }
+        {
+            const auto r = run({"restore", "--", "--help"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("not in trash: --help"), r.err.constData());
+        }
+
+        // `folio restore` restores items headlessly (by name, original path, or --all)
+        // in parent-before-child order without needing a display server.
+        {
+            QTemporaryDir data;
+            const QString trash = data.filePath("Trash");
+            QDir().mkpath(trash + "/files/Docs");
+            QDir().mkpath(trash + "/info");
+            write(trash + "/files/Docs/inside.txt", "inside");
+            write(trash + "/info/Docs.trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(data.filePath("Docs"), "/")
+                      + "\nDeletionDate=2026-12-22T04:24:38\n");
+            write(trash + "/files/nested.txt", "nested");
+            write(trash + "/info/nested.txt.trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(data.filePath("Docs/nested.txt"), "/")
+                      + "\nDeletionDate=2026-12-22T04:23:34\n");
+
+            auto runInData = [&](const QStringList &args) {
+                QProcess proc;
+                QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                env.remove("DISPLAY");
+                env.remove("WAYLAND_DISPLAY");
+                env.remove("QT_QPA_PLATFORM");
+                env.insert("XDG_DATA_HOME", data.path());
+                proc.setProcessEnvironment(env);
+                proc.start(folio, args);
+                struct Result { bool finished; int code; QByteArray out; QByteArray err; };
+                if (!proc.waitForFinished(5000)) {
+                    proc.kill();
+                    proc.waitForFinished(1000);
+                    return Result{false, -1, proc.readAllStandardOutput(), proc.readAllStandardError()};
+                }
+                return Result{proc.exitStatus() == QProcess::NormalExit, proc.exitCode(),
+                              proc.readAllStandardOutput(), proc.readAllStandardError()};
+            };
+
+            const auto r = runInData({"restore", data.filePath("Docs/nested.txt"), "Docs"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(!r.err.contains("folio:"), r.err.constData());
+            QVERIFY2(r.out.contains("Docs -> " + data.filePath("Docs").toUtf8()), r.out.constData());
+            QVERIFY2(r.out.contains("nested.txt -> " + data.filePath("Docs/nested.txt").toUtf8()), r.out.constData());
+            QVERIFY(QFile::exists(data.filePath("Docs/inside.txt")));
+            QVERIFY(QFile::exists(data.filePath("Docs/nested.txt")));
+            QVERIFY(!QFile::exists(data.filePath("Docs (copy)")));
+            QVERIFY(QDir(trash + "/files").isEmpty());
+            QVERIFY(QDir(trash + "/info").isEmpty());
+
+            // Test `--all` only when no mounted drive has a `.Trash-<uid>` beside homeTrash.
+            const auto restoreDataHome = dataHomeAt(data.path());
+            if (FileOps::trashDirs().size() == 1) {
+                write(trash + "/files/alone.txt", "alone");
+                write(trash + "/info/alone.txt.trashinfo",
+                      "[Trash Info]\nPath=" + QUrl::toPercentEncoding(data.filePath("alone.txt"), "/")
+                          + "\nDeletionDate=2026-12-22T04:25:00\n");
+                const auto allRes = runInData({"restore", "--all"});
+                QVERIFY(allRes.finished);
+                QCOMPARE(allRes.code, 0);
+                QVERIFY2(!allRes.err.contains("folio:"), allRes.err.constData());
+                QVERIFY2(allRes.out.contains("alone.txt -> " + data.filePath("alone.txt").toUtf8()), allRes.out.constData());
+                QVERIFY(QFile::exists(data.filePath("alone.txt")));
+                QVERIFY(QDir(trash + "/files").isEmpty());
+            }
+        }
     }
 
     void cliPreviewAcceptsBrokenSymlinksAndLoops()

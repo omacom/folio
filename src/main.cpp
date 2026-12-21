@@ -1,5 +1,6 @@
 // folio — Omarchy's file manager: airy, keyboard-first, and following the theme.
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
@@ -9,6 +10,7 @@
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 #include <cstdio>
@@ -19,6 +21,7 @@
 #include "chooser.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
+#include "fileops.h"
 #include "foldermodel.h"
 #include "helddrag.h"
 #include "inputmode.h"
@@ -33,20 +36,28 @@
 
 static constexpr const char *kPreviewSynopsis =
     "folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE";
+static constexpr const char *kRestoreSynopsis =
+    "folio restore [--all | ITEM...]";
 
 static void printPreviewUsage(FILE *out) {
     fprintf(out, "usage: %s\n", kPreviewSynopsis);
+}
+
+static void printRestoreUsage(FILE *out) {
+    fprintf(out, "usage: %s\n", kRestoreSynopsis);
 }
 
 static void printUsage(FILE *out) {
     fprintf(out,
             "usage: folio [PATH|URI]\n"
             "       %s\n"
+            "       %s\n"
             "       folio chooser\n"
             "\n"
             "Options:\n"
             "  -h, --help    Show this help and exit\n",
-            kPreviewSynopsis);
+            kPreviewSynopsis,
+            kRestoreSynopsis);
 }
 
 static bool isOption(const QString &arg) {
@@ -78,6 +89,8 @@ static bool isQtPass2Valued(const char *name) {
 struct PreQtArgs {
     int helpExit = -1;
     bool chooser = false;
+    bool restore = false;
+    QStringList restoreArgs;
     std::vector<char *> chooserArgv;
 };
 
@@ -135,6 +148,21 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
             hasSubcommand = true;
             isPreview = qstrcmp(pass2[i], "preview") == 0;
             result.chooser = qstrcmp(pass2[i], "chooser") == 0;
+            result.restore = qstrcmp(pass2[i], "restore") == 0;
+            if (result.restore) {
+                for (size_t j = i + 1; j < pass2.size(); ++j)
+                    result.restoreArgs << QString::fromLocal8Bit(pass2[j]);
+                for (size_t j = i + 1; j < pass2.size(); ++j) {
+                    if (qstrcmp(pass2[j], "--") == 0)
+                        break;
+                    if (qstrcmp(pass2[j], "-h") == 0 || qstrcmp(pass2[j], "--help") == 0) {
+                        printRestoreUsage(stdout);
+                        result.helpExit = 0;
+                        return result;
+                    }
+                }
+                return result;
+            }
             if (isPreview || result.chooser)
                 continue;
         }
@@ -149,6 +177,129 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
     }
     return result;
+}
+
+// `folio restore [--all | ITEM...]`: restores items from Trash back to their
+// original paths (parents before nested items, never overwriting), without
+// needing a display server.
+static int restoreFromTrash(int argc, char *argv[], const QStringList &args) {
+    int coreArgc = argc > 0 ? 1 : 0;
+    QCoreApplication app(coreArgc, argv);
+    app.setApplicationName("folio");
+    app.setOrganizationName("folio");
+
+    bool all = false;
+    bool endOfOptions = false;
+    QStringList requested;
+    for (const QString &arg : args) {
+        if (!endOfOptions) {
+            if (arg == "--") {
+                endOfOptions = true;
+                continue;
+            }
+            if (isHelp(arg)) {
+                printRestoreUsage(stdout);
+                return 0;
+            }
+            if (arg == "--all") {
+                all = true;
+                continue;
+            }
+            if (isOption(arg)) {
+                fprintf(stderr, "folio: unknown option: %s\n", qPrintable(arg));
+                printRestoreUsage(stderr);
+                return 1;
+            }
+        }
+        requested << arg;
+    }
+
+    if (all && !requested.isEmpty()) {
+        fprintf(stderr, "folio: --all cannot be combined with item arguments\n");
+        printRestoreUsage(stderr);
+        return 1;
+    }
+    if (!all && requested.isEmpty()) {
+        printRestoreUsage(stderr);
+        return 1;
+    }
+
+    const QStringList trashed = FileOps::trashedItems();
+    QStringList targets;
+    bool hadError = false;
+
+    if (all) {
+        targets = trashed;
+    } else {
+        auto newestOf = [](const QStringList &matches) {
+            QString best = matches.first();
+            QDateTime bestTime = FileOps::deletedAt(best);
+            for (int i = 1; i < matches.size(); ++i) {
+                const QDateTime t = FileOps::deletedAt(matches[i]);
+                if (t.isValid() && (!bestTime.isValid() || t > bestTime)) {
+                    best = matches[i];
+                    bestTime = t;
+                }
+            }
+            return best;
+        };
+        QSet<QString> seen;
+        for (const QString &raw : requested) {
+            const QString item = QUrl(raw).isLocalFile() ? QUrl(raw).toLocalFile() : raw;
+            const QString clean = QDir::cleanPath(item);
+            const QString abs = QDir::cleanPath(QFileInfo(item).absoluteFilePath());
+            QString matched;
+            // 1. Exact path inside Trash/files.
+            for (const QString &p : trashed) {
+                if (QDir::cleanPath(p) == clean || QDir::cleanPath(p) == abs) {
+                    matched = p;
+                    break;
+                }
+            }
+            // 2. Exact filename in any Trash/files directory.
+            if (matched.isEmpty() && !item.contains('/')) {
+                QStringList byName;
+                for (const QString &p : trashed)
+                    if (QFileInfo(p).fileName() == item)
+                        byName << p;
+                if (!byName.isEmpty())
+                    matched = newestOf(byName);
+            }
+            // 3. Original path before deletion.
+            if (matched.isEmpty()) {
+                QStringList byOriginal;
+                for (const QString &p : trashed) {
+                    const QString orig = FileOps::originalPath(p);
+                    if (!orig.isEmpty() && (QDir::cleanPath(orig) == clean || QDir::cleanPath(orig) == abs))
+                        byOriginal << p;
+                }
+                if (!byOriginal.isEmpty())
+                    matched = newestOf(byOriginal);
+            }
+            if (matched.isEmpty()) {
+                fprintf(stderr, "folio: not in trash: %s\n", qPrintable(raw));
+                hadError = true;
+                continue;
+            }
+            if (!seen.contains(matched)) {
+                seen.insert(matched);
+                targets << matched;
+            }
+        }
+    }
+
+    for (const QString &path : FileOps::orderForRestore(targets)) {
+        QString error;
+        const QString name = QFileInfo(path).fileName();
+        const QString destination = FileOps::restoreOne(path, &error);
+        if (!destination.isEmpty()) {
+            fprintf(stdout, "%s -> %s\n", qPrintable(name), qPrintable(destination));
+        } else {
+            fprintf(stderr, "folio: %s\n", qPrintable(error));
+            hadError = true;
+        }
+    }
+    return hadError ? 1 : 0;
 }
 
 static void setUp(QGuiApplication &app) {
@@ -305,6 +456,8 @@ int main(int argc, char *argv[]) {
     PreQtArgs preQt = parsePreQtArgs(argc, argv);
     if (preQt.helpExit >= 0)
         return preQt.helpExit;
+    if (preQt.restore)
+        return restoreFromTrash(argc, argv, preQt.restoreArgs);
 
     // Folio sets its own style, fonts and colors; the session's platform theme
     // (qtengine on Omarchy) would only add KF6 libraries and a portal read.
