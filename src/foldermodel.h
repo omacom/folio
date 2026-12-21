@@ -227,7 +227,10 @@ public:
     // The type of a file its extension could not name, from what it holds: this opens the file, so never on the UI thread.
     static QString typeByContent(const QString &path, const QString &mime);
     // Everything under `root` whose name contains `query` (ignoring case),
-    // named by its path from `root`. `ext:jpg,png` keeps only files with
+    // named by its path from `root`. When a plain word (letters and
+    // digits only) matches nothing exactly, it falls back to a Levenshtein
+    // typo budget ("beech" finds "beach.jpg"); exact matches and input
+    // with spaces or punctuation never do. `ext:jpg,png` keeps only files with
     // those extensions (alone or beside some text). Stops at `limit`
     // matches, at other filesystems and at symlinks, and as soon as `stop`
     // returns true.

@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "levenshtein.h"
 
 #include <QCache>
 #include <QCollator>
@@ -1064,12 +1065,17 @@ FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatab
 }
 
 // What a search query asks for: a name containing some text, with one of
-// some extensions if it names them ("beach ext:jpg,png", "ext:pdf").
+// some extensions if it names them ("beach ext:jpg,png", "ext:pdf"). With
+// `fuzzy` set, a plain word also matches within its Levenshtein typo
+// budget, so "beech" finds "beach.jpg". Callers set `fuzzy` only as a
+// fallback, when the exact pass found nothing and the text is a plain
+// word, so exact results and literal punctuation stay untouched.
 struct SearchFilter {
     QString text;
     QStringList extensions;
+    bool fuzzy = false;
 
-    explicit SearchFilter(const QString &query) {
+    explicit SearchFilter(const QString &query, bool fuzzy = false) : fuzzy(fuzzy) {
         const QString q = query.trimmed();
         // Split keeping the empty words between repeated spaces, so the text
         // left once the ext: words are taken out is as it was typed.
@@ -1097,25 +1103,47 @@ struct SearchFilter {
             if (dot < 0 || !extensions.contains(name.mid(dot + 1).toLower()))
                 return false;
         }
-        return name.contains(text, Qt::CaseInsensitive);
+        if (name.contains(text, Qt::CaseInsensitive))
+            return true;
+        return fuzzy && levenshtein::matches(text, name);
     }
 };
 
+// Whether a query may fall back to typo tolerance: a plain word of letters
+// and digits. Anything with spaces or punctuation stays exact, as typed —
+// pattern- and path-looking input is literal text, never a fuzzy pattern.
+static bool typoFallback(const SearchFilter &exact) {
+    const QString &text = exact.text;
+    return !text.isEmpty()
+        && std::all_of(text.begin(), text.end(), [](QChar c) { return c.isLetterOrNumber(); });
+}
+
 QVector<FolderModel::Entry> FolderModel::narrowed(const QVector<Entry> &entries, const QString &narrow) {
-    const SearchFilter wanted(narrow);
-    QVector<Entry> rows;
-    for (const Entry &e : entries)
-        if (e.depth == 0 && wanted.matchesName(e.name, e.isDir))
-            rows.push_back(e);
+    const auto pick = [&](const SearchFilter &wanted) {
+        QVector<Entry> rows;
+        for (const Entry &e : entries)
+            if (e.depth == 0 && wanted.matchesName(e.name, e.isDir))
+                rows.push_back(e);
+        return rows;
+    };
+    const SearchFilter exact(narrow);
+    QVector<Entry> rows = pick(exact);
+    // A misspelling finds something only when nothing matched exactly.
+    if (rows.isEmpty() && typoFallback(exact))
+        rows = pick(SearchFilter(narrow, true));
     return rows;
 }
 
-QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QString &query, bool showHidden,
-                                                const QString &sort, const std::function<bool()> &stop,
-                                                int limit, const QLocale &locale, const QStringList &filter,
-                                                const std::function<void(const QVector<Entry> &)> &found,
-                                                bool foldersFirst) {
-    QVector<Entry> entries;
+// One walk of the tree, matching names with `wanted`. The public search()
+// runs it once exactly and, when that finds nothing, once with typo
+// tolerance, so a misspelling helps without fuzzy matches flooding a query
+// that already has exact ones.
+static QVector<FolderModel::Entry> walkSearch(const QString &root, const SearchFilter &wanted, bool showHidden,
+                                              const QString &sort, const std::function<bool()> &stop, int limit,
+                                              const QLocale &locale, const QStringList &filter,
+                                              const std::function<void(const QVector<FolderModel::Entry> &)> &found,
+                                              bool foldersFirst) {
+    QVector<FolderModel::Entry> entries;
     // What's been found since `found` was last told.
     qsizetype told = 0;
     QElapsedTimer since;
@@ -1131,7 +1159,6 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
     struct stat top;
     if (::stat(QFile::encodeName(absRoot).constData(), &top) != 0)
         return entries;
-    const SearchFilter wanted(query);
     const CompiledFilter compiledFilter(filter);
 
     // Breadth first, so what's near comes before what's deep when there are
@@ -1195,7 +1222,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                 if (candidate) {
                     const QString fullPath = dirPrefix + name;
                     const bool ok = loadStat();
-                    Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
+                    FolderModel::Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
                     e.name = fullPath.startsWith(rootPrefix) ? fullPath.mid(rootPrefix.size()) : fullPath;
                     // Only what fits a file chooser's filter uses up the limit.
                     if (compiledFilter.matches(e))
@@ -1216,7 +1243,20 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         ::closedir(dir);
     }
     tell(true);
-    sortEntries(entries, sort, locale, foldersFirst);
+    FolderModel::sortEntries(entries, sort, locale, foldersFirst);
+    return entries;
+}
+
+QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QString &query, bool showHidden,
+                                                const QString &sort, const std::function<bool()> &stop,
+                                                int limit, const QLocale &locale, const QStringList &filter,
+                                                const std::function<void(const QVector<Entry> &)> &found,
+                                                bool foldersFirst) {
+    const SearchFilter exact(query);
+    QVector<Entry> entries = walkSearch(root, exact, showHidden, sort, stop, limit, locale, filter, found, foldersFirst);
+    if (entries.isEmpty() && typoFallback(exact) && !(stop && stop()))
+        entries = walkSearch(root, SearchFilter(query, true), showHidden, sort, stop, limit, locale, filter, found,
+                             foldersFirst);
     return entries;
 }
 
