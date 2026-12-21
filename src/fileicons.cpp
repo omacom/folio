@@ -51,7 +51,9 @@ QString categoryIcon(const QString &ext, const QString &mime, const QString &kin
         return QStringLiteral("folio-key");
     if (isOneOf(ext, {"iso", "img", "dmg", "vhd", "vhdx", "vdi", "qcow"}))
         return QStringLiteral("folio-disc");
-    if (isOneOf(ext, {"csv", "tsv", "xls", "xlsx", "ods"}))
+    // CSV and TSV are left out: they are text, and Folio shows their rows as
+    // a page, as it does for other text without a type icon.
+    if (isOneOf(ext, {"xls", "xlsx", "ods"}))
         return QStringLiteral("folio-spreadsheet");
     if (isOneOf(ext, {"ppt", "pptx", "pps", "ppsx", "odp"}))
         return QStringLiteral("folio-presentation");

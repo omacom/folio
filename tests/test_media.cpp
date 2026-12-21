@@ -1717,9 +1717,10 @@ private slots:
         // and a text file of no known type still shows its page.
         QTemporaryDir home;
         const QString source = home.filePath("app.rs"), notes = home.filePath("notes.txt");
-        const QString photo = home.filePath("photo.png");
+        const QString photo = home.filePath("photo.png"), table = home.filePath("table.csv");
         for (const QString &file : {source, notes})
             write(file, "fn main() {}\n");
+        write(table, "name,size\nreport,12\n");
         QVERIFY(QImage(64, 32, QImage::Format_RGB32).save(photo));
         QImage frame(256, 144, QImage::Format_RGB32);
         frame.fill(Qt::magenta);
@@ -1774,6 +1775,12 @@ private slots:
         QVERIFY2(plain, qPrintable(component.errorString()));
         QVERIFY2(said(plain.get(), "pictureSource").toString().startsWith("image://thumb/page/"),
                  qPrintable(said(plain.get(), "pictureSource").toString()));
+
+        // CSV is text too: it keeps its page, with no spreadsheet icon over it.
+        const auto csv = tileOf(table, "spreadsheet", "text/csv", QString());
+        QVERIFY2(csv, qPrintable(component.errorString()));
+        QVERIFY2(said(csv.get(), "pictureSource").toString().startsWith("image://thumb/page/"),
+                 qPrintable(said(csv.get(), "pictureSource").toString()));
 
         // A picture keeps its thumbnail: the category icon only stands in until it is ready.
         const auto picture = tileOf(photo, "image", "image/png", "folio-image");

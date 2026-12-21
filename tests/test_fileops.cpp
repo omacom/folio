@@ -5082,6 +5082,11 @@ private slots:
         QCOMPARE(fileIconFor("Main.qml", "text/plain", "text"), QString("folio-code"));
         QCOMPARE(fileIconFor("report.pdf", "application/pdf", "pdf"), QString());
         QCOMPARE(fileIconFor("notes.txt", "text/plain", "text"), QString());
+        // CSV and TSV are text, so they keep their page; real spreadsheets get the icon.
+        QCOMPARE(fileIconFor("table.csv", "text/csv", "spreadsheet"), QString());
+        QCOMPARE(fileIconFor("table.tsv", "text/tab-separated-values", "spreadsheet"), QString());
+        QCOMPARE(fileIconFor("budget.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "spreadsheet"),
+                 QString("folio-spreadsheet"));
         QCOMPARE(fileIconFor("folder", "inode/directory", "folder"), QString());
     }
 
