@@ -30,6 +30,7 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+pkg_check_modules(HUNSPELL IMPORTED_TARGET hunspell)
 pkg_check_modules(WAYLAND_CLIENT IMPORTED_TARGET wayland-client)
 find_package(ZLIB REQUIRED)
 
@@ -52,6 +53,13 @@ else()
   message(STATUS "Wayland xdg-foreign-v2 transient-parent support: disabled")
 endif()
 target_compile_options(folio_core PUBLIC -Wall -Wextra)
+
+# Spell check is optional: builds without Hunspell keep working, with the
+# feature unavailable, so the package recipe does not have to require it.
+if(HUNSPELL_FOUND)
+  target_link_libraries(folio_core PUBLIC PkgConfig::HUNSPELL)
+  target_compile_definitions(folio_core PUBLIC FOLIO_HUNSPELL=1)
+endif()
 
 # Precompile Folio's QML and JS with qmlcachegen so cold start loads compiled
 # bytecode/C++ from the binary instead of parsing QML on launch. Optional
@@ -81,7 +89,7 @@ file(GLOB folio_i18n_files CONFIGURE_DEPENDS src/i18n/*.json)
 qt_add_resources(folio_core "folio_assets"
   PREFIX "/"
   BASE src
-  FILES src/omarchy.svg ${folio_i18n_files}
+  FILES src/omarchy.svg src/filetypes.json ${folio_i18n_files}
 )
 
 add_executable(folio src/main.cpp)
@@ -119,6 +127,9 @@ if(BUILD_TESTING)
   add_dependencies(test_theme_chooser folio)
   folio_add_test(NAME test_i18n SOURCES tests/test_i18n.cpp)
   folio_add_test(NAME test_similarity SOURCES tests/test_similarity.cpp)
+  if(HUNSPELL_FOUND)
+    folio_add_test(NAME test_spellcheck SOURCES tests/test_spellcheck.cpp)
+  endif()
 endif()
 
 # `cmake --install build` (with DESTDIR for a package) puts Folio where a

@@ -35,6 +35,10 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 
 Search and type-to-filter tolerate typos in plain words: when nothing matches exactly, short words fall back to OSA edit distance and longer words to trigram cosine similarity, with the closest matches ranked first ("beech" finds "beach.jpg"). A query that already has exact matches, or one with spaces or punctuation, stays exact, as typed.
 
+## Spell check
+
+The rename and search fields get a red border when a word is misspelled. Spell check uses Hunspell with a system dictionary (`hunspell-en_US`), skips words listed in `~/.config/folio/custom-dictionary.txt` (one word per line), and never flags common file extensions after a dot. The extension whitelist is bundled from [dyne/file-extension-list](https://github.com/dyne/file-extension-list) (CC0).
+
 ## Open and save dialogs
 
 Files can also be the Open and Save dialog in other apps. `folio chooser` is a file chooser for xdg-desktop-portal, which apps like Firefox, Chromium and every Flatpak ask for their dialogs. To use it, put this in `~/.config/xdg-desktop-portal/hyprland-portals.conf`:

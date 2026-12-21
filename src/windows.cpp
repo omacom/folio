@@ -38,6 +38,7 @@ Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *
       m_pane(engine, QUrl("qrc:/FolioUI/FolderPane.qml")) {
     // Main.qml calls windows.openSplit() and windows.closeSplit().
     engine->rootContext()->setContextProperty("windows", this);
+    engine->rootContext()->setContextProperty("spellCheck", &m_spellCheck);
     // Only a file chooser's windows have one.
     engine->rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
 }
