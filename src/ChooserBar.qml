@@ -26,10 +26,15 @@ Item {
     // for it, rather than answering the app from under it.
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
     // Existing names in the folder shown that match the name being typed,
-    // the request asking for them, and whether Escape hid them until the
-    // next edit.
+    // the folder they were read from, the request asking for them, the
+    // generation whose answer drops an old highlight, whether a folder
+    // reload still needs a fresh read, and whether Escape hid them until
+    // the next edit.
     property var suggestions: []
+    property string suggestionsFolder: ""
     property int suggestionRequest: 0
+    property int suggestionGeneration: 0
+    property bool folderRefreshPending: false
     property bool suggestionsDismissed: true
     // The selection, or (outside directory mode) the item under the cursor.
     function picked() {
@@ -55,11 +60,20 @@ Item {
                 const here = backend.path + "/" + name
                 if (!name.includes("/") && !name.startsWith("~")) {
                     if (chooser.folders([here]).length > 0) {
-                        backend.navigate(here)
+                        root.suggestionsDismissed = true
+                        root.cancelSuggestions()
                         nameField.text = ""
+                        backend.navigate(here)
                     }
-                } else if (backend.goTyped(name)) {
-                    nameField.text = ""
+                } else {
+                    root.suggestionsDismissed = true
+                    root.cancelSuggestions()
+                    if (backend.goTyped(name))
+                        nameField.text = ""
+                    else {
+                        root.suggestionsDismissed = false
+                        root.refreshSuggestions()
+                    }
                 }
             } else if (pane.current.isDir) {
                 backend.open(pane.current.path)
@@ -99,16 +113,31 @@ Item {
         nameField.select(0, dot > 0 ? dot : nameField.text.length)
     }
 
+    function cancelSuggestions() {
+        root.suggestionRequest = 0
+        root.suggestions = []
+        root.suggestionsFolder = ""
+        root.suggestionGeneration += 1
+        fileOps.cancelNameSuggestions()
+    }
     function refreshSuggestions(force) {
+        if (force === true)
+            root.folderRefreshPending = true
         if (!root.naming || !root.pane || !root.pane.paneBackend || !nameField.activeFocus
                 || root.suggestionsDismissed) {
-            root.suggestionRequest = 0
-            suggestions = []
+            root.cancelSuggestions()
             return
         }
-        suggestions = []
-        root.suggestionRequest = fileOps.requestNameSuggestions(root.pane.paneBackend.path, nameField.text,
-                                                                 force === true)
+        const folder = root.pane.paneBackend.path
+        if (folder !== root.suggestionsFolder) {
+            root.suggestions = []
+            root.suggestionsFolder = folder
+        }
+        // Keep the list up while the next answer is read, so typing doesn't
+        // make it blink, but drop the highlight since it may not match.
+        root.suggestionGeneration += 1
+        root.suggestionRequest = fileOps.requestNameSuggestions(folder, nameField.text,
+                                                                 root.folderRefreshPending)
     }
     function applySuggestion(name) {
         if (name.length === 0)
@@ -116,9 +145,7 @@ Item {
         // The list stays hidden until the next edit, so the picked name is
         // what gets saved, or what the next keystroke replaces.
         suggestionsDismissed = true
-        suggestionRequest = 0
-        suggestions = []
-        completion.currentIndex = -1
+        root.cancelSuggestions()
         nameField.text = name
         nameField.forceActiveFocus()
         const dot = fileOps.extensionStart(name, false)
@@ -143,8 +170,7 @@ Item {
         function onChosen(path) {
             if (root.naming) {
                 root.suggestionsDismissed = true
-                root.suggestionRequest = 0
-                root.suggestions = []
+                root.cancelSuggestions()
                 nameField.text = path.slice(path.lastIndexOf("/") + 1)
                 root.focusName()
             } else if (chooser.mode === "open") {
@@ -159,6 +185,8 @@ Item {
             if (request !== root.suggestionRequest)
                 return
             root.suggestions = names
+            root.suggestionsFolder = root.pane && root.pane.paneBackend ? root.pane.paneBackend.path : ""
+            root.folderRefreshPending = false
         }
     }
     Connections {
@@ -198,7 +226,12 @@ Item {
                     root.suggestionsDismissed = false
                     root.refreshSuggestions()
                 }
-                onActiveFocusChanged: if (activeFocus) root.refreshSuggestions()
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        root.refreshSuggestions()
+                    else
+                        root.cancelSuggestions()
+                }
                 onAccepted: {
                     if (completion.highlighted) {
                         completion.pickCurrent()
@@ -235,8 +268,7 @@ Item {
                 Keys.onEscapePressed: (event) => {
                     if (completion.visible) {
                         root.suggestionsDismissed = true
-                        root.suggestionRequest = 0
-                        root.suggestions = []
+                        root.cancelSuggestions()
                         completion.currentIndex = -1
                         event.accepted = true
                     } else {
@@ -276,6 +308,7 @@ Item {
         // Leave the top bar visible: what doesn't fit above the save bar
         // scrolls instead of going off the window.
         maxHeight: Math.max(0, bar.y - Math.round(60 * theme.textScale) - 16)
+        generation: root.suggestionGeneration
         names: root.suggestions
         visible: root.naming && root.suggestions.length > 0 && nameField.activeFocus
                  && !root.suggestionsDismissed && !root.waiting

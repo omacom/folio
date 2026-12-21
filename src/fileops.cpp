@@ -85,6 +85,7 @@ FileOps::FileOps(QObject *parent) : QObject(parent) {
 }
 
 FileOps::~FileOps() {
+    cancelNameSuggestions();
     s_everyone.removeOne(this);
     s_working -= int(m_sideWork.size());
     release();
@@ -232,9 +233,9 @@ QThreadPool &suggestionPool() {
     static QThreadPool *const pool = [] {
         qAddPostRoutine([] { suggestionPool().waitForDone(1000); });
         auto *p = new QThreadPool;
-        // Two, so one folder stuck on a slow mount leaves the other for the
-        // next edit; stale scans stop at their next check.
-        p->setMaxThreadCount(2);
+        // Four, so folders stuck on slow mounts leave threads for the next
+        // edit and for other windows; stale scans stop at their next check.
+        p->setMaxThreadCount(4);
         return p;
     }();
     return *pool;
@@ -294,6 +295,7 @@ QVector<SuggestionEntry> listSuggestionEntries(const QString &folder,
 }
 
 QStringList matchingSuggestions(const QVector<SuggestionEntry> &entries, const QString &typed, int limit,
+                                const QLocale &locale,
                                 const std::shared_ptr<std::atomic_bool> &stop) {
     const int typedDot = FileOps::extensionStart(typed, false);
     const QString stem = typedDot > 0 ? typed.left(typedDot) : typed;
@@ -319,7 +321,7 @@ QStringList matchingSuggestions(const QVector<SuggestionEntry> &entries, const Q
     }
     if (suggestionStopped(stop))
         return {};
-    QCollator collator;
+    QCollator collator(locale);
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
     const auto before = [&](const QString &a, const QString &b) { return collator.compare(a, b) < 0; };
@@ -344,9 +346,10 @@ namespace {
 
 // Lists `folder` (reusing the cached listing while its modification time is
 // unchanged and `refresh` isn't asked for) and matches `typed` against it.
-// `cancelled` says a newer request stopped this one before it finished.
+// `cancelled` says a newer request or cancelNameSuggestions() stopped this
+// one before it finished.
 QStringList suggestionsFor(const QString &folder, const QString &typed, int limit, bool refresh,
-                           const std::shared_ptr<NameSuggestionCache> &cache,
+                           const QLocale &locale, const std::shared_ptr<NameSuggestionCache> &cache,
                            const std::shared_ptr<std::atomic_bool> &stop, bool *cancelled) {
     *cancelled = false;
     if (suggestionStopped(stop)) {
@@ -386,7 +389,7 @@ QStringList suggestionsFor(const QString &folder, const QString &typed, int limi
         QMutexLocker locker(&cache->mutex);
         cache->folders.insert(clean, listing, 1);
     }
-    QStringList names = matchingSuggestions(entries, typed, limit, stop);
+    QStringList names = matchingSuggestions(entries, typed, limit, locale, stop);
     if (suggestionStopped(stop)) {
         *cancelled = true;
         return {};
@@ -405,6 +408,7 @@ int FileOps::requestNameSuggestions(const QString &folder, const QString &typed,
     m_suggestionStop = stop;
     const int request = ++m_suggestionRequest;
     auto cache = m_suggestionCache;
+    const QLocale locale;
     auto *watcher = new QFutureWatcher<QStringList>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, request, stop] {
         watcher->deleteLater();
@@ -412,12 +416,20 @@ int FileOps::requestNameSuggestions(const QString &folder, const QString &typed,
             return;
         emit nameSuggestionsReady(request, watcher->result());
     });
-    watcher->setFuture(QtConcurrent::run(&suggestionPool(), [folder, typed, refresh, cache, stop] {
+    watcher->setFuture(QtConcurrent::run(&suggestionPool(), [folder, typed, refresh, cache, locale, stop] {
         bool cancelled = false;
-        QStringList names = suggestionsFor(folder, typed, 50, refresh, cache, stop, &cancelled);
+        QStringList names = suggestionsFor(folder, typed, 50, refresh, locale, cache, stop, &cancelled);
         return cancelled ? QStringList() : names;
     }));
     return request;
+}
+
+void FileOps::cancelNameSuggestions() {
+    if (!m_suggestionStop)
+        return;
+    m_suggestionStop->store(true, std::memory_order_relaxed);
+    m_suggestionStop.reset();
+    ++m_suggestionRequest;
 }
 
 // Whether something is at `path`, a link that leads nowhere included.

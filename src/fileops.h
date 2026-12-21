@@ -186,6 +186,9 @@ public:
     // reads it again. A newer request supersedes one still under way, and its
     // result is dropped.
     Q_INVOKABLE int requestNameSuggestions(const QString &folder, const QString &typed, bool refresh = false);
+    // Stops the latest request and drops its answer, for a list no longer
+    // shown. A later request starts again.
+    Q_INVOKABLE void cancelNameSuggestions();
     // First free name in `folder` for a new folder ("Untitled Folder",
     // "Untitled Folder 2"...).
     Q_INVOKABLE QString suggestNewFolderName(const QString &folder) const;

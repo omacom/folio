@@ -13,6 +13,9 @@ Rectangle {
     property var names: []
     // The highlighted row, -1 while the list is only being shown.
     property int currentIndex: -1
+    // Bumped when another set of names is asked for, dropping a highlight
+    // left from the list still shown while they're read.
+    property int generation: 0
     readonly property bool highlighted: visible && currentIndex >= 0 && currentIndex < names.length
     // Rows shown before the list scrolls, and the most room it may take.
     property int maxRows: 6
@@ -36,6 +39,7 @@ Rectangle {
     clip: true
 
     onNamesChanged: currentIndex = -1
+    onGenerationChanged: currentIndex = -1
     onVisibleChanged: if (!visible) currentIndex = -1
 
     // Moves the highlight one row, starting at the top or bottom when none is
