@@ -2418,6 +2418,13 @@ int FolderModel::indexOf(const QString &name) const {
     return -1;
 }
 
+// A batch of search results, with a flag for whether they are ranked by
+// similarity (fallback) rather than in the folder's sort order (exact).
+struct SearchBatch {
+    QVector<FolderModel::Entry> entries;
+    bool ranked = false;
+};
+
 void FolderModel::searchHere(quint64 generation) {
     const QString path = m_path, query = m_query, sort = m_sort;
     const bool showHidden = m_showHidden;
@@ -2434,25 +2441,35 @@ void FolderModel::searchHere(quint64 generation) {
     if (fresh)
         clearEntries();
     setError({});
-    auto *watcher = new QFutureWatcher<QVector<Entry>>(this);
+    auto *watcher = new QFutureWatcher<SearchBatch>(this);
     // Told once, at its first matches, so the cursor goes to the first.
     auto announced = std::make_shared<bool>(false);
+    connect(watcher, &QFutureWatcherBase::resultsReadyAt, this, [this, watcher, generation, fresh, announced](int from, int to) {
+        if (generation != m_generation || !fresh)
+            return;
+        for (int i = from; i < to; ++i) {
+            const auto &batch = watcher->resultAt(i);
+            if (batch.ranked) {
+                // Fallback hits are ranked best first; show them as-is.
+                setEntries(batch.entries);
+            } else {
+                // Exact hits arrive in walk order; put each in its place.
+                insertFound(batch.entries);
+            }
+        }
+        if (!*announced && !m_entries.isEmpty()) {
+            *announced = true;
+            emit loaded();
+        }
+    });
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, fresh, announced] {
         watcher->deleteLater();
         if (generation != m_generation)
             return;
-        const auto results = watcher->future().results();
-        if (fresh) {
-            // search() returns the matches already in their final order:
-            // exact hits in the folder's sort, fallback hits ranked best first.
-            if (!results.isEmpty() && !results.first().isEmpty()) {
-                setEntries(results.first());
-                *announced = true;
-            }
-        } else {
+        if (!fresh) {
             QVector<Entry> all;
-            for (const QVector<Entry> &found : results)
-                all += found;
+            for (const SearchBatch &batch : watcher->future().results())
+                all += batch.entries;
             sortEntries(all, m_sort, QLocale(), m_foldersFirst);
             if (!sameListing(m_entries, all))
                 setEntries(all);
@@ -2463,11 +2480,21 @@ void FolderModel::searchHere(quint64 generation) {
         emit loaded();
         countFolders(generation, std::exchange(m_recountAll, false));
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
-        // The return value carries the final order (folder sort for exact
-        // hits, similarity rank for fallback); no intermediate batches.
-        auto results = search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter, {}, foldersFirst);
-        promise.addResult(results);
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<SearchBatch> &promise) {
+        const auto stop = [&] { return *latest != generation; };
+        const SearchFilter exact(query);
+        // Exact pass: publish matches as they are found, in walk order.
+        auto exactEntries = walkSearch(path, exact, showHidden, sort, stop, 1000, locale, filter,
+            [&](const QVector<Entry> &found) { promise.addResult({found, false}); }, foldersFirst);
+        if (!exactEntries.isEmpty() || !typoFallback(exact) || stop())
+            return;
+        // Exact found nothing and the query is a plain word: fall back to
+        // similarity. Suppress batches; rank at the end and publish once.
+        const SearchFilter fuzzy(query, true);
+        auto fuzzyEntries = walkSearch(path, fuzzy, showHidden, sort, stop, 1000, locale, filter, {}, foldersFirst);
+        rankFallback(fuzzyEntries, fuzzy);
+        if (!fuzzyEntries.isEmpty())
+            promise.addResult({fuzzyEntries, true});
     }));
 }
 
