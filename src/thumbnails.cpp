@@ -1,4 +1,5 @@
 #include "thumbnails.h"
+#include "fileops.h"
 #include "foldermodel.h"
 #include "mounter.h"
 
@@ -339,6 +340,7 @@ QImage Thumbnails::sharp(const QString &path, const QString &mime, int pixels, b
         return cached;
     if (stop && stop())
         return {};
+    FileOps::fetchHead(path);
     QImageReader reader(path);
     reader.setAutoTransform(true);
     if (!reader.canRead())
@@ -489,6 +491,7 @@ QImage Thumbnails::generate(const QString &path, const QString &mime, int pixels
     // Common photo formats decode fastest in-process; anything Qt can't read
     // (HEIC, JPEG XL) falls through to the installed thumbnailers.
     if (mime.startsWith("image/")) {
+        FileOps::fetchHead(path);
         QImageReader reader(path);
         reader.setAutoTransform(true);
         if (reader.canRead()) {
@@ -807,6 +810,7 @@ ThumbnailProvider::ThumbnailProvider(const Thumbnails *thumbnails) : m_thumbnail
     // Thumbnailers are separate processes; a few at once keeps a big folder
     // filling in quickly without starving the machine.
     m_pool.setMaxThreadCount(qBound(2, QThread::idealThreadCount() / 2, 6));
+    m_slowPool.setMaxThreadCount(2);
 }
 
 ThumbnailProvider::~ThumbnailProvider() {
@@ -814,6 +818,7 @@ ThumbnailProvider::~ThumbnailProvider() {
     // Drain cache probes first because a cache miss can enqueue onto m_pool.
     m_cachePool.waitForDone();
     m_pool.waitForDone();
+    m_slowPool.waitForDone();
 }
 
 // The size comes in the id; no view sets a sourceSize to request one.
@@ -838,6 +843,7 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
             const QImage thumbnail = thumbnails->cached(path);
             if (thumbnail.isNull())
                 return QImage();
+            FileOps::fetchHead(path);
             QImageReader reader(path);
             QSize original = reader.size();
             if (reader.transformation().testFlag(QImageIOHandler::TransformationRotate90))
@@ -859,7 +865,7 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
         const QColor paper = QColor::fromString("#" + parts.at(3));
         const QColor ink = QColor::fromString("#" + parts.at(4));
         const QString path = QUrl::fromPercentEncoding(parts.mid(5).join('/').toUtf8());
-        dispatch(m_pool, 0, response, stopped, {}, [path, size, paper, ink] {
+        dispatch(FileOps::onSlowMount(path) ? m_slowPool : m_pool, 0, response, stopped, {}, [path, size, paper, ink] {
             return Thumbnails::textPage(path, size, paper, ink);
         });
         return response;
@@ -891,13 +897,16 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
     }
 
     // <size>/<modified>/<mime>/<path>: probe disk cache on m_cachePool first;
-    // send cold/stale misses to m_pool.
+    // send cold/stale misses to m_pool, or a slow mount's tiles to
+    // m_slowPool. The largest (1024 pixels) is the picture of the one file
+    // shown in the details or the preview, which never waits on tiles.
     if (parts.size() >= 4) {
         const int size = qBound(64, parts.at(0).toInt(), 1024);
         const QString mime = QUrl::fromPercentEncoding(parts.at(2).toUtf8());
         const QString path = QUrl::fromPercentEncoding(parts.mid(3).join('/').toUtf8());
+        const bool tile = size < 1024 && FileOps::onSlowMount(path);
         probeThenGenerate(
-            m_cachePool, m_pool, 0, response, stopped, {},
+            m_cachePool, tile ? m_slowPool : m_pool, 0, response, stopped, {},
             [thumbnails, path, size](QImage &cached) {
                 return thumbnails->loadCached(path, size, &cached);
             },

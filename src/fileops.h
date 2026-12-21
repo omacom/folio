@@ -249,6 +249,19 @@ public:
     // Has every rename go as on a drive that can't rename without
     // replacing (some network ones), for tests.
     static inline bool drivesRefuseNoReplace = false;
+    // Whether `path` is on a FUSE mount (a cloud drive through rclone, a
+    // GVfs network place, sshfs), where what a file holds can take seconds
+    // to arrive the first time it's read. Never a local disk, and nothing
+    // is asked of the mount itself: its list of mounts says.
+    static bool onSlowMount(const QString &path);
+    // Has every path count as on a slow mount, for tests.
+    static inline bool everyMountSlow = false;
+    // On a slow mount, has the start of `path` fetched before a
+    // QImageReader looks at it. Qt makes sure a file's reader can read it
+    // while holding a lock every reader in Folio shares, the window's own
+    // icons too: one picture still on its way kept them all, and the
+    // window, waiting. Nothing on a local disk.
+    static void fetchHead(const QString &path);
     static QMimeData *mimeDataFor(const QStringList &paths, bool cut);
     // The paths on the clipboard and whether they were cut.
     static QStringList pathsFrom(const QMimeData *data, bool *cut);

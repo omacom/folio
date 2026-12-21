@@ -836,6 +836,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             }
         }
         if (resolvedKind == "image") {
+            FileOps::fetchHead(path);
             QImageReader reader(path);
             reader.setAutoTransform(true);
             // A decoder that throws (LibRaw, #164) leaves the size unknown,

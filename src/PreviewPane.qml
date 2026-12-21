@@ -143,8 +143,13 @@ Rectangle {
                 // The file the cursor last rested on, and those read ahead.
                 property string rested: ""
                 property var ahead: []
+                property var besides: []
                 function rest() {
                     rested = pane.hasItem ? pane.item.path : ""
+                    // Those beside it are read once its own picture is in:
+                    // on a cloud drive, fetching them at the same time
+                    // would slow down the one being looked at.
+                    ahead = []
                     const folder = pane.folderPane ? pane.folderPane.paneBackend.folder : null
                     const at = pane.folderPane ? pane.folderPane.currentIndex : -1
                     const near = []
@@ -155,8 +160,15 @@ Rectangle {
                                 if (!item.isDir && (item.kind === "image" || item.kind === "video" || item.kind === "pdf"))
                                     near.push(item)
                             }
-                    ahead = near
+                    besides = near
+                    readAhead()
                 }
+                readonly property bool settled: !shown || alreadyLoaded || failed
+                function readAhead() {
+                    if (settled && rested === (pane.hasItem ? pane.item.path : ""))
+                        ahead = besides
+                }
+                onSettledChanged: readAhead()
                 readonly property url wantedSource: shown ? sourceFor(pane.item, pane.kind, pane.type) : ""
                 readonly property bool alreadyLoaded: wantedSource != ""
                     && ((slot0.source == wantedSource && slot0.status === Image.Ready)

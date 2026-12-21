@@ -6,6 +6,7 @@
 
 #include <QClipboard>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <mutex>
 #include <optional>
 #include <poll.h>
 #include <sys/stat.h>
@@ -231,6 +233,61 @@ QString FileOps::freeName(const QString &folder, const QString &name) {
                                          : QObject::tr("%1 (copy %2)%3").arg(base, QString::number(n), ext);
         if (!taken(dir.filePath(candidate)))
             return candidate;
+    }
+}
+
+// The FUSE mounts in /proc/self/mountinfo, read again at most every few
+// seconds: a drive mounted or let go shows up soon enough, and stepping
+// through files doesn't read the list each time.
+static QStringList fuseMounts() {
+    static std::mutex mutex;
+    static QStringList mounts;
+    static QElapsedTimer age;
+    std::lock_guard lock(mutex);
+    if (age.isValid() && age.elapsed() < 5000)
+        return mounts;
+    age.start();
+    mounts.clear();
+    QFile file("/proc/self/mountinfo");
+    if (!file.open(QIODevice::ReadOnly))
+        return mounts;
+    // "36 35 98:0 /root /mount/point options - fstype source options", the
+    // mount point with spaces and the like written as \040.
+    for (const QByteArray &line : file.readAll().split('\n')) {
+        const QList<QByteArray> fields = line.split(' ');
+        const int dash = fields.indexOf("-");
+        if (dash < 5 || dash + 1 >= fields.size())
+            continue;
+        const QByteArray &type = fields.at(dash + 1);
+        // fuseblk is a local disk's filesystem (NTFS, exFAT) run through FUSE.
+        if (type != "fuse" && !type.startsWith("fuse."))
+            continue;
+        QByteArray point = fields.at(4);
+        for (qsizetype at = point.indexOf('\\'); at >= 0 && at + 3 < point.size(); at = point.indexOf('\\', at + 1))
+            point.replace(at, 4, QByteArray(1, char(point.mid(at + 1, 3).toInt(nullptr, 8))));
+        mounts << QFile::decodeName(point);
+    }
+    return mounts;
+}
+
+bool FileOps::onSlowMount(const QString &path) {
+    if (everyMountSlow)
+        return true;
+    const QString clean = QDir::cleanPath(path);
+    for (const QString &mount : fuseMounts())
+        if (clean == mount || clean.startsWith(mount == "/" ? mount : mount + '/'))
+            return true;
+    return false;
+}
+
+void FileOps::fetchHead(const QString &path) {
+    if (!onSlowMount(path))
+        return;
+    // More than any reader peeks at, and one request to the mount.
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+        char head[64 * 1024];
+        file.read(head, sizeof head);
     }
 }
 
