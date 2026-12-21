@@ -26,8 +26,10 @@ Item {
     // for it, rather than answering the app from under it.
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
     // Existing names in the folder shown that match the name being typed,
-    // and whether Escape hid them until the next edit.
+    // the request asking for them, and whether Escape hid them until the
+    // next edit.
     property var suggestions: []
+    property int suggestionRequest: 0
     property bool suggestionsDismissed: true
     // The selection, or (outside directory mode) the item under the cursor.
     function picked() {
@@ -97,12 +99,16 @@ Item {
         nameField.select(0, dot > 0 ? dot : nameField.text.length)
     }
 
-    function refreshSuggestions() {
-        if (!root.naming || !root.pane || !root.pane.paneBackend) {
+    function refreshSuggestions(force) {
+        if (!root.naming || !root.pane || !root.pane.paneBackend || !nameField.activeFocus
+                || root.suggestionsDismissed) {
+            root.suggestionRequest = 0
             suggestions = []
             return
         }
-        suggestions = fileOps.nameSuggestions(root.pane.paneBackend.path, nameField.text)
+        suggestions = []
+        root.suggestionRequest = fileOps.requestNameSuggestions(root.pane.paneBackend.path, nameField.text,
+                                                                 force === true)
     }
     function applySuggestion(name) {
         if (name.length === 0)
@@ -110,13 +116,15 @@ Item {
         // The list stays hidden until the next edit, so the picked name is
         // what gets saved, or what the next keystroke replaces.
         suggestionsDismissed = true
+        suggestionRequest = 0
+        suggestions = []
         completion.currentIndex = -1
         nameField.text = name
         nameField.forceActiveFocus()
         const dot = fileOps.extensionStart(name, false)
         nameField.select(0, dot > 0 ? dot : name.length)
     }
-    onPaneChanged: root.refreshSuggestions()
+    onPaneChanged: root.refreshSuggestions(true)
 
     // Saving starts in the name, once the window has given the files the
     // keyboard.
@@ -134,9 +142,11 @@ Item {
         target: root.pane ? root.pane.paneBackend : null
         function onChosen(path) {
             if (root.naming) {
+                root.suggestionsDismissed = true
+                root.suggestionRequest = 0
+                root.suggestions = []
                 nameField.text = path.slice(path.lastIndexOf("/") + 1)
                 root.focusName()
-                root.suggestionsDismissed = true
             } else if (chooser.mode === "open") {
                 const items = root.picked()
                 root.answer(items.includes(path) ? [path].concat(items.filter(p => p !== path)) : [path])
@@ -144,8 +154,19 @@ Item {
         }
     }
     Connections {
+        target: fileOps
+        function onNameSuggestionsReady(request, names) {
+            if (request !== root.suggestionRequest)
+                return
+            root.suggestions = names
+        }
+    }
+    Connections {
         target: root.pane && root.pane.paneBackend ? root.pane.paneBackend.folder : null
-        function onPathChanged() { root.refreshSuggestions() }
+        // The folder's listing changed, or it was loaded again: list it
+        // afresh so both lists agree.
+        function onPathChanged() { root.refreshSuggestions(true) }
+        function onLoaded() { root.refreshSuggestions(true) }
     }
     Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: !root.waiting; onActivated: root.answer(root.picked()) }
 
@@ -173,8 +194,10 @@ Item {
                 Layout.fillWidth: true
                 text: chooser.name
                 placeholderText: qsTr("Name")
-                onTextEdited: root.suggestionsDismissed = false
-                onTextChanged: root.refreshSuggestions()
+                onTextEdited: {
+                    root.suggestionsDismissed = false
+                    root.refreshSuggestions()
+                }
                 onActiveFocusChanged: if (activeFocus) root.refreshSuggestions()
                 onAccepted: {
                     if (completion.highlighted) {
@@ -212,6 +235,8 @@ Item {
                 Keys.onEscapePressed: (event) => {
                     if (completion.visible) {
                         root.suggestionsDismissed = true
+                        root.suggestionRequest = 0
+                        root.suggestions = []
                         completion.currentIndex = -1
                         event.accepted = true
                     } else {
@@ -248,6 +273,9 @@ Item {
         }
         width: nameField.width
         y: bar.y - height - 8
+        // Leave the top bar visible: what doesn't fit above the save bar
+        // scrolls instead of going off the window.
+        maxHeight: Math.max(0, bar.y - Math.round(60 * theme.textScale) - 16)
         names: root.suggestions
         visible: root.naming && root.suggestions.length > 0 && nameField.activeFocus
                  && !root.suggestionsDismissed && !root.waiting

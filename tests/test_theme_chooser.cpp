@@ -72,6 +72,21 @@ static ChooserRequest chooserRequest(ChooserRequest::Mode mode, const QVariantMa
     return ChooserRequest::read(mode, "Pick", overDBus(options), error);
 }
 
+// Reads a QML `var` holding a list of strings, however QML stores it.
+static QStringList stringsOf(const QVariant &value)
+{
+    if (value.metaType().id() == QMetaType::QStringList)
+        return value.toStringList();
+    const QVariant converted = value.metaType().id() == QMetaType::QVariantList
+                                   ? value : value.value<QJSValue>().toVariant();
+    if (converted.metaType().id() == QMetaType::QStringList)
+        return converted.toStringList();
+    QStringList out;
+    for (const QVariant &item : converted.toList())
+        out << item.toString();
+    return out;
+}
+
 class ThemeChooserTests : public FolioTestBase {
     Q_OBJECT
 
@@ -1180,17 +1195,7 @@ private slots:
         QQuickItem *nameField = window->activeFocusItem();
         QQuickItem *completion = window->findChild<QQuickItem *>("nameCompletion");
         QVERIFY(completion);
-        const auto names = [&] {
-            const QVariant value = completion->property("names");
-            if (value.metaType().id() == QMetaType::QStringList)
-                return value.toStringList();
-            const QVariant converted = value.metaType().id() == QMetaType::QVariantList
-                                           ? value : value.value<QJSValue>().toVariant();
-            QStringList out;
-            for (const QVariant &item : converted.toList())
-                out << item.toString();
-            return out;
-        };
+        const auto names = [&] { return stringsOf(completion->property("names")); };
         const auto showing = [&] { return completion->isVisible(); };
         const auto type = [&](const QByteArray &text) {
             for (const char ch : text)
@@ -1235,9 +1240,23 @@ private slots:
         QVERIFY(!showing());
         QVERIFY(replies.isEmpty());
 
-        // Escape closes the list only; a second Escape cancels the dialog.
+        // When the folder is listed again, the open list follows its changes
+        // without another edit.
         type("myarc");
         QTRY_VERIFY(showing());
+        QObject *pane = window->property("activePane").value<QObject *>();
+        auto *folder = pane->property("paneBackend").value<QObject *>()->property("folder").value<FolderModel *>();
+        QVERIFY(folder);
+        write(QDir(dir1).filePath("myArchive3.zip"), "x");
+        folder->reload();
+        QTRY_COMPARE(names(), QStringList({"myArchive1.zip", "myArchive2.zip", "myArchive3.zip"}));
+        QTRY_VERIFY(showing());
+        QVERIFY(QFile::remove(QDir(dir1).filePath("myArchive3.zip")));
+        folder->reload();
+        QTRY_COMPARE(names(), QStringList({"myArchive1.zip", "myArchive2.zip"}));
+        QTRY_VERIFY(showing());
+
+        // Escape closes the list only; a second Escape cancels the dialog.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!showing());
         QVERIFY(window->isVisible());
@@ -1246,6 +1265,93 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!closing);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
+    }
+
+    void saveNameSuggestionsFitNarrowWindow()
+    {
+        QTemporaryDir home, config, plugins;
+        QVERIFY(home.isValid() && config.isValid() && plugins.isValid());
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", config.path());
+        QVERIFY(QDir(config.path()).mkpath("omarchy"));
+        write(config.filePath("omarchy/shell.toml"), "[font]\nbase-size = 24\n");
+        const QString dir1 = home.filePath("dir1");
+        QVERIFY(QDir(home.path()).mkdir("dir1"));
+        for (int n = 1; n <= 8; ++n)
+            write(QDir(dir1).filePath(QString("myArchive%1.zip").arg(n)), "x");
+
+        Theme theme(home.filePath("theme"));
+        theme.followSystemFont();
+        QTRY_VERIFY(qFuzzyCompare(theme.textScale(), 2.0));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        Windows windows(&engine, &plugged);
+
+        ChooserRequest request;
+        request.mode = ChooserRequest::Save;
+        request.title = "Save in a small window";
+        request.folder = dir1;
+        request.name = "myFiles.zip";
+        auto *dialog = new ChooserDialog(request, ":1.1", [](uint, const QVariantMap &) {});
+        Backend *backend = windows.open(request.folder, {}, dialog);
+        QVERIFY(backend);
+        dialog->setParent(backend);
+        QQuickWindow *window = nullptr;
+        for (QWindow *each : QGuiApplication::topLevelWindows())
+            if (each->isVisible() && each->title() == request.title)
+                window = qobject_cast<QQuickWindow *>(each);
+        QVERIFY(window);
+        window->resize(720, 460);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        QTRY_COMPARE(window->width(), 720);
+        QTRY_COMPARE(window->height(), 460);
+        QTRY_VERIFY(window->activeFocusItem()
+                    && window->activeFocusItem()->property("placeholderText").toString() == "Name");
+        QQuickItem *nameField = window->activeFocusItem();
+        QQuickItem *completion = window->findChild<QQuickItem *>("nameCompletion");
+        QVERIFY(completion);
+        for (const char ch : QByteArray("myarc"))
+            QTest::keyClick(window, ch);
+        QTRY_VERIFY(completion->isVisible());
+        QCOMPARE(stringsOf(completion->property("names")).size(), 8);
+        // With the text twice as large, the list fits above the save bar
+        // without covering the top bar, showing fewer rows and scrolling.
+        const qreal topBar = std::round(60 * theme.textScale());
+        const QPointF topLeft = completion->mapToScene(QPointF(0, 0));
+        const QPointF bottom = completion->mapToScene(QPointF(0, completion->height()));
+        const qreal rowHeight = completion->property("rowHeight").toReal();
+        QVERIFY2(topLeft.y() >= topBar,
+                 qPrintable(QString("popup top %1 above top bar %2").arg(topLeft.y()).arg(topBar)));
+        QVERIFY(bottom.y() <= nameField->mapToScene(QPointF(0, 0)).y());
+        QVERIFY2(completion->height() >= rowHeight,
+                 qPrintable(QString("popup height %1 shorter than a row %2").arg(completion->height()).arg(rowHeight)));
+        QVERIFY2(completion->height() < 6 * rowHeight + 8,
+                 qPrintable(QString("popup height %1 not capped").arg(completion->height())));
+        QQuickItem *list = nullptr;
+        for (QQuickItem *child : completion->findChildren<QQuickItem *>())
+            if (child->inherits("QQuickListView")) {
+                list = child;
+                break;
+            }
+        QVERIFY(list);
+        for (int i = 0; i < 8; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(completion->property("currentIndex").toInt(), 7);
+        QTRY_VERIFY(list->property("contentY").toReal() > 0);
+        QPointer<QQuickWindow> closing(window);
+        window->close();
+        QTRY_VERIFY(!closing);
     }
 
     void foreignParentParsesWaylandAndX11Handles()

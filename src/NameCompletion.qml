@@ -14,16 +14,21 @@ Rectangle {
     // The highlighted row, -1 while the list is only being shown.
     property int currentIndex: -1
     readonly property bool highlighted: visible && currentIndex >= 0 && currentIndex < names.length
-    // Rows shown before the list scrolls.
+    // Rows shown before the list scrolls, and the most room it may take.
     property int maxRows: 6
+    property real maxHeight: Infinity
     readonly property int rowHeight: Math.round(34 * theme.textScale)
     readonly property int padding: 4
+    // Whole rows that fit in maxHeight, at least one; the list scrolls for
+    // the rest.
+    readonly property int shownRows: names.length === 0 ? 0
+        : Math.max(1, Math.min(names.length, maxRows, Math.floor((maxHeight - padding * 2) / rowHeight)))
 
     signal picked(string name)
 
     visible: false
-    implicitHeight: Math.min(names.length, maxRows) * rowHeight + padding * 2
-    height: implicitHeight
+    implicitHeight: shownRows * rowHeight + padding * 2
+    height: Math.min(implicitHeight, maxHeight)
     color: theme.darkBackground
     border.width: 1
     border.color: Qt.alpha(theme.foreground, 0.18)
@@ -60,8 +65,8 @@ Rectangle {
     ListView {
         id: list
         anchors.fill: parent
-        anchors.topMargin: root.padding
-        anchors.bottomMargin: root.padding
+        anchors.topMargin: Math.min(root.padding, root.height / 2)
+        anchors.bottomMargin: Math.min(root.padding, root.height / 2)
         clip: true
         model: root.names
         currentIndex: root.currentIndex
