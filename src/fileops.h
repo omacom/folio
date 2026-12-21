@@ -262,6 +262,11 @@ public:
     // icons too: one picture still on its way kept them all, and the
     // window, waiting. Nothing on a local disk.
     static void fetchHead(const QString &path);
+    // Reads `path` to its end, so that on a slow mount it's at hand when an
+    // app reads it, telling `read` how many bytes are in so far; `read`
+    // returning false stops it. False when stopped or it couldn't be read,
+    // with `error` then saying why (empty when stopped).
+    static bool readThrough(const QString &path, const std::function<bool(qint64)> &read, QString *error = nullptr);
     static QMimeData *mimeDataFor(const QStringList &paths, bool cut);
     // The paths on the clipboard and whether they were cut.
     static QStringList pathsFrom(const QMimeData *data, bool *cut);

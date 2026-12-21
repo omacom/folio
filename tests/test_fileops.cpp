@@ -36,6 +36,34 @@ class FileOpsTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    void readThroughCountsAndStopsWhenAsked()
+    {
+        // How a file on a slow mount is fetched before it's shown or opened,
+        // counting as it goes.
+        QTemporaryDir dir;
+        const QString path = dir.filePath("big.bin");
+        write(path, QByteArray(700 * 1024, 'x'));
+        QList<qint64> counts;
+        QVERIFY(FileOps::readThrough(path, [&](qint64 read) { counts << read; return true; }));
+        QVERIFY(counts.size() >= 3);
+        QCOMPARE(counts.last(), qint64(700 * 1024));
+        QVERIFY(std::is_sorted(counts.cbegin(), counts.cend()));
+
+        // Told to stop, it stops, with nothing to say about why.
+        QString error = "stale";
+        int calls = 0;
+        QVERIFY(!FileOps::readThrough(path, [&](qint64) { return ++calls < 2; }, &error));
+        QCOMPARE(calls, 2);
+        QVERIFY(error.isEmpty());
+
+        // One that can't be read says so.
+        QVERIFY(!FileOps::readThrough(dir.filePath("gone.bin"), [](qint64) { return true; }, &error));
+        QVERIFY(!error.isEmpty());
+
+        // A local disk is never a slow mount.
+        QVERIFY(!FileOps::onSlowMount(path));
+    }
+
     void foldersRememberTheirOrderAndPassItDown()
     {
         QTemporaryDir home;

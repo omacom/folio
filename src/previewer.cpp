@@ -336,7 +336,7 @@ QVariantMap Previewer::item() const {
 }
 
 QString Previewer::url() const {
-    if (m_index < 0 || m_index >= m_entries.size())
+    if (m_index < 0 || m_index >= m_entries.size() || m_fetching)
         return {};
     return QUrl::fromLocalFile(m_entries.at(m_index).path).toString();
 }
@@ -470,6 +470,8 @@ void Previewer::setIndex(int index, bool report) {
     m_readType.clear();
     m_linkTarget = isInvalidLink(e) ? QFileInfo(e.path).readSymLink() : QString();
     m_readingText = false;
+    m_fetching = false;
+    m_fetched = 0;
 
     // A folder's count and first pictures, a text's opening part and an
     // archive's names are read off the UI thread: a big folder, or any file
@@ -519,7 +521,41 @@ void Previewer::setIndex(int index, bool report) {
             return qMakePair(entry, viewer == "markdown" ? markdownOpening(read) : read);
         }));
     }
+    // A picture on a slow mount takes seconds to arrive the first time,
+    // and Qt's reader says nothing until it's all in. Read through first,
+    // counting, so the window can show how far it's got; once it's in, the
+    // picture is shown from what the mount keeps. One that can't be read is
+    // shown anyway, for the window to say so.
+    if ((m_viewer == "image" || m_viewer == "animated") && !isInvalidLink(e) && FileOps::onSlowMount(e.path)) {
+        m_fetching = true;
+        auto bytes = std::make_shared<std::atomic<qint64>>(0);
+        auto *watcher = new QFutureWatcher<void>(this);
+        auto *timer = new QTimer(watcher);
+        connect(timer, &QTimer::timeout, this, [this, bytes, generation] {
+            if (generation == *m_reading && m_fetched != *bytes) {
+                m_fetched = *bytes;
+                emit fetchedChanged();
+            }
+        });
+        timer->start(100);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, bytes, generation] {
+            watcher->deleteLater();
+            if (generation != *m_reading)
+                return; // Stepped on to another item while this was read.
+            m_fetching = false;
+            m_fetched = *bytes;
+            emit fetchedChanged();
+            emit changed();
+        });
+        watcher->setFuture(QtConcurrent::run([path = e.path, bytes, latest = m_reading, generation] {
+            FileOps::readThrough(path, [&](qint64 read) {
+                *bytes = read;
+                return *latest == generation;
+            });
+        }));
+    }
     emit changed();
+    emit fetchedChanged();
     emit listed();
 
     if (report && m_reporting)

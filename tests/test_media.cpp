@@ -1077,6 +1077,38 @@ private slots:
         QCOMPARE(previewer.text(), QString());
     }
 
+    void previewerReadsAPictureOnASlowMountThroughFirst()
+    {
+        // On a cloud drive a picture takes seconds to arrive, and Qt's
+        // reader says nothing until it's all in: it's read through first,
+        // counted, and only then handed to the window. On a local disk it's
+        // handed over at once.
+        QTemporaryDir dir;
+        const QByteArray bytes(600 * 1024, 'x');
+        write(dir.filePath("a.png"), bytes);
+        write(dir.filePath("b.png"), bytes);
+        Previewer previewer;
+        previewer.start(dir.filePath("a.png"), false, "name");
+        QVERIFY(!previewer.fetching());
+        QVERIFY(!previewer.url().isEmpty());
+
+        FileOps::everyMountSlow = true;
+        const auto restore = qScopeGuard([] { FileOps::everyMountSlow = false; });
+        QSignalSpy changed(&previewer, &Previewer::changed);
+        previewer.show(dir.filePath("b.png"));
+        QVERIFY(previewer.fetching());
+        QCOMPARE(previewer.url(), QString());
+        QTRY_VERIFY(!previewer.fetching());
+        QCOMPARE(previewer.fetched(), qint64(bytes.size()));
+        QCOMPARE(previewer.url(), QUrl::fromLocalFile(dir.filePath("b.png")).toString());
+        QVERIFY(changed.count() >= 2);
+
+        // A text isn't held back: it's read as it always was.
+        write(dir.filePath("c.txt"), "hello");
+        previewer.show(dir.filePath("c.txt"));
+        QVERIFY(!previewer.fetching());
+    }
+
     void previewerCountsHiddenFilesWhenTheyShow()
     {
         QTemporaryDir dir;

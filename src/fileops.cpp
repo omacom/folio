@@ -291,6 +291,34 @@ void FileOps::fetchHead(const QString &path) {
     }
 }
 
+bool FileOps::readThrough(const QString &path, const std::function<bool(qint64)> &read, QString *error) {
+    if (error)
+        error->clear();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    // A quarter of a megabyte at a time: a mount hands it over in a moment
+    // once it's arriving, so the count moves and a stop is heard soon.
+    QByteArray buffer(256 * 1024, Qt::Uninitialized);
+    qint64 total = 0;
+    for (;;) {
+        const qint64 n = file.read(buffer.data(), buffer.size());
+        if (n < 0) {
+            if (error)
+                *error = file.errorString();
+            return false;
+        }
+        if (n == 0)
+            return true;
+        total += n;
+        if (!read(total))
+            return false;
+    }
+}
+
 static bool isFolder(const QString &path) {
     const QFileInfo info(path);
     return info.isDir() && !info.isSymLink();

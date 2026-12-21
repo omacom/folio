@@ -265,6 +265,10 @@ Rectangle {
                 border.width: 1
                 border.color: Qt.alpha(theme.foreground, 0.12)
                 clip: true
+                LoadingNotice {
+                    anchors.centerIn: parent
+                    active: pane.listed && pane.info.path !== pane.item.path
+                }
                 FolioText {
                     anchors.fill: parent
                     anchors.margins: 14
@@ -274,6 +278,13 @@ Rectangle {
                     wrapMode: Text.WrapAnywhere
                     elide: Text.ElideRight
                 }
+            }
+
+            // A picture still on its way after a moment (a cloud drive
+            // fetching it) says so, rather than leaving the space empty.
+            LoadingNotice {
+                anchors.centerIn: parent
+                active: big.shown && !big.showing && !big.failed && quick.status !== Image.Ready
             }
 
             // Only for what has no picture: while one's on its way (moving
