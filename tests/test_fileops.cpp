@@ -1791,6 +1791,50 @@ private slots:
         QCOMPARE(FileOps::freeName(dir.path(), "50%2 off.pdf"), QString("50%2 off (copy 2).pdf"));
     }
 
+    void nameSuggestionsMatchTheTypedName()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const char *name : {"myArchive1.zip", "myArchive2.zip", "myArchive10.zip", "MyArchive5.ZIP",
+                                 "myArchive3.tar.gz", "myArchive4.txt", ".myArcHidden.zip", "other.zip", "myArc"})
+            write(dir.filePath(name), "x");
+        QVERIFY(QDir(dir.path()).mkdir("myArchiveFolder"));
+        QVERIFY(QDir(dir.path()).mkdir("myArchive9.zip"));
+
+        // An extension narrows the list to files with that extension, keeping
+        // the case of what's on disk; folders have none, and numbers sort as
+        // numbers. The prefix is the part before the typed extension.
+        QCOMPARE(FileOps::nameSuggestions(dir.path(), "myArc.zip"),
+                 QStringList({"myArchive1.zip", "myArchive2.zip", "MyArchive5.ZIP", "myArchive10.zip"}));
+        QCOMPARE(FileOps::nameSuggestions(dir.path(), "MyArc.ZIP"),
+                 QStringList({"myArchive1.zip", "myArchive2.zip", "MyArchive5.ZIP", "myArchive10.zip"}));
+        QCOMPARE(FileOps::nameSuggestions(dir.path(), "myArchive.tar.gz"), QStringList({"myArchive3.tar.gz"}));
+        QCOMPARE(FileOps::nameSuggestions(dir.path(), "myArchive1.zip"),
+                 QStringList({"myArchive1.zip", "myArchive10.zip"}));
+
+        // Without an extension every prefix match counts, folders included.
+        const QStringList all = FileOps::nameSuggestions(dir.path(), "myArc");
+        for (const char *name : {"myArc", "myArchive1.zip", "myArchive2.zip", "myArchive10.zip", "MyArchive5.ZIP",
+                                 "myArchive3.tar.gz", "myArchive4.txt", "myArchiveFolder", "myArchive9.zip"})
+            QVERIFY2(all.contains(name), name);
+        QVERIFY(!all.contains(".myArcHidden.zip"));
+        QVERIFY(!all.contains("other.zip"));
+        QVERIFY(all.indexOf("myArchive1.zip") < all.indexOf("myArchive2.zip"));
+        QVERIFY(all.indexOf("myArchive2.zip") < all.indexOf("myArchive10.zip"));
+        QCOMPARE(FileOps::nameSuggestions(dir.path(), "myArc", 2).size(), 2);
+
+        // Hidden entries need a typed name starting with '.'.
+        QCOMPARE(FileOps::nameSuggestions(dir.path(), ".myArc"), QStringList({".myArcHidden.zip"}));
+        QCOMPARE(FileOps::nameSuggestions(dir.path(), ".myArc.zip"), QStringList({".myArcHidden.zip"}));
+
+        // Paths and empty names suggest nothing, nor does a folder that's gone.
+        QVERIFY(FileOps::nameSuggestions(dir.path(), "").isEmpty());
+        QVERIFY(FileOps::nameSuggestions(dir.path(), "/myArc").isEmpty());
+        QVERIFY(FileOps::nameSuggestions(dir.path(), "~/myArc").isEmpty());
+        QVERIFY(FileOps::nameSuggestions(dir.path(), "sub/myArc").isEmpty());
+        QVERIFY(FileOps::nameSuggestions(dir.filePath("missing"), "myArc").isEmpty());
+    }
+
     void fileOpsRenameNeverOverwrites()
     {
         // The rename itself refuses to overwrite. Nothing checks for the new

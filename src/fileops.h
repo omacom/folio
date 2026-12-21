@@ -174,6 +174,12 @@ public:
     // ".pdf" in "Report v1.2.pdf", ".tar.gz" kept whole. -1 for folders and
     // dotfiles, which have none.
     Q_INVOKABLE static int extensionStart(const QString &name, bool isDir);
+    // Names in `folder` that a name being typed could become, naturally
+    // sorted and capped at `limit`. Matching is a case-insensitive prefix of
+    // the part before the extension; when the typed name has one (".zip",
+    // ".tar.gz"), only entries with the same extension count. Hidden entries
+    // need a typed name starting with '.', and paths ("/", "~") suggest nothing.
+    Q_INVOKABLE static QStringList nameSuggestions(const QString &folder, const QString &typed, int limit = 50);
     // First free name in `folder` for a new folder ("Untitled Folder",
     // "Untitled Folder 2"...).
     Q_INVOKABLE QString suggestNewFolderName(const QString &folder) const;

@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJSValue>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlPropertyMap>
@@ -1125,6 +1126,125 @@ private slots:
         window->close();
         QTRY_VERIFY(!closing);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
+    }
+
+    void saveNameFieldSuggestsExistingFiles()
+    {
+        QTemporaryDir home, plugins;
+        QVERIFY(home.isValid() && plugins.isValid());
+        const QString dir1 = home.filePath("dir1");
+        QVERIFY(QDir(home.path()).mkdir("dir1"));
+        for (const char *name : {"myArchive1.zip", "myArchive2.zip", "myArchive3.tar.gz", "myArchive4.txt",
+                                 ".myArcHidden.zip"})
+            write(QDir(dir1).filePath(name), "x");
+        QVERIFY(QDir(dir1).mkdir("myArchiveFolder"));
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        QList<std::pair<uint, QStringList>> replies;
+        Windows windows(&engine, &plugged);
+
+        ChooserRequest request;
+        request.mode = ChooserRequest::Save;
+        request.title = "Save with suggestions";
+        request.folder = dir1;
+        request.name = "myFiles.zip";
+        auto *dialog = new ChooserDialog(request, ":1.1", [&](uint response, const QVariantMap &results) {
+            replies.append({response, results.value("uris").toStringList()});
+        });
+        Backend *backend = windows.open(request.folder, {}, dialog);
+        QVERIFY(backend);
+        dialog->setParent(backend);
+        QQuickWindow *window = nullptr;
+        for (QWindow *each : QGuiApplication::topLevelWindows())
+            if (each->isVisible() && each->title() == request.title)
+                window = qobject_cast<QQuickWindow *>(each);
+        QVERIFY(window);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        QTRY_VERIFY(window->activeFocusItem()
+                    && window->activeFocusItem()->property("placeholderText").toString() == "Name");
+        QQuickItem *nameField = window->activeFocusItem();
+        QQuickItem *completion = window->findChild<QQuickItem *>("nameCompletion");
+        QVERIFY(completion);
+        const auto names = [&] {
+            const QVariant value = completion->property("names");
+            if (value.metaType().id() == QMetaType::QStringList)
+                return value.toStringList();
+            const QVariant converted = value.metaType().id() == QMetaType::QVariantList
+                                           ? value : value.value<QJSValue>().toVariant();
+            QStringList out;
+            for (const QVariant &item : converted.toList())
+                out << item.toString();
+            return out;
+        };
+        const auto showing = [&] { return completion->isVisible(); };
+        const auto type = [&](const QByteArray &text) {
+            for (const char ch : text)
+                QTest::keyClick(window, ch);
+        };
+
+        // Nothing is listed until the name is edited.
+        QVERIFY(!showing());
+        QCOMPARE(nameField->property("selectedText").toString(), QString("myFiles"));
+
+        // Typing the stem before ".zip" lists the existing zips starting
+        // with it, in natural order, and nothing of another type or hidden.
+        type("myarc");
+        QCOMPARE(nameField->property("text").toString(), QString("myarc.zip"));
+        QTRY_VERIFY(showing());
+        QCOMPARE(names(), QStringList({"myArchive1.zip", "myArchive2.zip"}));
+        // The list sits above the bar, lined up with the name field.
+        QCOMPARE(completion->width(), nameField->width());
+        QVERIFY(completion->mapToScene(QPointF(0, completion->height())).y()
+                <= nameField->mapToScene(QPointF(0, 0)).y());
+
+        // Down highlights the first, and Tab takes it; the list hides until
+        // the next edit, and the name's stem is selected again.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(completion->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(nameField->property("text").toString(), QString("myArchive1.zip"));
+        QVERIFY(!showing());
+        QCOMPARE(nameField->property("selectedText").toString(), QString("myArchive1"));
+        QCOMPARE(window->activeFocusItem(), nameField);
+        QVERIFY(replies.isEmpty());
+
+        // Editing again brings the list back; Down steps through it and
+        // Return takes the highlighted row instead of saving yet.
+        type("myarc");
+        QTRY_VERIFY(showing());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(completion->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(nameField->property("text").toString(), QString("myArchive2.zip"));
+        QVERIFY(!showing());
+        QVERIFY(replies.isEmpty());
+
+        // Escape closes the list only; a second Escape cancels the dialog.
+        type("myarc");
+        QTRY_VERIFY(showing());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!showing());
+        QVERIFY(window->isVisible());
+        QVERIFY(replies.isEmpty());
+        QPointer<QQuickWindow> closing(window);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!closing);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
     }
 

@@ -5,6 +5,7 @@
 #include "previewer.h"
 
 #include <QClipboard>
+#include <QCollator>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
@@ -208,6 +209,44 @@ int FileOps::extensionStart(const QString &name, bool isDir) {
     if (dot > 4 && name.mid(dot - 4, 4).compare(".tar", Qt::CaseInsensitive) == 0)
         dot -= 4;
     return dot;
+}
+
+QStringList FileOps::nameSuggestions(const QString &folder, const QString &typed, int limit) {
+    if (typed.isEmpty() || limit <= 0 || typed.contains('/') || typed.startsWith('~'))
+        return {};
+    if (!QFileInfo(folder).isDir())
+        return {};
+    const int typedDot = extensionStart(typed, false);
+    const QString stem = typedDot > 0 ? typed.left(typedDot) : typed;
+    const QString extension = typedDot > 0 ? typed.mid(typedDot) : QString();
+    if (stem.isEmpty())
+        return {};
+    const bool wantsHidden = stem.startsWith('.');
+    const QFileInfoList entries = QDir(folder).entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::NoSort);
+    QStringList matches;
+    for (const QFileInfo &entry : entries) {
+        const QString name = entry.fileName();
+        if (!wantsHidden && name.startsWith('.'))
+            continue;
+        if (!name.startsWith(stem, Qt::CaseInsensitive))
+            continue;
+        if (!extension.isEmpty()) {
+            const int dot = extensionStart(name, entry.isDir());
+            if (dot <= 0 || name.mid(dot).compare(extension, Qt::CaseInsensitive) != 0)
+                continue;
+        }
+        matches << name;
+    }
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    std::sort(matches.begin(), matches.end(), [&](const QString &a, const QString &b) {
+        return collator.compare(a, b) < 0;
+    });
+    if (matches.size() > limit)
+        matches = matches.mid(0, limit);
+    return matches;
 }
 
 // Whether something is at `path`, a link that leads nowhere included.
