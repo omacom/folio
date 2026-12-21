@@ -16,6 +16,7 @@
 
 #include <sys/stat.h>
 
+#include "fileicons.h"
 #include "previewer.h"
 
 class MediaTests : public FolioTestBase {
@@ -1707,6 +1708,81 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(said(tile.get(), "picture").toInt(), c.status, 5000);
             QTRY_COMPARE(said(tile.get(), "marks").toString(), c.marks);
         }
+    }
+
+    void tileKeepsATextFilesTypeIconOverACachedThumbnail()
+    {
+        // A thumbnail another program left in the shared cache is not drawn
+        // over the type icon of a text file. A picture still shows its own,
+        // and a text file of no known type still shows its page.
+        QTemporaryDir home;
+        const QString source = home.filePath("app.rs"), notes = home.filePath("notes.txt");
+        const QString photo = home.filePath("photo.png");
+        for (const QString &file : {source, notes})
+            write(file, "fn main() {}\n");
+        QVERIFY(QImage(64, 32, QImage::Format_RGB32).save(photo));
+        QImage frame(256, 144, QImage::Format_RGB32);
+        frame.fill(Qt::magenta);
+        frame.setText("Thumb::MTime", QString::number(QFileInfo(source).lastModified().toSecsSinceEpoch()));
+        QVERIFY(QDir().mkpath(home.filePath("cache/large")));
+        QVERIFY(frame.save(home.filePath("cache/large/" + Thumbnails::cacheKey(source))));
+
+        Theme theme(home.filePath("theme"));
+        Backend backend(home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("fileicon", new FileIconProvider);
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\n"
+                          "FileTile {\n"
+                          "    width: 168; height: 192\n"
+                          "    function all(item) { return Array.from(item.children).reduce((found, child) => found.concat(all(child)), [item]) }\n"
+                          "    function picture() { return all(this).find(item => item.asynchronous === true) }\n"
+                          "    function pictureSource() { return picture().source.toString() }\n"
+                          "    function pictureStatus() { return picture().status }\n"
+                          "    function typeIcons() {\n"
+                          "        return all(this).filter(item => item.visible && String(item.name).startsWith('folio-')).map(item => String(item.name))\n"
+                          "    }\n"
+                          "}\n",
+                          QUrl::fromLocalFile(sourceFolder() + "/TileTypeIconTest.qml"));
+        const auto tileOf = [&](const QString &path, const QString &kind, const QString &mime, const QString &icon) {
+            return std::unique_ptr<QObject>(component.createWithInitialProperties(
+                {{"index", 0}, {"name", QFileInfo(path).fileName()}, {"path", path}, {"isDir", false}, {"kind", kind},
+                 {"mime", mime}, {"extension", QFileInfo(path).suffix().toUpper()}, {"itemCount", -1}, {"icon", icon},
+                 {"size", 1}, {"modified", QFileInfo(path).lastModified()}, {"selected", false}}));
+        };
+        const auto said = [](QObject *tile, const char *function) {
+            QVariant result;
+            QMetaObject::invokeMethod(tile, function, Q_RETURN_ARG(QVariant, result));
+            return result;
+        };
+
+        // Rust source with a thumbnail in the cache: none is asked for, so the type icon is all there is.
+        const auto rust = tileOf(source, "text", "text/rust", "folio-ctp-rust");
+        QVERIFY2(rust, qPrintable(component.errorString()));
+        QCOMPARE(said(rust.get(), "pictureSource").toString(), QString());
+        // Image.Null is 0 and Image.Ready 1: nothing is loading or loaded.
+        QCOMPARE(said(rust.get(), "pictureStatus").toInt(), 0);
+        QTRY_COMPARE(said(rust.get(), "typeIcons").toStringList(), QStringList{"folio-ctp-rust"});
+
+        // Text of no known type keeps its page.
+        const auto plain = tileOf(notes, "text", "text/plain", QString());
+        QVERIFY2(plain, qPrintable(component.errorString()));
+        QVERIFY2(said(plain.get(), "pictureSource").toString().startsWith("image://thumb/page/"),
+                 qPrintable(said(plain.get(), "pictureSource").toString()));
+
+        // A picture keeps its thumbnail: the category icon only stands in until it is ready.
+        const auto picture = tileOf(photo, "image", "image/png", "folio-image");
+        QVERIFY2(picture, qPrintable(component.errorString()));
+        const QString pictureSource = said(picture.get(), "pictureSource").toString();
+        QVERIFY2(pictureSource.startsWith("image://thumb/") && !pictureSource.startsWith("image://thumb/page/"),
+                 qPrintable(pictureSource));
+        QTRY_COMPARE_WITH_TIMEOUT(said(picture.get(), "pictureStatus").toInt(), 1, 5000);
+        QTRY_VERIFY(said(picture.get(), "typeIcons").toStringList().isEmpty());
     }
 
     void previewWindowClipsViewerUnderTitleBar()

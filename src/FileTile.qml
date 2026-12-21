@@ -245,8 +245,13 @@ Item {
                 y: (parent.height - height) / 2
                 asynchronous: true
                 fillMode: parent.crop ? Image.PreserveAspectCrop : Image.Stretch
-                source: tile.textPage && !tile.icon.startsWith("folio-")
-                        ? Format.page(tile.path, tile.zoom > 1 ? 512 : 256, tile.modified, theme.lighterBackground, theme.foreground)
+                // A text file of a known type is its type icon: no thumbnail
+                // is asked for, since one another program left in the shared
+                // cache would otherwise be drawn over the icon. Other files
+                // keep theirs, the icon only standing in until it is ready.
+                source: tile.textPage
+                        ? (tile.icon.startsWith("folio-") ? ""
+                           : Format.page(tile.path, tile.zoom > 1 ? 512 : 256, tile.modified, theme.lighterBackground, theme.foreground))
                         : Format.thumb(tile.path, tile.mime, tile.zoom > 1 ? 512 : 256, tile.modified)
                 visible: status === Image.Ready
                 layer.enabled: tile.iconRadius > 0 && status === Image.Ready

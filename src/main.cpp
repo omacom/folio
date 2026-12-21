@@ -258,6 +258,9 @@ static int preview(QGuiApplication &app) {
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&translator, &Translator::changed, &previewer, &Previewer::relist);
     engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+    // A file with no viewer is drawn as its type icon, which Glyph asks this
+    // provider for; without it the icon is blank.
+    engine.addImageProvider("fileicon", new FileIconProvider);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("previewer", &previewer);
