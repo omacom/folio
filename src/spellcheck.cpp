@@ -101,15 +101,34 @@ QVariantList SpellCheck::check(const QString &text) const
     QVariantList misses;
     if (!m_hunspell || text.isEmpty())
         return misses;
+    // A common file extension after a dot is data, not a misspelling. Match
+    // the full extension (letters and digits, e.g. ".mp4", ".7z", ".ps1xml")
+    // before splitting words, so a digit inside the extension doesn't split
+    // it and leak a fragment to Hunspell.
+    static const QRegularExpression extRe(QStringLiteral("\\.([\\p{L}\\p{N}]+)"));
+    QVector<QPair<qsizetype, qsizetype>> extRanges;
+    auto extIt = extRe.globalMatch(text);
+    while (extIt.hasNext()) {
+        const QRegularExpressionMatch match = extIt.next();
+        if (m_fileTypes.contains(match.captured(1).toCaseFolded()))
+            extRanges.append({match.capturedStart(), match.capturedEnd()});
+    }
     static const QRegularExpression wordRe(QStringLiteral("[\\p{L}\\p{M}]+(?:['’][\\p{L}\\p{M}]+)?"));
     auto it = wordRe.globalMatch(text);
     while (it.hasNext()) {
         const QRegularExpressionMatch match = it.next();
         const QString word = match.captured();
         const qsizetype start = match.capturedStart();
-        // A common file extension after a dot is data, not a misspelling.
-        if (start > 0 && text.at(start - 1) == QLatin1Char('.')
-            && m_fileTypes.contains(word.toCaseFolded()))
+        const qsizetype end = match.capturedEnd();
+        // Skip words inside a whitelisted extension.
+        bool inExtension = false;
+        for (const auto &range : extRanges) {
+            if (start >= range.first && end <= range.second) {
+                inExtension = true;
+                break;
+            }
+        }
+        if (inExtension)
             continue;
         if (m_customWords.contains(word.toCaseFolded()))
             continue;

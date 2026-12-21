@@ -1018,25 +1018,6 @@ bool FolderModel::isTrash(const QString &path) {
     return path == QDir::cleanPath(FileOps::homeTrash() + "/files");
 }
 
-QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs, const QString &query, bool showHidden,
-                                                   const QString &sort, const std::function<bool()> &stop,
-                                                   int limit, const QLocale &locale, const QStringList &filter,
-                                                   bool foldersFirst) {
-    // A search's limit is for every trash together, and a listing left
-    // behind stops before it reads another drive.
-    QVector<Entry> entries;
-    for (const QString &dir : trashDirs) {
-        if (stop && stop())
-            return {};
-        if (!query.isEmpty() && entries.size() >= limit)
-            break;
-        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst)
-                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
-    }
-    sortEntries(entries, sort, locale, foldersFirst);
-    return entries;
-}
-
 QString FolderModel::typeByContent(const QString &path, const QString &mime) {
     if (mime != "application/octet-stream")
         return mime;
@@ -1286,9 +1267,55 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
     QVector<Entry> entries = walkSearch(root, exact, showHidden, sort, stop, limit, locale, filter, found, foldersFirst);
     if (entries.isEmpty() && typoFallback(exact) && !(stop && stop())) {
         const SearchFilter fuzzy(query, true);
-        entries = walkSearch(root, fuzzy, showHidden, sort, stop, limit, locale, filter, found, foldersFirst);
+        // Suppress intermediate batches during the fuzzy walk; rank at the
+        // end and publish the ranked result as a single batch.
+        entries = walkSearch(root, fuzzy, showHidden, sort, stop, limit, locale, filter, {}, foldersFirst);
         rankFallback(entries, fuzzy);
+        if (found && !entries.isEmpty())
+            found(entries);
     }
+    return entries;
+}
+
+QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs, const QString &query, bool showHidden,
+                                                   const QString &sort, const std::function<bool()> &stop,
+                                                   int limit, const QLocale &locale, const QStringList &filter,
+                                                   bool foldersFirst) {
+    // A search's limit is for every trash together, and a listing left
+    // behind stops before it reads another drive. Exact hits across all
+    // trash suppress fallback hits: the exact pass runs over every drive
+    // first, and only when it finds nothing does the fuzzy pass run.
+    QVector<Entry> entries;
+    if (query.isEmpty()) {
+        for (const QString &dir : trashDirs) {
+            if (stop && stop())
+                return {};
+            entries += list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst);
+        }
+        sortEntries(entries, sort, locale, foldersFirst);
+        return entries;
+    }
+    const SearchFilter exact(query);
+    for (const QString &dir : trashDirs) {
+        if (stop && stop())
+            return {};
+        if (entries.size() >= limit)
+            break;
+        entries += walkSearch(dir + "/files", exact, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
+    }
+    if (entries.isEmpty() && typoFallback(exact) && !(stop && stop())) {
+        const SearchFilter fuzzy(query, true);
+        for (const QString &dir : trashDirs) {
+            if (stop && stop())
+                return {};
+            if (entries.size() >= limit)
+                break;
+            entries += walkSearch(dir + "/files", fuzzy, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
+        }
+        rankFallback(entries, fuzzy);
+        return entries;
+    }
+    sortEntries(entries, sort, locale, foldersFirst);
     return entries;
 }
 
@@ -2410,23 +2437,21 @@ void FolderModel::searchHere(quint64 generation) {
     auto *watcher = new QFutureWatcher<QVector<Entry>>(this);
     // Told once, at its first matches, so the cursor goes to the first.
     auto announced = std::make_shared<bool>(false);
-    connect(watcher, &QFutureWatcherBase::resultsReadyAt, this, [this, watcher, generation, fresh, announced](int from, int to) {
-        if (generation != m_generation || !fresh)
-            return;
-        for (int i = from; i < to; ++i)
-            insertFound(watcher->resultAt(i));
-        if (!*announced && !m_entries.isEmpty()) {
-            *announced = true;
-            emit loaded();
-        }
-    });
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, fresh, announced] {
         watcher->deleteLater();
         if (generation != m_generation)
             return;
-        if (!fresh) {
+        const auto results = watcher->future().results();
+        if (fresh) {
+            // search() returns the matches already in their final order:
+            // exact hits in the folder's sort, fallback hits ranked best first.
+            if (!results.isEmpty() && !results.first().isEmpty()) {
+                setEntries(results.first());
+                *announced = true;
+            }
+        } else {
             QVector<Entry> all;
-            for (const QVector<Entry> &found : watcher->future().results())
+            for (const QVector<Entry> &found : results)
                 all += found;
             sortEntries(all, m_sort, QLocale(), m_foldersFirst);
             if (!sameListing(m_entries, all))
@@ -2439,8 +2464,10 @@ void FolderModel::searchHere(quint64 generation) {
         countFolders(generation, std::exchange(m_recountAll, false));
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
-        search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter,
-               [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst);
+        // The return value carries the final order (folder sort for exact
+        // hits, similarity rank for fallback); no intermediate batches.
+        auto results = search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter, {}, foldersFirst);
+        promise.addResult(results);
     }));
 }
 
