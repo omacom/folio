@@ -57,6 +57,7 @@ FolioDialog {
 
     PlainField {
         id: field
+        Accessible.name: dialog.title
         Layout.fillWidth: true
         onAccepted: dialog.submit()
     }

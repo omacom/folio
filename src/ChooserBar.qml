@@ -143,6 +143,7 @@ Item {
                 Layout.fillWidth: true
                 text: chooser.name
                 placeholderText: qsTr("Name")
+                Accessible.name: qsTr("File name")
                 onAccepted: root.answer(root.picked())
                 // The field keeps the window's Tab from moving on while it
                 // types, so it moves on itself.

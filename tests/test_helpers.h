@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QAccessible>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -329,6 +330,18 @@ inline QQuickItem *findChildProp(QQuickItem *parent, const char *prop, const QSt
             return child;
     }
     return nullptr;
+}
+
+// Check what assistive technology reads, including when a field already
+// contains text and its visual hint is gone.
+inline void verifyAccessibleField(QQuickItem *field, const QString &name)
+{
+    QVERIFY(field);
+    auto *accessible = QAccessible::queryAccessibleInterface(field);
+    QVERIFY(accessible);
+    QCOMPARE(accessible->role(), QAccessible::EditableText);
+    QVERIFY(accessible->textInterface() && accessible->editableTextInterface());
+    QCOMPARE(accessible->text(QAccessible::Name), name);
 }
 
 inline QQuickItem *findViewButtons(QQuickItem *sidebar)

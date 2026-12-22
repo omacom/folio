@@ -1779,6 +1779,7 @@ private slots:
             QCoreApplication::processEvents();
             QCOMPARE(window->activeFocusItem(), nameField);
             QCOMPARE(nameField->property("text").toString(), QString("sub/new.txt"));
+            verifyAccessibleField(nameField, "File name");
             QVERIFY(!pane->property("editingPath").toBool());
 
             // Ctrl+Z and Ctrl+Shift+Z / Ctrl+Y in nameField must NOT undo the file rename on disk.

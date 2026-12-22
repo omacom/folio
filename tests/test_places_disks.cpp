@@ -1729,6 +1729,9 @@ private slots:
         };
         fake->missing = {"ext4"};
         QVERIFY(shown().contains("exFAT  ▾"));
+        auto *view = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(view);
+        verifyAccessibleField(view->activeFocusItem(), "Drive name");
         fake->missing = {"vfat", "ext4"};
         QVERIFY(shown().contains("exFAT"));
         QVERIFY(!shown().contains("exFAT  ▾"));
@@ -2305,6 +2308,12 @@ private slots:
             auto *passwordField = findChildProp(dialog, "placeholderText", QStringLiteral("Password"));
             auto *rememberBox = findChildProp(dialog, "text", QStringLiteral("Remember the password in the keyring"), true);
             QVERIFY(userField && domainField && passwordField && rememberBox);
+            verifyAccessibleField(userField, "User");
+            verifyAccessibleField(domainField, "Domain or workgroup");
+            auto *password = QAccessible::queryAccessibleInterface(passwordField);
+            QVERIFY(password && password->state().passwordEdit);
+            QVERIFY(password->text(QAccessible::Name) == "Password"
+                    || password->text(QAccessible::Description) == "Password");
             QCOMPARE(userField->property("text").toString(), user);
             QCOMPARE(domainField->property("text").toString(), domain);
             QCOMPARE(passwordField->property("text").toString(), QString());

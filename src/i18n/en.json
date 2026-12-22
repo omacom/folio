@@ -181,6 +181,7 @@
     "other": "Do this for the other %Ln clashes"
   },
   "Domain or workgroup": "Domain or workgroup",
+  "Drive name": "Drive name",
   "Drives can't be changed without udisks2.": "Drives can't be changed without udisks2.",
   "Drop to pin": "Drop to pin",
   "Duplicate": "Duplicate",
@@ -219,6 +220,7 @@
   },
   "Extracting needs bsdtar, from the libarchive package.": "Extracting needs bsdtar, from the libarchive package.",
   "FAT32 can't have %1 in a drive's name.": "FAT32 can't have %1 in a drive's name.",
+  "File name": "File name",
   "Files": "Files",
   "Files can't be pasted here.": "Files can't be pasted here.",
   "First or last item": "First or last item",
