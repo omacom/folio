@@ -728,6 +728,83 @@ private slots:
         QCOMPARE(Mounter::folderFor("smb://nas/share"), QString());
     }
 
+    void pinnedFoldersSitAboveHomeInTheSidebar()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("Documents"));
+        QVERIFY(QDir(home.path()).mkpath("Work/Pinned"));
+        Places places(home.path());
+        const QString pinned = home.filePath("Work/Pinned");
+        QCOMPARE(places.pin(pinned), QString());
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 650; height: 480; visible: true
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: 480 }
+                function rowNamed(name) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === name && item.clicked)
+                            return item
+                        stack.push(...item.children)
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarPinnedOrderTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *sidebar = root->findChild<QQuickItem *>("sidebar");
+        QVERIFY(sidebar);
+
+        // The pinned folder is the sidebar's first row, ahead of Home's own.
+        QCOMPARE(sidebar->property("placesAt").toInt(), 1);
+        const QVariantList rows = sidebar->property("rows").toList();
+        QVERIFY(rows.size() >= 2);
+        QCOMPARE(rows[0].toMap().value("path").toString(), pinned);
+        QVERIFY(rows[1].toMap().value("path").toString() != pinned);
+
+        // And it is drawn above them.
+        auto position = [&](const QString &name) {
+            QVariant result;
+            QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
+            auto *row = result.value<QQuickItem *>();
+            return row ? row->mapToScene(QPointF(50, row->height() / 2)).toPoint() : QPoint();
+        };
+        const QPoint pinnedPt = position("Pinned");
+        const QPoint homePt = position("Documents");
+        QVERIFY(!pinnedPt.isNull() && !homePt.isNull());
+        QVERIFY(pinnedPt.y() < homePt.y());
+
+        // The keyboard starts on the pin and steps down into Home's folders.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), 1);
+        QVERIFY(sidebar->property("keyedPlace").value<QQuickItem *>() != nullptr);
+    }
+
     void sidebarReordersPinsWithMouseAndKeyboard()
     {
         QTemporaryDir home;
