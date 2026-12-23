@@ -2871,17 +2871,17 @@ QString FileOps::openInDefaultApp(const QString &path) {
 }
 
 bool FileOps::openWhenRead(const QString &path) {
-    const QFileInfo info(path);
-    const qint64 size = info.size();
-    if (!onSlowMount(path) || !info.isFile() || size <= 0 || size > openWhenReadLimit || m_opening)
-        return false;
-    // Returning false would open the path immediately, even while
-    // another pane is moving it to the trash.
+    // False tells the backend to open immediately. Check for conflicts
+    // even if we're fetching another file or the path has just moved.
     if (overlapsActiveWork({path})) {
         emit failed(tr("Try again once the work under way is done."));
         return true;
     }
-    if (!m_busy.isEmpty() || m_pending || !canStart(Lane::Files))
+    if (m_opening || !m_busy.isEmpty() || m_pending || !canStart(Lane::Files) || !onSlowMount(path))
+        return false;
+    const QFileInfo info(path);
+    const qint64 size = info.size();
+    if (!info.isFile() || size <= 0 || size > openWhenReadLimit)
         return false;
     const QString name = info.fileName();
     emit asked();

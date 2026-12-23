@@ -101,11 +101,40 @@ private slots:
         QVERIFY(QFileInfo::exists(path));
     }
 
+    void openingAnotherFileStillChecksTheOtherPane()
+    {
+        QTemporaryDir data;
+        const auto home = dataHomeAt(data.path());
+        const QString first = data.filePath("a.bin"), second = data.filePath("b.bin");
+        write(first, "one");
+        write(second, "two");
+        FileOps ops, other;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        FileOps::everyMountSlow = true;
+        const auto restore = qScopeGuard([] { FileOps::everyMountSlow = false; });
+        QVERIFY(ops.openWhenRead(first));
+        other.trash({second});
+        // Both paths stay reserved until the event loop delivers completion,
+        // even if the worker has already moved the second file.
+        const bool handled = ops.openWhenRead(second);
+        const bool stillOpening = ops.opening();
+        ops.cancel();
+        QTRY_VERIFY(ops.busy().isEmpty() && other.busy().isEmpty());
+        FileOps::forgetHistory();
+        QVERIFY(handled);
+        QVERIFY(stillOpening);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().first().toString(), QString("Try again once the work under way is done."));
+        QVERIFY(QFile::exists(first));
+        QVERIFY(!QFile::exists(second));
+    }
+
     void openingFromASlowMountFetchesTheFileFirst()
     {
         QTemporaryDir dir;
         const QString path = dir.filePath("a.bin");
         write(path, QByteArray(2 * 1024 * 1024, 'x'));
+        write(dir.filePath("free.bin"), "free");
         write(dir.filePath("empty.bin"), {});
         FileOps ops;
         QSignalSpy notice(&ops, &FileOps::notice);
@@ -127,8 +156,10 @@ private slots:
         QCOMPARE(asked.count(), 1);
         QVERIFY(ops.opening());
         QVERIFY(ops.busy().startsWith("Opening a.bin"));
-        // While it's fetched, another is opened at once rather than refused.
-        QVERIFY(!ops.openWhenRead(path));
+        // A different file with no work under way opens at once.
+        QVERIFY(!ops.openWhenRead(dir.filePath("free.bin")));
+        QVERIFY(ops.opening());
+        QCOMPARE(asked.count(), 1);
         // Stopped, it says so and opens nothing.
         ops.cancel();
         QTRY_COMPARE(notice.count(), 1);
