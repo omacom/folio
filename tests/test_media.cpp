@@ -11,9 +11,12 @@
 #include <QPageSize>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QThread>
 
+#include <cerrno>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 
 #include "previewer.h"
@@ -935,6 +938,7 @@ private slots:
                       "    signal changed\n"
                       "    signal opened\n"
                       "    property var item\n"
+                      "    property bool fetching: false\n"
                       "    property string viewer: 'image'\n"
                       "    property string url: 'image://gated/picture'\n"
                       "    property int count: 1\n"
@@ -965,6 +969,11 @@ private slots:
         QTRY_VERIFY(thumbnail->isVisible());
         QCOMPARE(view->property("natural").toSize(), picture.size());
         QCOMPARE(thumbnail->size(), QSizeF(picture.size()));
+        // The card starts hidden. Its child cannot become visible until
+        // the card itself appears, even after the delay expires.
+        auto *progress = view->findChild<QQuickItem *>("pictureProgress");
+        QVERIFY(progress);
+        QTRY_VERIFY(progress->isVisible());
         // Turning the cache off and on drops and re-requests the image as a
         // scale change does, while leaving its source alone.
         QVERIFY(image->setProperty("cache", false));
@@ -972,6 +981,7 @@ private slots:
         images->release.release();
         QTRY_COMPARE(image->property("status").toInt(), 1);
         QCOMPARE(images->reads.load(), 1);
+        QTRY_VERIFY(!progress->isVisible());
         QVERIFY(!thumbnail->isVisible());
         QVERIFY(thumbnail->property("source").toUrl().isEmpty());
         QCOMPARE(view->property("natural").toSize(), picture.size());
@@ -1107,6 +1117,46 @@ private slots:
         write(dir.filePath("c.txt"), "hello");
         previewer.show(dir.filePath("c.txt"));
         QVERIFY(!previewer.fetching());
+    }
+
+    void queuedPictureIsNotOpenedAfterSteppingAway()
+    {
+        QTemporaryDir dir;
+        const QString picture = dir.filePath("old.png");
+        write(picture, "old");
+        write(dir.filePath("new.txt"), "new");
+
+        // Hold the only worker until both requests have been queued.
+        auto *pool = QThreadPool::globalInstance();
+        QVERIFY(pool->waitForDone(3000));
+        const int threads = pool->maxThreadCount();
+        pool->setMaxThreadCount(1);
+        QSemaphore started, release;
+        const auto restore = qScopeGuard([&] {
+            release.release();
+            pool->waitForDone();
+            pool->setMaxThreadCount(threads);
+            FileOps::everyMountSlow = false;
+        });
+        pool->start([&] {
+            started.release();
+            release.acquire();
+        });
+        QVERIFY(started.tryAcquire(1, 3000));
+        FileOps::everyMountSlow = true;
+        Previewer previewer;
+        previewer.start(picture, false, "name");
+        QVERIFY(previewer.fetching());
+        const int events = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        QVERIFY(events >= 0);
+        const auto closeEvents = qScopeGuard([&] { ::close(events); });
+        QVERIFY(::inotify_add_watch(events, QFile::encodeName(picture).constData(), IN_OPEN) >= 0);
+        previewer.show(dir.filePath("new.txt"));
+        release.release();
+        QTRY_COMPARE(previewer.text(), QString("new"));
+        QVERIFY(pool->waitForDone(3000));
+        struct inotify_event event;
+        QVERIFY(::read(events, &event, sizeof event) == -1 && errno == EAGAIN);
     }
 
     void previewerCountsHiddenFilesWhenTheyShow()
@@ -2524,6 +2574,7 @@ private slots:
         abortBeforeListing = connect(&backend, &Backend::detailsChanged, &backend, [&] {
             if (!steppedAway && backend.details().contains("permissions")
                 && backend.details().value("text").toString().isEmpty()) {
+                QVERIFY(backend.details().value("listingArchive").toBool());
                 steppedAway = true;
                 disconnect(abortBeforeListing);
                 backend.describe(otherItem);
@@ -2537,7 +2588,9 @@ private slots:
         backend.describe(retryItem);
         QCOMPARE(backend.details().value("permissions").toString(), QString("rw-r--r--"));
         QVERIFY(backend.details().value("text").toString().isEmpty());
+        QVERIFY(backend.details().value("listingArchive").toBool());
         QTRY_COMPARE(backend.details().value("text").toString(), QString("gamma.txt"));
+        QVERIFY(!backend.details().contains("listingArchive"));
 
         // A failed archive listing (e.g. chmod 000 -> "Couldn't list this archive.")
         // is not marked as listed in cache, so restoring read permission (same mtime/size)
@@ -2557,6 +2610,7 @@ private slots:
                                          {"size", lockedInfo.size()}, {"modified", lockedInfo.lastModified()}};
             backend.describe(lockedItem);
             QTRY_COMPARE(backend.details().value("text").toString(), QString("Couldn't list this archive."));
+            QVERIFY(!backend.details().contains("listingArchive"));
 
             // Restore read permission without changing mtime/size, step away, and revisit.
             QCOMPARE(::chmod(QFile::encodeName(lockedArchive).constData(), 0644), 0);

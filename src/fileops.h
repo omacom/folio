@@ -255,9 +255,10 @@ public:
     static inline bool drivesRefuseNoReplace = false;
     // Whether `path` is on a FUSE mount (a cloud drive through rclone, a
     // GVfs network place, sshfs), where what a file holds can take seconds
-    // to arrive the first time it's read. Never a local disk, and nothing
-    // is asked of the mount itself: its list of mounts says.
+    // to arrive the first time it's read. A path the kernel can't
+    // resolve from cache alone is treated as slow when such mounts exist.
     static bool onSlowMount(const QString &path);
+    static bool onMount(const QString &path, const QStringList &mounts);
     // Has every path count as on a slow mount, for tests.
     static inline bool everyMountSlow = false;
     // On a slow mount, has the start of `path` fetched before a
@@ -316,6 +317,7 @@ public:
     // and opened once it's in. False, having done nothing, for a file on
     // a local disk, one too large to wait for (it's streamed instead), or
     // while other work is under way here: it's then opened at once.
+    // A conflicting operation refuses the open and consumes the request.
     bool openWhenRead(const QString &path);
     // The largest file openWhenRead() waits for.
     static constexpr qint64 openWhenReadLimit = 256 * 1024 * 1024;

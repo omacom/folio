@@ -373,7 +373,8 @@ ApplicationWindow {
             // small thumbnail when there's one already.
             Rectangle {
                 anchors.centerIn: parent
-                visible: loading.visible
+                objectName: "pictureProgress"
+                visible: loading.active && loading.due
                 width: loading.implicitWidth + 28
                 height: loading.implicitHeight + 16
                 radius: Math.min(6, theme.radius)

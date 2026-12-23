@@ -717,6 +717,8 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             return; // The selection moved on while this was read.
         details.insert(watcher->result());
         const bool isArchive = Previewer::listsArchive(details.value("mime", mime).toString());
+        if (isArchive && !hasCachedText)
+            details.insert("listingArchive", true);
         if (isArchive && hasCachedText) {
             details.insert("text", cachedText);
             details.insert("archiveListed", true);
@@ -744,6 +746,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             if (generation != *m_describing)
                 return;
             const auto [text, ok] = names->result();
+            m_details.remove("listingArchive");
             m_details.insert("text", text);
             if (ok)
                 m_details.insert("archiveListed", true);

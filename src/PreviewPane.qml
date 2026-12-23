@@ -267,7 +267,7 @@ Rectangle {
                 clip: true
                 LoadingNotice {
                     anchors.centerIn: parent
-                    active: pane.listed && pane.info.path !== pane.item.path
+                    active: pane.listed && (pane.info.path !== pane.item.path || !!pane.info.listingArchive)
                 }
                 FolioText {
                     anchors.fill: parent

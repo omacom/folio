@@ -548,6 +548,8 @@ void Previewer::setIndex(int index, bool report) {
             emit changed();
         });
         watcher->setFuture(QtConcurrent::run([path = e.path, bytes, latest = m_reading, generation] {
+            if (*latest != generation)
+                return;
             FileOps::readThrough(path, [&](qint64 read) {
                 *bytes = read;
                 return *latest == generation;

@@ -24,14 +24,17 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <linux/openat2.h>
 #include <mutex>
 #include <optional>
 #include <poll.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -271,13 +274,35 @@ static QStringList fuseMounts() {
 }
 
 bool FileOps::onSlowMount(const QString &path) {
-    if (everyMountSlow)
+    return everyMountSlow || onMount(path, fuseMounts());
+}
+
+bool FileOps::onMount(const QString &path, const QStringList &mounts) {
+    if (mounts.isEmpty())
+        return false;
+    const auto matches = [&mounts](const QString &name) {
+        for (const QString &mount : mounts)
+            if (name == mount || name.startsWith(mount == "/" ? mount : mount + '/'))
+                return true;
+        return false;
+    };
+    if (matches(QDir::cleanPath(path)))
         return true;
-    const QString clean = QDir::cleanPath(path);
-    for (const QString &mount : fuseMounts())
-        if (clean == mount || clean.startsWith(mount == "/" ? mount : mount + '/'))
-            return true;
-    return false;
+
+    // A folder anywhere along the way may link into a cloud drive.
+    // Ask only the kernel's path cache, never the drive, on the UI
+    // thread. If the lookup would need I/O, take the slow lane too.
+    struct open_how how{};
+    how.flags = O_PATH | O_CLOEXEC;
+    how.resolve = RESOLVE_CACHED;
+    const int fd = ::syscall(SYS_openat2, AT_FDCWD, QFile::encodeName(path).constData(), &how, sizeof how);
+    if (fd < 0)
+        return errno == EAGAIN;
+    const QByteArray link = "/proc/self/fd/" + QByteArray::number(fd);
+    char target[PATH_MAX];
+    const ssize_t length = ::readlink(link.constData(), target, sizeof target);
+    ::close(fd);
+    return length == sizeof target || (length > 0 && matches(QFile::decodeName(QByteArray(target, length))));
 }
 
 void FileOps::fetchHead(const QString &path) {
@@ -2848,10 +2873,18 @@ QString FileOps::openInDefaultApp(const QString &path) {
 bool FileOps::openWhenRead(const QString &path) {
     const QFileInfo info(path);
     const qint64 size = info.size();
-    if (!onSlowMount(path) || !info.isFile() || size <= 0 || size > openWhenReadLimit || !m_busy.isEmpty()
-        || m_pending || !canStart(Lane::Files))
+    if (!onSlowMount(path) || !info.isFile() || size <= 0 || size > openWhenReadLimit || m_opening)
+        return false;
+    // Returning false would open the path immediately, even while
+    // another pane is moving it to the trash.
+    if (overlapsActiveWork({path})) {
+        emit failed(tr("Try again once the work under way is done."));
+        return true;
+    }
+    if (!m_busy.isEmpty() || m_pending || !canStart(Lane::Files))
         return false;
     const QString name = info.fileName();
+    emit asked();
     m_opening = true;
     inBackground(
         [name](const Job &job) {
@@ -2878,7 +2911,8 @@ bool FileOps::openWhenRead(const QString &path) {
                 emit failed(tr("Couldn't open %1: %2").arg(name, error));
             else if (const QString problem = openInDefaultApp(path); !problem.isEmpty())
                 emit failed(problem);
-        });
+        },
+        Lane::Files, {path});
     return true;
 }
 
