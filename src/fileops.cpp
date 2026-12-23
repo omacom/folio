@@ -7,6 +7,7 @@
 #include <QClipboard>
 #include <QDir>
 #include <QEventLoopLocker>
+#include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
@@ -2748,6 +2749,44 @@ QString FileOps::defaultAppFor(const QString &path) {
     return id;
 }
 
+// A program the user has made executable: an AppImage or a native binary.
+// Scripts are left to their default app (usually the editor), so opening
+// one never runs it by surprise; a binary has nothing to display, and
+// making it executable is already the user's say-so to run it.
+static bool isRunnableProgram(const QString &path) {
+    const QFileInfo info(path);
+    if (!info.isFile() || !info.isExecutable())
+        return false;
+    const QString mime = mimeFor(path);
+    static const QSet<QString> programTypes = {
+        QStringLiteral("application/vnd.appimage"),
+        QStringLiteral("application/x-iso9660-appimage"),
+        QStringLiteral("application/x-executable"),
+        QStringLiteral("application/x-pie-executable"),
+        QStringLiteral("application/x-sharedlib"),
+    };
+    if (programTypes.contains(mime))
+        return true;
+    // Some AppImages and binaries sniff as octet-stream; trust the magic:
+    // ELF, with the AppImage mark ("AI" and a version) at offset 8.
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(11);
+    return head.size() >= 4 && head.startsWith("\x7f"
+                                              "ELF");
+}
+
+// Runs the program itself, detached, from its own folder; empty on
+// success, or a sentence saying why it couldn't start.
+static QString runProgram(const QString &path) {
+    if (QProcess::startDetached(path, {}, QFileInfo(path).absolutePath())) {
+        FolderModel::recordRecentAsync(path);
+        return {};
+    }
+    return FileOps::tr("Couldn't run %1.").arg(QFileInfo(path).fileName());
+}
+
 QString FileOps::openInDefaultApp(const QString &path) {
     if (const QString problem = linkProblem(path); !problem.isEmpty())
         return problem;
@@ -2755,9 +2794,14 @@ QString FileOps::openInDefaultApp(const QString &path) {
     // default of its own (Ruby, C++, shell scripts) opened nothing at all.
     const QString id = defaultAppFor(path);
     const QString missing = tr("No app is set up to open %1.").arg(QFileInfo(path).fileName());
-    if (id.isEmpty())
-        return missing;
-    return launchDesktopApp(path, id, missing);
+    if (!id.isEmpty())
+        return launchDesktopApp(path, id, missing);
+    // No app claims it, but it is a program the user made executable (an
+    // AppImage, say): opening it runs it, as in other file managers,
+    // instead of saying no app is set up to open it.
+    if (isRunnableProgram(path))
+        return runProgram(path);
+    return missing;
 }
 
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
