@@ -125,8 +125,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Alt+N"; enabled: !win.typing; onActivated: win.openSplit() }
     Shortcut { sequence: "Ctrl+W"; enabled: win.split && !win.rightPane.modalOpen && !(win.activePane && win.activePane.modalOpen); onActivated: win.closeSplit() }
     // Tab moves the keyboard: sidebar, left pane and its details column
-    // (while there's an app to pick there), right pane and its details, and
-    // around. Shift+Tab goes back.
+    // (while there's an app to pick or a folder to go to there), right pane
+    // and its details, and around. Shift+Tab goes back.
     Shortcut { sequence: "Tab"; enabled: !win.typing; onActivated: win.moveKeyboard(1) }
     Shortcut { sequence: "Shift+Backtab"; enabled: !win.typing; onActivated: win.moveKeyboard(-1) }
     function moveKeyboard(step) {
@@ -147,11 +147,13 @@ ApplicationWindow {
             stops.push(bar)
         const here = sidebar.activeFocus ? sidebar : details.find(d => d.hasKeyboard)
                      ?? (bar && bar.hasKeyboard ? bar : activePane)
+        if (details.includes(here) && here.moveKeyboard(step))
+            return
         const next = stops[(stops.indexOf(here) + step + stops.length) % stops.length]
         if (next === sidebar)
             sidebar.focusSidebar()
         else if (details.includes(next))
-            next.focusKeyboard()
+            next.focusKeyboard(step)
         else if (next === bar)
             bar.focusKeyboard()
         else
