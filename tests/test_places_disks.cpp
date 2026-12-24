@@ -1677,19 +1677,19 @@ private slots:
             const auto middle = [&](QQuickItem *item) {
                 return item ? item->mapToItem(row, QPointF(item->width() / 2, item->height() / 2)).x() : -1000;
             };
-            // Onto the row where it has settled: the rows were just made
-            // again, or mirrored.
-            QTRY_VERIFY(([&] {
+            // The rows were just made again, or mirrored, and move from
+            // under the pointer as they're laid out, so it's put onto the
+            // row again at each look. (QTRY_VERIFY looks again once it has
+            // passed, when the row may have moved on.)
+            const bool onIcon = QTest::qWaitFor([&] {
                 const QPoint over = row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint();
                 QTest::mouseMove(f.window, over + QPoint(20, 0));
                 QTest::mouseMove(f.window, over);
-                return unmountButton("media") != nullptr;
-            }()));
-            // (Once the row has been laid out the other way round.)
-            QTRY_VERIFY2(qAbs(middle(unmountButton("media")) - middle(icon)) <= 1,
-                         qPrintable(QString("%1: button at %2, icon at %3")
-                                        .arg(direction == Qt::RightToLeft ? "mirrored" : "left to right")
-                                        .arg(middle(unmountButton("media"))).arg(middle(icon))));
+                return qAbs(middle(unmountButton("media")) - middle(icon)) <= 1;
+            });
+            QVERIFY2(onIcon, qPrintable(QString("%1: button at %2, icon at %3")
+                                            .arg(direction == Qt::RightToLeft ? "mirrored" : "left to right")
+                                            .arg(middle(unmountButton("media"))).arg(middle(icon))));
             // Back to the keyboard, for the next way round.
             QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
             QTest::keyClick(f.window, Qt::Key_Up);
