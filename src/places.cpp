@@ -619,10 +619,11 @@ bool Places::isPinned(const QString &path) const {
 QString Places::pin(const QString &path, const QString &name) {
     const QString clean = pinFor(path);
     // Another machine's address isn't asked after: it may be asleep, and
-    // is found out about when the pin is opened.
+    // is found out about when the pin is opened. Dropped here from a mount,
+    // it's there to be looked at.
     const bool server = isServerPin(clean);
     const QFileInfo info(clean);
-    if (!server && !info.isDir())
+    if (server ? path.startsWith('/') && QFileInfo(path).isFile() : !info.isDir())
         return tr("Only folders can be pinned.");
     if (!server && listedUnderHome(clean, m_home, m_hidden))
         return tr("%1 is already under Home.").arg(displayName(info.fileName()));

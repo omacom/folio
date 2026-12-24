@@ -818,6 +818,18 @@ private slots:
         QVERIFY(!places.isPinned("smb://nas/backups/2026/Old%20Laptop"));
         QCOMPARE(places.pinned().size(), 6);
 
+        // What's dropped here from a mount can be a file, which is no more
+        // pinned than a local one is.
+        QVERIFY(QDir().mkpath(share + "/2026/Taxes"));
+        const auto unmount = qScopeGuard([&] { QDir(share).removeRecursively(); });
+        write(share + "/2026/Notes.txt", "notes");
+        QCOMPARE(places.pin(share + "/2026/Notes.txt"), QString("Only folders can be pinned."));
+        QCOMPARE(places.pinned().size(), 6);
+        QCOMPARE(places.pin(share + "/2026/Taxes"), QString());
+        QCOMPARE(column("path").last(), QString("smb://nas/backups/2026/Taxes"));
+        places.unpin(share + "/2026/Taxes");
+        QCOMPARE(places.pinned().size(), 6);
+
         // Servers move among the pins as folders do, and every bookmark
         // stays in the file, the ones Folio doesn't show too.
         QVERIFY(places.movePin("smb://vault.local/", "smb://192.168.1.234/"));
