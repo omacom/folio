@@ -311,6 +311,20 @@ bool Mounter::isSilence(int problem) {
     }
 }
 
+namespace {
+// The last look given up on at each mount, by the mount's root. There's no
+// calling it off: it goes on until its server answers or the mount goes.
+QHash<QString, std::shared_future<int>> &givenUpOn() {
+    static QHash<QString, std::shared_future<int>> looks;
+    return looks;
+}
+} // namespace
+
+bool Mounter::isSilent(const QString &root) {
+    const auto look = givenUpOn().constFind(root);
+    return look != givenUpOn().cend() && look->wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+}
+
 void Mounter::look(const QString &path, QObject *context, std::function<void(int)> done) {
     auto answer = std::make_shared<std::promise<int>>();
     std::shared_future<int> problem = answer->get_future().share();
@@ -328,12 +342,14 @@ void Mounter::look(const QString &path, QObject *context, std::function<void(int
     auto *timer = new QTimer(context);
     QElapsedTimer since;
     since.start();
-    QObject::connect(timer, &QTimer::timeout, context, [timer, problem, since, done = std::move(done)] {
+    QObject::connect(timer, &QTimer::timeout, context, [timer, path, problem, since, done = std::move(done)] {
         const bool answered = problem.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
         if (!answered && since.elapsed() < patience)
             return;
         timer->stop();
         timer->deleteLater();
+        if (!answered)
+            givenUpOn().insert(mountOf(path), problem);
         done(answered ? problem.get() : ETIMEDOUT);
     });
     timer->start(50);
@@ -364,8 +380,11 @@ void Mounter::unmount(const QString &root, QObject *context, std::function<void(
         done({});
         return;
     }
-    g_mount_unmount_with_operation(mount, G_MOUNT_UNMOUNT_NONE, nullptr, nullptr, unmounted,
-                                   new Unmounting{context, std::move(done)});
+    // GVfs keeps a mount that anything is still going on at, as a look at a
+    // silent server is for as long as it's silent. Such a mount is let go
+    // of all the same, or there would be no connecting to it again.
+    g_mount_unmount_with_operation(mount, isSilent(root) ? G_MOUNT_UNMOUNT_FORCE : G_MOUNT_UNMOUNT_NONE, nullptr,
+                                   nullptr, unmounted, new Unmounting{context, std::move(done)});
     g_object_unref(mount);
 }
 

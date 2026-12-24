@@ -129,10 +129,13 @@ public:
     // gone), and each look at it then takes seconds. So it's done on a
     // thread of its own, and only an answer that's there at once is had
     // before this returns. `done` gets 0 when it's there, or what's wrong as
-    // an errno: ETIMEDOUT when nothing has come for `patience`. Not called
-    // once `context` is gone.
-    static constexpr int patience = 10000;
+    // an errno: ETIMEDOUT when nothing has come for `patience` (tests have
+    // less of it). Not called once `context` is gone.
+    static inline int patience = 10000;
     static void look(const QString &path, QObject *context, std::function<void(int)> done);
+    // Whether a look at the mount at `root` was given up on, and has had no
+    // answer since.
+    static bool isSilent(const QString &root);
     // Whether what's wrong is that the server isn't answering, rather than
     // that the folder isn't there.
     static bool isSilence(int problem);

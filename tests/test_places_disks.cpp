@@ -1185,6 +1185,44 @@ private slots:
         QVERIFY(backend.busy().isEmpty());
     }
 
+    void serversGoneSilentAreKnownToBe()
+    {
+        // GVfs keeps a mount while anything is going on at it, and a look
+        // that was given up on still is: such a mount is unmounted by force.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        static std::atomic<bool> silent;
+        silent = true;
+        Mounter::setLooker([](const QString &) {
+            while (silent)
+                QThread::msleep(5);
+            return 0;
+        });
+        const int patience = std::exchange(Mounter::patience, 1200);
+        const auto restore = qScopeGuard([patience] {
+            silent = false;
+            Mounter::patience = patience;
+            Mounter::setLooker({});
+            Mounter::setRoot({});
+        });
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        QVERIFY(QDir().mkpath(media + "/Films"));
+        Backend backend(home.path());
+        backend.navigate(home.path());
+
+        // One that's only just been asked may yet answer.
+        backend.open("smb://nas/media/Films");
+        QVERIFY(!backend.busy().isEmpty());
+        QVERIFY(!Mounter::isSilent(media));
+        QTRY_VERIFY(!backend.message().isEmpty());
+        QVERIFY(Mounter::isSilent(media));
+        QVERIFY(!Mounter::isSilent(gvfs.filePath("smb-share:server=nas,share=music")));
+
+        // It answers after all, and is unmounted as any other again.
+        silent = false;
+        QTRY_VERIFY(!Mounter::isSilent(media));
+    }
+
     void connectionsThatWereDroppedAreMadeAgain()
     {
         // GVfs says the same of a connection it has only lost (the computer
