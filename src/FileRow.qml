@@ -53,7 +53,10 @@ Item {
     Accessible.name: row.name
     Accessible.selectable: true
     Accessible.selected: row.selected
-    Accessible.onPressAction: row.clicked(Qt.NoModifier)
+    Accessible.onPressAction: {
+        row.tapScenePosition = null
+        row.clicked(Qt.NoModifier)
+    }
 
     readonly property int metaWidth: Math.round(96 * theme.textScale)
     readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
@@ -237,10 +240,15 @@ Item {
         if (hover.hovered)
             dragPicture.capture(row)
     }
-    readonly property point tapScenePosition: tap.point.scenePosition
+    // Where the click was, or null for a press from a screen reader, which
+    // has no place and so is never half of a double-click.
+    property var tapScenePosition: null
     TapHandler {
         id: tap
-        onTapped: row.clicked(tap.point.modifiers)
+        onTapped: {
+            row.tapScenePosition = tap.point.scenePosition
+            row.clicked(tap.point.modifiers)
+        }
         onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) row.activated()
     }
 

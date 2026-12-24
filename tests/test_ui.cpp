@@ -1,5 +1,6 @@
 #include "test_helpers.h"
 
+#include <QAccessible>
 #include <QClipboard>
 #include <QImage>
 #include <QMimeData>
@@ -7872,6 +7873,25 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, {}, bLeft);
         QTRY_COMPARE(backend.path(), dirA);
         QTest::mouseClick(window, Qt::LeftButton, {}, bRight);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), dirA);
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirB}));
+
+        // 8b. Two quick presses from a screen reader select one row and then the
+        // other: they have no place on screen, so they are no double-click.
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 3);
+        const auto pressRow = [](QQuickItem *item) {
+            auto *accessible = QAccessible::queryAccessibleInterface(item);
+            QVERIFY(accessible && accessible->actionInterface());
+            accessible->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        };
+        QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
+        QTRY_VERIFY((bInA = findRow(ancA, dirB)) != nullptr);
+        pressRow(bInA);
+        QTRY_COMPARE(backend.path(), dirA);
+        QTRY_VERIFY((bInA = findRow(findList(dirA), dirB)) != nullptr);
+        pressRow(bInA);
         QCoreApplication::processEvents();
         QCOMPARE(backend.path(), dirA);
         QCOMPARE(backend.folder()->selectedPaths(), QStringList({dirB}));
