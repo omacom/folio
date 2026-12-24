@@ -94,6 +94,20 @@ QString pinOf(const FolioBookmark &entry) {
     return entry.localPath.isEmpty() ? serverPin(entry.uri) : entry.localPath;
 }
 
+// What tells one pinned place from another: what it's pinned as, but for
+// the capitals of a Windows share's name. Its server lists the share as it
+// likes, and GVfs's folder for it is in lower case; the folders in it keep
+// theirs.
+QString placeOf(const QString &pin) {
+    QUrl url(pin);
+    if (url.scheme() != "smb")
+        return pin;
+    const QString path = url.path(QUrl::FullyDecoded);
+    const qsizetype inside = path.indexOf('/', 1);
+    url.setPath(inside < 0 ? path.toCaseFolded() : path.left(inside).toCaseFolded() + path.mid(inside), QUrl::DecodedMode);
+    return url.toString(QUrl::FullyEncoded);
+}
+
 // What a pinned server goes by when its bookmark has no label: the folder
 // its address ends in, or else its host.
 QString serverPinName(const QString &address) {
@@ -133,10 +147,10 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
         if (entry.localPath.isEmpty()) {
             // Nothing is asked of the server to list it: whether it's
             // there is found out when it's opened.
-            const QString address = serverPin(entry.uri);
-            if (address.isEmpty() || seen.contains(address))
+            const QString address = serverPin(entry.uri), place = placeOf(address);
+            if (address.isEmpty() || seen.contains(place))
                 continue;
-            seen << address;
+            seen << place;
             const QString label = entry.label.trimmed();
             // Whether it's mounted, when its icon offers to unmount it: a
             // Windows host on its own is while a share of its is.
@@ -572,16 +586,23 @@ QString Places::pinFor(const QString &path) const {
     for (const QVariant &p : m_pinned)
         if (p.toMap().value("path").toString() == path)
             return path;
-    if (!path.startsWith('/')) {
-        if (const QString address = serverPin(path); !address.isEmpty())
-            return address;
-    }
     const QString clean = QDir::cleanPath(path);
-    if (clean.startsWith(Mounter::root() + '/')) {
-        if (const QString address = serverPin(Mounter::addressFor(clean)); !address.isEmpty())
-            return address;
+    const bool onMount = clean.startsWith(Mounter::root() + '/');
+    const QString address = !path.startsWith('/') ? serverPin(path)
+                            : onMount ? serverPin(Mounter::addressFor(clean)) : QString();
+    // One place has many addresses (a share's name in any capitals, and who
+    // signed in to it or not), and may be pinned by another of them. Its own
+    // is looked for first: one that says no name leads to it as well.
+    for (const bool byAddress : {true, false}) {
+        if (byAddress ? address.isEmpty() : !onMount)
+            continue;
+        for (const QVariant &p : m_pinned) {
+            const QString pinned = p.toMap().value("path").toString();
+            if (byAddress ? placeOf(pinned) == placeOf(address) : Mounter::alreadyAt(pinned) == clean)
+                return pinned;
+        }
     }
-    return clean;
+    return address.isEmpty() ? clean : address;
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -631,7 +652,7 @@ void Places::unpin(const QString &path) {
     const int before = bookmarks.size();
     bookmarks.erase(std::remove_if(bookmarks.begin(), bookmarks.end(), [&](const FolioBookmark &entry) {
         const QString pinned = pinOf(entry);
-        return !pinned.isEmpty() && (pinned == clean || pinned == folder);
+        return !pinned.isEmpty() && (placeOf(pinned) == placeOf(clean) || pinned == folder);
     }), bookmarks.end());
     if (bookmarks.size() == before)
         return;
@@ -665,13 +686,13 @@ bool Places::movePin(const QString &path, const QString &destination) {
     QList<FolioBookmark> moved, kept;
     qsizetype fromFirst = -1, toFirst = -1, toInKept = -1;
     for (qsizetype i = 0; i < bookmarks.size(); ++i) {
-        const QString pinned = pinOf(bookmarks[i]);
-        if (pinned == fromPath) {
+        const QString pinned = placeOf(pinOf(bookmarks[i]));
+        if (pinned == placeOf(fromPath)) {
             if (fromFirst < 0)
                 fromFirst = i;
             moved << bookmarks[i];
         } else {
-            if (pinned == toPath && toFirst < 0) {
+            if (pinned == placeOf(toPath) && toFirst < 0) {
                 toFirst = i;
                 toInKept = kept.size();
             }

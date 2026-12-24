@@ -1043,6 +1043,90 @@ private slots:
         QVERIFY(entries.last().toObject().value("uri").toString().startsWith("smb://me@nas:1445/"));
     }
 
+    void sharesArePinnedOnceWhateverTheirCapitals()
+    {
+        // A share goes by its name in any capitals: its server lists it as
+        // it likes, and GVfs's folder for it is in lower case.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        const QHash<QString, QString> knownBefore = Mounter::known();
+        const auto restore = qScopeGuard([&] {
+            Mounter::known() = knownBefore;
+            Mounter::setRoot({});
+        });
+        const QString media = gvfs.filePath("smb-share:server=nas,share=media");
+        QVERIFY(QDir().mkpath(media + "/Films"));
+        const QString file = home.filePath(".config/folio/bookmarks.json");
+        QVERIFY(QDir().mkpath(QFileInfo(file).absolutePath()));
+        const auto keep = [&](const QStringList &uris) {
+            QJsonArray entries;
+            for (const QString &uri : uris)
+                entries << QJsonObject{{"uri", uri}, {"label", ""}};
+            write(file, QJsonDocument(entries).toJson());
+        };
+        const auto asPath = [](const QString &path) { return QString::fromLatin1(QUrl::fromLocalFile(path).toEncoded()); };
+
+        // Pinned by its path, before pins had addresses, and the share
+        // gone into since by the name its server lists it under.
+        keep({asPath(media + "/Films")});
+        Places places(home.path());
+        const auto paths = [&] {
+            QStringList paths;
+            for (const QVariant &pin : places.pinned())
+                paths << pin.toMap().value("path").toString();
+            return paths;
+        };
+        Mounter::known()["smb://nas/Media"] = media;
+        QVERIFY(places.isPinned(media + "/Films"));
+        QVERIFY(places.isPinned("smb://nas/Media/Films"));
+        QCOMPARE(places.pin(media + "/Films"), QString());
+        QCOMPARE(paths(), QStringList{"smb://nas/media/Films"});
+        // The folders in it keep their own: another's is another folder.
+        QVERIFY(!places.isPinned("smb://nas/media/films"));
+        places.unpin(media + "/Films");
+        QCOMPARE(paths(), QStringList());
+
+        // Pinned by that name, and mounted by another app since.
+        QCOMPARE(places.pin("smb://nas/Media/Films", "Films"), QString());
+        Mounter::known().clear();
+        QVERIFY(places.isPinned(media + "/Films"));
+        QCOMPARE(places.pin(media + "/Films"), QString());
+        QCOMPARE(paths(), QStringList{"smb://nas/Media/Films"});
+
+        // Kept both ways, they're one pin: shown once, moved together and
+        // let go of together.
+        keep({asPath(media + "/Films"), "smb://attic/old", "smb://nas/Media/Films", "smb://attic/new"});
+        places.refresh();
+        QCOMPARE(paths(), QStringList({"smb://nas/media/Films", "smb://attic/old", "smb://attic/new"}));
+        QVERIFY(places.movePin("smb://nas/media/Films", "smb://attic/new"));
+        QCOMPARE(paths(), QStringList({"smb://attic/old", "smb://attic/new", "smb://nas/media/Films"}));
+        places.unpin(media + "/Films");
+        QCOMPARE(paths(), QStringList({"smb://attic/old", "smb://attic/new"}));
+
+        // Nor does it matter that one address says more of who signed in:
+        // it's the folder both lead to.
+        QVERIFY(QDir(media).removeRecursively());
+        const QString asMe = gvfs.filePath("smb-share:domain=WORK,server=nas,share=media,user=me");
+        QVERIFY(QDir().mkpath(asMe + "/Films"));
+        keep({asPath(asMe + "/Films")});
+        places.refresh();
+        Mounter::known()["smb://WORK;me@nas/media"] = asMe;
+        QVERIFY(places.isPinned(asMe + "/Films"));
+        places.unpin(asMe + "/Films");
+        QCOMPARE(paths(), QStringList());
+
+        // Pinned by both, a folder's own is the one it goes by, whichever
+        // comes first.
+        const QString mine = gvfs.filePath("smb-share:server=attic,share=music,user=me");
+        QVERIFY(QDir().mkpath(mine + "/Jazz"));
+        keep({"smb://attic/Music/Jazz", "smb://me@attic/music/Jazz"});
+        places.refresh();
+        places.unpin(mine + "/Jazz");
+        QCOMPARE(paths(), QStringList{"smb://attic/Music/Jazz"});
+        places.unpin(mine + "/Jazz");
+        QCOMPARE(paths(), QStringList());
+    }
+
     void serversThatStoppedAnsweringDontHoldUpTheWindow()
     {
         // GVfs keeps a mount whose server can't be reached any more, and
