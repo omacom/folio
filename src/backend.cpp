@@ -653,13 +653,15 @@ void Backend::mount(const QString &url, const QString &name, bool verified) {
         setBusy(tr("Connecting to %1…").arg(name));
         m_mounter.mount(url, verified);
     };
+    // Asked for again while it's waited for, it's waited for as it was.
+    if (!folder.isEmpty() && m_arriving == folder)
+        return;
+    // What was wrong the last time would hide that it's tried again.
+    setMessage({});
     if (folder.isEmpty()) {
         connectTo();
         return;
     }
-    // Asked for again while it's waited for, it's waited for as it was.
-    if (m_arriving == folder)
-        return;
     // Another that was waited for isn't any more.
     if (!std::exchange(m_arriving, {}).isEmpty())
         setBusy({});
@@ -675,16 +677,15 @@ void Backend::lookOnTheWay(const QString &path, const QString &folder, std::func
     m_arriving = folder;
     if (m_busy.isEmpty() && !m_mountName.isEmpty())
         setBusy(tr("Connecting to %1…").arg(m_mountName));
-    QElapsedTimer since;
-    since.start();
-    Mounter::look(path, this, [this, folder, since, wait = ++m_waits, then = std::move(then)](int problem) {
+    // Only the last one asked for is waited for. This may be called by the
+    // one before, which isn't deleted under itself.
+    if (m_look)
+        m_look->deleteLater();
+    m_look = new QObject(this);
+    Mounter::look(path, m_look, [this, folder, wait = ++m_waits, then = std::move(then)](int problem) {
         if (m_arriving != folder || wait != m_waits)
             return;
-        // GVfs says the same of a server that's gone and of a connection
-        // it has only lost (the computer slept, the server restarted), or
-        // a mount that's coming or going. Those it says at once, and the
-        // next try gets through; a server that's gone takes seconds.
-        if (Mounter::isSilence(problem) && since.elapsed() >= 1000)
+        if (problem == ETIMEDOUT)
             notAnswering();
         else
             then(problem);
@@ -706,7 +707,7 @@ void Backend::arriveOnceThere(const QString &folder, int tries) {
     // connecting, unless something else is gone to first.
     const QString mount = Mounter::mountOf(folder);
     const int unsteady = mount.isEmpty() ? 0 : Mounter::unsteadyFor(mount);
-    const auto wait = [this, folder, tries](int unsteady) {
+    const auto wait = [this, folder](int unsteady, int tries) {
         m_arriving = folder;
         if (m_busy.isEmpty() && !m_mountName.isEmpty())
             setBusy(tr("Connecting to %1…").arg(m_mountName));
@@ -714,7 +715,7 @@ void Backend::arriveOnceThere(const QString &folder, int tries) {
         // for again before its time comes.
         QTimer::singleShot(qMax(50, unsteady), this, [this, folder, tries, wait = ++m_waits] {
             if (m_arriving == folder && wait == m_waits)
-                arriveOnceThere(folder, qMax(0, tries - 1));
+                arriveOnceThere(folder, qMax(0, tries));
         });
     };
     const auto there = [this, folder] {
@@ -722,19 +723,27 @@ void Backend::arriveOnceThere(const QString &folder, int tries) {
         setBusy({});
         arrive(folder);
     };
-    if (unsteady > 0)
-        wait(unsteady);
-    else if (tries > 0 && !mount.isEmpty())
-        lookOnTheWay(mount, folder, [this, tries, wait, there](int problem) {
-            if (problem == 0)
+    if (unsteady > 0) {
+        wait(unsteady, tries - 1);
+    } else if (tries > 0 && !mount.isEmpty()) {
+        QElapsedTimer since;
+        since.start();
+        lookOnTheWay(mount, folder, [this, mount, folder, tries, since, wait, there](int problem) {
+            // Each try is 50 ms, so a look that took longer was several.
+            const int left = tries - 1 - int(since.elapsed() / 50);
+            // The folder itself may still take its server a while.
+            if (problem == 0 && folder != mount)
+                lookOnTheWay(folder, folder, [there](int) { there(); });
+            else if (problem == 0)
                 there();
-            else if (tries == 1 && Mounter::isSilence(problem))
+            else if (left <= 0 && Mounter::isSilence(problem))
                 notAnswering();
             else
-                wait(0);
+                wait(0, left);
         });
-    else
+    } else {
         there();
+    }
 }
 
 void Backend::arrive(const QString &folder) {

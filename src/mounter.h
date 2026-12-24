@@ -129,15 +129,17 @@ public:
     // gone), and each look at it then takes seconds. So it's done on a
     // thread of its own, and only an answer that's there at once is had
     // before this returns. `done` gets 0 when it's there, or what's wrong as
-    // an errno: ETIMEDOUT when nothing has come for `patience` (tests have
-    // less of it). Not called once `context` is gone.
+    // an errno: ETIMEDOUT when its server isn't answering, as nothing has
+    // come for `patience` (tests have less of it), or an error did after
+    // seconds and GVfs still has the mount. Not called once `context` is
+    // gone.
     static inline int patience = 10000;
     static void look(const QString &path, QObject *context, std::function<void(int)> done);
-    // Whether a look at the mount at `root` was given up on, and has had no
-    // answer since.
+    // Whether a look at the mount at `root` has had no answer for as long
+    // as one is waited for.
     static bool isSilent(const QString &root);
-    // Whether what's wrong is that the server isn't answering, rather than
-    // that the folder isn't there.
+    // Whether what's wrong is with reaching the server, rather than that the
+    // folder isn't there.
     static bool isSilence(int problem);
     // How a path is looked for, instead of with stat(): tests have no server
     // to lose. Called on any thread.

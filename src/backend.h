@@ -4,6 +4,7 @@
 
 #include <QCache>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QStringList>
 #include <QTimer>
@@ -282,6 +283,8 @@ private:
     // mount is let go of. Of the waits begun for it, the last goes on.
     QString m_arriving;
     int m_waits = 0;
+    // What a look on the way is waited for by, until the next one.
+    QPointer<QObject> m_look;
     // How a server's view was to be arrived in, asked while the server had
     // yet to say what it shares: kept for when it has.
     struct Awaited {

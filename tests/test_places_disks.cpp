@@ -1182,8 +1182,12 @@ private slots:
         QCOMPARE(looks.load(), 2);
         QCOMPARE(backend.path(), home.path());
 
+        // Asked for again, it says so, rather than what was wrong before.
         // Gone elsewhere meanwhile, it's let go of, without a word.
+        QVERIFY(!backend.message().isEmpty());
         backend.open("smb://nas/media/Tools");
+        QVERIFY(backend.message().isEmpty());
+        QVERIFY(!backend.busy().isEmpty());
         backend.navigate(home.filePath("Work"));
         QVERIFY(backend.busy().isEmpty());
         QTest::qWait(1400);
@@ -1197,15 +1201,20 @@ private slots:
         QVERIFY(backend.busy().isEmpty());
     }
 
-    void serversGoneSilentAreKnownToBe()
+    void serversGoneSilentAreLookedAtOnce()
     {
-        // GVfs keeps a mount while anything is going on at it, and a look
-        // that was given up on still is: such a mount is unmounted by force.
+        // Each look at a silent server holds one of the few threads GVfs
+        // answers every app from, for as long as it's silent. And GVfs keeps
+        // a mount while anything is going on at it, as a look that was given
+        // up on still is: such a mount is unmounted by force.
         QTemporaryDir gvfs, home;
         Mounter::setRoot(gvfs.path());
         static std::atomic<bool> silent;
+        static std::atomic<int> looks;
         silent = true;
+        looks = 0;
         Mounter::setLooker([](const QString &) {
+            ++looks;
             while (silent)
                 QThread::msleep(5);
             return 0;
@@ -1230,9 +1239,24 @@ private slots:
         QVERIFY(Mounter::isSilent(media));
         QVERIFY(!Mounter::isSilent(gvfs.filePath("smb-share:server=nas,share=music")));
 
-        // It answers after all, and is unmounted as any other again.
+        // However often it's asked for, and whichever folder on it is.
+        for (int i = 0; i < 12; ++i) {
+            backend.open(i % 2 ? "smb://nas/media/Films" : "smb://nas/media");
+            backend.navigate(home.path());
+        }
+        Backend another(home.path());
+        another.navigate(home.path());
+        another.open("smb://nas/media");
+        backend.open("smb://nas/media/Films");
+        QCOMPARE(looks.load(), 1);
+
+        // It answers after all: both are arrived in, having been looked for
+        // themselves, and it's unmounted as any other again.
         silent = false;
-        QTRY_VERIFY(!Mounter::isSilent(media));
+        QTRY_COMPARE(backend.path(), media + "/Films");
+        QTRY_COMPARE(another.path(), media);
+        QCOMPARE(looks.load(), 3);
+        QVERIFY(!Mounter::isSilent(media));
     }
 
     void connectionsThatWereDroppedAreMadeAgain()
@@ -1242,11 +1266,18 @@ private slots:
         // it at once, and the next try gets through.
         QTemporaryDir gvfs, home;
         Mounter::setRoot(gvfs.path());
-        static std::atomic<int> failures, looks;
+        static std::atomic<int> failures, looks, within, slow;
+        static QString gone;
         failures = 0;
         looks = 0;
-        Mounter::setLooker([](const QString &) {
+        slow = 0;
+        gone.clear();
+        Mounter::setLooker([](const QString &path) {
             ++looks;
+            within += path.endsWith("/Films");
+            QThread::msleep(slow);
+            if (!gone.isEmpty())
+                QDir(gone).removeRecursively();
             return failures > 0 && failures-- > 0 ? EIO : 0;
         });
         QStringList asked;
@@ -1268,23 +1299,46 @@ private slots:
         QTRY_COMPARE(asked, QStringList{"sftp://studio/Films"});
         QVERIFY2(backend.message().isEmpty(), qPrintable(backend.message()));
         QVERIFY(!backend.busy().isEmpty());
-        // Made again, it fails a few times more while the old one goes.
+        // Made again, it fails a few times more while the old one goes. The
+        // folder in it isn't waited for on the window's thread either.
         failures = 3;
+        within = 0;
         emit backend.mounter()->mounted(films);
         QTRY_COMPARE(backend.path(), films);
+        QCOMPARE(within.load(), 1);
         QVERIFY(backend.message().isEmpty());
         QVERIFY(backend.busy().isEmpty());
 
-        // One that only ever fails is given up on, and said not to answer.
+        // One that only ever fails is given up on after two seconds, however
+        // long each look takes to, and said not to answer.
+        for (const int each : {0, 200}) {
+            backend.navigate(home.path());
+            failures = 1000;
+            looks = 0;
+            slow = each;
+            QElapsedTimer timer;
+            timer.start();
+            emit backend.mounter()->mounted(films);
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.message().isEmpty(), 10000);
+            QVERIFY2(backend.message().startsWith("Couldn't connect to "), qPrintable(backend.message()));
+            QVERIFY2(timer.elapsed() > 1500 && timer.elapsed() < 4500, qPrintable(QString::number(timer.elapsed())));
+            QVERIFY2(looks > 3 && looks <= 40, qPrintable(QString::number(looks)));
+            QCOMPARE(backend.path(), home.path());
+            QVERIFY(backend.busy().isEmpty());
+        }
+
+        // Clicked before the network is back, it's a while before the
+        // connection turns out to be lost. GVfs lets go of the mount then,
+        // which one whose server is gone it wouldn't.
         backend.navigate(home.path());
-        failures = 1000;
-        looks = 0;
-        emit backend.mounter()->mounted(films);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.message().isEmpty(), 20000);
-        QVERIFY2(backend.message().startsWith("Couldn't connect to "), qPrintable(backend.message()));
-        QCOMPARE(looks.load(), 40);
-        QCOMPARE(backend.path(), home.path());
-        QVERIFY(backend.busy().isEmpty());
+        asked.clear();
+        failures = 1;
+        slow = 1200;
+        gone = gvfs.filePath("sftp:host=studio");
+        backend.open("sftp://studio/Films");
+        QTRY_COMPARE(asked, QStringList{"sftp://studio/Films"});
+        QVERIFY2(backend.message().isEmpty(), qPrintable(backend.message()));
+        QVERIFY(!backend.busy().isEmpty());
     }
 
     void pinnedServersSayWhileTheyreMounted()

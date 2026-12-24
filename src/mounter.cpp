@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <future>
 #include <memory>
+#include <optional>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -312,45 +313,84 @@ bool Mounter::isSilence(int problem) {
 }
 
 namespace {
-// The last look given up on at each mount, by the mount's root. There's no
-// calling it off: it goes on until its server answers or the mount goes.
-QHash<QString, std::shared_future<int>> &givenUpOn() {
-    static QHash<QString, std::shared_future<int>> looks;
+// The last look at each mount, by the mount's root. There's no calling one
+// off: until its server answers or the mount goes, it holds one of the few
+// threads GVfs's folders are answered from, for every app and every mount.
+struct Look {
+    struct Answer {
+        int problem;
+        qint64 took;
+    };
+    std::shared_future<Answer> answer;
+    QElapsedTimer since;
+
+    bool answered() const { return answer.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
+};
+
+QHash<QString, Look> &looks() {
+    static QHash<QString, Look> looks;
     return looks;
+}
+
+Look lookNow(const QString &path) {
+    auto answer = std::make_shared<std::promise<Look::Answer>>();
+    Look look{answer->get_future().share(), {}};
+    look.since.start();
+    // Not one of the pool's: neither the pool's other work nor quitting
+    // should wait for it.
+    std::thread([answer, path, since = look.since, looker = lookerInstead()] {
+        struct stat there;
+        const int problem = looker ? looker(path) : ::stat(QFile::encodeName(path).constData(), &there) == 0 ? 0 : errno;
+        answer->set_value({problem, since.elapsed()});
+    }).detach();
+    looks().insert(Mounter::mountOf(path), look);
+    return look;
 }
 } // namespace
 
 bool Mounter::isSilent(const QString &root) {
-    const auto look = givenUpOn().constFind(root);
-    return look != givenUpOn().cend() && look->wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    const auto look = looks().constFind(root);
+    return look != looks().cend() && !look->answered() && look->since.elapsed() >= patience;
 }
 
 void Mounter::look(const QString &path, QObject *context, std::function<void(int)> done) {
-    auto answer = std::make_shared<std::promise<int>>();
-    std::shared_future<int> problem = answer->get_future().share();
-    // Not one of the pool's: there's no calling it off, and neither the
-    // pool's other work nor quitting should wait for it.
-    std::thread([answer, path, looker = lookerInstead()] {
-        struct stat there;
-        answer->set_value(looker ? looker(path) : ::stat(QFile::encodeName(path).constData(), &there) == 0 ? 0 : errno);
-    }).detach();
-    // A server that's there answers before anyone would notice a wait.
-    if (problem.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) {
-        done(problem.get());
-        return;
+    const QString mount = mountOf(path);
+    // One at a time at each mount: a silent server's pin clicked ten times
+    // would otherwise leave no thread to answer for any mount.
+    std::optional<Look> look;
+    if (const auto before = looks().constFind(mount); before == looks().cend() || before->answered()) {
+        look = lookNow(path);
+        // A server that's there answers before anyone would notice a wait.
+        if (look->answer.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) {
+            done(look->answer.get().problem);
+            return;
+        }
     }
     auto *timer = new QTimer(context);
     QElapsedTimer since;
     since.start();
-    QObject::connect(timer, &QTimer::timeout, context, [timer, path, problem, since, done = std::move(done)] {
-        const bool answered = problem.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    QObject::connect(timer, &QTimer::timeout, context, [timer, path, mount, look, since, late = 0, done = std::move(done)]() mutable {
+        // The one that was out has its answer, and this one can be made.
+        if (!look && looks().value(mount).answered())
+            look = lookNow(path);
+        const bool answered = look && look->answered();
         if (!answered && since.elapsed() < patience)
             return;
+        int problem = answered ? look->answer.get().problem : ETIMEDOUT;
+        // GVfs says the same of a server that's gone as of a connection it
+        // has only lost (the computer slept, the server restarted), or of a
+        // mount that's coming or going. Those it says at once; or late, the
+        // network being only just back, but then it lets go of the mount a
+        // moment after. One it says late and keeps has no server any more.
+        if (answered && isSilence(problem) && look->answer.get().took >= 1000
+            && mounts().contains(QFileInfo(mount).fileName())) {
+            if (++late < 5)
+                return;
+            problem = ETIMEDOUT;
+        }
         timer->stop();
         timer->deleteLater();
-        if (!answered)
-            givenUpOn().insert(mountOf(path), problem);
-        done(answered ? problem.get() : ETIMEDOUT);
+        done(problem);
     });
     timer->start(50);
 }
