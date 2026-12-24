@@ -2752,10 +2752,12 @@ QString FileOps::defaultAppFor(const QString &path) {
 // A program the user has made executable: an AppImage or a native binary.
 // Scripts are left to their default app (usually the editor), so opening
 // one never runs it by surprise; a binary has nothing to display, and
-// making it executable is already the user's say-so to run it.
+// making it executable is already the user's say-so to run it. Shared
+// libraries are often marked executable too, but crash when run, and
+// what's in the trash is restored first.
 static bool isRunnableProgram(const QString &path) {
     const QFileInfo info(path);
-    if (!info.isFile() || !info.isExecutable())
+    if (!info.isFile() || !info.isExecutable() || FileOps::inTrash(path))
         return false;
     const QString mime = mimeFor(path);
     static const QSet<QString> programTypes = {
@@ -2763,18 +2765,16 @@ static bool isRunnableProgram(const QString &path) {
         QStringLiteral("application/x-iso9660-appimage"),
         QStringLiteral("application/x-executable"),
         QStringLiteral("application/x-pie-executable"),
-        QStringLiteral("application/x-sharedlib"),
     };
     if (programTypes.contains(mime))
         return true;
-    // Some AppImages and binaries sniff as octet-stream; trust the magic:
+    // Some AppImages sniff as octet-stream; trust the magic:
     // ELF, with the AppImage mark ("AI" and a version) at offset 8.
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return false;
     const QByteArray head = file.read(11);
-    return head.size() >= 4 && head.startsWith("\x7f"
-                                              "ELF");
+    return head.size() == 11 && head.startsWith("\177ELF") && head.mid(8, 2) == "AI";
 }
 
 // Runs the program itself, detached, from its own folder; empty on
