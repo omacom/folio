@@ -5,7 +5,7 @@ import QtQuick
 // Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
 // Executable (for one's own files), Burn (for disk images), plugins' own
 // actions for it, Share (whatever plugins offer for it), Pin, Terminal,
-// Trash. New Folder is on every menu outside the trash, including an item
+// Trash. New Folder is on every file menu outside the trash, including an item
 // menu, because a full folder has no empty space to right-click. On empty space: Undo, Paste, New Folder,
 // Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
 // Delete…, without the entries that change files or plugins' actions. On a
@@ -214,7 +214,7 @@ FolioMenu {
         onTriggered: fileOps.yank(fileMenu.forItem ? fileMenu.paths : [fileMenu.folder])
     }
     FolioMenuItem {
-        shown: !fileMenu.trashView
+        shown: !fileMenu.trashView && fileMenu.forFiles
         text: qsTr("New Folder")
         keys: "Ctrl+Shift+N"
         onTriggered: fileMenu.newFolderRequested(fileMenu.folder)
