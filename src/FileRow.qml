@@ -49,6 +49,12 @@ Item {
 
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
+    Accessible.role: Accessible.ListItem
+    Accessible.name: row.name
+    Accessible.selectable: true
+    Accessible.selected: row.selected
+    Accessible.onPressAction: row.clicked(Qt.NoModifier)
+
     readonly property int metaWidth: Math.round(96 * theme.textScale)
     readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
     readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12

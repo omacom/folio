@@ -41,6 +41,12 @@ Item {
     signal clicked(int modifiers)
     signal activated()
 
+    Accessible.role: Accessible.ListItem
+    Accessible.name: tile.name
+    Accessible.selectable: true
+    Accessible.selected: tile.selected
+    Accessible.onPressAction: tile.clicked(Qt.NoModifier)
+
     // Pictures and drawings round their corners with the theme: square on
     // Omarchy's default, softly rounded on themes that round windows.
     readonly property real iconRadius: Math.min(10, theme.radius)
