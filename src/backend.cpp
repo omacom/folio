@@ -5,6 +5,7 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QThreadPool>
@@ -674,17 +675,26 @@ void Backend::lookOnTheWay(const QString &path, const QString &folder, std::func
     m_arriving = folder;
     if (m_busy.isEmpty() && !m_mountName.isEmpty())
         setBusy(tr("Connecting to %1…").arg(m_mountName));
-    Mounter::look(path, this, [this, folder, wait = ++m_waits, then = std::move(then)](int problem) {
+    QElapsedTimer since;
+    since.start();
+    Mounter::look(path, this, [this, folder, since, wait = ++m_waits, then = std::move(then)](int problem) {
         if (m_arriving != folder || wait != m_waits)
             return;
-        if (!Mounter::isSilence(problem)) {
+        // GVfs says the same of a server that's gone and of a connection
+        // it has only lost (the computer slept, the server restarted), or
+        // a mount that's coming or going. Those it says at once, and the
+        // next try gets through; a server that's gone takes seconds.
+        if (Mounter::isSilence(problem) && since.elapsed() >= 1000)
+            notAnswering();
+        else
             then(problem);
-            return;
-        }
-        m_arriving.clear();
-        setBusy({});
-        setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, qt_error_string(ETIMEDOUT)));
     });
+}
+
+void Backend::notAnswering() {
+    m_arriving.clear();
+    setBusy({});
+    setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, qt_error_string(ETIMEDOUT)));
 }
 
 void Backend::arriveOnceThere(const QString &folder, int tries) {
@@ -715,7 +725,14 @@ void Backend::arriveOnceThere(const QString &folder, int tries) {
     if (unsteady > 0)
         wait(unsteady);
     else if (tries > 0 && !mount.isEmpty())
-        lookOnTheWay(mount, folder, [wait, there](int problem) { problem == 0 ? there() : wait(0); });
+        lookOnTheWay(mount, folder, [this, tries, wait, there](int problem) {
+            if (problem == 0)
+                there();
+            else if (tries == 1 && Mounter::isSilence(problem))
+                notAnswering();
+            else
+                wait(0);
+        });
     else
         there();
 }

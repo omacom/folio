@@ -140,6 +140,10 @@ public:
     // to lose. Called on any thread.
     using Looker = std::function<int(const QString &path)>;
     static void setLooker(Looker looker);
+    // How a mount is asked for, instead of through GVfs: tests say
+    // themselves when it's made.
+    using Requester = std::function<void(const QString &url)>;
+    static void setRequester(Requester requester);
     // For how many more milliseconds the folder of the mount at `root`
     // isn't to be relied on, the mount having been let go of through
     // unmount() a moment ago: mounted again at once, GVfs's folder for it

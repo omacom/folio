@@ -234,6 +234,8 @@ private:
     // isn't answering, says so and stays here instead. Going somewhere else
     // gives up on it.
     void lookOnTheWay(const QString &path, const QString &folder, std::function<void(int)> then);
+    // Gives up on the folder that's waited for, and says why.
+    void notAnswering();
     // A plugin action finished: its busy text goes, and what it asks for
     // happens.
     void finish(int run, const Plugins::Result &result);

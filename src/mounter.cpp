@@ -292,7 +292,10 @@ void Mounter::setLooker(Looker looker) {
 
 bool Mounter::isSilence(int problem) {
     switch (problem) {
+    // What GVfs's folders say for nearly anything that goes wrong, and for a
+    // server whose name can't be looked up any more.
     case EIO:
+    case EINVAL:
     case ETIMEDOUT:
     case ENOTCONN:
     case ECONNABORTED:
@@ -674,11 +677,26 @@ void Mounter::renamed(const QString &before, const QString &after) {
     known() = now;
 }
 
+namespace {
+Mounter::Requester &requesterInstead() {
+    static Mounter::Requester requester;
+    return requester;
+}
+} // namespace
+
+void Mounter::setRequester(Requester requester) {
+    requesterInstead() = std::move(requester);
+}
+
 void Mounter::mount(const QString &uri, bool verified) {
     if (m_operation)
         return;
     m_verified = verified;
     m_url = uri;
+    if (requesterInstead()) {
+        requesterInstead()(uri);
+        return;
+    }
     GFile *file = g_file_new_for_uri(uri.toUtf8().constData());
     m_operation = g_mount_operation_new();
     g_signal_connect(m_operation, "ask-question", G_CALLBACK(MounterCallbacks::question), this);

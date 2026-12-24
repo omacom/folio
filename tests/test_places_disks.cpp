@@ -1138,7 +1138,7 @@ private slots:
         looks = 0;
         Mounter::setLooker([](const QString &) {
             ++looks;
-            QThread::msleep(400);
+            QThread::msleep(1200);
             return answer.load();
         });
         const auto restore = qScopeGuard([] {
@@ -1174,7 +1174,7 @@ private slots:
         backend.open("smb://nas/media/Tools");
         backend.navigate(home.filePath("Work"));
         QVERIFY(backend.busy().isEmpty());
-        QTest::qWait(600);
+        QTest::qWait(1400);
         QCOMPARE(backend.path(), home.filePath("Work"));
         QVERIFY(backend.message().isEmpty());
 
@@ -1182,6 +1182,58 @@ private slots:
         answer = 0;
         backend.open("smb://nas/media/Tools");
         QTRY_COMPARE(backend.path(), tools);
+        QVERIFY(backend.busy().isEmpty());
+    }
+
+    void connectionsThatWereDroppedAreMadeAgain()
+    {
+        // GVfs says the same of a connection it has only lost (the computer
+        // slept, the server restarted) as of a server that's gone, but says
+        // it at once, and the next try gets through.
+        QTemporaryDir gvfs, home;
+        Mounter::setRoot(gvfs.path());
+        static std::atomic<int> failures, looks;
+        failures = 0;
+        looks = 0;
+        Mounter::setLooker([](const QString &) {
+            ++looks;
+            return failures > 0 && failures-- > 0 ? EIO : 0;
+        });
+        QStringList asked;
+        Mounter::setRequester([&](const QString &url) { asked << url; });
+        const auto restore = qScopeGuard([] {
+            Mounter::setRoot({});
+            Mounter::setLooker({});
+            Mounter::setRequester({});
+        });
+        const QString films = gvfs.filePath("sftp:host=studio/Films");
+        QVERIFY(QDir().mkpath(films));
+        Backend backend(home.path());
+        backend.navigate(home.path());
+
+        // Still listed, the mount is asked for again, rather than its
+        // server said not to answer.
+        failures = 1;
+        backend.open("sftp://studio/Films");
+        QTRY_COMPARE(asked, QStringList{"sftp://studio/Films"});
+        QVERIFY2(backend.message().isEmpty(), qPrintable(backend.message()));
+        QVERIFY(!backend.busy().isEmpty());
+        // Made again, it fails a few times more while the old one goes.
+        failures = 3;
+        emit backend.mounter()->mounted(films);
+        QTRY_COMPARE(backend.path(), films);
+        QVERIFY(backend.message().isEmpty());
+        QVERIFY(backend.busy().isEmpty());
+
+        // One that only ever fails is given up on, and said not to answer.
+        backend.navigate(home.path());
+        failures = 1000;
+        looks = 0;
+        emit backend.mounter()->mounted(films);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.message().isEmpty(), 20000);
+        QVERIFY2(backend.message().startsWith("Couldn't connect to "), qPrintable(backend.message()));
+        QCOMPARE(looks.load(), 40);
+        QCOMPARE(backend.path(), home.path());
         QVERIFY(backend.busy().isEmpty());
     }
 
