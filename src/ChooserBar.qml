@@ -47,9 +47,24 @@ Item {
         const wanted = chooser.mode === "directory" ? (items.length > 0 ? items : [backend.path])
                      : chooser.mode === "saveFiles" ? [backend.path]
                      : chooser.mode === "open" && !goingIn ? items : []
-        if (wanted.some(path => fileOps.isUnlocked(path))) {
+        if (wanted.some(path => fileOps.leadsToUnlocked(path))) {
             refuse()
             return
+        }
+        // So with a name typed to save as, read the way answer() reads it: a
+        // bare name exactly as typed. A folder's is gone into.
+        const typed = nameField.text
+        if (naming && typed.trim().length > 0) {
+            const path = typed.includes("/") || typed.startsWith("~") ? backend.typedPath(typed) : backend.path + "/" + typed
+            if (fileOps.leadsToUnlocked(path)) {
+                if (fileOps.isUnlockedFolder(path)) {
+                    backend.navigate(path)
+                    nameField.text = ""
+                } else {
+                    refuse()
+                }
+                return
+            }
         }
         const paths = chooser.answer(backend.path, items, nameField.text)
         if (paths.length === 0) {
@@ -64,8 +79,6 @@ Item {
                     if (chooser.folders([here]).length > 0) {
                         backend.navigate(here)
                         nameField.text = ""
-                    } else if (fileOps.isUnlocked(backend.path)) {
-                        refuse()
                     }
                 } else if (backend.goTyped(name)) {
                     nameField.text = ""
@@ -73,10 +86,6 @@ Item {
             } else if (pane.current.isDir) {
                 backend.open(pane.current.path)
             }
-            return
-        }
-        if (paths.some(path => fileOps.isUnlocked(path))) {
-            refuse()
             return
         }
         // The app names the files it saves, so a folder taking one of those

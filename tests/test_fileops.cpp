@@ -6323,8 +6323,15 @@ private slots:
 
         // Deleted for good, a folder with all it holds, and nothing a link
         // in it led to.
+        // A search from above it that found it sees it go.
+        FolderModel searching;
+        searching.setPath(home.path());
+        searching.setQuery("deep.txt");
+        QTRY_COMPARE(searching.rowCount(), 1);
         ops.deleteForever({root + "/inner"});
         QTRY_VERIFY(ops.busy().isEmpty());
+        QTRY_COMPARE(searching.rowCount(), 0);
+        searching.setPath(outside.path());
         QVERIFY(!QFileInfo::exists(root + "/inner"));
         QCOMPARE(contents(outside.filePath("other.txt")), QByteArray("outside"));
 
@@ -6335,8 +6342,8 @@ private slots:
         QVERIFY2(Unlocked::isCopy(copy), qPrintable(problem));
         QCOMPARE(QFileInfo(copy).fileName(), QString("renamed.txt"));
         QCOMPARE(contents(copy), QByteArray("secret"));
-        QCOMPARE(QFileInfo(QFileInfo(copy).absolutePath()).absolutePath(), QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
-                     + "/folio-unlocked-" + QString::number(QCoreApplication::applicationPid()));
+        QVERIFY(copy.startsWith(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
+                                + "/folio-unlocked-" + QString::number(QCoreApplication::applicationPid()) + '-'));
         QCOMPARE(Unlocked::shareable(out.filePath("renamed.txt"), &problem), out.filePath("renamed.txt"));
         // The same copy again while nothing changed, and none of a folder,
         // whose changes couldn't be written back.
@@ -6453,6 +6460,37 @@ private slots:
         QCOMPARE(ops.rename(root + "/target.txt", "target2.txt"), QString());
         put(through, "after its file was renamed");
         QTRY_COMPARE(contents(root + "/target2.txt"), QByteArray("after its file was renamed"));
+        // One whose name text can't hold gets it by the link.
+        const QByteArray nameless = QFile::encodeName(root) + "/odd\xff";
+        const int made = ::open(nameless.constData(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        QVERIFY(made >= 0 && ::close(made) == 0);
+        QVERIFY(::symlink("odd\xff", QFile::encodeName(root + "/to odd").constData()) == 0);
+        const QString oddly = Unlocked::shareable(root + "/to odd", &problem);
+        QVERIFY2(Unlocked::isCopy(oddly), qPrintable(problem));
+        put(oddly, "saved oddly");
+        struct stat size{};
+        QTRY_VERIFY(::stat(nameless.constData(), &size) == 0 && size.st_size == 11);
+        // A copy with only its permissions changed leaves the file as it is.
+        put(root + "/same.txt", "the same");
+        const QString unchanged = Unlocked::shareable(root + "/same.txt", &problem);
+        QVERIFY2(Unlocked::isCopy(unchanged), qPrintable(problem));
+        struct stat whole{};
+        QVERIFY(::stat(QFile::encodeName(root + "/same.txt").constData(), &whole) == 0);
+        QVERIFY(::chmod(QFile::encodeName(unchanged).constData(), 0700) == 0);
+        Unlocked::saveCopies();
+        QVERIFY(::stat(QFile::encodeName(root + "/same.txt").constData(), &size) == 0);
+        QCOMPARE(size.st_ino, whole.st_ino);
+        // A change that keeps the file's size and time is still one after
+        // the file is renamed.
+        const QString hidden = Unlocked::shareable(root + "/same.txt", &problem, &reporter, [](const QString &) {});
+        QVERIFY2(Unlocked::isCopy(hidden), qPrintable(problem));
+        put(root + "/same.txt", "not same");
+        const timespec times[] = {whole.st_atim, whole.st_mtim};
+        QVERIFY(::utimensat(AT_FDCWD, QFile::encodeName(root + "/same.txt").constData(), times, 0) == 0);
+        QCOMPARE(ops.rename(root + "/same.txt", "same2.txt"), QString());
+        put(hidden, "an edit");
+        QTRY_COMPARE(contents(data.filePath("folio/unsaved/same2.txt")), QByteArray("an edit"));
+        QCOMPARE(contents(root + "/same2.txt"), QByteArray("not same"));
         QVERIFY(QDir(root).mkdir("sub"));
         put(root + "/sub/first.txt", "first");
         const QString moved = Unlocked::shareable(root + "/sub/first.txt", &problem, &reporter,
@@ -6550,6 +6588,23 @@ private slots:
         QTRY_VERIFY(Unlocked::covers(root) && !Unlocked::covers(renamed));
         QTRY_VERIFY(ops.busy().isEmpty());
         QVERIFY(QFileInfo(root).isDir());
+        // So when a folder it's in is moved, and the move undone.
+        const QString nested = home.filePath("parent/nested");
+        QVERIFY(QDir().mkpath(nested) && QDir().mkpath(home.filePath("elsewhere")));
+        put(nested + "/file.txt", "before");
+        said = "unanswered";
+        Unlocked::start(nested, QFileInfo(nested).canonicalFilePath(), &context, [&](const QString &problem, bool) { said = problem; });
+        QTRY_COMPARE(said, QString());
+        const QString nestedCopy = Unlocked::shareable(nested + "/file.txt", &problem, &reporter, [](const QString &) {});
+        QVERIFY2(Unlocked::isCopy(nestedCopy), qPrintable(problem));
+        ops.cut({home.filePath("parent")});
+        ops.paste(home.filePath("elsewhere"));
+        const QString there = home.filePath("elsewhere/parent/nested");
+        QTRY_VERIFY(ops.busy().isEmpty() && Unlocked::covers(there));
+        put(nestedCopy, "after the move");
+        QTRY_COMPARE(contents(there + "/file.txt"), QByteArray("after the move"));
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty() && Unlocked::covers(nested));
 
         // Kept, and then changed there by the user, it's kept again at the end.
         put(root + "/twice.txt", "before");
@@ -6601,6 +6656,13 @@ private slots:
         said = "unanswered";
         Unlocked::start(alias, QFileInfo(gone).canonicalFilePath(), &context, [&](const QString &problem, bool) { said = problem; });
         QTRY_COMPARE(said, QString());
+        // Opened by that link, and renamed by its real path.
+        put(gone + "/one.txt", "before");
+        const QString one = Unlocked::shareable(alias + "/one.txt", &problem, &reporter, [](const QString &) {});
+        QVERIFY2(Unlocked::isCopy(one), qPrintable(problem));
+        QCOMPARE(ops.rename(gone + "/one.txt", "two.txt"), QString());
+        put(one, "by the other path");
+        QTRY_COMPARE(contents(gone + "/two.txt"), QByteArray("by the other path"));
         ops.deleteForever({alias});
         QTRY_VERIFY(ops.busy().isEmpty() && !QFileInfo(alias).isSymLink());
         QVERIFY(QFileInfo::exists(gone + "/deep/file.txt"));
@@ -6624,15 +6686,25 @@ private slots:
         QVERIFY2(Unlocked::isCopy(only), qPrintable(problem));
         put(root + "/only.txt", "changed elsewhere");
         put(only, "the only one");
+        // Nor is one that can't be read cleared up.
+        put(root + "/shut.txt", "before");
+        const QString shut = Unlocked::shareable(root + "/shut.txt", &problem, &reporter, [](const QString &) {});
+        QVERIFY2(Unlocked::isCopy(shut), qPrintable(problem));
+        put(shut, "saved, then shut");
+        QVERIFY(::chmod(QFile::encodeName(shut).constData(), 0) == 0);
         put(data.filePath("file"), "");
         qputenv("XDG_DATA_HOME", QFile::encodeName(data.filePath("file")));
         notes.clear();
         Unlocked::stopAll();
         QCOMPARE(contents(only), QByteArray("the only one"));
-        QCOMPARE(notes.size(), 1);
-        QVERIFY(notes.first().body.contains(only));
+        QVERIFY(QFileInfo::exists(shut));
+        QCOMPARE(notes.size(), 2);
+        for (const QString &path : {only, shut})
+            QVERIFY(std::any_of(notes.cbegin(), notes.cend(), [&path](const auto &note) { return note.body.contains(path); }));
+        // Nothing clears it up later either: it's marked.
         const QString left = QFileInfo(QFileInfo(only).absolutePath()).absolutePath();
         QCOMPARE(QDir(left).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 2);
+        QVERIFY(::stat(QFile::encodeName(left).constData(), &now) == 0 && (now.st_mode & S_ISVTX));
         QVERIFY(QDir(left).removeRecursively());
     }
 };

@@ -152,6 +152,8 @@ public:
     // one to a folder name.
     Q_INVOKABLE QString typedPath() const;
     Q_INVOKABLE bool goTyped(const QString &text);
+    // The path `text` names there.
+    Q_INVOKABLE QString typedPath(const QString &text) const;
     Q_INVOKABLE QString completePath(const QString &text) const;
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.

@@ -48,6 +48,10 @@ public:
     // Whether it's inside one: the unlocked folder itself is an item of the
     // folder it's in, renamed and put in the trash as any other there.
     static bool contains(const QString &path);
+    // Whether it is one or leads into one by a link, or is to be made there.
+    static bool leadsInto(const QString &path);
+    // Whether one is somewhere in `folder`.
+    static bool within(const QString &folder);
 
     // Each returns false, or -1, with errno set when it fails.
     // `each` returns false when it has enough, which ends it at once.

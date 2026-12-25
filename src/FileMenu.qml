@@ -80,10 +80,11 @@ FolioMenu {
         targetMime = !forItem ? ""
                    : (backend.details.path === target.path && backend.details.mime)
                      || target.mime || (forFolder ? "inode/directory" : "application/octet-stream")
-        apps = canOpenWith ? fileOps.appsFor(target.path, targetMime) : []
         forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
+        // Once `paths` are these: what can be opened depends on them.
+        apps = canOpenWith ? fileOps.appsFor(target.path, targetMime) : []
         syncShift(ignoreInitialShift)
         // Not in the trash, where the menu is about getting things back.
         actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []

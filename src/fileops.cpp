@@ -617,6 +617,7 @@ static bool put(const QString &from, const QString &to, bool move, QString *erro
                 bool *made = nullptr, QList<FileOps::Step> *moved = nullptr, bool measured = true) {
     const QFileInfo info(from);
     if (move && !info.isSymLink() && renameNoReplace(from, to)) {
+        Unlocked::moved(from, to);
         if (made)
             *made = true;
         return true;
@@ -644,6 +645,8 @@ static bool put(const QString &from, const QString &to, bool move, QString *erro
         *error = QObject::tr("Copied %1, but couldn't remove the original.").arg(info.fileName());
         return false;
     }
+    if (move)
+        Unlocked::moved(from, to);
     return true;
 }
 
@@ -948,8 +951,7 @@ bool FileOps::sameDrive(const QString &path, const QString &folder) {
 }
 
 bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
-    if (!QFileInfo(folder).isDir() || inTrash(folder) || Unlocked::covers(folder)
-        || Unlocked::covers(QFileInfo(folder).canonicalFilePath()))
+    if (!QFileInfo(folder).isDir() || inTrash(folder) || Unlocked::leadsInto(folder))
         return false;
     const QString target = QDir::cleanPath(folder);
     bool any = false;
@@ -2116,6 +2118,14 @@ bool FileOps::isUnlocked(const QString &path) {
     return Unlocked::covers(path);
 }
 
+bool FileOps::leadsToUnlocked(const QString &path) {
+    return Unlocked::leadsInto(path);
+}
+
+bool FileOps::isUnlockedFolder(const QString &path) {
+    return Unlocked::covers(path) && Unlocked::isFolder(path);
+}
+
 bool FileOps::insideUnlocked(const QString &path) {
     return Unlocked::contains(path);
 }
@@ -2123,11 +2133,10 @@ bool FileOps::insideUnlocked(const QString &path) {
 bool FileOps::deleteTrashed(const QString &trashedPath) {
     // An unlocked folder has no trash Folio could put things in, without
     // others reading them there: its items go for good.
-    if (Unlocked::covers(trashedPath))
-        return Unlocked::remove(trashedPath);
     const QFileInfo item(trashedPath);
-    const bool removed = item.isDir() && !item.isSymLink() ? QDir(trashedPath).removeRecursively()
-                                                           : QFile::remove(trashedPath);
+    const bool removed = Unlocked::covers(trashedPath)       ? Unlocked::remove(trashedPath)
+                         : item.isDir() && !item.isSymLink() ? QDir(trashedPath).removeRecursively()
+                                                             : QFile::remove(trashedPath);
     // The note goes once its item is gone, so what's left can be restored.
     if (const QString note = infoFileFor(trashedPath); removed && !note.isEmpty())
         QFile::remove(note);
@@ -2614,10 +2623,8 @@ void FileOps::step(bool undoing) {
             // each flipped step is now at `path`, from `other`.
             if (change.kind == Renaming)
                 for (const Step &step : result.steps.mid(result.left))
-                    if (!step.trash && !step.folder) {
-                        Unlocked::moved(step.other, step.path);
+                    if (!step.trash && !step.folder)
                         emit renamed(step.other, step.path);
-                    }
             // What's back in a folder is selected there, as after a paste.
             for (const Step &step : result.steps.mid(result.left))
                 if (!step.folder && (!step.trash || step.other.isEmpty())) {

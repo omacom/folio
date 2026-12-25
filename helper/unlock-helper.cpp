@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <linux/openat2.h>
 #include <pwd.h>
+#include <sys/fsuid.h>
 #include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -61,24 +62,77 @@ bool pathInside(int fd, std::string *relative) {
     return true;
 }
 
+std::string joined(const std::string &folder, const std::string &name) {
+    return folder.empty() ? name : folder + '/' + name;
+}
+
+// The real path of `path`, from the folder, for one with an absolute link on
+// the way. Each link is read, and never gone by: one that leads out may lead
+// to a drive that never answers. False with errno set when it leaves the
+// folder.
+bool follow(const std::string &path, std::string *real) {
+    const std::string base = whereIs(root);
+    std::string left = path;
+    real->clear();
+    for (int links = 0; !left.empty();) {
+        const size_t slash = left.find('/');
+        const std::string name = left.substr(0, slash);
+        left = slash == std::string::npos ? std::string() : left.substr(slash + 1);
+        if (name.empty() || name == ".")
+            continue;
+        if (name == "..") {
+            if (real->empty()) {
+                errno = EXDEV;
+                return false;
+            }
+            const size_t up = real->rfind('/');
+            real->erase(up == std::string::npos ? 0 : up);
+            continue;
+        }
+        // What's mounted there isn't entered either.
+        *real = joined(*real, name);
+        const int at = open2(root, *real, O_PATH | O_NOFOLLOW,
+                             RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
+        if (at < 0)
+            return false;
+        char target[PATH_MAX];
+        const ssize_t length = ::readlinkat(at, "", target, sizeof target);
+        ::close(at);
+        if (length < 0)
+            continue;
+        std::string to(target, size_t(length));
+        if (++links > 40 || length == ssize_t(sizeof target)) {
+            errno = ELOOP;
+            return false;
+        }
+        if (to[0] == '/') {
+            if (base.empty() || (to != base && to.compare(0, base.size() + 1, base + '/') != 0)) {
+                errno = EXDEV;
+                return false;
+            }
+            to.erase(0, base.size());
+            real->clear();
+        } else {
+            const size_t up = real->rfind('/');
+            real->erase(up == std::string::npos ? 0 : up);
+        }
+        left = to + '/' + left;
+    }
+    return true;
+}
+
 // Beneath the folder, and on its own mount: links are followed only while
 // they stay inside it, and a drive or a folder mounted inside isn't entered.
 int beneath(const std::string &path, int flags) {
     const int fd = open2(root, path, flags, RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
     if (fd >= 0 || errno != EXDEV)
         return fd;
-    // It left the folder on the way, by an absolute link perhaps, which can
-    // still lead back in. Where it ends is found without opening it, and
-    // that's opened by its real path, by the same rules and by no link.
-    const int end = open2(root, path, O_PATH, RESOLVE_NO_MAGICLINKS);
-    std::string real;
-    const bool inside = end >= 0 && pathInside(end, &real);
-    if (end >= 0)
-        ::close(end);
-    if (!inside) {
-        errno = EXDEV;
+    if (path[0] == '/')
         return -1;
-    }
+    // An absolute link leaves the folder even when it leads back into it.
+    std::string real;
+    if (!follow(path, &real))
+        return -1;
     return open2(root, real, flags, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
 }
 
@@ -126,10 +180,6 @@ bool sendItem(const P::Item &item, const char *name) {
     return sendPacket(packet.data(), packet.size());
 }
 
-std::string joined(const std::string &folder, const char *name) {
-    return folder.empty() ? std::string(name) : folder + '/' + name;
-}
-
 // An item's last name, never "." or "..", and the folder it's in, opened
 // beneath the unlocked one.
 int parentOf(const std::string &path, std::string *leaf) {
@@ -145,9 +195,21 @@ int parentOf(const std::string &path, std::string *leaf) {
 // What `name` in `folder` (open as `dir`) is, a link followed only inside.
 P::Item itemAt(int dir, const std::string &folder, const char *name) {
     P::Item item{};
-    struct stat own;
-    if (::fstatat(dir, name, &own, AT_SYMLINK_NOFOLLOW) != 0) {
-        item.linkError = errno;
+    struct stat own{};
+    const int itself = open2(dir, name, O_PATH | O_NOFOLLOW, RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
+    if (itself < 0 && errno == EXDEV) {
+        // Something mounted here: a folder that can't be entered. It isn't
+        // asked about, as a drive that never answers would hold this up.
+        item.ok = 1;
+        item.st.st_mode = S_IFDIR;
+        return item;
+    }
+    const bool known = itself >= 0 && ::fstat(itself, &own) == 0;
+    const int why = errno;
+    if (itself >= 0)
+        ::close(itself);
+    if (!known) {
+        item.linkError = why;
         return item;
     }
     item.ok = 1;
@@ -259,17 +321,24 @@ bool makeFolder(const std::string &path) {
     const int parent = parentOf(path, &leaf);
     if (parent < 0)
         return failed(errno);
-    // Its owner's and as private as the folder it's in, not root's.
+    // Its owner's and as private as the folder it's in, not root's: made as
+    // that owner, so it's never opened again by a name that may be another
+    // folder's by then.
     struct stat st{};
-    int error = ::fstat(parent, &st) != 0 || ::mkdirat(parent, leaf.c_str(), 0700) != 0 ? errno : 0;
+    int error = ::fstat(parent, &st) != 0 ? errno : 0;
     if (!error) {
-        const int made = open2(parent, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS);
-        if (made < 0 || ::fchown(made, st.st_uid, st.st_gid) != 0 || ::fchmod(made, (st.st_mode & 0777) | S_IRWXU) != 0)
+        const uid_t user = ::geteuid();
+        const gid_t group = ::getegid();
+        const mode_t mask = ::umask(0);
+        ::setfsgid(st.st_gid);
+        ::setfsuid(st.st_uid);
+        if (user == 0 && (uid_t(::setfsuid(uid_t(-1))) != st.st_uid || gid_t(::setfsgid(gid_t(-1))) != st.st_gid))
+            error = EPERM;
+        else if (::mkdirat(parent, leaf.c_str(), (st.st_mode & 0777) | S_IRWXU) != 0)
             error = errno;
-        if (made >= 0)
-            ::close(made);
-        if (error)
-            ::unlinkat(parent, leaf.c_str(), AT_REMOVEDIR);
+        ::setfsuid(user);
+        ::setfsgid(group);
+        ::umask(mask);
     }
     ::close(parent);
     return error ? failed(error) : done();
@@ -320,6 +389,26 @@ int copyAttributes(int from, int to) {
     return 0;
 }
 
+// Whether who may do what with them, and their labels, are still the same.
+bool sameAttributes(int from, int to) {
+    std::vector<char> names(65536), a(65536), b(65536);
+    const ssize_t size = ::flistxattr(from, names.data(), names.size());
+    if (size < 0 && errno != EOPNOTSUPP)
+        return false;
+    for (ssize_t i = 0; i < size; i += ssize_t(std::strlen(names.data() + i)) + 1) {
+        const std::string name = names.data() + i;
+        if (name == "security.capability" || name == "security.ima" || name == "security.evm")
+            continue;
+        const ssize_t length = ::fgetxattr(from, name.c_str(), a.data(), a.size());
+        if (length < 0 || ::fgetxattr(to, name.c_str(), b.data(), b.size()) != length
+            || std::memcmp(a.data(), b.data(), size_t(length)) != 0)
+            return false;
+    }
+    // An ACL taken off it isn't in the list.
+    const char *acl = "system.posix_acl_access";
+    return (::fgetxattr(from, acl, nullptr, 0) >= 0) == (::fgetxattr(to, acl, nullptr, 0) >= 0);
+}
+
 bool sameFile(const struct stat &a, const struct stat &b) {
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size
            && a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
@@ -331,15 +420,28 @@ bool untouched(const struct stat &a, const struct stat &b) {
     return sameFile(a, b) && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
 }
 
-int exchange(int parent, const std::string &a, const std::string &b) {
-    return ::syscall(SYS_renameat2, parent, a.c_str(), parent, b.c_str(), RENAME_EXCHANGE) == 0 ? 0 : errno;
+int exchange(int from, const char *a, int to, const char *b) {
+    return ::syscall(SYS_renameat2, from, a, to, b, RENAME_EXCHANGE) == 0 ? 0 : errno;
 }
+
+// While it's there, being told to end waits (see main()).
+struct Unbroken {
+    sigset_t before;
+    Unbroken() {
+        sigset_t end;
+        ::sigemptyset(&end);
+        ::sigaddset(&end, SIGTERM);
+        ::sigprocmask(SIG_BLOCK, &end, &before);
+    }
+    ~Unbroken() { ::sigprocmask(SIG_SETMASK, &before, nullptr); }
+};
 
 // Puts what `data` holds in place of the regular file `leaf` in `parent`,
 // as long as that's still as `expected`: written as a file with no name,
-// given the original's owner, permissions and attributes, then named and
-// swapped with it, so it's whole or not changed at all. Another name for the
-// same file keeps what it held. `made` gets what the file is after.
+// given the original's owner, permissions and attributes, then named, in a
+// folder only root can use, and swapped with it, so it's whole or not changed
+// at all. One that holds the same already is left as it is. Another name for
+// the same file keeps what it held. `made` gets what the file is after.
 int replaceAt(int parent, const std::string &leaf, int data, const struct stat &expected, struct stat *made) {
     const int original = readable(::openat(parent, leaf.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC));
     if (original < 0)
@@ -364,7 +466,8 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
     struct stat before{}, after{};
     if (::fstat(data, &before) != 0)
         error = errno;
-    std::vector<char> buffer(1 << 20);
+    std::vector<char> buffer(1 << 20), held(1 << 20);
+    bool changed = before.st_size != st.st_size;
     for (off_t at = 0; !error;) {
         const ssize_t got = ::pread(data, buffer.data(), buffer.size(), at);
         if (got < 0 && errno == EINTR)
@@ -373,6 +476,8 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
             error = got < 0 ? errno : 0;
             break;
         }
+        changed = changed || ::pread(original, held.data(), size_t(got), at) != got
+                  || std::memcmp(buffer.data(), held.data(), size_t(got)) != 0;
         for (ssize_t put = 0; put < got && !error;) {
             const ssize_t written = ::write(out, buffer.data() + put, size_t(got - put));
             if (written > 0)
@@ -385,6 +490,12 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
     // Written to while it was read: half of one version and half of the next.
     if (!error && (::fstat(data, &after) != 0 || !sameFile(before, after)))
         error = EAGAIN;
+    if (!error && !changed) {
+        *made = st;
+        ::close(original);
+        ::close(out);
+        return 0;
+    }
     if (!error && ::fchown(out, st.st_uid, st.st_gid) != 0)
         error = errno;
     // Not the ACL the folder gives new files: the original's, or none.
@@ -404,10 +515,10 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
     struct stat now;
     if (!error && (::fstatat(parent, leaf.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0 || !untouched(now, st)))
         error = ESTALE;
-    std::string temporary;
-    bool named = false;
-    const std::string self = "/proc/self/fd/" + std::to_string(out);
-    for (int tries = 0; !error && !named && tries < 16; ++tries) {
+    const Unbroken unbroken;
+    std::string aside;
+    int in = -1;
+    for (int tries = 0; !error && in < 0 && tries < 16; ++tries) {
         unsigned char bytes[6];
         if (::getrandom(bytes, sizeof bytes, 0) != ssize_t(sizeof bytes)) {
             error = EIO;
@@ -416,30 +527,49 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
         char hex[2 * sizeof bytes + 1];
         for (size_t i = 0; i < sizeof bytes; ++i)
             std::snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
-        temporary = std::string(".folio-") + hex;
-        if (::linkat(AT_FDCWD, self.c_str(), parent, temporary.c_str(), AT_SYMLINK_FOLLOW) == 0)
-            named = true;
-        else if (errno != EEXIST)
-            error = errno;
+        aside = std::string(".folio-") + hex;
+        if (::mkdirat(parent, aside.c_str(), 0700) != 0) {
+            if (errno != EEXIST)
+                error = errno;
+            continue;
+        }
+        struct stat own;
+        in = open2(parent, aside, O_RDONLY | O_DIRECTORY | O_NOFOLLOW,
+                   RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
+        if (in < 0 || ::fstat(in, &own) != 0 || own.st_uid != ::geteuid() || (own.st_mode & 0777) != 0700)
+            error = in < 0 ? errno : ESTALE;
     }
-    if (!error && !named)
+    if (!error && in < 0)
         error = EEXIST;
+    const std::string self = "/proc/self/fd/" + std::to_string(out);
+    if (!error && ::linkat(AT_FDCWD, self.c_str(), in, "file", AT_SYMLINK_FOLLOW) != 0)
+        error = errno;
+    const bool named = !error;
     // Swapped rather than renamed over it, so what was there can be looked at
-    // once nothing else can take its name: a change that came after the last
-    // look is put back.
-    if (!error && (error = exchange(parent, temporary, leaf)) == 0
-        && (::fstatat(parent, temporary.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0 || !sameFile(now, st))) {
-        exchange(parent, temporary, leaf);
+    // once nothing else can take its name: when it or its permissions aren't
+    // as they were looked at, it's put back. Something put in its place after
+    // the swap is a later change, as any save may have after it.
+    bool kept = false;
+    if (!error && (error = exchange(in, "file", parent, leaf.c_str())) == 0
+        && (::fstatat(in, "file", &now, AT_SYMLINK_NOFOLLOW) != 0 || !sameFile(now, st) || !sameAttributes(original, out))) {
         error = ESTALE;
+        // Only what was written here is removed: anything else that came back
+        // from there, or couldn't be put back, stays, whole.
+        kept = exchange(in, "file", parent, leaf.c_str()) != 0 || ::fstatat(in, "file", &now, AT_SYMLINK_NOFOLLOW) != 0
+               || now.st_dev != written.st_dev || now.st_ino != written.st_ino;
     }
-    // The original or what was written is removed, never something else that
-    // took the name.
-    if (named && ::fstatat(parent, temporary.c_str(), &now, AT_SYMLINK_NOFOLLOW) == 0
-        && (sameFile(now, written) || (!error && sameFile(now, st))))
-        ::unlinkat(parent, temporary.c_str(), 0);
+    if (named && !kept)
+        ::unlinkat(in, "file", 0);
+    if (in >= 0) {
+        ::close(in);
+        ::unlinkat(parent, aside.c_str(), AT_REMOVEDIR);
+    }
     // As it was written: a change made since isn't taken for Folio's own.
     if (!error && ::fstat(out, made) != 0)
         error = errno;
+    made->st_mode = written.st_mode;
+    made->st_uid = written.st_uid;
+    made->st_gid = written.st_gid;
     made->st_size = written.st_size;
     made->st_mtim = written.st_mtim;
     ::close(original);
@@ -517,6 +647,11 @@ int removeAt(int parent, const char *name) {
     }
     if (const int error = empty(fd))
         return error;
+    // Its name may be another's by now.
+    if (::fstatat(parent, name, &opened, AT_SYMLINK_NOFOLLOW) != 0)
+        return errno;
+    if (opened.st_dev != st.st_dev || opened.st_ino != st.st_ino)
+        return EAGAIN;
     return ::unlinkat(parent, name, AT_REMOVEDIR) == 0 ? 0 : errno;
 }
 
@@ -557,7 +692,7 @@ bool connect(int fd) {
     if (child == 0) {
         ::close(sock);
         sock = fd;
-        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        ::prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (::getppid() != parent)
             ::_exit(0);
         serve();
@@ -649,8 +784,13 @@ int main(int argc, char **argv) {
             ::close(null);
     }
     // pkexec runs it in Folio's place, so Folio is its parent: it goes with
-    // Folio even if the socket were somehow held elsewhere.
-    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+    // Folio even if the socket were somehow held elsewhere. Not by SIGKILL,
+    // which can't wait for a file being put in place.
+    ::signal(SIGTERM, SIG_DFL);
+    sigset_t none;
+    ::sigemptyset(&none);
+    ::sigprocmask(SIG_SETMASK, &none, nullptr);
+    ::prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (::getppid() == 1)
         return 0;
     ::signal(SIGPIPE, SIG_IGN);

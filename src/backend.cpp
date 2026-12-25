@@ -1000,6 +1000,10 @@ QString Backend::expandTyped(const QString &text, const QString &home, const QSt
     return t;
 }
 
+QString Backend::typedPath(const QString &text) const {
+    return QDir::cleanPath(expandTyped(text, m_home, path()));
+}
+
 bool Backend::goTyped(const QString &text) {
     // A server is mounted through GVfs, which also says where on the mount
     // the address's path is (a WebDAV address's path can be part of the
@@ -1017,7 +1021,7 @@ bool Backend::goTyped(const QString &text) {
     // A view is typed as the path bar shows it, by its own name.
     if (const QString view = text.trimmed(); FolderModel::isView(view))
         return go(view, true);
-    const QString target = QDir::cleanPath(expandTyped(text, m_home, path()));
+    const QString target = typedPath(text);
     const QFileInfo info(target);
     if (Unlocked::isFolder(target)) {
         navigate(target);

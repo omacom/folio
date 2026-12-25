@@ -77,7 +77,8 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
     connect(Unlocked::instance(), &Unlocked::changed, this, [this] {
         if (!m_path.startsWith('/'))
             return;
-        const bool unlocked = Unlocked::covers(m_path) || std::any_of(m_expanded.cbegin(), m_expanded.cend(), &Unlocked::covers);
+        const bool unlocked = Unlocked::covers(m_path) || std::any_of(m_expanded.cbegin(), m_expanded.cend(), &Unlocked::covers)
+                              || (!m_query.isEmpty() && Unlocked::within(m_path));
         if (unlocked || m_unlocked)
             m_debounce.start();
         m_unlocked = unlocked;
@@ -1198,6 +1199,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                 tell(false);
                 return entries.size() < limit && (!stop || !stop());
             });
+            if (stop && stop())
+                return {};
             continue;
         }
         DIR *dir = ::opendir(QFile::encodeName(currentDir).constData());

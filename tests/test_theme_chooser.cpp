@@ -924,6 +924,37 @@ private slots:
             closed = choosing;
             choosing->close();
             QTRY_VERIFY(!closed);
+
+            // Nor by another link to it, or a path typed to save there; a
+            // folder's name typed there is gone into.
+            QVERIFY(::chmod(QFile::encodeName(vault).constData(), 0700) == 0);
+            QVERIFY(QFile::link(vault, home.filePath("another")));
+            QVERIFY(FileOps::leadsToUnlocked(home.filePath("another")) && !FileOps::isUnlocked(home.filePath("another")));
+            replies.clear();
+            ChooserRequest saving;
+            saving.mode = ChooserRequest::Save;
+            saving.title = "Save it";
+            saving.folder = home.path();
+            choosing = open(saving);
+            QVERIFY(choosing);
+            QTRY_VERIFY(barOf(choosing));
+            shown = paneOf(choosing);
+            QTRY_VERIFY(choosing->activeFocusItem() && choosing->activeFocusItem()->property("placeholderText").toString() == "Name");
+            QQuickItem *field = choosing->activeFocusItem();
+            for (const char *typed : {"vault/inner/out.txt", "another/out.txt"}) {
+                field->setProperty("text", typed);
+                QVERIFY(answer(barOf(choosing), {}));
+                QTRY_COMPARE(shown->message(), refusal);
+                shown->dismissMessage();
+            }
+            field->setProperty("text", "vault/inner");
+            QVERIFY(answer(barOf(choosing), {}));
+            QTRY_COMPARE(shown->path(), vault + "/inner");
+            QVERIFY(replies.isEmpty());
+            closed = choosing;
+            choosing->close();
+            QTRY_VERIFY(!closed);
+            QVERIFY(QFile::remove(home.filePath("another")));
         }
 
         // Ctrl+F opens the app's filters, and the keyboard picks one.
