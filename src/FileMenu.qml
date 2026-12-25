@@ -52,6 +52,8 @@ FolioMenu {
     // a project opens in an editor from here, and the dialog is there even
     // when no app claims the type.
     readonly property bool canOpenWith: forItem && forFiles && targetMime !== "inode/symlink" && !(forFolder && unlocked)
+    // The unlocked folder itself goes to the trash, as an item where it is.
+    readonly property bool insideUnlocked: forItem && forFiles && paths.some(path => fileOps.insideUnlocked(path))
     // In an unlocked folder nothing is put or moved out, only copied out.
     readonly property bool unlocked: forFiles && (forItem ? paths.some(path => fileOps.isUnlocked(path)) : fileOps.isUnlocked(folder))
     // A selected item in the folder being shown stands for the whole
@@ -345,10 +347,10 @@ FolioMenu {
     // back, and with Shift held it becomes Delete… (Shift+Delete), which
     // deletes for good after asking. In the trash there's only the second.
     FolioMenuItem {
-        readonly property bool forGood: fileMenu.shifted || fileMenu.trashView || fileMenu.unlocked
+        readonly property bool forGood: fileMenu.shifted || fileMenu.trashView || fileMenu.insideUnlocked
         shown: fileMenu.forItem && fileMenu.forFiles
         text: forGood ? qsTr("Delete…") : qsTr("Trash")
-        keys: fileMenu.trashView || fileMenu.unlocked ? "Delete" : forGood ? "Shift+Delete" : "Delete"
+        keys: fileMenu.trashView || fileMenu.insideUnlocked ? "Delete" : forGood ? "Shift+Delete" : "Delete"
         onTriggered: forGood ? fileMenu.deleteRequested(fileMenu.paths) : fileOps.trash(fileMenu.paths)
     }
 }

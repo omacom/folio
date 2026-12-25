@@ -724,6 +724,11 @@ bool Unlocked::covers(const QString &path) {
     return find(path, &relative) != nullptr;
 }
 
+bool Unlocked::contains(const QString &path) {
+    QString relative;
+    return find(path, &relative) && !relative.isEmpty();
+}
+
 bool Unlocked::list(const QString &folder, QVector<Item> *items) {
     items->clear();
     return ask(folder, P::List, {}, [items](Item &&item) { items->push_back(std::move(item)); });
@@ -759,29 +764,59 @@ bool Unlocked::makeFolder(const QString &path) {
 bool Unlocked::rename(const QString &from, const QString &to) {
     if (!ask(from, P::Rename, {to}))
         return false;
-    // What's open in another app goes on being written back, where it is now.
-    const QString was = QDir::cleanPath(from), now = QDir::cleanPath(to);
-    Item item;
-    const bool known = stat(now, &item) && item.ok;
-    {
-        QMutexLocker locker(&copiesLock);
-        for (const auto &copy : std::as_const(copies)) {
-            if (copy->original.startsWith(was + '/'))
-                copy->original = now + copy->original.mid(was.size());
-            if (copy->original != was)
-                continue;
-            copy->original = now;
-            // Renaming it isn't a change to what it holds.
-            if (known && sameContents(item.st, copy->source))
-                copy->source = item.st;
-        }
-    }
+    moved(from, to);
     emit instance()->changed();
     return true;
 }
 
+void Unlocked::moved(const QString &from, const QString &to) {
+    const QString was = QDir::cleanPath(from), now = QDir::cleanPath(to);
+    const auto follow = [](QString &path, const QString &was, const QString &now) {
+        if (path == was || path.startsWith(was + '/'))
+            path = now + path.mid(was.size());
+    };
+    // By its real path too, when the folder it's in was reached by a link.
+    const auto real = [](const QString &path) {
+        const QFileInfo info(path);
+        return QDir(QFileInfo(info.path()).canonicalFilePath()).filePath(info.fileName());
+    };
+    const QString realWas = real(was), realNow = real(now);
+    {
+        QMutexLocker locker(&sessionsLock);
+        for (const auto &session : std::as_const(sessions)) {
+            follow(session->shown, was, now);
+            follow(session->real, realWas, realNow);
+        }
+    }
+    Item item;
+    const bool known = stat(now, &item) && item.ok;
+    QMutexLocker locker(&copiesLock);
+    for (const auto &copy : std::as_const(copies)) {
+        follow(copy->original, was, now);
+        // Renaming a file isn't a change to what it holds.
+        if (known && copy->original == now && sameContents(item.st, copy->source))
+            copy->source = item.st;
+    }
+}
+
 bool Unlocked::remove(const QString &path) {
-    const bool removed = ask(path, P::Remove);
+    bool removed;
+    if (contains(path)) {
+        removed = ask(path, P::Remove);
+    } else {
+        const QByteArray encoded = QFile::encodeName(QDir::cleanPath(path));
+        struct stat own;
+        if (::lstat(encoded.constData(), &own) == 0 && S_ISLNK(own.st_mode)) {
+            // A link to it goes alone.
+            removed = ::unlink(encoded.constData()) == 0;
+        } else {
+            QVector<Item> items;
+            removed = list(path, &items);
+            for (const Item &item : std::as_const(items))
+                removed = ask(path + '/' + QFile::decodeName(item.name), P::Remove) && removed;
+            removed = removed && ::rmdir(encoded.constData()) == 0;
+        }
+    }
     if (removed)
         emit instance()->changed();
     return removed;
@@ -816,6 +851,13 @@ bool Unlocked::open(QFile &file, const QString &path) {
     return false;
 }
 
+// Whether what's open as `fd` is the user's alone. Where permissions can't say
+// so (some drives and servers have none), it isn't.
+static bool onlyTheUsers(int fd) {
+    struct stat st;
+    return fd >= 0 && ::fstat(fd, &st) == 0 && st.st_uid == ::getuid() && !(st.st_mode & (S_IRWXG | S_IRWXO));
+}
+
 bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, const std::function<bool()> &stop,
                        std::atomic<qint64> *bytes, bool *made) {
     if (made)
@@ -837,6 +879,15 @@ bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, c
         // everyone else away from it, whatever its own permissions.
         if (::mkdir(QFile::encodeName(to).constData(), 0700) != 0) {
             *error = QObject::tr("Couldn't create %1.").arg(QFileInfo(to).fileName());
+            return false;
+        }
+        const int folder = ::open(QFile::encodeName(to).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const bool alone = onlyTheUsers(folder);
+        if (folder >= 0)
+            ::close(folder);
+        if (!alone) {
+            ::rmdir(QFile::encodeName(to).constData());
+            *error = QObject::tr("Others could read %1 there, so it wasn't copied.").arg(name);
             return false;
         }
         if (made)
@@ -872,23 +923,34 @@ bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, c
         *error = QObject::tr("Couldn't read %1.").arg(name);
         return false;
     }
-    QFile out(to);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    // Made the user's alone, so there's no moment when it's anyone else's.
+    const int fd = ::open(QFile::encodeName(to).constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                          S_IRUSR | S_IWUSR | (mode & S_IXUSR));
+    QFile out;
+    if (fd < 0 || !out.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle)) {
+        if (fd >= 0) {
+            ::close(fd);
+            QFile::remove(to);
+        }
         *error = QObject::tr("Couldn't create %1.").arg(QFileInfo(to).fileName());
         return false;
     }
-    out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    if (!onlyTheUsers(fd)) {
+        QFile::remove(to);
+        *error = QObject::tr("Others could read %1 there, so it wasn't copied.").arg(name);
+        return false;
+    }
     QByteArray chunk(1 << 20, Qt::Uninitialized);
     for (;;) {
         if (stop && stop()) {
-            out.remove();
+            QFile::remove(to);
             return false;
         }
         const qint64 read = in.read(chunk.data(), chunk.size());
         if (read == 0)
             break;
         if (read < 0 || out.write(chunk.constData(), read) != read) {
-            out.remove();
+            QFile::remove(to);
             *error = QObject::tr("Couldn't copy %1.").arg(name);
             return false;
         }
@@ -896,11 +958,10 @@ bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, c
             *bytes += read;
     }
     if (!out.flush()) {
-        out.remove();
+        QFile::remove(to);
         *error = QObject::tr("Couldn't copy %1.").arg(name);
         return false;
     }
-    ::fchmod(out.handle(), (mode & S_IXUSR) | S_IRUSR | S_IWUSR);
     if (made)
         *made = true;
     return true;

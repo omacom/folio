@@ -157,9 +157,10 @@ public:
     // The trash, per the freedesktop Trash spec: each item in Trash/files
     // has a note in Trash/info saying where it came from.
     Q_INVOKABLE static bool inTrash(const QString &path);
-    // Whether `path` is in a folder unlocked for this Folio (see Unlocked),
-    // where Delete deletes for good.
+    // Whether `path` is a folder unlocked for this Folio (see Unlocked) or in
+    // one, and whether it's in one, where Delete deletes for good.
     Q_INVOKABLE static bool isUnlocked(const QString &path);
+    Q_INVOKABLE static bool insideUnlocked(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
     static QString originalPath(const QString &trashedPath);
     // When it was trashed, from its note.

@@ -44,6 +44,9 @@ public:
     static void start(const QString &shown, const QString &real, QObject *context, const Done &done);
     // Whether `path` is an unlocked folder or inside one.
     static bool covers(const QString &path);
+    // Whether it's inside one: the unlocked folder itself is an item of the
+    // folder it's in, renamed and put in the trash as any other there.
+    static bool contains(const QString &path);
 
     // Each returns false, or -1, with errno set when it fails.
     static bool list(const QString &folder, QVector<Item> *items);
@@ -53,7 +56,11 @@ public:
     static bool makeFolder(const QString &path);
     // Never over an item that's there.
     static bool rename(const QString &from, const QString &to);
-    // For good: a folder goes with all it holds.
+    // Folio moved `from` to `to`: an unlocked folder there stays unlocked,
+    // and what's open in another app goes on being written back.
+    static void moved(const QString &from, const QString &to);
+    // For good: a folder goes with all it holds. An unlocked folder itself is
+    // emptied, and then removed as the user.
     static bool remove(const QString &path);
     // What the regular file open as `fd` holds takes the place of the
     // regular file at `path`, whole or not at all, with its owner,
@@ -68,7 +75,8 @@ public:
     static bool open(QFile &file, const QString &path);
     // Copies an item out to `to`, which the user owns: a folder with all it
     // holds, the links in it as what they lead to (inside the folder), and
-    // the rest left out. `bytes` counts what's copied; `stop` ends it,
+    // the rest left out. Only the user can read what's made, or it isn't.
+    // `bytes` counts what's copied; `stop` ends it,
     // removing a file stopped partway. `made` says whether it made anything
     // at `to`, even when it failed after.
     static bool copyOut(const QString &from, const QString &to, QString *error,

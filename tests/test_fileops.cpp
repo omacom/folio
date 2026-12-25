@@ -6470,6 +6470,41 @@ private slots:
         QCOMPARE(now.st_mode & 07777, mode_t(0750));
         QCOMPARE(QDir(root).entryList({".folio-*"}, QDir::Files | QDir::Hidden), QStringList());
 
+        // What's copied out is the user's alone from the start, whatever the
+        // file's permissions and the umask are.
+        {
+            QVERIFY(QDir(root).mkdir("open"));
+            put(root + "/open/all.txt", "all");
+            QVERIFY(::chmod(QFile::encodeName(root + "/open/all.txt").constData(), 0666) == 0);
+            QString why;
+            const mode_t mask = ::umask(0);
+            const bool copied = Unlocked::copyOut(root + "/open", out.filePath("open"), &why);
+            ::umask(mask);
+            QVERIFY2(copied, qPrintable(why));
+            for (const char *made : {"open", "open/all.txt"}) {
+                QVERIFY(::stat(QFile::encodeName(out.filePath(made)).constData(), &now) == 0);
+                QCOMPARE(now.st_mode & 0077, mode_t(0));
+            }
+        }
+
+        // The unlocked folder itself is an item of the folder it's in:
+        // renamed there, and back, it stays unlocked, and what's open in
+        // another app is still written back.
+        QVERIFY(ops.isUnlocked(root) && !ops.insideUnlocked(root) && ops.insideUnlocked(root + "/open"));
+        put(root + "/follow.txt", "before");
+        const QString followed = Unlocked::shareable(root + "/follow.txt", &problem, &reporter, [](const QString &) {});
+        QVERIFY2(Unlocked::isCopy(followed), qPrintable(problem));
+        const QString renamed = home.filePath("vault2");
+        QCOMPARE(ops.rename(root, "vault2"), QString());
+        QVERIFY(!Unlocked::covers(root) && Unlocked::covers(renamed));
+        QCOMPARE(FolderModel::itemCount(renamed + "/open", true), 1);
+        put(followed, "after it was renamed");
+        QTRY_COMPARE(contents(renamed + "/follow.txt"), QByteArray("after it was renamed"));
+        ops.undo();
+        QTRY_VERIFY(Unlocked::covers(root) && !Unlocked::covers(renamed));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFileInfo(root).isDir());
+
         // What can't be written back as Folio quits is kept too, and a
         // notification says where.
         put(root + "/quit.txt", "before");
@@ -6491,6 +6526,22 @@ private slots:
         QCOMPARE(contents(data.filePath("folio/unsaved/quit.txt")), QByteArray("saved while quitting"));
         QCOMPARE(notes.size(), 1);
         QVERIFY(notes.first().body.contains(data.filePath("folio/unsaved/quit.txt")));
+
+        // Deleted for good, the unlocked folder is emptied through the helper
+        // and goes; a link to it goes alone.
+        const QString gone = home.filePath("gone"), alias = home.filePath("alias");
+        QVERIFY(QDir().mkpath(gone + "/deep"));
+        put(gone + "/deep/file.txt", "x");
+        QVERIFY(QFile::link(gone, alias));
+        said = "unanswered";
+        Unlocked::start(alias, QFileInfo(gone).canonicalFilePath(), &context, [&](const QString &problem, bool) { said = problem; });
+        QTRY_COMPARE(said, QString());
+        ops.deleteForever({alias});
+        QTRY_VERIFY(ops.busy().isEmpty() && !QFileInfo(alias).isSymLink());
+        QVERIFY(QFileInfo::exists(gone + "/deep/file.txt"));
+        ops.deleteForever({gone});
+        QTRY_VERIFY(ops.busy().isEmpty() && !QFileInfo::exists(gone));
+        Unlocked::stopAll();
     }
 };
 

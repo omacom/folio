@@ -1862,7 +1862,7 @@ void FileOps::extract(const QStringList &archives) {
 void FileOps::trash(const QStringList &paths) {
     if (paths.isEmpty())
         return;
-    if (std::any_of(paths.begin(), paths.end(), &Unlocked::covers)) {
+    if (std::any_of(paths.begin(), paths.end(), &Unlocked::contains)) {
         emit failed(tr("Items in an unlocked folder can only be deleted for good."));
         return;
     }
@@ -2115,6 +2115,10 @@ bool FileOps::isUnlocked(const QString &path) {
     return Unlocked::covers(path);
 }
 
+bool FileOps::insideUnlocked(const QString &path) {
+    return Unlocked::contains(path);
+}
+
 bool FileOps::deleteTrashed(const QString &trashedPath) {
     // An unlocked folder has no trash Folio could put things in, without
     // others reading them there: its items go for good.
@@ -2276,7 +2280,7 @@ QString FileOps::rename(const QString &path, const QString &name) {
         return tr("%1 already exists here.").arg(clean);
     // In an unlocked folder, by its helper, and not undone: undo would go
     // by paths Folio can't reach itself.
-    if (Unlocked::covers(path)) {
+    if (Unlocked::contains(path)) {
         if (!Unlocked::rename(path, destination))
             return errno == EEXIST ? tr("%1 already exists here.").arg(clean)
                                    : tr("Couldn't rename %1.").arg(info.fileName());
@@ -2287,6 +2291,7 @@ QString FileOps::rename(const QString &path, const QString &name) {
     if (!QFile::rename(path, destination))
         return taken(destination) ? tr("%1 already exists here.").arg(clean)
                                   : tr("Couldn't rename %1.").arg(info.fileName());
+    Unlocked::moved(path, destination);
     remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
     emit renamed(path, destination);
     emit done(info.absolutePath(), clean);
@@ -2608,8 +2613,10 @@ void FileOps::step(bool undoing) {
             // each flipped step is now at `path`, from `other`.
             if (change.kind == Renaming)
                 for (const Step &step : result.steps.mid(result.left))
-                    if (!step.trash && !step.folder)
+                    if (!step.trash && !step.folder) {
+                        Unlocked::moved(step.other, step.path);
                         emit renamed(step.other, step.path);
+                    }
             // What's back in a folder is selected there, as after a paste.
             for (const Step &step : result.steps.mid(result.left))
                 if (!step.folder && (!step.trash || step.other.isEmpty())) {
