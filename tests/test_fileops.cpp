@@ -673,7 +673,8 @@ private slots:
         timer.start();
         FolderModel::list(big.path(), false, "name", nullptr);
         const qint64 listing = timer.restart();
-        FolderModel::search(big.path(), "none", false, "name");
+        // Every item matches, so that a search too takes long enough to time.
+        FolderModel::search(big.path(), "txt", false, "name");
         const qint64 searching = timer.elapsed();
 
         QThreadPool *pool = &FolderModel::listingPool();
@@ -692,7 +693,7 @@ private slots:
 
         model.setPath(big.path());
         QVERIFY(loaded.wait(5000));
-        model.setQuery("none");
+        model.setQuery("txt");
         timer.restart();
         model.setPath(other.path());
         QVERIFY(loaded.wait(5000));
