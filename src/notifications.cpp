@@ -4,8 +4,11 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusReply>
+#include <QEventLoopLocker>
 #include <QGuiApplication>
 #include <QVariantMap>
+#include <QWindow>
+#include <memory>
 
 std::function<uint(const Notifications::Note &)> Notifications::s_sender;
 
@@ -25,9 +28,9 @@ Notifications::Notifications() {
     bus.connect(service, path, service, "NotificationClosed", this, SLOT(closed(uint, uint)));
 }
 
-void Notifications::send(const Note &note, QObject *receiver, std::function<void()> clicked) {
-    // A Folio window with the focus says it already.
-    if (QGuiApplication::focusWindow())
+void Notifications::send(const Note &note, QObject *receiver, std::function<void()> clicked, Delivery delivery) {
+    const auto *focused = QGuiApplication::focusWindow();
+    if (delivery == Delivery::BackgroundOnly && focused && focused->isVisible())
         return;
     if (s_sender) {
         if (const uint id = s_sender(note); receiver)
@@ -39,11 +42,15 @@ void Notifications::send(const Note &note, QObject *receiver, std::function<void
     QDBusMessage call = QDBusMessage::createMethodCall(service, path, service, "Notify");
     const QVariantMap hints{{"desktop-entry", QGuiApplication::desktopFileName()},
                             {"urgency", QVariant::fromValue<uchar>(note.urgent ? 2 : 1)}};
+    const QStringList actions = receiver ? QStringList{"default", tr("Show")} : QStringList{};
     call << tr("Files") << uint(0) << QStringLiteral("folio") << note.summary << body(note.body, markup())
-         << QStringList{"default", tr("Show")} << hints << int(note.urgent ? 0 : -1);
-    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call), this);
+         << actions << hints << int(note.urgent ? 0 : -1);
+    // A window can have closed before its work completes. Give Notify a
+    // bounded chance to deliver the result before the event loop exits.
+    const auto pending = std::make_shared<QEventLoopLocker>();
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call, 2000), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
-            [this, receiver = QPointer<QObject>(receiver), clicked = std::move(clicked)](QDBusPendingCallWatcher *w) {
+            [this, pending, receiver = QPointer<QObject>(receiver), clicked = std::move(clicked)](QDBusPendingCallWatcher *w) {
                 const QDBusPendingReply<uint> reply = *w;
                 if (reply.isValid() && receiver)
                     m_clicks.insert(reply.value(), {receiver, clicked});

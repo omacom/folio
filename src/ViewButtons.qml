@@ -136,6 +136,25 @@ Row {
         onActivated: buttons.openMenu(filterMenu, filterButton)
     }
 
+    IconButton {
+        id: settingsButton
+        objectName: "settingsButton"
+        quiet: true
+        glyphSize: 13
+        implicitWidth: buttons.buttonSize
+        implicitHeight: buttons.buttonSize
+        glyph: "settings"
+        text: qsTr("Settings")
+        active: !!buttons.host && !!buttons.host.settingsAsking
+        enabled: !!buttons.host && !!buttons.pane && !buttons.pane.modalOpen
+        onClicked: buttons.host.openSettings()
+    }
+    Shortcut {
+        sequence: "Ctrl+,"
+        enabled: settingsButton.enabled
+        onActivated: buttons.host.openSettings()
+    }
+
     Loader {
         id: sortMenuLoader
         active: false

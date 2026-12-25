@@ -80,6 +80,7 @@ Rectangle {
             [qsTr("Next or previous sort order"), [["Ctrl", "S"], ["Ctrl", "Shift", "S"]]],
             [qsTr("Folders first"), [["Ctrl", "Alt", "S"]]],
             [qsTr("Show hidden files"), [["Ctrl", "H"]]],
+            [qsTr("Settings"), [["Ctrl", ","]]],
             [qsTr("Reload"), [["F5"]]]
         ]},
         { title: qsTr("Window"), shortcuts: [

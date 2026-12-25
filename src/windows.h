@@ -25,7 +25,7 @@ public:
     ~Windows() override;
 
     // Accepts a path, a file:// URI (how launchers and xdg-open pass folders),
-    // or nothing for home. A file (or dangling symlink) opens its folder with
+    // or nothing for the startup folder. A file (or dangling symlink) opens its folder with
     // the entry selected.
     static QString startPath(const QString &arg, QString *select);
 

@@ -29,6 +29,7 @@ if(BUILD_TESTING)
 endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
+pkg_get_variable(FOLIO_SYSTEM_SCHEMA_DIR gio-2.0 schemasdir)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 pkg_check_modules(WAYLAND_CLIENT IMPORTED_TARGET wayland-client)
 find_package(ZLIB REQUIRED)
@@ -90,6 +91,7 @@ target_link_libraries(folio PRIVATE folio_core)
 # Where an installed Folio finds its bundled plugins: /usr/share/folio/plugins
 # for the usual -DCMAKE_INSTALL_PREFIX=/usr.
 target_compile_definitions(folio_core PRIVATE
+  FOLIO_SYSTEM_SCHEMA_DIR="${FOLIO_SYSTEM_SCHEMA_DIR}"
   FOLIO_PACKAGED_PLUGINS="${CMAKE_INSTALL_FULL_DATADIR}/folio/plugins")
 
 if(BUILD_TESTING)
@@ -107,7 +109,7 @@ if(BUILD_TESTING)
     # The bundled plugins, which the tests run against stubs.
     target_compile_definitions(${ARG_NAME} PRIVATE FOLIO_PLUGINS="${CMAKE_SOURCE_DIR}/plugins")
     add_test(NAME ${ARG_NAME} COMMAND ${ARG_NAME})
-    set_tests_properties(${ARG_NAME} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+    set_tests_properties(${ARG_NAME} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory")
   endfunction()
 
   folio_add_test(NAME test_fileops SOURCES tests/test_fileops.cpp)
@@ -118,6 +120,18 @@ if(BUILD_TESTING)
   folio_add_test(NAME test_theme_chooser SOURCES tests/test_theme_chooser.cpp)
   add_dependencies(test_theme_chooser folio)
   folio_add_test(NAME test_i18n SOURCES tests/test_i18n.cpp)
+  folio_add_test(NAME test_privacy SOURCES tests/test_privacy.cpp)
+  # Simulate a stalled preferences open without a network filesystem.
+  target_link_options(test_privacy PRIVATE -Wl,--wrap=open)
+  # Destructive history actions require a shared settings backend. Exercise
+  # dconf on its own bus and config root, not the regular memory backend.
+  find_program(FOLIO_DBUS_RUN_SESSION dbus-run-session)
+  find_program(FOLIO_DCONF dconf)
+  if(FOLIO_DBUS_RUN_SESSION AND FOLIO_DCONF)
+    add_test(NAME test_privacy_dconf COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_privacy_dconf.sh
+             $<TARGET_FILE:test_privacy> ${FOLIO_DBUS_RUN_SESSION})
+    set_tests_properties(test_privacy_dconf PROPERTIES TIMEOUT 90)
+  endif()
 endif()
 
 # `cmake --install build` (with DESTDIR for a package) puts Folio where a

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "privacy.h"
+
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
@@ -111,7 +113,7 @@ public:
     // then the user's. `settingsFile` keeps the opened items; empty means
     // Folio's own settings.
     explicit Plugins(const QString &language, const QStringList &folders = {}, const QString &settingsFile = {},
-                     QObject *parent = nullptr);
+                     QObject *parent = nullptr, std::optional<Privacy::PluginPolicy> policy = {});
     ~Plugins() override;
 
     QVariantList sections() const { return m_sections; }
@@ -163,11 +165,12 @@ public:
     QStringList opened(const QString &plugin) const;
 
     // Building blocks, kept static for tests.
-    static QStringList defaultFolders();
+    static QStringList defaultFolders(bool custom = true);
     static std::optional<Manifest> parseManifest(const QByteArray &json, QString *error);
     // Every usable plugin in `folders`, in id order, with its catalog for
     // `language`. What's skipped is said on standard error.
-    static QList<Manifest> read(const QStringList &folders, const QString &language);
+    static QList<Manifest> read(const QStringList &folders, const QString &language,
+                                const Privacy::PluginPolicy &policy = {});
     static std::optional<Output> parseOutput(const QByteArray &json);
     // Runs a command of the plugin's, with `timeout` milliseconds (or none
     // when negative), stopping early once `stop` is set.
@@ -226,6 +229,7 @@ private:
     void migrate();
 
     QString m_language;
+    const Privacy::PluginPolicy m_policy;
     QStringList m_folders;
     QString m_settingsFile;
     QList<Manifest> m_manifests;

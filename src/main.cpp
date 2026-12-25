@@ -20,12 +20,14 @@
 #include "dragpicture.h"
 #include "filemanager1.h"
 #include "foldermodel.h"
+#include "generalsettings.h"
 #include "helddrag.h"
 #include "inputmode.h"
 #include "kineticscroll.h"
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
+#include "privacy.h"
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"
@@ -162,7 +164,9 @@ static void setUp(QGuiApplication &app) {
     qmlRegisterType<DragPicture>("Folio", 1, 0, "DragPicture");
     qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
     qmlRegisterType<HeldDrag>("Folio", 1, 0, "HeldDrag");
+    GeneralSettings::registerQml();
     InputMode::registerQml();
+    Privacy::registerQmlType();
 }
 
 // `folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE`:
@@ -279,7 +283,8 @@ struct Session {
     QQmlEngine engine;
     Windows windows;
 
-    Session() : plugins(translator.language()), windows(&engine, &plugins, &places) {
+    explicit Session(Privacy::PluginPolicy policy)
+        : plugins(translator.language(), {}, {}, nullptr, policy), windows(&engine, &plugins, &places) {
         // Installed before anything is translated, and every qsTr() binding is
         // re-evaluated when the Omarchy language changes.
         QCoreApplication::installTranslator(&translator);
@@ -368,10 +373,13 @@ int main(int argc, char *argv[]) {
     // their own, so a window rule can float them.
     app.setDesktopFileName(chooser ? "folio-chooser" : "folio");
 
+    // The chooser delays making its Session until a dialog arrives, but
+    // which plugin commands to allow belongs to this process's launch.
+    const auto pluginPolicy = Privacy::instance().pluginPolicyAtLaunch();
     std::unique_ptr<Session> session;
     const auto ensureSession = [&]() -> Windows * {
         if (!session)
-            session = std::make_unique<Session>();
+            session = std::make_unique<Session>(pluginPolicy);
         return &session->windows;
     };
 
