@@ -8403,6 +8403,8 @@ private slots:
         f.places.pin(pinDir);
         QQuickItem *pinRow = nullptr;
         QTRY_VERIFY((pinRow = sidebarRowNamed("gamma")) != nullptr);
+        // It's made at the top, and moves below the others at the next layout.
+        QTRY_VERIFY(pinRow->mapToScene(QPointF()).y() > dlRow->mapToScene(QPointF()).y());
         QQuickItem *dismissBtn = findChildProp(pinRow, "glyph", QStringLiteral("close"));
         QVERIFY(dismissBtn);
         const QPoint dismissPt = dismissBtn->mapToScene(QPointF(dismissBtn->width() / 2, dismissBtn->height() / 2)).toPoint();
