@@ -667,14 +667,16 @@ private slots:
         QTemporaryDir big, small, other;
         for (int i = 0; i < 20000; ++i)
             write(big.filePath(QString("%1.txt").arg(i)), "x");
+        // Folders to look in, so that a search too takes long enough to time.
+        for (int i = 0; i < 10000; ++i)
+            QVERIFY(QDir(big.path()).mkpath(QString("tree/%1").arg(i)));
         write(small.filePath("a.txt"), "x");
         write(other.filePath("b.txt"), "x");
         QElapsedTimer timer;
         timer.start();
         FolderModel::list(big.path(), false, "name", nullptr);
         const qint64 listing = timer.restart();
-        // Every item matches, so that a search too takes long enough to time.
-        FolderModel::search(big.path(), "txt", false, "name");
+        FolderModel::search(big.path(), "none", false, "name");
         const qint64 searching = timer.elapsed();
 
         QThreadPool *pool = &FolderModel::listingPool();
@@ -693,7 +695,7 @@ private slots:
 
         model.setPath(big.path());
         QVERIFY(loaded.wait(5000));
-        model.setQuery("txt");
+        model.setQuery("none");
         timer.restart();
         model.setPath(other.path());
         QVERIFY(loaded.wait(5000));
