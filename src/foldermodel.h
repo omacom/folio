@@ -303,6 +303,9 @@ private:
     bool m_parsing = false;
     QString m_error;
     bool m_denied = false;
+    // Whether what's shown is, or was when last looked at, in an unlocked
+    // folder, which has no watch.
+    bool m_unlocked = false;
     bool m_showHidden = false;
     QString m_sort = "name";
     bool m_foldersFirst = false;

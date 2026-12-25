@@ -4,7 +4,7 @@
 // the helper gets as its standard input. Each message is one packet.
 //
 // Folio asks with an operation byte followed by its paths, each ended by a
-// NUL. Paths are relative to the unlocked folder; an empty one is the folder.
+// NUL (and what Replace adds). Paths are relative to the unlocked folder; an empty one is the folder.
 // The helper answers every request with any number of 'E' entries, then 'K'
 // (done; an open file's descriptor travels with it) or 'X' and an errno.
 // Before anything else it says 'R' once, when the folder is open, or 'X'.
@@ -21,9 +21,12 @@ enum : char {
     MakeFolder = 'M',
     Rename = 'N',  // from, to: never over an item that's there
     Remove = 'D',  // path: a file, a link, or a folder with all it holds
-    // path, with a regular file's descriptor attached: what it holds takes
-    // the place of that regular file, whole or not at all, keeping its
-    // owner, permissions and attributes.
+    // path, then a struct stat of the regular file it leads to as Folio last
+    // knew it, with a regular file's descriptor attached: what that holds
+    // takes the file's place, whole or not at all, keeping its owner,
+    // permissions and attributes. ESTALE when the file is no longer as
+    // Folio knew it, and EAGAIN when what's attached was written to
+    // meanwhile; otherwise one 'E' with what the file is now.
     Replace = 'W',
     // With the end of a new socket pair attached, and no path: another
     // helper answers on it, so a long request doesn't hold up the others.

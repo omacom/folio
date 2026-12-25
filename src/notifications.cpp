@@ -34,14 +34,7 @@ void Notifications::send(const Note &note, QObject *receiver, std::function<void
             m_clicks.insert(id, {receiver, std::move(clicked)});
         return;
     }
-    // Named as the window is ("Files") and drawn with Folio's icon. "default"
-    // is the click on the notification itself.
-    QDBusMessage call = QDBusMessage::createMethodCall(service, path, service, "Notify");
-    const QVariantMap hints{{"desktop-entry", QGuiApplication::desktopFileName()},
-                            {"urgency", QVariant::fromValue<uchar>(note.urgent ? 2 : 1)}};
-    call << tr("Files") << uint(0) << QStringLiteral("folio") << note.summary << body(note.body, markup())
-         << QStringList{"default", tr("Show")} << hints << int(note.urgent ? 0 : -1);
-    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call), this);
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message(note)), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
             [this, receiver = QPointer<QObject>(receiver), clicked = std::move(clicked)](QDBusPendingCallWatcher *w) {
                 const QDBusPendingReply<uint> reply = *w;
@@ -49,6 +42,24 @@ void Notifications::send(const Note &note, QObject *receiver, std::function<void
                     m_clicks.insert(reply.value(), {receiver, clicked});
                 w->deleteLater();
             });
+}
+
+void Notifications::sendNow(const Note &note) {
+    if (s_sender)
+        s_sender(note);
+    else
+        QDBusConnection::sessionBus().call(message(note), QDBus::Block, 1000);
+}
+
+// Named as the window is ("Files") and drawn with Folio's icon. "default" is
+// the click on the notification itself.
+QDBusMessage Notifications::message(const Note &note) {
+    QDBusMessage call = QDBusMessage::createMethodCall(service, path, service, "Notify");
+    const QVariantMap hints{{"desktop-entry", QGuiApplication::desktopFileName()},
+                            {"urgency", QVariant::fromValue<uchar>(note.urgent ? 2 : 1)}};
+    call << tr("Files") << uint(0) << QStringLiteral("folio") << note.summary << body(note.body, markup())
+         << QStringList{"default", tr("Show")} << hints << int(note.urgent ? 0 : -1);
+    return call;
 }
 
 QString Notifications::body(const QString &text, bool markup) {

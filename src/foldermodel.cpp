@@ -39,7 +39,6 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 static QString desktopRecentFile() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
@@ -78,8 +77,10 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
     connect(Unlocked::instance(), &Unlocked::changed, this, [this] {
         if (!m_path.startsWith('/'))
             return;
-        if (Unlocked::covers(m_path) || ::access(QFile::encodeName(m_path).constData(), R_OK | X_OK) != 0)
+        const bool unlocked = Unlocked::covers(m_path) || std::any_of(m_expanded.cbegin(), m_expanded.cend(), &Unlocked::covers);
+        if (unlocked || m_unlocked)
             m_debounce.start();
+        m_unlocked = unlocked;
     });
     m_staleClear.setSingleShot(true);
     m_staleClear.setInterval(150);
@@ -440,7 +441,9 @@ void FolderModel::loadPath() {
                 m_watcher.addPath(file);
             else if (const QString desktop = desktopRecentFile(); QFileInfo::exists(desktop))
                 m_watcher.addPath(desktop);
-        } else if (!Unlocked::covers(m_path)) {
+        } else if (Unlocked::covers(m_path)) {
+            m_unlocked = true;
+        } else {
             m_watcher.addPath(m_path);
         }
     }
@@ -2560,7 +2563,9 @@ void FolderModel::setExpanded(int row, bool expanded) {
     }
 
     m_expanded.insert(folder);
-    if (!Unlocked::covers(folder))
+    if (Unlocked::covers(folder))
+        m_unlocked = true;
+    else
         m_watcher.addPath(folder);
     emit dataChanged(at, at, {ExpandedRole});
     const quint64 opening = ++m_openings;

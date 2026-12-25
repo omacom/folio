@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -56,8 +57,9 @@ public:
     static bool remove(const QString &path);
     // What the regular file open as `fd` holds takes the place of the
     // regular file at `path`, whole or not at all, with its owner,
-    // permissions and attributes.
-    static bool replace(const QString &path, int fd);
+    // permissions and attributes. Only while the file is still as `known`,
+    // which then gets what it is now; ESTALE when it isn't.
+    static bool replace(const QString &path, int fd, struct stat *known);
 
     // Whether `path` is a folder, an unlocked one's items included.
     static bool isFolder(const QString &path);
@@ -67,20 +69,28 @@ public:
     // Copies an item out to `to`, which the user owns: a folder with all it
     // holds, the links in it as what they lead to (inside the folder), and
     // the rest left out. `bytes` counts what's copied; `stop` ends it,
-    // removing a file stopped partway.
+    // removing a file stopped partway. `made` says whether it made anything
+    // at `to`, even when it failed after.
     static bool copyOut(const QString &from, const QString &to, QString *error,
-                        const std::function<bool()> &stop = {}, std::atomic<qint64> *bytes = nullptr);
+                        const std::function<bool()> &stop = {}, std::atomic<qint64> *bytes = nullptr,
+                        bool *made = nullptr);
     // A file another app can open: `path` itself, or for an unlocked one a
     // copy in a folder of Folio's own under XDG_RUNTIME_DIR, which goes when
     // Folio quits. Empty, with `problem` saying why, when it can't be made.
     // Each time the copy of a file changes (saved in Vim, say), the change
-    // is written back to the file, while Folio runs; `unsaved` gets, on
-    // `context`'s thread, why one couldn't be.
-    static QString shareable(const QString &path, QString *problem, QObject *context = nullptr,
-                             const std::function<void(const QString &)> &unsaved = {});
+    // is written back to the file, while Folio runs. One that couldn't be is
+    // kept in unsavedFolder(), and `unsaved` gets why and where, on the main
+    // thread, or a notification says it when `context` is gone. `stop` and
+    // `bytes` are copyOut()'s.
+    static QString shareable(const QString &path, QString *problem, const QPointer<QObject> &context = {},
+                             const std::function<void(const QString &)> &unsaved = {},
+                             const std::function<bool()> &stop = {}, std::atomic<qint64> *bytes = nullptr);
+    // Where changes that couldn't be written back are kept, for the user
+    // alone, until they remove them.
+    static QString unsavedFolder();
     static bool isCopy(const QString &path);
-    // Writes back what changed in the copies and hasn't been yet, waiting
-    // for it: before Folio quits, and in tests.
+    // Writes back what changed in the copies and hasn't been yet, waiting a
+    // few seconds for it: before Folio quits, and in tests.
     static void saveCopies();
 
     // Why the helper at `path` mustn't be run as root, or empty when it may:

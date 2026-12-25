@@ -784,7 +784,8 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
                               const QHash<QString, Choice> &choices, Job *job, QList<Step> *steps) {
     QStringList made;
     const QString target = QDir::cleanPath(folder);
-    if (Unlocked::covers(target)) {
+    // Nor by another way to it.
+    if (Unlocked::covers(target) || Unlocked::covers(QFileInfo(target).canonicalFilePath())) {
         *error = QObject::tr("Nothing can be put into an unlocked folder.");
         return made;
     }
@@ -797,9 +798,11 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
         // real byte progress instead of sticking on item counts.
         QStringList toMeasure;
         bool hasDir = false;
+        // An unlocked item's size isn't known here, so items are counted.
+        const bool countItems = std::any_of(outer.begin(), outer.end(), &Unlocked::covers);
         for (const QString &path : outer) {
             const QFileInfo info(path);
-            if (!info.exists() && !info.isSymLink())
+            if (countItems || (!info.exists() && !info.isSymLink()))
                 continue;
             const bool move = mode == Move || (mode == Drop && sameDrive(path, target));
             const QString there = QDir(target).filePath(info.fileName());
@@ -842,9 +845,11 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
             }
             const QString name = freeName(target, info.fileName());
             const QString destination = QDir(target).filePath(name);
+            bool arrived = false;
             const bool copied = Unlocked::copyOut(path, destination, error,
-                                                  [job] { return job && job->cancelled; }, job ? &job->bytes : nullptr);
-            if (taken(destination)) {
+                                                  [job] { return job && job->cancelled; }, job ? &job->bytes : nullptr,
+                                                  &arrived);
+            if (arrived) {
                 made << name;
                 if (steps)
                     *steps << identified({true, destination, {}});
@@ -923,7 +928,7 @@ void FileOps::paste(const QString &folder) {
     if (paths.isEmpty())
         return;
     // Only Delete puts things in the trash, with the note Restore needs.
-    if (!QFileInfo(folder).isDir() || inTrash(folder)) {
+    if (!Unlocked::isFolder(folder) || inTrash(folder)) {
         emit failed(tr("Files can't be pasted here."));
         return;
     }
@@ -943,7 +948,7 @@ bool FileOps::sameDrive(const QString &path, const QString &folder) {
 }
 
 bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
-    if (!QFileInfo(folder).isDir() || inTrash(folder))
+    if (!QFileInfo(folder).isDir() || inTrash(folder) || Unlocked::covers(folder))
         return false;
     const QString target = QDir::cleanPath(folder);
     bool any = false;
@@ -972,6 +977,11 @@ int FileOps::dropInto(const QList<QUrl> &urls, const QString &folder) {
         return Qt::IgnoreAction;
     const QStringList paths = localPaths(urls);
     const Mode mode = dropMode(QGuiApplication::queryKeyboardModifiers());
+    // Said here, before the drag's source is told they moved.
+    if (mode == Move && std::any_of(paths.begin(), paths.end(), &Unlocked::covers)) {
+        emit failed(tr("Items in an unlocked folder can only be copied out of it."));
+        return Qt::IgnoreAction;
+    }
     const DropAction action = dropAction(paths, folder, mode);
     const bool started = transferOrQueue(paths, folder, mode, false);
     // Only tell a drag source its files moved when the move starts right
@@ -1452,6 +1462,10 @@ static bool runBsdtar(const QStringList &args, FileOps::Job &job, OnLine onLine,
 
 void FileOps::compress(const QStringList &selected) {
     const QStringList paths = outermost(selected);
+    if (std::any_of(paths.begin(), paths.end(), &Unlocked::covers)) {
+        emit failed(tr("Nothing can be put into an unlocked folder."));
+        return;
+    }
     if (paths.isEmpty() || !idle())
         return;
     // Search results and Recents can span folders, so the archive goes in
@@ -1632,6 +1646,9 @@ bool FileOps::isExtractableName(const QString &path) {
 }
 
 bool FileOps::canExtract(const QStringList &paths) const {
+    // Nothing is unpacked into an unlocked folder.
+    if (std::any_of(paths.begin(), paths.end(), &Unlocked::covers))
+        return false;
     // A folder is inode/directory, never an archive, whatever its name.
     for (const QString &path : paths) {
         const QFileInfo info(path);
@@ -2821,14 +2838,7 @@ QString FileOps::defaultAppFor(const QString &path) {
     return id;
 }
 
-QString FileOps::openInDefaultApp(const QString &shown, QObject *context,
-                                  const std::function<void(const QString &)> &unsaved) {
-    // Another app can't read an unlocked item: it gets a copy of it, whose
-    // changes Folio writes back.
-    QString copyProblem;
-    const QString path = Unlocked::shareable(shown, &copyProblem, context, unsaved);
-    if (path.isEmpty())
-        return copyProblem;
+QString FileOps::openInDefaultApp(const QString &path) {
     if (const QString problem = linkProblem(path); !problem.isEmpty())
         return problem;
     // xdg-open asks only for the file's exact type, so a type with no
@@ -2930,19 +2940,44 @@ QVariantList FileOps::allApps(const QString &path, const QString &knownMime) con
     return foldHandlerRepeats(std::move(combined));
 }
 
-void FileOps::openWith(const QString &shown, const QString &appId) {
-    QString copyProblem;
-    const QString path = Unlocked::shareable(shown, &copyProblem, this, [this](const QString &problem) { emit failed(problem); });
-    if (path.isEmpty()) {
-        emit failed(copyProblem);
+void FileOps::openWith(const QString &path, const QString &appId) {
+    if (Unlocked::covers(path)) {
+        openCopy(path, appId);
         return;
     }
-    if (const QString problem = linkProblem(path); !problem.isEmpty()) {
+    QString problem = appId.isEmpty() ? openInDefaultApp(path) : linkProblem(path);
+    if (problem.isEmpty() && !appId.isEmpty())
+        problem = launchDesktopApp(path, appId);
+    if (!problem.isEmpty())
         emit failed(problem);
+}
+
+// Another app can't read an unlocked item: it gets a copy of it, made off the
+// UI thread, whose changes Folio writes back.
+void FileOps::openCopy(const QString &path, const QString &appId) {
+    if (!idle())
         return;
-    }
-    if (const QString problem = launchDesktopApp(path, appId); !problem.isEmpty())
-        emit failed(problem);
+    struct Copied {
+        QString path, problem;
+    };
+    const QString name = QFileInfo(path).fileName();
+    inBackground(
+        [name](const Job &) { return tr("Opening %1…").arg(name); },
+        [path, context = QPointer<QObject>(this), unsaved = [this](const QString &problem) { emit failed(problem); }](Job &job) {
+            Copied copied;
+            if (Unlocked::Item item; Unlocked::stat(path, &item) && item.ok)
+                job.totalBytes = item.st.st_size;
+            copied.path = Unlocked::shareable(path, &copied.problem, context, unsaved,
+                                              [&job] { return job.cancelled.load(); }, &job.bytes);
+            return copied;
+        },
+        [this, appId](const Copied &copied, const Job &job) {
+            if (!copied.path.isEmpty() && !job.cancelled)
+                openWith(copied.path, appId);
+            else if (!copied.problem.isEmpty())
+                emit failed(copied.problem);
+        },
+        Lane::Files, {path});
 }
 
 void FileOps::setDefaultApp(const QString &path, const QString &appId) {

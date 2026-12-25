@@ -21,8 +21,7 @@
 #include <cstdio>
 #include <unistd.h>
 
-Previewer::Previewer(QObject *parent)
-    : Previewer([](const QString &path) { return FileOps::openInDefaultApp(path); }, parent) {}
+Previewer::Previewer(QObject *parent) : Previewer(FileOps::openInDefaultApp, parent) {}
 
 Previewer::Previewer(Opener opener, QObject *parent) : QObject(parent), m_opener(std::move(opener)) {
     Q_INIT_RESOURCE(qmlcache_folio_core);

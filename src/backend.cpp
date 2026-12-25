@@ -422,8 +422,9 @@ void Backend::open(const QString &path) {
     }
     // The desktop's default app for the type, or for the nearest type it
     // belongs to.
-    if (const QString problem = FileOps::openInDefaultApp(path, this, [this](const QString &unsaved) { setMessage(unsaved); });
-        !problem.isEmpty())
+    if (m_fileOps && Unlocked::covers(path))
+        m_fileOps->openWith(path, {});
+    else if (const QString problem = FileOps::openInDefaultApp(path); !problem.isEmpty())
         setMessage(problem);
 }
 
@@ -995,7 +996,7 @@ QString Backend::expandTyped(const QString &text, const QString &home, const QSt
     // A relative path is taken from the folder being shown, or from home in
     // Recents, which isn't a folder.
     if (!t.startsWith('/'))
-        return QDir(QFileInfo(current).isDir() ? current : home).filePath(t);
+        return QDir(Unlocked::isFolder(current) ? current : home).filePath(t);
     return t;
 }
 
@@ -1018,11 +1019,11 @@ bool Backend::goTyped(const QString &text) {
         return go(view, true);
     const QString target = QDir::cleanPath(expandTyped(text, m_home, path()));
     const QFileInfo info(target);
-    if (info.isDir()) {
+    if (Unlocked::isFolder(target)) {
         navigate(target);
         return true;
     }
-    if (info.exists() || info.isSymLink()) {
+    if (Unlocked::Item item; info.exists() || info.isSymLink() || Unlocked::stat(target, &item)) {
         showItem(target);
         return true;
     }
@@ -1089,7 +1090,7 @@ void Backend::togglePreview(const QString &path) {
 }
 
 void Backend::followSelection(const QString &path) {
-    if (!previewing() || path.isEmpty() || path == m_previewed)
+    if (!previewing() || path.isEmpty() || path == m_previewed || Unlocked::covers(path))
         return;
     m_previewed = path;
     m_preview.write(path.toUtf8() + '\n');

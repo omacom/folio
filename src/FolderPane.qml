@@ -161,7 +161,7 @@ FocusScope {
     function deleteSelected() {
         const paths = pane.selectedPaths()
         // An unlocked folder has no trash: Delete deletes for good.
-        if (pane.inTrash || fileOps.isUnlocked(backend.path))
+        if (pane.inTrash || (paths.length > 0 && paths.every(path => fileOps.isUnlocked(path))))
             confirmDelete(paths)
         else
             fileOps.trash(paths)

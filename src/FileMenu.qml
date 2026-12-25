@@ -51,7 +51,9 @@ FolioMenu {
     // A file or a folder opens in any app that takes one: a folder too, so
     // a project opens in an editor from here, and the dialog is there even
     // when no app claims the type.
-    readonly property bool canOpenWith: forItem && forFiles && targetMime !== "inode/symlink"
+    readonly property bool canOpenWith: forItem && forFiles && targetMime !== "inode/symlink" && !(forFolder && unlocked)
+    // In an unlocked folder nothing is put or moved out, only copied out.
+    readonly property bool unlocked: forFiles && (forItem ? paths.some(path => fileOps.isUnlocked(path)) : fileOps.isUnlocked(folder))
     // A selected item in the folder being shown stands for the whole
     // selection, so Copy, Compress or Delete act on all of it. Computed as
     // the menu opens rather than on a binding to a stale item snapshot.
@@ -182,7 +184,7 @@ FolioMenu {
         onTriggered: fileMenu.renameRequested(fileMenu.target)
     }
     FolioMenuItem {
-        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
+        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles && !fileMenu.unlocked
         text: qsTr("Duplicate")
         keys: "Ctrl+Shift+D"
         onTriggered: fileOps.duplicate(fileMenu.target.path)
@@ -194,7 +196,7 @@ FolioMenu {
         onTriggered: fileOps.copy(fileMenu.paths)
     }
     FolioMenuItem {
-        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
+        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles && !fileMenu.unlocked
         text: qsTr("Cut")
         keys: "Ctrl+X"
         onTriggered: fileOps.cut(fileMenu.paths)
@@ -203,7 +205,7 @@ FolioMenu {
         shown: !fileMenu.trashView && (!fileMenu.forItem || fileMenu.forFolder)
         text: fileMenu.forFolder ? qsTr("Paste Into Folder") : qsTr("Paste")
         keys: fileMenu.forItem ? "" : "Ctrl+V"
-        enabled: fileOps.canPaste
+        enabled: fileOps.canPaste && !fileMenu.unlocked
         onTriggered: fileOps.paste(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
     }
     FolioMenuItem {
@@ -223,7 +225,7 @@ FolioMenu {
     // Archives are extracted, not compressed again.
     readonly property bool archives: !trashView && forItem && forFiles && fileOps.canExtract(paths)
     FolioMenuItem {
-        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles && !fileMenu.archives
+        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles && !fileMenu.archives && !fileMenu.unlocked
         text: qsTr("Compress")
         onTriggered: fileOps.compress(fileMenu.paths)
     }
@@ -343,10 +345,10 @@ FolioMenu {
     // back, and with Shift held it becomes Delete… (Shift+Delete), which
     // deletes for good after asking. In the trash there's only the second.
     FolioMenuItem {
-        readonly property bool forGood: fileMenu.shifted || fileMenu.trashView || fileOps.isUnlocked(fileMenu.folder)
+        readonly property bool forGood: fileMenu.shifted || fileMenu.trashView || fileMenu.unlocked
         shown: fileMenu.forItem && fileMenu.forFiles
         text: forGood ? qsTr("Delete…") : qsTr("Trash")
-        keys: fileMenu.trashView || fileOps.isUnlocked(fileMenu.folder) ? "Delete" : forGood ? "Shift+Delete" : "Delete"
+        keys: fileMenu.trashView || fileMenu.unlocked ? "Delete" : forGood ? "Shift+Delete" : "Delete"
         onTriggered: forGood ? fileMenu.deleteRequested(fileMenu.paths) : fileOps.trash(fileMenu.paths)
     }
 }

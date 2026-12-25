@@ -290,11 +290,7 @@ public:
     // target, loop, permission denied), saying why it can't be opened.
     static QString linkProblem(const QString &path);
     // Opens the file in that app; a sentence saying why not when it can't.
-    static QString openInDefaultApp(const QString &path) { return openInDefaultApp(path, nullptr, {}); }
-    // The same, `unsaved` getting on `context`'s thread why a change the
-    // app made to an unlocked file's copy couldn't be written back.
-    static QString openInDefaultApp(const QString &path, QObject *context,
-                                    const std::function<void(const QString &)> &unsaved);
+    static QString openInDefaultApp(const QString &path);
     // Whether the item at `path` is on the drive `folder` is on.
     static bool sameDrive(const QString &path, const QString &folder);
     // The home trash, where g_file_trash puts things: $XDG_DATA_HOME/Trash.
@@ -378,6 +374,7 @@ private:
     // What a piece of work takes part in beside other panes' (see
     // canStart()): file work, an undo or redo, or changing a drive.
     enum class Lane { Files, History, Drive };
+    void openCopy(const QString &path, const QString &appId);
     // Whether work in `lane` may start beside what every pane has under
     // way: an undo or redo, and a drive's change, alone.
     static bool canStart(Lane lane);

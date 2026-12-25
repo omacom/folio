@@ -6156,7 +6156,8 @@ private slots:
     // what's copied out, and the helper ends with Folio's end of the socket.
     void unlockedFolderGoesThroughItsHelper()
     {
-        QTemporaryDir home, outside, out;
+        QTemporaryDir home, outside, out, data;
+        const auto dataHome = envGuard("XDG_DATA_HOME", QFile::encodeName(data.path()));
         const QString root = home.filePath("vault");
         QVERIFY(QDir().mkpath(root + "/inner"));
         const auto put = [](const QString &path, const QByteArray &data) {
@@ -6255,6 +6256,19 @@ private slots:
         QCOMPARE(changed.count(), 2);
         QCOMPARE(ops.undoName(), QString());
 
+        // Nothing is dropped there, and nothing dragged out of it is moved.
+        QVERIFY(!ops.canDrop({QUrl::fromLocalFile(outside.filePath("other.txt"))}, root));
+        // A copy that can't be made isn't taken for what has its name.
+        {
+            QString why;
+            bool made = true;
+            QVERIFY(!Unlocked::copyOut(root + "/renamed.txt", outside.filePath("other.txt"), &why, {}, nullptr, &made));
+            QVERIFY(!made);
+            QVERIFY(!Unlocked::copyOut(root + "/far", out.filePath("far"), &why, {}, nullptr, &made));
+            QCOMPARE(why, QString("Couldn't copy far."));
+            QVERIFY(!made);
+        }
+
         // Never to the trash, where others could read it.
         ops.trash({root + "/renamed.txt"});
         QCOMPARE(failed.count(), 1);
@@ -6302,6 +6316,35 @@ private slots:
         QCOMPARE(QFileInfo(QFileInfo(copy).absolutePath()).absolutePath(), QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
                      + "/folio-unlocked-" + QString::number(QCoreApplication::applicationPid()));
         QCOMPARE(Unlocked::shareable(out.filePath("renamed.txt"), &problem), out.filePath("renamed.txt"));
+        // The same copy again while nothing changed, and none of a folder,
+        // whose changes couldn't be written back.
+        QCOMPARE(Unlocked::shareable(root + "/renamed.txt", &problem), copy);
+        QVERIFY(Unlocked::shareable(root + "/made", &problem).isEmpty());
+        QCOMPARE(problem, QString("A folder in an unlocked folder can't be opened in another app."));
+
+        // It's made off the window's thread, and can be stopped.
+        {
+            QFile big(root + "/big.bin");
+            QVERIFY(big.open(QIODevice::WriteOnly) && big.resize(qint64(64) << 20));
+        }
+        const auto copied = [&copy](const QString &name) {
+            const QDir copies(QFileInfo(QFileInfo(copy).absolutePath()).absolutePath());
+            for (const QString &folder : copies.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+                if (QFileInfo::exists(copies.filePath(folder + '/' + name)))
+                    return true;
+            return false;
+        };
+        ops.openWith(root + "/big.bin", "folio-nonexistent-app-id.desktop");
+        QCOMPARE(ops.busy(), QString("Opening big.bin…"));
+        ops.cancel();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(!copied("big.bin"));
+        QCOMPARE(failed.count(), 3);
+        ops.openWith(root + "/big.bin", "folio-nonexistent-app-id.desktop");
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(copied("big.bin"));
+        QCOMPARE(failed.count(), 3);
+        QVERIFY(QFile::remove(root + "/big.bin"));
 
         // What the app saves in the copy goes back to the file, whole, with
         // the file's permissions: written into the copy, or as a new file
@@ -6327,20 +6370,63 @@ private slots:
         QVERIFY(std::rename(QFile::encodeName(QFileInfo(edited).absolutePath() + "/4913").constData(),
                             QFile::encodeName(edited).constData()) == 0);
         QTRY_COMPARE(contents(original), QByteArray("put in its place"));
-        struct stat kept;
-        QVERIFY(::stat(QFile::encodeName(original).constData(), &kept) == 0);
-        QCOMPARE(kept.st_mode & 0777, mode_t(0640));
+        struct stat now;
+        QVERIFY(::stat(QFile::encodeName(original).constData(), &now) == 0);
+        QCOMPARE(now.st_mode & 0777, mode_t(0640));
         QCOMPARE(QDir(root).entryList({".folio-*"}, QDir::Files | QDir::Hidden), QStringList());
+        QVERIFY(unsaved.isEmpty());
+
+        // Changed after it was looked at, a file is never written over.
+        {
+            Unlocked::Item before;
+            QVERIFY(Unlocked::stat(original, &before));
+            QFile file(original);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
+            file.write("!");
+            file.close();
+            QFile newer(edited);
+            QVERIFY(newer.open(QIODevice::ReadOnly));
+            QVERIFY(!Unlocked::replace(original, newer.handle(), &before.st));
+            QCOMPARE(errno, ESTALE);
+            QCOMPARE(contents(original), QByteArray("put in its place!"));
+            QVERIFY(Unlocked::stat(original, &before));
+            QVERIFY(Unlocked::replace(original, newer.handle(), &before.st));
+            QCOMPARE(contents(original), QByteArray("put in its place"));
+            Unlocked::Item after;
+            QVERIFY(Unlocked::stat(original, &after));
+            QCOMPARE(before.st.st_ino, after.st.st_ino);
+            QCOMPARE(before.st.st_ctim.tv_nsec, after.st.st_ctim.tv_nsec);
+            QCOMPARE(QDir(root).entryList({".folio-*"}, QDir::Files | QDir::Hidden), QStringList());
+        }
+
+        // Opened by a link to it, or renamed while it's open, it's still the
+        // file that gets what was saved.
+        QVERIFY(QFile::link("renamed.txt", root + "/linked"));
+        const QString linked = Unlocked::shareable(root + "/linked", &problem);
+        QVERIFY2(Unlocked::isCopy(linked), qPrintable(problem));
+        put(linked, "by its link");
+        QTRY_COMPARE(contents(original), QByteArray("by its link"));
+        QVERIFY(QFileInfo(root + "/linked").isSymLink());
+        QVERIFY(QDir(root).mkdir("sub"));
+        put(root + "/sub/first.txt", "first");
+        const QString moved = Unlocked::shareable(root + "/sub/first.txt", &problem, &reporter,
+                                                  [&unsaved](const QString &said) { unsaved << said; });
+        QVERIFY2(Unlocked::isCopy(moved), qPrintable(problem));
+        QCOMPARE(ops.rename(root + "/sub/first.txt", "second.txt"), QString());
+        QCOMPARE(ops.rename(root + "/sub", "sub2"), QString());
+        put(moved, "after the rename");
+        QTRY_COMPARE(contents(root + "/sub2/second.txt"), QByteArray("after the rename"));
         QVERIFY(unsaved.isEmpty());
 
         // A link put in the copy's place isn't followed out.
         QVERIFY(QFile::remove(edited));
         QVERIFY(QFile::link(outside.filePath("other.txt"), edited));
         QTest::qWait(700);
-        QCOMPARE(contents(original), QByteArray("put in its place"));
+        QCOMPARE(contents(original), QByteArray("by its link"));
         QVERIFY(QFile::remove(edited));
 
-        // Nor is a change made to the file meanwhile written over: it's said.
+        // Nor is a change made to the file meanwhile written over: what was
+        // saved in the copy is kept in the user's own files, and it's said.
         {
             QFile file(original);
             QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -6352,9 +6438,21 @@ private slots:
             file.write("too late");
         }
         QTRY_COMPARE(unsaved.size(), 1);
-        QCOMPARE(unsaved.first(), QString("renamed.txt changed in the unlocked folder after it was opened, so the "
-                                          "changes weren't saved there."));
+        const QString kept = data.filePath("folio/unsaved/renamed.txt");
+        QCOMPARE(unsaved.first(), QString("renamed.txt changed in the unlocked folder after it was opened. "
+                                          "Your changes are in %1.").arg(kept));
         QCOMPARE(contents(original), QByteArray("changed meanwhile"));
+        QCOMPARE(contents(kept), QByteArray("too late"));
+        QCOMPARE(QFileInfo(kept).permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        // A later one takes its place, unless the user has changed it.
+        put(edited, "later still");
+        QTRY_COMPARE(contents(kept), QByteArray("later still"));
+        QTRY_COMPARE(unsaved.size(), 2);
+        put(kept, "the user's");
+        put(edited, "and later");
+        QTRY_COMPARE(contents(data.filePath("folio/unsaved/renamed (copy).txt")), QByteArray("and later"));
+        QTRY_COMPARE(unsaved.size(), 3);
+        QCOMPARE(contents(kept), QByteArray("the user's"));
 
         // What's saved just before Folio quits isn't lost, and what's
         // written back is never set-user-ID.
@@ -6368,9 +6466,18 @@ private slots:
         }
         Unlocked::saveCopies();
         QCOMPARE(contents(original), QByteArray("saved at the end"));
-        QVERIFY(::stat(QFile::encodeName(original).constData(), &kept) == 0);
-        QCOMPARE(kept.st_mode & 07777, mode_t(0750));
+        QVERIFY(::stat(QFile::encodeName(original).constData(), &now) == 0);
+        QCOMPARE(now.st_mode & 07777, mode_t(0750));
         QCOMPARE(QDir(root).entryList({".folio-*"}, QDir::Files | QDir::Hidden), QStringList());
+
+        // What can't be written back as Folio quits is kept too, and a
+        // notification says where.
+        put(root + "/quit.txt", "before");
+        const QString quitting = Unlocked::shareable(root + "/quit.txt", &problem, &reporter, [](const QString &) {});
+        QVERIFY2(Unlocked::isCopy(quitting), qPrintable(problem));
+        put(root + "/quit.txt", "changed elsewhere");
+        put(quitting, "saved while quitting");
+        notes.clear();
 
         // Closing Folio's end ends the helper at once, and the copies go.
         QElapsedTimer stopping;
@@ -6380,6 +6487,10 @@ private slots:
         QVERIFY(!Unlocked::covers(root));
         QVERIFY(!QFileInfo::exists(copy));
         QVERIFY(!ops.isUnlocked(root));
+        QCOMPARE(contents(root + "/quit.txt"), QByteArray("changed elsewhere"));
+        QCOMPARE(contents(data.filePath("folio/unsaved/quit.txt")), QByteArray("saved while quitting"));
+        QCOMPARE(notes.size(), 1);
+        QVERIFY(notes.first().body.contains(data.filePath("folio/unsaved/quit.txt")));
     }
 };
 

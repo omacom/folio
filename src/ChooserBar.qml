@@ -39,6 +39,9 @@ Item {
         if (chooser.mode === "directory" && pane.loadedPath !== backend.folder.path)
             return
         const paths = chooser.answer(backend.path, items, nameField.text)
+        // The app asking couldn't read or write there: the folder is
+        // unlocked for this Folio alone.
+        const refuse = () => backend.showMessage(qsTr("Another app can't use an unlocked folder. Copy what it needs out of it first."))
         if (paths.length === 0) {
             // Nothing to answer with yet: a folder typed as the name is gone
             // into, and a folder picked to open is opened.
@@ -51,19 +54,21 @@ Item {
                     if (chooser.folders([here]).length > 0) {
                         backend.navigate(here)
                         nameField.text = ""
+                    } else if (fileOps.isUnlocked(backend.path)) {
+                        refuse()
                     }
                 } else if (backend.goTyped(name)) {
                     nameField.text = ""
                 }
             } else if (pane.current.isDir) {
                 backend.open(pane.current.path)
+            } else if (items.some(path => fileOps.isUnlocked(path))) {
+                refuse()
             }
             return
         }
-        // The app asking couldn't read or write there: the folder is
-        // unlocked for this Folio alone.
         if (paths.some(path => fileOps.isUnlocked(path))) {
-            backend.showMessage(qsTr("Another app can't use an unlocked folder. Copy what it needs out of it first."))
+            refuse()
             return
         }
         // The app names the files it saves, so a folder taking one of those

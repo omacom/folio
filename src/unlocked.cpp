@@ -1,5 +1,7 @@
 #include "unlocked.h"
 #include "unlockprotocol.h"
+#include "fileops.h"
+#include "notifications.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -8,11 +10,13 @@
 #include <QFileSystemWatcher>
 #include <QMutex>
 #include <QWaitCondition>
-#include <QPointer>
 #include <QProcess>
+#include <QSaveFile>
 #include <QSocketNotifier>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QThreadPool>
+#include <QThread>
 #include <QTimer>
 #include <cerrno>
 #include <csignal>
@@ -34,6 +38,8 @@ struct Session {
     // Answered with Ready: until then, nothing is asked. Guarded by
     // sessionsLock.
     bool ready = false;
+    // The folder the helper opened. Another put at its path since isn't it.
+    struct stat folder{};
     // Folio's ends of its socket pairs, the first the helper's own and each
     // of the others a helper of its own, so a long request (a folder deleted
     // with all it holds) doesn't hold up the window's. A connection is used
@@ -60,6 +66,15 @@ QList<std::shared_ptr<Session>> sessions;
 #define FOLIO_UNLOCK_HELPER "/usr/lib/folio/folio-unlock-helper"
 #endif
 
+// Whether the folder at `base` is still the one the helper opened, as far as
+// Folio may look.
+bool stillThere(const Session &session, const QString &base) {
+    struct stat now;
+    if (::stat(QFile::encodeName(base).constData(), &now) != 0)
+        return errno != ENOENT;
+    return now.st_dev == session.folder.st_dev && now.st_ino == session.folder.st_ino;
+}
+
 // Where `path` is in a folder unlocked and ready, from it: empty for the
 // folder itself.
 std::shared_ptr<Session> find(const QString &path, QString *relative) {
@@ -71,14 +86,10 @@ std::shared_ptr<Session> find(const QString &path, QString *relative) {
         if (!session->ready)
             continue;
         for (const QString &base : {session->real, session->shown}) {
-            if (clean == base) {
-                relative->clear();
-                return session;
-            }
-            if (clean.startsWith(base + '/')) {
-                *relative = clean.mid(base.size() + 1);
-                return session;
-            }
+            if ((clean != base && !clean.startsWith(base + '/')) || !stillThere(*session, base))
+                continue;
+            *relative = clean.mid(base.size() + 1);
+            return session;
         }
     }
     return {};
@@ -106,9 +117,12 @@ void lose(const std::shared_ptr<Session> &session) {
     QMetaObject::invokeMethod(Unlocked::instance(), &Unlocked::changed, Qt::QueuedConnection);
 }
 
+// The last idle connection is the window's: work off its thread, however long
+// and however much of it there is, never holds the window up.
 int take(Session &session) {
+    const int spare = QThread::currentThread() == QCoreApplication::instance()->thread() ? 0 : 1;
     QMutexLocker locker(&session.lock);
-    while (!session.ended && session.idle.isEmpty())
+    while (!session.ended && session.idle.size() <= spare)
         session.freed.wait(&session.lock);
     return session.ended ? -1 : session.idle.takeLast();
 }
@@ -116,7 +130,7 @@ int take(Session &session) {
 void giveBack(Session &session, int fd) {
     QMutexLocker locker(&session.lock);
     session.idle << fd;
-    session.freed.wakeOne();
+    session.freed.wakeAll();
 }
 
 // Sends `packet` on `fd`, with a descriptor when `passing` isn't -1, and
@@ -139,7 +153,11 @@ int exchange(int fd, const QByteArray &packet, int passing, const std::function<
         c->cmsg_len = CMSG_LEN(sizeof(int));
         std::memcpy(CMSG_DATA(c), &passing, sizeof passing);
     }
-    if (::sendmsg(fd, &request, MSG_NOSIGNAL) != packet.size())
+    ssize_t written;
+    do
+        written = ::sendmsg(fd, &request, MSG_NOSIGNAL);
+    while (written < 0 && errno == EINTR);
+    if (written != packet.size())
         return -1;
     std::vector<char> buffer(P::maxPacket);
     for (;;) {
@@ -190,10 +208,11 @@ int exchange(int fd, const QByteArray &packet, int passing, const std::function<
     }
 }
 
-// Asks the helper; each 'E' goes to `each`, and a descriptor sent with 'K'
-// to `received`. False with errno set when it fails.
+// Asks the helper, `extra` following the paths; each 'E' goes to `each`, and
+// a descriptor sent with 'K' to `received`. False with errno set when it fails.
 bool ask(const QString &path, char op, const QStringList &more = {},
-         const std::function<void(Unlocked::Item &&)> &each = {}, int *received = nullptr, int passing = -1) {
+         const std::function<void(Unlocked::Item &&)> &each = {}, int *received = nullptr, int passing = -1,
+         const QByteArray &extra = {}) {
     QString relative;
     const auto session = find(path, &relative);
     if (!session) {
@@ -210,6 +229,7 @@ bool ask(const QString &path, char op, const QStringList &more = {},
         }
         packet += QFile::encodeName(otherRelative) + '\0';
     }
+    packet += extra;
     if (packet.size() > P::maxPacket) {
         errno = ENAMETOOLONG;
         return false;
@@ -230,9 +250,15 @@ bool ask(const QString &path, char op, const QStringList &more = {},
     return result == 0;
 }
 
-// The helper's own connection is ready: it starts the others.
+// The helper's own connection is ready: it says which folder it opened, and
+// starts the others.
 bool connectMore(Session &session) {
     const int first = session.all.first();
+    bool known = false;
+    const QByteArray itself{"S\0", 2};
+    if (exchange(first, itself, -1, [&](Unlocked::Item &&item) { session.folder = item.st; known = item.ok; }, nullptr) != 0
+        || !known)
+        return false;
     for (int i = 1; i < connections; ++i) {
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0)
@@ -258,11 +284,11 @@ QString copiesRoot() {
 // Copies left by a Folio whose watch didn't run; a reboot or logout clears
 // them too.
 void sweepCopies() {
-    const QDir runtime(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
+    const QDir runtime(QFileInfo(copiesRoot()).path());
     for (const QString &name : runtime.entryList({"folio-unlocked-*"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool number = false;
         const pid_t pid = name.mid(int(qstrlen("folio-unlocked-"))).toInt(&number);
-        if (number && pid != QCoreApplication::applicationPid() && ::kill(pid, 0) != 0 && errno == ESRCH)
+        if (number && pid > 0 && pid != QCoreApplication::applicationPid() && ::kill(pid, 0) != 0 && errno == ESRCH)
             QDir(runtime.filePath(name)).removeRecursively();
     }
 }
@@ -279,7 +305,11 @@ void watchCopies(const QString &root) {
         const char *argv[] = {"sh", "-c", "read -r _; rm -rf -- \"$1\"", "sh", folder.constData(), nullptr};
         const pid_t pid = ::fork();
         if (pid == 0) {
-            ::dup2(pipe[0], STDIN_FILENO);
+            // Already there when Folio was started without one.
+            if (pipe[0] == STDIN_FILENO)
+                ::fcntl(pipe[0], F_SETFD, 0);
+            else
+                ::dup2(pipe[0], STDIN_FILENO);
             ::execv("/bin/sh", const_cast<char *const *>(argv));
             ::_exit(127);
         }
@@ -291,11 +321,20 @@ void watchCopies(const QString &root) {
 
 // A copy of a file another app was given, whose changes go back to it.
 struct Copy {
-    QString copy, folder, original;
+    QString copy, folder;
+    // Where the file is, followed when Folio renames it. Guarded by
+    // copiesLock.
+    QString original;
     // The original when the copy was made or last written back, the copy
     // then, and the copy when it last couldn't be written back. Guarded by
     // copiesLock.
     struct stat source{}, seen{}, tried{};
+    // Where what couldn't be written back is kept, and that file as Folio
+    // left it: one changed since is left alone. Only save() uses them.
+    QString kept;
+    struct stat keptAs{};
+    // Whether it has been said that it couldn't be. Guarded by copiesLock.
+    bool told = false;
     // The drive Folio's copies are on: a copy found elsewhere (its folder
     // swapped for a link) isn't read, as a drive that never answers would
     // hold Folio up.
@@ -310,10 +349,14 @@ struct Copy {
 QMutex copiesLock;
 QList<std::shared_ptr<Copy>> copies;
 
-bool same(const struct stat &a, const struct stat &b) {
+// But for when its name or permissions last changed.
+bool sameContents(const struct stat &a, const struct stat &b) {
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size
-           && a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
-           && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+           && a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec;
+}
+
+bool same(const struct stat &a, const struct stat &b) {
+    return sameContents(a, b) && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
 }
 
 // One at a time, in the order they're asked for.
@@ -326,55 +369,150 @@ QThreadPool &savers() {
     return *pool;
 }
 
+// Whether what was kept of an earlier change is still as Folio left it.
+bool keptUntouched(const Copy &copy) {
+    struct stat now;
+    return !copy.kept.isEmpty() && ::lstat(QFile::encodeName(copy.kept).constData(), &now) == 0 && same(now, copy.keptAs);
+}
+
+// Keeps what the copy, open as `fd`, holds in the user's own files, in place
+// of an earlier change to it kept there. False when it can't be.
+bool keep(Copy &copy, const QString &name, int fd) {
+    const QString folder = Unlocked::unsavedFolder();
+    QDir().mkpath(folder);
+    ::chmod(QFile::encodeName(folder).constData(), 0700);
+    if (!keptUntouched(copy)) {
+        // A name of its own, taken at once, so nothing there is written over.
+        copy.kept.clear();
+        for (int tries = 0; tries < 16 && copy.kept.isEmpty(); ++tries) {
+            const QString path = folder + '/' + FileOps::freeName(folder, name);
+            const int made = ::open(QFile::encodeName(path).constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (made >= 0) {
+                ::close(made);
+                copy.kept = path;
+            } else if (errno != EEXIST) {
+                return false;
+            }
+        }
+        if (copy.kept.isEmpty() || ::lstat(QFile::encodeName(copy.kept).constData(), &copy.keptAs) != 0)
+            return false;
+    }
+    QFile in;
+    QSaveFile out(copy.kept);
+    bool whole = in.open(fd, QIODevice::ReadOnly) && in.seek(0) && out.open(QIODevice::WriteOnly)
+                 && out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    QByteArray chunk(1 << 20, Qt::Uninitialized);
+    while (whole) {
+        const qint64 read = in.read(chunk.data(), chunk.size());
+        if (read == 0)
+            break;
+        whole = read > 0 && out.write(chunk.constData(), read) == read;
+    }
+    if (whole && out.commit())
+        return ::lstat(QFile::encodeName(copy.kept).constData(), &copy.keptAs) == 0;
+    // The name taken above, with nothing in it.
+    if (copy.keptAs.st_size == 0 && keptUntouched(copy))
+        QFile::remove(copy.kept);
+    copy.kept.clear();
+    return false;
+}
+
+// What couldn't be written back as Folio quits, said once its windows no
+// longer can. Guarded by copiesLock.
+QStringList unsaid;
+
+void notifyUnsaved(const QString &problem) {
+    Notifications::instance()->sendNow({Unlocked::tr("Changes not saved"), problem, true});
+}
+
 // Writes the copy back when it changed since it was last written back. A
 // copy that isn't there (an editor between its steps), isn't a regular file
 // of the user's or is a link waits for its next change. One that couldn't
-// be is said once, and tried again only when it changes or `last`, as Folio
-// quits.
+// be is kept in the user's own files and said once, and tried again only
+// when it changes or `last`, as Folio quits.
 void save(const std::shared_ptr<Copy> &copy, bool last = false) {
-    const int fd = ::open(QFile::encodeName(copy->copy).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    const auto open = [&copy] {
+        return ::open(QFile::encodeName(copy->copy).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    };
+    int fd = open();
+    // The last look gives an editor time for its next step.
+    if (fd < 0 && last && errno == ENOENT) {
+        QThread::msleep(300);
+        fd = open();
+    }
     if (fd < 0)
         return;
+    const auto closing = qScopeGuard([fd] { ::close(fd); });
     struct stat now;
     struct stat source;
+    QString original;
+    bool again, told;
     {
         QMutexLocker locker(&copiesLock);
         if (::fstat(fd, &now) != 0 || !S_ISREG(now.st_mode) || now.st_uid != ::getuid() || now.st_dev != copy->device
-            || same(now, copy->seen) || (!last && same(now, copy->tried))) {
-            ::close(fd);
+            || same(now, copy->seen))
             return;
-        }
+        again = same(now, copy->tried);
+        if (again && !last)
+            return;
+        told = copy->told;
         source = copy->source;
+        original = copy->original;
     }
-    const QString name = QFileInfo(copy->original).fileName();
-    const auto couldnt = [&name] {
-        return Unlocked::tr("Couldn't save %1 in the unlocked folder: %2")
-            .arg(name, QString::fromLocal8Bit(::strerror(errno)));
-    };
-    QString problem;
-    Unlocked::Item item;
-    if (!Unlocked::stat(copy->original, &item) || !item.ok)
-        problem = couldnt();
-    else if (!same(item.st, source))
-        problem = Unlocked::tr("%1 changed in the unlocked folder after it was opened, so the changes weren't saved there.")
-                      .arg(name);
-    else if (!Unlocked::replace(copy->original, fd))
-        problem = couldnt();
-    else if (Unlocked::stat(copy->original, &item) && item.ok) {
+    if (Unlocked::replace(original, fd, &source)) {
+        // What was kept of an earlier change is in the file by now.
+        if (keptUntouched(*copy))
+            QFile::remove(copy->kept);
+        copy->kept.clear();
         QMutexLocker locker(&copiesLock);
-        copy->source = item.st;
+        copy->source = source;
+        copy->seen = now;
+        return;
     }
-    ::close(fd);
+    const int why = errno;
+    // Still being written: its next change is waited for.
+    if (why == EAGAIN && !last)
+        return;
+    if (again && told && !copy->kept.isEmpty())
+        return;
+    const QString name = QFileInfo(original).fileName();
+    QString where = copy->copy;
+    if (keep(*copy, name, fd)) {
+        where = copy->kept;
+    } else if (last) {
+        // Nowhere else to put it: it's left where it is, out of what goes
+        // with Folio.
+        const QString left = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/folio-unsaved-"
+                             + QString::number(QCoreApplication::applicationPid()) + '-' + QFileInfo(copy->folder).fileName();
+        if (::rename(QFile::encodeName(copy->folder).constData(), QFile::encodeName(left).constData()) == 0)
+            where = left + '/' + QFileInfo(copy->copy).fileName();
+    }
+    const QString problem =
+        why == ESTALE
+            ? Unlocked::tr("%1 changed in the unlocked folder after it was opened. Your changes are in %2.").arg(name, where)
+            : Unlocked::tr("Couldn't save %1 in the unlocked folder: %2. Your changes are in %3.")
+                  .arg(name, qt_error_string(why), where);
     {
         QMutexLocker locker(&copiesLock);
-        (problem.isEmpty() ? copy->seen : copy->tried) = now;
+        copy->tried = now;
+        // As Folio quits, stopAll() says it.
+        copy->told = last;
+        if (last) {
+            unsaid << problem;
+            return;
+        }
     }
     // Said on the main thread, where the context lives, if it still does.
-    if (!problem.isEmpty() && copy->unsaved)
-        QMetaObject::invokeMethod(Unlocked::instance(), [context = copy->context, unsaved = copy->unsaved, problem] {
-            if (context)
-                unsaved(problem);
-        });
+    QMetaObject::invokeMethod(Unlocked::instance(), [copy, problem] {
+        {
+            QMutexLocker locker(&copiesLock);
+            copy->told = true;
+        }
+        if (copy->context && copy->unsaved)
+            copy->unsaved(problem);
+        else
+            notifyUnsaved(problem);
+    });
 }
 
 QFileSystemWatcher *copyWatcher() {
@@ -396,16 +534,26 @@ QFileSystemWatcher *copyWatcher() {
 // On the main thread: the copy's folder is watched for an editor that
 // writes a new file in its place, and the copy for one that writes into it.
 void watch(const std::shared_ptr<Copy> &copy) {
+    // Folio may have begun to quit since it was made.
+    {
+        QMutexLocker locker(&copiesLock);
+        if (!copies.contains(copy))
+            return;
+    }
     copy->settle = new QTimer(Unlocked::instance());
     copy->settle->setSingleShot(true);
     copy->settle->setInterval(300);
     QObject::connect(copy->settle, &QTimer::timeout, Unlocked::instance(), [copy] {
-        // A new file in its place isn't watched yet.
+        // A new file in its place isn't watched yet: the watch may still be
+        // on the one before.
+        copyWatcher()->removePath(copy->copy);
         if (QFileInfo::exists(copy->copy))
             copyWatcher()->addPath(copy->copy);
         savers().start([copy] { save(copy); });
     });
     copyWatcher()->addPaths({copy->folder, copy->copy});
+    // What changed before it was watched.
+    copy->settle->start();
 }
 
 // Whether something is tracing Folio, which could read what it shows.
@@ -441,6 +589,17 @@ void Unlocked::start(const QString &shown, const QString &real, QObject *context
         if (guard)
             done(problem, dismissed);
     };
+    // Being unlocked from another window: that one's password is enough, and
+    // changed() says when it's ready.
+    {
+        QMutexLocker locker(&sessionsLock);
+        for (const auto &session : std::as_const(sessions))
+            if (session->real == QDir::cleanPath(real) && !session->ready) {
+                locker.unlock();
+                answer({}, true);
+                return;
+            }
+    }
     const QString helper = QStringLiteral(FOLIO_UNLOCK_HELPER);
     if (command.isEmpty()) {
         if (const QString problem = untrusted(helper); !problem.isEmpty()) {
@@ -483,7 +642,9 @@ void Unlocked::start(const QString &shown, const QString &real, QObject *context
     process->setStandardOutputFile(QProcess::nullDevice());
     // The helper's end of the pair becomes its standard input, the one
     // descriptor pkexec passes on; everything else of Folio's closes.
-    const int theirs = pair[1];
+    // It's above the three standard ones, which QProcess sets up first.
+    const int theirs = ::fcntl(pair[1], F_DUPFD_CLOEXEC, 3);
+    ::close(pair[1]);
     process->setChildProcessModifier([theirs] { ::dup2(theirs, STDIN_FILENO); });
 
     auto *notifier = new QSocketNotifier(pair[0], QSocketNotifier::Read, process);
@@ -504,10 +665,11 @@ void Unlocked::start(const QString &shown, const QString &real, QObject *context
                 QMutexLocker locker(&sessionsLock);
                 session->ready = true;
             }
+            emit instance()->changed();
             answer({}, false);
             return;
         }
-        if (size > 0 && packet[0] == P::Failed) {
+        if (size == ssize_t(sizeof packet) && packet[0] == P::Failed) {
             std::int32_t error;
             std::memcpy(&error, packet + 1, sizeof error);
             answer(QString::fromLocal8Bit(::strerror(error)), false);
@@ -546,7 +708,7 @@ void Unlocked::start(const QString &shown, const QString &real, QObject *context
 
 QString Unlocked::untrusted(const QString &path) {
     struct stat st;
-    if (::lstat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISREG(st.st_mode))
+    if (!path.startsWith('/') || ::lstat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISREG(st.st_mode))
         return tr("%1 isn't installed.").arg(path);
     for (QString at = path;; at = QFileInfo(at).path()) {
         if (::lstat(QFile::encodeName(at).constData(), &st) != 0 || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))
@@ -595,10 +757,27 @@ bool Unlocked::makeFolder(const QString &path) {
 }
 
 bool Unlocked::rename(const QString &from, const QString &to) {
-    const bool renamed = ask(from, P::Rename, {to});
-    if (renamed)
-        emit instance()->changed();
-    return renamed;
+    if (!ask(from, P::Rename, {to}))
+        return false;
+    // What's open in another app goes on being written back, where it is now.
+    const QString was = QDir::cleanPath(from), now = QDir::cleanPath(to);
+    Item item;
+    const bool known = stat(now, &item) && item.ok;
+    {
+        QMutexLocker locker(&copiesLock);
+        for (const auto &copy : std::as_const(copies)) {
+            if (copy->original.startsWith(was + '/'))
+                copy->original = now + copy->original.mid(was.size());
+            if (copy->original != was)
+                continue;
+            copy->original = now;
+            // Renaming it isn't a change to what it holds.
+            if (known && sameContents(item.st, copy->source))
+                copy->source = item.st;
+        }
+    }
+    emit instance()->changed();
+    return true;
 }
 
 bool Unlocked::remove(const QString &path) {
@@ -608,8 +787,9 @@ bool Unlocked::remove(const QString &path) {
     return removed;
 }
 
-bool Unlocked::replace(const QString &path, int fd) {
-    const bool replaced = ask(path, P::Replace, {}, {}, nullptr, fd);
+bool Unlocked::replace(const QString &path, int fd, struct stat *known) {
+    const QByteArray expected(reinterpret_cast<const char *>(known), sizeof *known);
+    const bool replaced = ask(path, P::Replace, {}, [known](Item &&item) { *known = item.st; }, nullptr, fd, expected);
     if (replaced)
         emit instance()->changed();
     return replaced;
@@ -637,7 +817,9 @@ bool Unlocked::open(QFile &file, const QString &path) {
 }
 
 bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, const std::function<bool()> &stop,
-                       std::atomic<qint64> *bytes) {
+                       std::atomic<qint64> *bytes, bool *made) {
+    if (made)
+        *made = false;
     const QString name = QFileInfo(from).fileName();
     Item item;
     if (!stat(from, &item) || !item.ok) {
@@ -651,11 +833,14 @@ bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, c
             *error = QObject::tr("Couldn't read %1.").arg(name);
             return false;
         }
-        // Private while it fills, then with the folder's own permissions.
+        // The user's alone, as is each file: the folder it comes out of kept
+        // everyone else away from it, whatever its own permissions.
         if (::mkdir(QFile::encodeName(to).constData(), 0700) != 0) {
             *error = QObject::tr("Couldn't create %1.").arg(QFileInfo(to).fileName());
             return false;
         }
+        if (made)
+            *made = true;
         for (const Item &inside : std::as_const(items)) {
             if (stop && stop())
                 return false;
@@ -667,14 +852,21 @@ bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, c
                 || (!S_ISDIR(inside.st.st_mode) && !S_ISREG(inside.st.st_mode)))
                 continue;
             const QString itemName = QFile::decodeName(inside.name);
+            // A name that can't be read as text would be another item's.
+            if (QFile::encodeName(itemName) != inside.name) {
+                *error = QObject::tr("Couldn't copy %1.").arg(itemName);
+                return false;
+            }
             if (!copyOut(from + '/' + itemName, to + '/' + itemName, error, stop, bytes))
                 return false;
         }
-        ::chmod(QFile::encodeName(to).constData(), (mode & 07777) | S_IRWXU);
         return true;
     }
-    if (!S_ISREG(mode))
-        return true;
+    // A link that leads out or nowhere, or something that isn't a file.
+    if (!S_ISREG(mode)) {
+        *error = QObject::tr("Couldn't copy %1.").arg(name);
+        return false;
+    }
     QFile in;
     if (!open(in, from)) {
         *error = QObject::tr("Couldn't read %1.").arg(name);
@@ -685,8 +877,6 @@ bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, c
         *error = QObject::tr("Couldn't create %1.").arg(QFileInfo(to).fileName());
         return false;
     }
-    // The owner's alone until it's whole, then as private as the original,
-    // and always the user's to read and change.
     out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     QByteArray chunk(1 << 20, Qt::Uninitialized);
     for (;;) {
@@ -710,12 +900,19 @@ bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, c
         *error = QObject::tr("Couldn't copy %1.").arg(name);
         return false;
     }
-    ::fchmod(out.handle(), (mode & 0777) | S_IRUSR | S_IWUSR);
+    ::fchmod(out.handle(), (mode & S_IXUSR) | S_IRUSR | S_IWUSR);
+    if (made)
+        *made = true;
     return true;
 }
 
-QString Unlocked::shareable(const QString &path, QString *problem, QObject *context,
-                            const std::function<void(const QString &)> &unsaved) {
+QString Unlocked::unsavedFolder() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/folio/unsaved";
+}
+
+QString Unlocked::shareable(const QString &path, QString *problem, const QPointer<QObject> &context,
+                            const std::function<void(const QString &)> &unsaved, const std::function<bool()> &stop,
+                            std::atomic<qint64> *bytes) {
     if (!covers(path))
         return path;
     // As it was before it's copied: a change made to it meanwhile isn't
@@ -725,9 +922,28 @@ QString Unlocked::shareable(const QString &path, QString *problem, QObject *cont
         *problem = QObject::tr("Couldn't read %1.").arg(QFileInfo(path).fileName());
         return {};
     }
-    sweepCopies();
+    // Changes to what's in a folder's copy couldn't all be written back.
+    if (S_ISDIR(original.st.st_mode)) {
+        *problem = tr("A folder in an unlocked folder can't be opened in another app.");
+        return {};
+    }
+    // Opened before, and neither it nor its copy changed since: the same copy.
+    {
+        QMutexLocker locker(&copiesLock);
+        struct stat now;
+        for (const auto &copy : std::as_const(copies))
+            if (copy->original == QDir::cleanPath(path) && same(copy->source, original.st)
+                && ::lstat(QFile::encodeName(copy->copy).constData(), &now) == 0 && same(now, copy->seen))
+                return copy->copy;
+    }
     const QString root = copiesRoot();
     QDir().mkpath(root);
+    // The runtime folder is small, and other apps need it too.
+    if (QStorageInfo(root).bytesAvailable() / 2 < original.st.st_size) {
+        *problem = tr("There isn't enough free space to open %1.").arg(QFileInfo(path).fileName());
+        return {};
+    }
+    sweepCopies();
     ::chmod(QFile::encodeName(root).constData(), 0700);
     watchCopies(root);
     // Each in a folder of its own, so the copy keeps the file's name.
@@ -738,14 +954,14 @@ QString Unlocked::shareable(const QString &path, QString *problem, QObject *cont
     }
     const QString copy = QFile::decodeName(folder) + '/' + QFileInfo(path).fileName();
     QString error;
-    if (!copyOut(path, copy, &error)) {
+    if (!copyOut(path, copy, &error, stop, bytes)) {
         QDir(QFile::decodeName(folder)).removeRecursively();
         *problem = error;
         return {};
     }
-    // A file, not a link to one: its changes go back to it.
+    // Its changes go back to it.
     struct stat made;
-    if (S_ISREG(original.st.st_mode) && !original.link && ::lstat(QFile::encodeName(copy).constData(), &made) == 0) {
+    if (S_ISREG(original.st.st_mode) && ::lstat(QFile::encodeName(copy).constData(), &made) == 0) {
         auto watched = std::make_shared<Copy>();
         watched->copy = copy;
         watched->folder = QFile::decodeName(folder);
@@ -772,7 +988,7 @@ void Unlocked::saveCopies() {
     }
     // After what's under way, each once more. A few seconds at most: ending
     // the helpers then ends what's still being written, which leaves the
-    // file as it was.
+    // file as it was, and the change is kept in the user's own files.
     for (const auto &copy : std::as_const(all))
         savers().start([copy] { save(copy, true); });
     savers().waitForDone(5000);
@@ -785,16 +1001,6 @@ bool Unlocked::isCopy(const QString &path) {
 void Unlocked::stopAll() {
     // What was saved in another app a moment ago isn't lost.
     saveCopies();
-    QList<std::shared_ptr<Copy>> forgotten;
-    {
-        QMutexLocker locker(&copiesLock);
-        forgotten.swap(copies);
-    }
-    for (const auto &copy : std::as_const(forgotten)) {
-        delete copy->settle;
-        copy->settle = nullptr;
-        copyWatcher()->removePaths({copy->copy, copy->folder});
-    }
     QList<std::shared_ptr<Session>> ended;
     {
         QMutexLocker locker(&sessionsLock);
@@ -804,13 +1010,33 @@ void Unlocked::stopAll() {
     // with a request under way.
     for (const auto &session : std::as_const(ended))
         end(*session);
+    // What couldn't be written back in time is kept before the copies go.
+    savers().waitForDone();
+    QList<std::shared_ptr<Copy>> forgotten;
+    QStringList problems;
+    {
+        QMutexLocker locker(&copiesLock);
+        forgotten.swap(copies);
+        problems.swap(unsaid);
+    }
+    for (const auto &copy : std::as_const(forgotten)) {
+        delete copy->settle;
+        copy->settle = nullptr;
+        copyWatcher()->removePaths({copy->copy, copy->folder});
+    }
     // One still asking for the password is let go of: pkexec, still the
     // user's, is stopped, and a helper it starts finds its socket closed.
     for (QProcess *process : instance()->findChildren<QProcess *>()) {
         process->disconnect();
         process->kill();
-        process->waitForFinished(1000);
-        delete process;
+        // One root already runs can't be stopped: it goes with Folio, which
+        // doesn't wait for it.
+        if (process->waitForFinished(1000))
+            delete process;
+        else
+            process->setParent(nullptr);
     }
     QDir(copiesRoot()).removeRecursively();
+    for (const QString &problem : std::as_const(problems))
+        notifyUnsaved(problem);
 }
