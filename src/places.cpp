@@ -85,19 +85,19 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
     return pinned;
 }
 
-// Whether `device` is a real block device (not loop, zram, or a USB bus node).
-bool isBlockDevice(const QString &device) {
-    return device.startsWith("/dev/") && !device.startsWith("/dev/loop")
+// Include optical images attached through a loop device, but no other loops.
+bool isBlockDevice(const QString &device, const QString &type) {
+    return device.startsWith("/dev/") && (!device.startsWith("/dev/loop") || Disks::isDiscImage(type))
            && !device.startsWith("/dev/zram") && !device.startsWith("/dev/bus/");
 }
 
 // Whether a mount could be a physical drive to show in the sidebar: a real
-// block device (not loop or zram), not a pseudo-filesystem, and not mounted
+// block device or disc image, not a pseudo-filesystem, and not mounted
 // where the system lives.
 bool isPhysicalMount(const QString &root, const QString &device, const QString &type) {
     static const QStringList pseudo{"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "fuse.portal",
                                     "fuse.gvfsd-fuse", "efivarfs", "autofs"};
-    return isBlockDevice(device) && !Disks::isSystemMount(root) && !pseudo.contains(type);
+    return isBlockDevice(device, type) && !Disks::isSystemMount(root) && !pseudo.contains(type);
 }
 
 // Whether two device paths name the same block device (directly, or through
@@ -583,7 +583,7 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
     // mount/unmount transitions.
     QSet<QString> seenVolumes;
     for (const Mount &m : mounts) {
-        if (!m.root.isEmpty() || m.filesystem.isEmpty() || !isBlockDevice(m.device)
+        if (!m.root.isEmpty() || m.filesystem.isEmpty() || !isBlockDevice(m.device, m.type)
             || hasDevice(m.device) || seenVolumes.contains(m.filesystem))
             continue;
         seenDevices << m.device;
@@ -655,7 +655,7 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                 continue;
             }
             if (volume.mounts.isEmpty()) {
-                if (volume.block.isEmpty() || !isBlockDevice(volume.device) || isMountedDevice(volume.device))
+                if (volume.block.isEmpty() || !isBlockDevice(volume.device, volume.type) || isMountedDevice(volume.device))
                     continue;
                 QString label = volume.label;
                 if (label.isEmpty() && unlabeledCount == 1) {
@@ -721,6 +721,9 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
     std::sort(extra.begin(), extra.end(),
               [](const Mount &a, const Mount &b) { return a.root.size() < b.root.size(); });
     for (Mount mount : extra) {
+        // Only UDisks confirms that the loop itself is read-only, not just its filesystem.
+        if (mount.device.startsWith("/dev/loop"))
+            continue;
         const QString root = QDir::cleanPath(mount.root);
         mount.root = root;
         const auto top = byRoot.constFind(root);
@@ -766,7 +769,8 @@ QList<Places::Mount> Places::readMounts() {
         // Skip pseudo, non-block and system mounts before calling
         // isReady()/bytesAvailable(), so a network filesystem cannot
         // hold up the sidebar.
-        if (!isPhysicalMount(root, device, type) || !v.isValid() || !v.isReady())
+        if (!isPhysicalMount(root, device, type) || !v.isValid() || !v.isReady()
+            || (device.startsWith("/dev/loop") && !v.isReadOnly()))
             continue;
         Mount mount{root, device, type, v.name()};
         // A read-only medium (an installer image, a DVD) has nothing

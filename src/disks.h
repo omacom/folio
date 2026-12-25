@@ -169,6 +169,7 @@ public:
     using Objects = QMap<QString, QMap<QString, QVariantMap>>;
     static Objects decodeObjects(const QDBusArgument &managedObjects);
     static QList<Disk> parse(const Objects &objects);
+    static bool isDiscImage(const QString &type) { return type == "iso9660" || type == "udf"; }
 
     // Whether a filesystem mounted at `root` is part of the system itself
     // (/, /boot, /home…), which no drive menu may touch.
