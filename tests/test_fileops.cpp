@@ -6684,27 +6684,46 @@ private slots:
         put(root + "/only.txt", "before");
         const QString only = Unlocked::shareable(root + "/only.txt", &problem, &reporter, [](const QString &) {});
         QVERIFY2(Unlocked::isCopy(only), qPrintable(problem));
-        put(root + "/only.txt", "changed elsewhere");
-        put(only, "the only one");
         // Nor is one that can't be read cleared up.
         put(root + "/shut.txt", "before");
         const QString shut = Unlocked::shareable(root + "/shut.txt", &problem, &reporter, [](const QString &) {});
         QVERIFY2(Unlocked::isCopy(shut), qPrintable(problem));
         put(shut, "saved, then shut");
         QVERIFY(::chmod(QFile::encodeName(shut).constData(), 0) == 0);
+        // Nor one with a later edit than what's kept of it.
+        put(root + "/later.txt", "before");
+        QStringList saidLater;
+        const QString later = Unlocked::shareable(root + "/later.txt", &problem, &reporter,
+                                                  [&saidLater](const QString &said) { saidLater << said; });
+        QVERIFY2(Unlocked::isCopy(later), qPrintable(problem));
+        put(root + "/later.txt", "changed elsewhere");
+        put(later, "the first edit");
+        QTRY_COMPARE(contents(data.filePath("folio/unsaved/later.txt")), QByteArray("the first edit"));
+        QTRY_COMPARE(saidLater.size(), 1);
         put(data.filePath("file"), "");
         qputenv("XDG_DATA_HOME", QFile::encodeName(data.filePath("file")));
+        put(root + "/only.txt", "changed elsewhere");
+        put(only, "the only one");
+        put(later, "the second edit");
+        // Marked as soon as it can't be kept, in case Folio doesn't get to
+        // quit.
+        for (const QString &path : {only, later})
+            QTRY_VERIFY(::stat(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), &now) == 0 && (now.st_mode & S_ISVTX));
+        QTRY_COMPARE(saidLater.size(), 2);
         notes.clear();
         Unlocked::stopAll();
         QCOMPARE(contents(only), QByteArray("the only one"));
+        QCOMPARE(contents(later), QByteArray("the second edit"));
         QVERIFY(QFileInfo::exists(shut));
-        QCOMPARE(notes.size(), 2);
-        for (const QString &path : {only, shut})
+        QCOMPARE(notes.size(), 3);
+        for (const QString &path : {only, shut, later})
             QVERIFY(std::any_of(notes.cbegin(), notes.cend(), [&path](const auto &note) { return note.body.contains(path); }));
-        // Nothing clears it up later either: it's marked.
+        // Nothing clears it up later either: each is marked, and nothing else
+        // is left.
         const QString left = QFileInfo(QFileInfo(only).absolutePath()).absolutePath();
-        QCOMPARE(QDir(left).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 2);
-        QVERIFY(::stat(QFile::encodeName(left).constData(), &now) == 0 && (now.st_mode & S_ISVTX));
+        QCOMPARE(QDir(left).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 3);
+        for (const QString &path : {only, shut, later})
+            QVERIFY(::stat(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), &now) == 0 && (now.st_mode & S_ISVTX));
         QVERIFY(QDir(left).removeRecursively());
     }
 };

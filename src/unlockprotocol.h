@@ -43,7 +43,8 @@ enum : char {
 // An item, followed by its name in an 'E' packet. `st` is what it leads to
 // for a link (`link`) that stays inside the folder; for one that doesn't,
 // or leads nowhere, it's the link itself and `linkError` says why it wasn't
-// followed. `ok` is 0 when not even that could be read.
+// followed. What's mounted in the folder is one with EXDEV, and nothing else
+// about it is known. `ok` is 0 when not even that could be read.
 struct Item {
     struct stat st;
     std::int32_t ok;

@@ -20,6 +20,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <linux/capability.h>
 #include <linux/openat2.h>
 #include <pwd.h>
 #include <sys/fsuid.h>
@@ -201,6 +202,7 @@ P::Item itemAt(int dir, const std::string &folder, const char *name) {
         // Something mounted here: a folder that can't be entered. It isn't
         // asked about, as a drive that never answers would hold this up.
         item.ok = 1;
+        item.linkError = EXDEV;
         item.st.st_mode = S_IFDIR;
         return item;
     }
@@ -316,6 +318,17 @@ bool open(const std::string &path) {
     return sent;
 }
 
+// Takes back what setfsuid() to anyone but root gives up: the right to work
+// in a folder whatever its permissions.
+bool overridePermissions() {
+    __user_cap_header_struct header{_LINUX_CAPABILITY_VERSION_3, 0};
+    __user_cap_data_struct data[_LINUX_CAPABILITY_U32S_3] = {};
+    if (::syscall(SYS_capget, &header, data) != 0)
+        return false;
+    data[0].effective |= data[0].permitted & (1u << CAP_DAC_OVERRIDE);
+    return ::syscall(SYS_capset, &header, data) == 0;
+}
+
 bool makeFolder(const std::string &path) {
     std::string leaf;
     const int parent = parentOf(path, &leaf);
@@ -332,7 +345,8 @@ bool makeFolder(const std::string &path) {
         const mode_t mask = ::umask(0);
         ::setfsgid(st.st_gid);
         ::setfsuid(st.st_uid);
-        if (user == 0 && (uid_t(::setfsuid(uid_t(-1))) != st.st_uid || gid_t(::setfsgid(gid_t(-1))) != st.st_gid))
+        if (user == 0 && (uid_t(::setfsuid(uid_t(-1))) != st.st_uid || gid_t(::setfsgid(gid_t(-1))) != st.st_gid
+                          || !overridePermissions()))
             error = EPERM;
         else if (::mkdirat(parent, leaf.c_str(), (st.st_mode & 0777) | S_IRWXU) != 0)
             error = errno;

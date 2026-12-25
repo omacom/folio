@@ -313,11 +313,21 @@ QString copiesRoot() {
     return copiesRootMade;
 }
 
-// Sticky, it holds the only copy of an edit, and nothing clears it up. Said
-// by its permissions, as a full drive has no room for a file that says so.
-bool holdsEdits(const QString &root) {
+// A copy's folder, or one of copies, that holds the only copy of an edit is
+// sticky, and nothing clears it up. Said by its permissions, as a full drive
+// has no room for a file that says so.
+bool holdsEdits(const QString &folder) {
     struct stat st;
-    return ::lstat(QFile::encodeName(root).constData(), &st) == 0 && (st.st_mode & S_ISVTX);
+    return ::lstat(QFile::encodeName(folder).constData(), &st) == 0 && (st.st_mode & S_ISVTX);
+}
+
+// Removes a folder of copies but for those that hold an edit.
+void clearCopies(const QString &root) {
+    const QDir dir(root);
+    for (const QString &name : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden))
+        if (!holdsEdits(dir.filePath(name)))
+            QDir(dir.filePath(name)).removeRecursively();
+    ::rmdir(QFile::encodeName(root).constData());
 }
 
 // Copies left by a Folio whose watch didn't run; a reboot or logout clears
@@ -328,8 +338,9 @@ void sweepCopies(const QString &runtime) {
         bool number = false;
         const pid_t pid = name.section('-', 2, 2).toInt(&number);
         if (number && pid > 0 && pid != QCoreApplication::applicationPid() && ::kill(pid, 0) != 0 && errno == ESRCH
-            && !holdsEdits(dir.filePath(name)))
-            QDir(dir.filePath(name)).removeRecursively();
+            // As a Folio before this one said it holds an edit.
+            && !holdsEdits(dir.filePath(name)) && !QFileInfo::exists(dir.filePath(name + "/keep")))
+            clearCopies(dir.filePath(name));
     }
 }
 
@@ -340,7 +351,7 @@ void watchCopies(const QString &root) {
     if (::pipe2(pipe, O_CLOEXEC) != 0)
         return;
     const QByteArray folder = QFile::encodeName(root);
-    const char *argv[] = {"sh", "-c", "read -r _; [ -k \"$1\" ] || rm -rf -- \"$1\"", "sh", folder.constData(), nullptr};
+    const char *argv[] = {"sh", "-c", "read -r _; for d in \"$1\"/*; do [ -k \"$d\" ] || rm -rf -- \"$d\"; done; rmdir -- \"$1\" 2>/dev/null", "sh", folder.constData(), nullptr};
     const pid_t pid = ::fork();
     if (pid == 0) {
         // Already there when Folio was started without one.
@@ -385,6 +396,8 @@ struct Copy {
     // left it: one changed since is left alone. Only save() uses them.
     QString kept;
     struct stat keptAs{};
+    // The copy when it was kept there.
+    struct stat keptOf{};
     // Whether it has been said that it couldn't be. Guarded by copiesLock.
     bool told = false;
     // It's the only place a change is, so it outlives Folio. Only stay() and
@@ -430,6 +443,21 @@ bool keptUntouched(const Copy &copy) {
     return !copy.kept.isEmpty() && ::lstat(QFile::encodeName(copy.kept).constData(), &now) == 0 && same(now, copy.keptAs);
 }
 
+// Whether what's open as `fd` is the user's alone. Where a drive or server
+// keeps no permissions of its own, what they're said to be is no promise.
+bool onlyTheUsers(int fd) {
+    struct stat st;
+    struct statfs drive;
+    if (fd < 0 || ::fstat(fd, &st) != 0 || ::fstatfs(fd, &drive) != 0)
+        return false;
+    // exFAT, NTFS (both drivers) and SMB 2, which linux/magic.h may not name.
+    constexpr quint32 without[] = {MSDOS_SUPER_MAGIC, 0x2011BAB0, 0x5346544E, 0x7366746E, SMB_SUPER_MAGIC,
+                                   0xFF534D42, 0xFE534D42, V9FS_MAGIC, 0x65735546 /* FUSE */};
+    if (std::find(std::begin(without), std::end(without), quint32(drive.f_type)) != std::end(without))
+        return false;
+    return st.st_uid == ::getuid() && !(st.st_mode & (S_IRWXG | S_IRWXO));
+}
+
 int move(const QString &from, const QString &to, unsigned flags) {
     return ::syscall(SYS_renameat2, AT_FDCWD, QFile::encodeName(from).constData(), AT_FDCWD, QFile::encodeName(to).constData(), flags) == 0
                ? 0 : errno;
@@ -464,6 +492,12 @@ bool keep(Copy &copy, const QString &name, int fd) {
     const int out = ::mkostemp(written.data(), O_CLOEXEC);
     if (out < 0)
         return false;
+    // As private as the folder it came from, or not there.
+    if (!onlyTheUsers(out)) {
+        ::close(out);
+        ::unlink(written.constData());
+        return false;
+    }
     const QString temporary = QFile::decodeName(written);
     QByteArray chunk(1 << 20, Qt::Uninitialized);
     bool whole = true;
@@ -509,10 +543,13 @@ void notifyUnsaved(const QString &problem) {
     Notifications::instance()->sendNow({Unlocked::tr("Changes not saved"), problem, true});
 }
 
-// Leaves the copy where it is, as Folio quits: what it holds is nowhere else.
-void stay(Copy &copy) {
-    copy.stays = true;
-    ::chmod(QFile::encodeName(copiesRoot()).constData(), 01700);
+// Marks whether the copy holds what's nowhere else: it then stays where it is,
+// however Folio ends.
+void stay(Copy &copy, bool stays) {
+    if (copy.stays == stays)
+        return;
+    copy.stays = stays;
+    ::chmod(QFile::encodeName(copy.folder).constData(), stays ? 01700 : 0700);
 }
 
 // Writes the copy back when it changed since it was last written back. A
@@ -534,7 +571,7 @@ void save(const std::shared_ptr<Copy> &copy, bool last = false) {
         const int why = errno;
         // It's there but can't be read, so what it holds can't be told.
         if (last && why != ENOENT && why != ELOOP) {
-            stay(*copy);
+            stay(*copy, true);
             QMutexLocker locker(&copiesLock);
             unsaid << Unlocked::tr("Couldn't save %1 in the unlocked folder: %2. Your changes are in %3.")
                           .arg(QFileInfo(copy->original).fileName(), qt_error_string(why), copy->copy);
@@ -563,6 +600,7 @@ void save(const std::shared_ptr<Copy> &copy, bool last = false) {
         if (keptUntouched(*copy))
             QFile::remove(copy->kept);
         copy->kept.clear();
+        stay(*copy, false);
         QMutexLocker locker(&copiesLock);
         copy->source = source;
         copy->seen = now;
@@ -572,16 +610,17 @@ void save(const std::shared_ptr<Copy> &copy, bool last = false) {
     // Still being written: its next change is waited for.
     if (why == EAGAIN && !last)
         return;
-    if (again && told && keptUntouched(*copy))
+    if (again && told && same(now, copy->keptOf) && keptUntouched(*copy))
         return;
     const QString name = QFileInfo(original).fileName();
     QString where = copy->copy;
-    if (keep(*copy, name, fd)) {
+    const bool isKept = keep(*copy, name, fd);
+    if (isKept) {
         where = copy->kept;
-    } else if (last) {
-        // Nowhere else to put it.
-        stay(*copy);
+        copy->keptOf = now;
     }
+    // With nowhere else to put it, it's left.
+    stay(*copy, !isKept);
     const QString problem =
         why == ESTALE
             ? Unlocked::tr("%1 changed in the unlocked folder after it was opened. Your changes are in %2.").arg(name, where)
@@ -1035,21 +1074,6 @@ bool Unlocked::open(QFile &file, const QString &path) {
     return false;
 }
 
-// Whether what's open as `fd` is the user's alone. Where a drive or server
-// keeps no permissions of its own, what they're said to be is no promise.
-static bool onlyTheUsers(int fd) {
-    struct stat st;
-    struct statfs drive;
-    if (fd < 0 || ::fstat(fd, &st) != 0 || ::fstatfs(fd, &drive) != 0)
-        return false;
-    // exFAT, NTFS (both drivers) and SMB 2, which linux/magic.h may not name.
-    constexpr quint32 without[] = {MSDOS_SUPER_MAGIC, 0x2011BAB0, 0x5346544E, 0x7366746E, SMB_SUPER_MAGIC,
-                                   0xFF534D42, 0xFE534D42, V9FS_MAGIC, 0x65735546 /* FUSE */};
-    if (std::find(std::begin(without), std::end(without), quint32(drive.f_type)) != std::end(without))
-        return false;
-    return st.st_uid == ::getuid() && !(st.st_mode & (S_IRWXG | S_IRWXO));
-}
-
 // Removes what was made at `path`, open as `fd`, unless its name is
 // another's by now.
 static void unmake(const QString &path, int fd) {
@@ -1134,6 +1158,16 @@ bool Unlocked::copyTree(const QString &from, const QString &to, QString *error, 
         *error = QObject::tr("Couldn't copy %1.").arg(name);
         return false;
     }
+    if (!copyFile(from, to, mode, error, stop, bytes))
+        return false;
+    if (made)
+        *made = true;
+    return true;
+}
+
+bool Unlocked::copyFile(const QString &from, const QString &to, mode_t mode, QString *error,
+                        const std::function<bool()> &stop, std::atomic<qint64> *bytes) {
+    const QString name = QFileInfo(from).fileName();
     QFile in;
     if (!open(in, from)) {
         *error = QObject::tr("Couldn't read %1.").arg(name);
@@ -1178,8 +1212,6 @@ bool Unlocked::copyTree(const QString &from, const QString &to, QString *error, 
         *error = QObject::tr("Couldn't copy %1.").arg(name);
         return false;
     }
-    if (made)
-        *made = true;
     return true;
 }
 
@@ -1239,7 +1271,8 @@ QString Unlocked::shareable(const QString &path, QString *problem, const QPointe
     }
     const QString copy = QFile::decodeName(folder) + '/' + QFileInfo(path).fileName();
     QString error;
-    if (!copyOut(path, copy, &error, stop, bytes)) {
+    // The file alone: a folder put in its place since isn't handed over.
+    if (!copyFile(path, copy, original.st.st_mode, &error, stop, bytes)) {
         QDir(QFile::decodeName(folder)).removeRecursively();
         *problem = error;
         return {};
@@ -1328,8 +1361,8 @@ void Unlocked::stopAll() {
         if (!copy->stays)
             QDir(copy->folder).removeRecursively();
     }
-    if (const QString root = copiesRoot(); !root.isEmpty() && !holdsEdits(root))
-        QDir(root).removeRecursively();
+    if (const QString root = copiesRoot(); !root.isEmpty())
+        clearCopies(root);
     QStringList problems;
     {
         QMutexLocker locker(&copiesLock);

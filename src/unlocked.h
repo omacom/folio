@@ -124,6 +124,8 @@ public:
 private:
     static bool copyTree(const QString &from, const QString &to, QString *error, const std::function<bool()> &stop,
                          std::atomic<qint64> *bytes, bool *made, bool *whole);
+    static bool copyFile(const QString &from, const QString &to, mode_t mode, QString *error,
+                         const std::function<bool()> &stop, std::atomic<qint64> *bytes);
 
 signals:
     // An unlocked folder changed through Folio, or one can't be read any
