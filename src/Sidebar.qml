@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 import "Format.js" as Format
@@ -321,8 +322,10 @@ Rectangle {
         // Position in `sidebar.rows`, so the keyboard highlight and scroll-into-view
         // stay inside the row instead of repeating on every section.
         property int rowIndex: -1
-        readonly property bool keyed: rowIndex >= 0 && sidebar.activeFocus && sidebar.cursor === rowIndex
-        onKeyedChanged: if (keyed) sidebar.reveal(this)
+        readonly property bool pointerHovered: row.hovered && InputMode.pointer
+        readonly property bool focusedRow: rowIndex >= 0 && sidebar.activeFocus && sidebar.cursor === rowIndex
+        readonly property bool keyed: focusedRow && InputMode.keyboard
+        onFocusedRowChanged: if (focusedRow) sidebar.reveal(this)
         // Files dropped here go into this folder, or into the trash.
         property string dropPath
         property bool dropTrashes: false
@@ -371,7 +374,7 @@ Rectangle {
         background: Rectangle {
             radius: Math.min(4, theme.radius)
             color: row.active || row.dropLit ? Qt.alpha(theme.accent, 0.16)
-                 : row.hovered && row.enabled ? Qt.alpha(theme.foreground, 0.06) : "transparent"
+                 : row.pointerHovered && row.enabled ? Qt.alpha(theme.foreground, 0.06) : "transparent"
             border.width: row.dropLit ? 2 : row.keyed ? 1 : 0
             border.color: theme.accent
         }
@@ -389,9 +392,9 @@ Rectangle {
             // over it. A plugin's mark can give the row an icon of its own.
             Glyph {
                 name: row.mark && row.mark.icon ? row.mark.icon : row.glyph
-                opacity: !row.glyph ? 0 : row.dimmed && !row.hovered && !row.keyed ? 0.65 : 1
+                opacity: !row.glyph ? 0 : row.dimmed && !row.pointerHovered && !row.keyed ? 0.65 : 1
                 color: row.active ? theme.brightForeground
-                     : row.dimmed && !row.hovered && !row.keyed ? theme.secondaryForeground : theme.foreground
+                     : row.dimmed && !row.pointerHovered && !row.keyed ? theme.secondaryForeground : theme.foreground
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -404,7 +407,7 @@ Rectangle {
                     text: row.text
                     elide: Text.ElideRight
                     color: row.active ? theme.brightForeground
-                         : row.dimmed && !row.hovered && !row.keyed ? theme.secondaryForeground : theme.foreground
+                         : row.dimmed && !row.pointerHovered && !row.keyed ? theme.secondaryForeground : theme.foreground
                 }
                 FolioText {
                     Layout.fillWidth: true
@@ -431,7 +434,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             implicitWidth: Math.round(28 * theme.textScale)
             implicitHeight: Math.round(28 * theme.textScale)
-            visible: row.dismissText.length > 0 && (row.hovered || hovered || row.keyed)
+            visible: row.dismissText.length > 0 && (row.pointerHovered || pointerHovered || row.keyed)
             glyph: "close"
             text: row.dismissText
             onClicked: row.dismissed()
@@ -493,7 +496,7 @@ Rectangle {
                 Layout.topMargin: 0
                 text: qsTr("Home")
                 color: sidebar.target.path === places.home ? theme.accent
-                     : homeHover.hovered ? theme.foreground : theme.secondaryForeground
+                     : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
                 Accessible.role: Accessible.Button
                 HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: sidebar.go(places.home) }
@@ -648,7 +651,7 @@ Rectangle {
                     text: modelData.name
                     glyph: eject.visible || mounting ? "" : modelData.icon
                     active: !!modelData.path && sidebar.activePath === modelData.path
-                    dimmed: unmounted && !eject.hovered && !mounting
+                    dimmed: unmounted && !eject.pointerHovered && !mounting
                     onClicked: sidebar.openDrive(modelData)
                     detail: {
                         translator.language // Re-read when the language (and so its digits) changes.
@@ -667,7 +670,7 @@ Rectangle {
                         implicitWidth: Math.round(28 * theme.textScale)
                         implicitHeight: Math.round(28 * theme.textScale)
                         visible: !driveRow.mounting && (driveRow.unmounted || driveRow.modelData.release !== "")
-                                 && (driveRow.hovered || hovered || driveRow.keyed)
+                                 && (driveRow.pointerHovered || pointerHovered || driveRow.keyed)
                         glyph: driveRow.unmounted ? "mount" : "eject"
                         text: driveRow.unmounted ? qsTr("Mount")
                             : (driveRow.modelData.release === "eject" ? qsTr("Eject") : qsTr("Unmount"))

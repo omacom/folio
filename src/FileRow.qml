@@ -65,6 +65,10 @@ Item {
 
     // A folder row takes files dropped on it, lighting up while they hover.
     readonly property bool dropLit: folderDrop.lit
+    // Pointer hover only shows during mouse navigation; the keyboard cursor
+    // ring only shows during keyboard navigation.
+    readonly property bool pointerHovered: hover.hovered && InputMode.pointer
+    readonly property bool showCursor: row.cursor && InputMode.keyboard
     ItemDrop {
         id: folderDrop
         folder: row.isDir ? row.path : ""
@@ -72,15 +76,16 @@ Item {
     }
 
     Rectangle {
+        objectName: "rowHighlight"
         anchors.fill: parent
         anchors.leftMargin: 4
         anchors.rightMargin: 4
         radius: Math.min(4, theme.radius)
-        border.width: row.dropLit ? 2 : row.cursor ? 1 : 0
+        border.width: row.dropLit ? 2 : row.showCursor ? 1 : 0
         border.color: theme.accent
         color: row.current || row.dropLit ? Qt.alpha(theme.accent, 0.18)
              : row.trail ? Qt.alpha(theme.foreground, 0.08)
-             : hover.hovered ? Qt.alpha(theme.foreground, 0.05)
+             : row.pointerHovered ? Qt.alpha(theme.foreground, 0.05)
              : "transparent"
     }
 
@@ -105,7 +110,7 @@ Item {
                 name: row.LayoutMirroring.enabled ? "back" : "forward"
                 size: 12
                 rotation: row.expanded ? (row.LayoutMirroring.enabled ? -90 : 90) : 0
-                color: arrowHover.hovered ? theme.foreground : theme.secondaryForeground
+                color: arrowHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
             }
             HoverHandler { id: arrowHover; enabled: row.isDir }
             TapHandler {

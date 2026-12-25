@@ -354,6 +354,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
         m_history = m_history.mid(0, m_index + 1);
         m_history << clean;
         m_index = m_history.size() - 1;
+        emit historyChanged();
     }
     m_pendingSelection = selection;
     m_arrival = arrival;
@@ -446,6 +447,8 @@ void Backend::back() {
     --m_index;
     if (!go(m_history.at(m_index), false, Arrival::LeftBehind, QFileInfo(path()).fileName()))
         ++m_index;
+    else
+        emit historyChanged();
 }
 
 void Backend::forward() {
@@ -454,6 +457,8 @@ void Backend::forward() {
     ++m_index;
     if (!go(m_history.at(m_index), false))
         --m_index;
+    else
+        emit historyChanged();
 }
 
 QString Backend::driveName(const QString &root) const {

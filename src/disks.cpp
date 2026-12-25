@@ -15,7 +15,10 @@
 #include <QSet>
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <fcntl.h>
+#include <memory>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -590,20 +593,43 @@ Disks::WorkResult Disks::formatDisk(const Disk &disk, const QString &type, const
 
 QString Disks::writeImage(const QString &image, int fd, const std::atomic<bool> &cancelled, std::atomic<qint64> &bytes) {
     QFile in(image);
-    if (!in.open(QIODevice::ReadOnly))
+    if (!in.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
         return tr("%1 couldn't be read.").arg(QFileInfo(image).fileName());
-    // 4 MiB at a time, as iso2sd's dd does.
-    QByteArray buffer(4 << 20, Qt::Uninitialized);
+    // An image is gigabytes read once. Through the page cache, it and the
+    // copy cached for the drive would push every running app's pages out,
+    // stalling the desktop for the whole burn. So what's read is dropped
+    // behind the reading, and what's written goes straight to the drive.
+    ::posix_fadvise(in.handle(), 0, 0, POSIX_FADV_SEQUENTIAL);
+    struct stat target {};
+    // Not a pipe, where O_DIRECT means packets instead.
+    bool direct = ::fstat(fd, &target) == 0 && !S_ISFIFO(target.st_mode) &&
+                  ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_DIRECT) == 0;
+    // 4 MiB at a time, as iso2sd's dd does, aligned as O_DIRECT needs.
+    constexpr qint64 chunk = 4 << 20;
+    const std::unique_ptr<char, decltype(&std::free)> buffer(static_cast<char *>(std::aligned_alloc(4096, chunk)),
+                                                             &std::free);
+    if (!buffer)
+        return tr("%1 couldn't be read.").arg(QFileInfo(image).fileName());
+    qint64 done = 0;
     while (!cancelled) {
-        const qint64 read = in.read(buffer.data(), buffer.size());
+        const qint64 read = in.read(buffer.get(), chunk);
         if (read < 0)
             return tr("%1 couldn't be read.").arg(QFileInfo(image).fileName());
         if (read == 0)
             break;
+        ::posix_fadvise(in.handle(), done, read, POSIX_FADV_DONTNEED);
+        done += read;
         for (qint64 at = 0; at < read;) {
-            const ssize_t written = ::write(fd, buffer.constData() + at, read - at);
+            const ssize_t written = ::write(fd, buffer.get() + at, read - at);
             if (written < 0 && errno == EINTR)
                 continue;
+            // A drive that won't take this direct (an image's last piece
+            // short of a whole sector) takes it through the cache instead.
+            if (written < 0 && errno == EINVAL && direct) {
+                direct = false;
+                if (::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) & ~O_DIRECT) == 0)
+                    continue;
+            }
             // A device that takes nothing more is full, or gone.
             if (written <= 0)
                 return tr("The drive stopped taking data (%1).").arg(qt_error_string(written < 0 ? errno : ENOSPC));

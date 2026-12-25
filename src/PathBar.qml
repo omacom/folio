@@ -2,9 +2,9 @@ import QtQuick
 import QtQuick.Layouts
 
 // The breadcrumb path from the left edge; its folders take dropped
-// files. The buttons for how a folder is
-// shown are at the foot of the sidebar, clear of a titlebar's own. Back and
-// forward are keys (Alt+← / Alt+→) and the mouse's thumb buttons.
+// files. Back and forward sit at the right end (and remain available on
+// Alt+← / Alt+→ and the mouse's thumb buttons). The buttons for how a folder
+// is shown are at the foot of the sidebar, clear of a titlebar's own.
 Rectangle {
     id: bar
 
@@ -13,6 +13,9 @@ Rectangle {
     property bool editing: false
     // The right pane of a split has a close button (Ctrl+W).
     property bool closable: false
+    // Hide back/forward when a narrow pane at large text scale needs the room
+    // for the path and close button; Alt+← / Alt+→ still work.
+    readonly property bool showNav: width >= Math.round((closable ? 180 : 120) * theme.textScale)
     signal closeRequested()
     signal editDone()
 
@@ -119,7 +122,7 @@ Rectangle {
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 26
-        anchors.rightMargin: 20
+        anchors.rightMargin: 14
         spacing: 4
 
         PlainField {
@@ -322,8 +325,40 @@ Rectangle {
         }
 
         Item {
+            visible: bar.showNav
+            implicitWidth: 6
+        }
+        // Mirrored, back points right.
+        Row {
+            visible: bar.showNav
+            spacing: 0
+            IconButton {
+                objectName: "backButton"
+                implicitWidth: Math.round(28 * theme.textScale)
+                glyph: LayoutMirroring.enabled ? "forward" : "back"
+                text: qsTr("Back")
+                enabled: backend.canBack
+                onClicked: {
+                    bar.stopEditing()
+                    backend.back()
+                }
+            }
+            IconButton {
+                objectName: "forwardButton"
+                implicitWidth: Math.round(28 * theme.textScale)
+                glyph: LayoutMirroring.enabled ? "back" : "forward"
+                text: qsTr("Forward")
+                enabled: backend.canForward
+                onClicked: {
+                    bar.stopEditing()
+                    backend.forward()
+                }
+            }
+        }
+
+        Item {
             visible: bar.closable
-            implicitWidth: 16
+            implicitWidth: 14
         }
         IconButton {
             visible: bar.closable
