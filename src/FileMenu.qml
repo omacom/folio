@@ -214,7 +214,9 @@ FolioMenu {
         onTriggered: fileOps.yank(fileMenu.forItem ? fileMenu.paths : [fileMenu.folder])
     }
     FolioMenuItem {
+        // An item in Recents has no real folder behind it to make one in.
         shown: !fileMenu.trashView && fileMenu.forFiles
+            && (!fileMenu.forItem || fileMenu.folder.startsWith("/"))
         text: qsTr("New Folder")
         keys: "Ctrl+Shift+N"
         onTriggered: fileMenu.newFolderRequested(fileMenu.folder)
