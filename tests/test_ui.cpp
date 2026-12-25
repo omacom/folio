@@ -181,6 +181,19 @@ private slots:
             QTest::keyClick(window, key);
         QCOMPARE(field->property("text").toString(), QString("jkg"));
         QCOMPARE(at(), 2);
+
+        // Let go of in another window, a j is a letter when next held down
+        // in a text field.
+        list->forceActiveFocus();
+        QTest::keyPress(window, Qt::Key_J);
+        QCOMPARE(at(), 3);
+        field->forceActiveFocus();
+        QTest::keyPress(window, Qt::Key_J);
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_J, Qt::NoModifier, "j", true);
+        QCoreApplication::sendEvent(window, &repeat);
+        QTest::keyRelease(window, Qt::Key_J);
+        QCOMPARE(field->property("text").toString(), QString("jkgjj"));
+        QCOMPARE(at(), 3);
     }
 
     void dragPicturesAllowPendingItemsAndWindowsToDisappear()

@@ -84,6 +84,9 @@ bool VimKeys::eventFilter(QObject *watched, QEvent *event) {
         return true;
     }
 
+    // Pressed anew: a release that went to another window is forgotten.
+    m_down.remove(key->key());
+
     const Qt::KeyboardModifiers modifiers = key->modifiers() & ~Qt::KeypadModifier;
     const bool shift = modifiers == Qt::ShiftModifier;
     if ((modifiers != Qt::NoModifier && !shift) || typing(window)) {
