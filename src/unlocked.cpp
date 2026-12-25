@@ -321,12 +321,18 @@ bool holdsEdits(const QString &folder) {
     return ::lstat(QFile::encodeName(folder).constData(), &st) == 0 && (st.st_mode & S_ISVTX);
 }
 
+// Removes a copy's folder. A link put in its place goes alone.
+void removeCopy(const QString &folder) {
+    if (::unlink(QFile::encodeName(folder).constData()) != 0)
+        QDir(folder).removeRecursively();
+}
+
 // Removes a folder of copies but for those that hold an edit.
 void clearCopies(const QString &root) {
     const QDir dir(root);
     for (const QString &name : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden))
         if (!holdsEdits(dir.filePath(name)))
-            QDir(dir.filePath(name)).removeRecursively();
+            removeCopy(dir.filePath(name));
     ::rmdir(QFile::encodeName(root).constData());
 }
 
@@ -347,6 +353,11 @@ void sweepCopies(const QString &runtime) {
 // The copies go when Folio does, however it ends: a shell waits for the end
 // of a pipe only Folio holds, which the kernel closes with it.
 void watchCopies(const QString &root) {
+    // The one before has nothing to wait for: its folder is gone.
+    static int held = -1;
+    if (held >= 0)
+        ::close(held);
+    held = -1;
     int pipe[2];
     if (::pipe2(pipe, O_CLOEXEC) != 0)
         return;
@@ -365,22 +376,28 @@ void watchCopies(const QString &root) {
     ::close(pipe[0]);
     if (pid < 0)
         ::close(pipe[1]);
+    else
+        held = pipe[1];
 }
 
 // Makes it, when it isn't there. Empty when it can't be made.
 QString makeCopiesRoot() {
-    QMutexLocker locker(&copiesRootLock);
+    // One at a time, while the window can still ask where it is.
+    static QMutex making;
+    QMutexLocker maker(&making);
     struct stat st;
-    if (!copiesRootMade.isEmpty() && ::lstat(QFile::encodeName(copiesRootMade).constData(), &st) == 0 && S_ISDIR(st.st_mode))
-        return copiesRootMade;
+    if (const QString root = copiesRoot(); !root.isEmpty()
+        && ::lstat(QFile::encodeName(root).constData(), &st) == 0 && S_ISDIR(st.st_mode))
+        return root;
     const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     sweepCopies(runtime);
     QByteArray made = QFile::encodeName(runtime + "/folio-unlocked-" + QString::number(QCoreApplication::applicationPid()) + "-XXXXXX");
     if (!::mkdtemp(made.data()))
         return {};
-    copiesRootMade = QFile::decodeName(made);
-    watchCopies(copiesRootMade);
-    return copiesRootMade;
+    const QString root = QFile::decodeName(made);
+    watchCopies(root);
+    QMutexLocker locker(&copiesRootLock);
+    return copiesRootMade = root;
 }
 
 struct Copy {
@@ -500,25 +517,32 @@ bool keep(Copy &copy, const QString &name, int fd) {
     }
     const QString temporary = QFile::decodeName(written);
     QByteArray chunk(1 << 20, Qt::Uninitialized);
-    bool whole = true;
-    for (off_t at = 0; whole;) {
-        const ssize_t got = ::pread(fd, chunk.data(), size_t(chunk.size()), at);
-        if (got < 0 && errno == EINTR)
-            continue;
-        if (got == 0)
-            break;
-        whole = got > 0;
-        for (ssize_t put = 0; whole && put < got;) {
-            const ssize_t more = ::write(out, chunk.constData() + put, size_t(got - put));
-            if (more > 0)
-                put += more;
-            else
-                whole = more < 0 && errno == EINTR;
+    bool whole = false;
+    // Again when it was written to while it was read: half of one version and
+    // half of the next is neither.
+    for (int tries = 0; !whole && tries < 3; ++tries) {
+        struct stat before, after;
+        whole = ::fstat(fd, &before) == 0 && ::ftruncate(out, 0) == 0 && ::lseek(out, 0, SEEK_SET) == 0;
+        for (off_t at = 0; whole;) {
+            const ssize_t got = ::pread(fd, chunk.data(), size_t(chunk.size()), at);
+            if (got < 0 && errno == EINTR)
+                continue;
+            if (got == 0)
+                break;
+            whole = got > 0;
+            for (ssize_t put = 0; whole && put < got;) {
+                const ssize_t more = ::write(out, chunk.constData() + put, size_t(got - put));
+                if (more > 0)
+                    put += more;
+                else
+                    whole = more < 0 && errno == EINTR;
+            }
+            at += got;
         }
-        at += got;
+        whole = whole && ::fstat(fd, &after) == 0 && sameContents(before, after);
     }
-    whole = whole && ::fsync(out) == 0;
-    whole = ::close(out) == 0 && whole;
+    struct stat mine, named;
+    whole = whole && ::fsync(out) == 0 && ::fstat(out, &mine) == 0;
     if (whole && keptUntouched(copy) && move(temporary, copy.kept, RENAME_EXCHANGE) == 0) {
         // Swapped, so a change the user made to it at that moment isn't lost:
         // it gets a name of its own.
@@ -528,11 +552,19 @@ bool keep(Copy &copy, const QString &name, int fd) {
         else
             nameFreely(temporary, folder, name);
     } else {
-        copy.kept = whole ? nameFreely(temporary, folder, name) : QString();
-        if (copy.kept.isEmpty())
+        const QString kept = whole ? nameFreely(temporary, folder, name) : QString();
+        whole = !kept.isEmpty();
+        if (whole)
+            copy.kept = kept;
+        else
             ::unlink(written.constData());
     }
-    return !copy.kept.isEmpty() && ::lstat(QFile::encodeName(copy.kept).constData(), &copy.keptAs) == 0;
+    // As it was written, but for its new name: a change the user made since
+    // isn't taken for Folio's own.
+    if (whole)
+        copy.keptAs = ::fstat(out, &named) == 0 && sameContents(named, mine) ? named : mine;
+    ::close(out);
+    return whole;
 }
 
 // What couldn't be written back as Folio quits, said once its windows no
@@ -552,6 +584,10 @@ void stay(Copy &copy, bool stays) {
     ::chmod(QFile::encodeName(copy.folder).constData(), stays ? 01700 : 0700);
 }
 
+bool emptyFolder(const QString &path) {
+    return QDir(path).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+}
+
 // Writes the copy back when it changed since it was last written back. A
 // copy that isn't there (an editor between its steps), isn't a regular file
 // of the user's or is a link waits for its next change. One that couldn't
@@ -562,8 +598,9 @@ void save(const std::shared_ptr<Copy> &copy, bool last = false) {
         return ::open(QFile::encodeName(copy->copy).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     };
     int fd = open();
-    // The last look gives an editor time for its next step.
-    if (fd < 0 && last && errno == ENOENT) {
+    // The last look gives an editor time for its next step, when it left
+    // something there.
+    if (fd < 0 && last && errno == ENOENT && !emptyFolder(copy->folder)) {
         QThread::msleep(300);
         fd = open();
     }
@@ -614,6 +651,7 @@ void save(const std::shared_ptr<Copy> &copy, bool last = false) {
         return;
     const QString name = QFileInfo(original).fileName();
     QString where = copy->copy;
+    const bool saidWhere = again && told && copy->stays;
     const bool isKept = keep(*copy, name, fd);
     if (isKept) {
         where = copy->kept;
@@ -621,6 +659,8 @@ void save(const std::shared_ptr<Copy> &copy, bool last = false) {
     }
     // With nowhere else to put it, it's left.
     stay(*copy, !isKept);
+    if (saidWhere && !isKept)
+        return;
     const QString problem =
         why == ESTALE
             ? Unlocked::tr("%1 changed in the unlocked folder after it was opened. Your changes are in %2.").arg(name, where)
@@ -647,6 +687,23 @@ void save(const std::shared_ptr<Copy> &copy, bool last = false) {
         else
             notifyUnsaved(problem);
     });
+}
+
+// Whether the copy can go: what it holds now is in the file or kept. When it
+// changed since, or an editor is still at it, it stays, and that's said.
+bool canGo(Copy &copy) {
+    if (copy.stays)
+        return false;
+    struct stat now;
+    const bool there = ::lstat(QFile::encodeName(copy.copy).constData(), &now) == 0;
+    if (there ? S_ISLNK(now.st_mode) || same(now, copy.seen) || (same(now, copy.keptOf) && !copy.kept.isEmpty())
+              : emptyFolder(copy.folder))
+        return true;
+    stay(copy, true);
+    QMutexLocker locker(&copiesLock);
+    unsaid << Unlocked::tr("Couldn't save %1 in the unlocked folder: %2. Your changes are in %3.")
+                  .arg(QFileInfo(copy.original).fileName(), qt_error_string(EBUSY), there ? copy.copy : copy.folder);
+    return false;
 }
 
 QFileSystemWatcher *copyWatcher() {
@@ -802,7 +859,8 @@ void Unlocked::start(const QString &shown, const QString &real, QObject *context
     }
     auto session = std::make_shared<Session>();
     session->shown = QDir::cleanPath(shown);
-    session->real = QDir::cleanPath(real);
+    // Followed from here on when it's moved, on any thread.
+    const QString folder = session->real = QDir::cleanPath(real);
     session->all << pair[0];
     session->idle << pair[0];
     {
@@ -818,7 +876,7 @@ void Unlocked::start(const QString &shown, const QString &real, QObject *context
     auto *process = new QProcess(instance());
     const QStringList run = command.isEmpty() ? QStringList{pkexec, helper} : command;
     process->setProgram(run.first());
-    process->setArguments(run.mid(1) << session->real);
+    process->setArguments(run.mid(1) << folder);
     process->setStandardOutputFile(QProcess::nullDevice());
     // The helper's end of the pair becomes its standard input, the one
     // descriptor pkexec passes on; everything else of Folio's closes.
@@ -915,9 +973,23 @@ bool Unlocked::contains(const QString &path) {
 }
 
 bool Unlocked::leadsInto(const QString &path) {
-    const QFileInfo info(path);
-    return covers(path) || covers(info.canonicalFilePath()) || covers(info.symLinkTarget())
-           || covers(QFileInfo(info.path()).canonicalFilePath());
+    // Without one, nothing is looked at: the drive may be slow.
+    {
+        QMutexLocker locker(&sessionsLock);
+        if (sessions.isEmpty())
+            return false;
+    }
+    if (covers(path))
+        return true;
+    // What's beyond a link into one can't be seen, so as far as it can be.
+    for (QString at = QDir::cleanPath(path); at.startsWith('/'); at = QFileInfo(at).path()) {
+        const QFileInfo info(at);
+        if (covers(info.symLinkTarget()))
+            return true;
+        if (const QString real = info.canonicalFilePath(); !real.isEmpty())
+            return covers(real);
+    }
+    return false;
 }
 
 bool Unlocked::within(const QString &folder) {
@@ -976,7 +1048,8 @@ bool Unlocked::rename(const QString &from, const QString &to) {
     moved(from, to);
     // Renaming a file isn't a change to what it holds. One made before that
     // still is.
-    if (known && stat(to, &after) && after.ok && sameContents(before.st, after.st)) {
+    if (known && stat(to, &after) && after.ok && sameContents(before.st, after.st)
+        && before.st.st_mode == after.st.st_mode && before.st.st_uid == after.st.st_uid && before.st.st_gid == after.st.st_gid) {
         QMutexLocker locker(&copiesLock);
         for (const auto &copy : std::as_const(copies))
             if (same(copy->source, before.st))
@@ -1087,8 +1160,12 @@ static void unmake(const QString &path, int fd) {
 bool Unlocked::copyOut(const QString &from, const QString &to, QString *error, const std::function<bool()> &stop,
                        std::atomic<qint64> *bytes, bool *made) {
     bool whole = true;
-    if (!copyTree(from, to, error, stop, bytes, made, &whole))
+    QString problem;
+    if (!copyTree(from, to, &problem, stop, bytes, made, &whole)) {
+        // Empty when it was stopped, whatever was said of an item before.
+        *error = problem;
         return false;
+    }
     if (!whole)
         *error = QObject::tr("Some items weren't copied: links to folders or out of the unlocked folder, and what couldn't be read.");
     return true;
@@ -1356,10 +1433,10 @@ void Unlocked::stopAll() {
     // Each looked at once more as it goes: another app may have saved it
     // while the others were written back.
     for (const auto &copy : std::as_const(forgotten)) {
-        if (!copy->stays && QFileInfo::exists(copy->copy))
-            save(copy, true);
         if (!copy->stays)
-            QDir(copy->folder).removeRecursively();
+            save(copy, true);
+        if (canGo(*copy))
+            removeCopy(copy->folder);
     }
     if (const QString root = copiesRoot(); !root.isEmpty())
         clearCopies(root);

@@ -98,9 +98,17 @@ bool follow(const std::string &path, std::string *real) {
             return false;
         char target[PATH_MAX];
         const ssize_t length = ::readlinkat(at, "", target, sizeof target);
+        struct stat st;
+        const bool folder = ::fstat(at, &st) == 0 && S_ISDIR(st.st_mode);
         ::close(at);
-        if (length < 0)
+        if (length < 0) {
+            // Only a folder has something after it, ".." too.
+            if (slash != std::string::npos && !folder) {
+                errno = ENOTDIR;
+                return false;
+            }
             continue;
+        }
         std::string to(target, size_t(length));
         if (++links > 40 || length == ssize_t(sizeof target)) {
             errno = ELOOP;
@@ -117,7 +125,7 @@ bool follow(const std::string &path, std::string *real) {
             const size_t up = real->rfind('/');
             real->erase(up == std::string::npos ? 0 : up);
         }
-        left = to + '/' + left;
+        left = slash == std::string::npos ? to : to + '/' + left;
     }
     return true;
 }
@@ -340,6 +348,12 @@ bool makeFolder(const std::string &path) {
     struct stat st{};
     int error = ::fstat(parent, &st) != 0 ? errno : 0;
     if (!error) {
+        // With an ACL, the group's bits are the most anyone named in it may
+        // do, not what the group may.
+        const std::string itself = "/proc/self/fd/" + std::to_string(parent);
+        if (::getxattr(itself.c_str(), "system.posix_acl_access", nullptr, 0) >= 0
+            && ::getxattr(itself.c_str(), "system.posix_acl_default", nullptr, 0) < 0)
+            st.st_mode &= ~mode_t(S_IRWXG);
         const uid_t user = ::geteuid();
         const gid_t group = ::getegid();
         const mode_t mask = ::umask(0);
@@ -403,14 +417,21 @@ int copyAttributes(int from, int to) {
     return 0;
 }
 
-// Whether who may do what with them, and their labels, are still the same.
+// The names of the attributes of what's open as `fd`.
+std::string attributeNames(int fd) {
+    std::string names(65536, '\0');
+    const ssize_t size = ::flistxattr(fd, names.data(), names.size());
+    names.resize(size > 0 ? size_t(size) : 0);
+    return names;
+}
+
+// Whether `to` still has the attributes copyAttributes() gave it from `from`:
+// who may do what with it, and its labels.
 bool sameAttributes(int from, int to) {
-    std::vector<char> names(65536), a(65536), b(65536);
-    const ssize_t size = ::flistxattr(from, names.data(), names.size());
-    if (size < 0 && errno != EOPNOTSUPP)
-        return false;
-    for (ssize_t i = 0; i < size; i += ssize_t(std::strlen(names.data() + i)) + 1) {
-        const std::string name = names.data() + i;
+    std::vector<char> a(65536), b(65536);
+    const std::string names = attributeNames(from);
+    for (size_t i = 0; i < names.size(); i = names.find('\0', i) + 1) {
+        const std::string name = names.c_str() + i;
         if (name == "security.capability" || name == "security.ima" || name == "security.evm")
             continue;
         const ssize_t length = ::fgetxattr(from, name.c_str(), a.data(), a.size());
@@ -418,9 +439,7 @@ bool sameAttributes(int from, int to) {
             || std::memcmp(a.data(), b.data(), size_t(length)) != 0)
             return false;
     }
-    // An ACL taken off it isn't in the list.
-    const char *acl = "system.posix_acl_access";
-    return (::fgetxattr(from, acl, nullptr, 0) >= 0) == (::fgetxattr(to, acl, nullptr, 0) >= 0);
+    return true;
 }
 
 bool sameFile(const struct stat &a, const struct stat &b) {
@@ -518,6 +537,7 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
     // Never set-user or set-group ID: what's written now wasn't trusted with it.
     if (!error && ::fchmod(out, st.st_mode & 0777) != 0)
         error = errno;
+    const std::string attributes = attributeNames(original);
     if (!error)
         error = copyAttributes(original, out);
     if (!error && ::fsync(out) != 0)
@@ -532,6 +552,7 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
     const Unbroken unbroken;
     std::string aside;
     int in = -1;
+    bool own = false;
     for (int tries = 0; !error && in < 0 && tries < 16; ++tries) {
         unsigned char bytes[6];
         if (::getrandom(bytes, sizeof bytes, 0) != ssize_t(sizeof bytes)) {
@@ -547,10 +568,12 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
                 error = errno;
             continue;
         }
-        struct stat own;
+        struct stat there;
         in = open2(parent, aside, O_RDONLY | O_DIRECTORY | O_NOFOLLOW,
                    RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
-        if (in < 0 || ::fstat(in, &own) != 0 || own.st_uid != ::geteuid() || (own.st_mode & 0777) != 0700)
+        own = in >= 0 && ::fstat(in, &there) == 0 && there.st_uid == ::geteuid() && !(there.st_mode & (S_IRWXG | S_IRWXO));
+        // The ACL the folder gives new ones may have left less.
+        if (!own || ::fchmod(in, 0700) != 0)
             error = in < 0 ? errno : ESTALE;
     }
     if (!error && in < 0)
@@ -565,18 +588,20 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
     // the swap is a later change, as any save may have after it.
     bool kept = false;
     if (!error && (error = exchange(in, "file", parent, leaf.c_str())) == 0
-        && (::fstatat(in, "file", &now, AT_SYMLINK_NOFOLLOW) != 0 || !sameFile(now, st) || !sameAttributes(original, out))) {
+        && (::fstatat(in, "file", &now, AT_SYMLINK_NOFOLLOW) != 0 || !sameFile(now, st)
+            || attributeNames(original) != attributes || !sameAttributes(original, out))) {
         error = ESTALE;
-        // Only what was written here is removed: anything else that came back
-        // from there, or couldn't be put back, stays, whole.
+        // Only what was written here is removed, as it was written: anything
+        // else that came back from there, or couldn't be put back, stays.
         kept = exchange(in, "file", parent, leaf.c_str()) != 0 || ::fstatat(in, "file", &now, AT_SYMLINK_NOFOLLOW) != 0
-               || now.st_dev != written.st_dev || now.st_ino != written.st_ino;
+               || !sameFile(now, written);
     }
     if (named && !kept)
         ::unlinkat(in, "file", 0);
     if (in >= 0) {
         ::close(in);
-        ::unlinkat(parent, aside.c_str(), AT_REMOVEDIR);
+        if (own)
+            ::unlinkat(parent, aside.c_str(), AT_REMOVEDIR);
     }
     // As it was written: a change made since isn't taken for Folio's own.
     if (!error && ::fstat(out, made) != 0)
@@ -643,8 +668,15 @@ int empty(int fd) {
 // never followed, and another drive mounted inside is left alone.
 int removeAt(int parent, const char *name) {
     struct stat st;
-    if (::fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+    // What's mounted there isn't asked about.
+    const int at = open2(parent, name, O_PATH | O_NOFOLLOW, RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
+    if (at < 0)
         return errno;
+    const bool known = ::fstat(at, &st) == 0;
+    const int why = errno;
+    ::close(at);
+    if (!known)
+        return why;
     if (!S_ISDIR(st.st_mode))
         return ::unlinkat(parent, name, 0) == 0 ? 0 : errno;
     if (st.st_dev != rootDevice)

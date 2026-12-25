@@ -941,7 +941,7 @@ private slots:
             shown = paneOf(choosing);
             QTRY_VERIFY(choosing->activeFocusItem() && choosing->activeFocusItem()->property("placeholderText").toString() == "Name");
             QQuickItem *field = choosing->activeFocusItem();
-            for (const char *typed : {"vault/inner/out.txt", "another/out.txt"}) {
+            for (const char *typed : {"vault/inner/out.txt", "another/out.txt", "another/missing/out.txt"}) {
                 field->setProperty("text", typed);
                 QVERIFY(answer(barOf(choosing), {}));
                 QTRY_COMPARE(shown->message(), refusal);
@@ -950,11 +950,37 @@ private slots:
             field->setProperty("text", "vault/inner");
             QVERIFY(answer(barOf(choosing), {}));
             QTRY_COMPARE(shown->path(), vault + "/inner");
+            for (const auto &[typed, there] : {std::pair<const char *, QString>{"..", vault}, {"..", home.path()}, {"another", vault}}) {
+                field->setProperty("text", typed);
+                QVERIFY(answer(barOf(choosing), {}));
+                QTRY_COMPARE(shown->path(), there);
+            }
             QVERIFY(replies.isEmpty());
             closed = choosing;
             choosing->close();
             QTRY_VERIFY(!closed);
             QVERIFY(QFile::remove(home.filePath("another")));
+
+            // Nor with a name the app gives that's a link into it.
+            QVERIFY(QFile::link(vault + "/hidden.png", home.filePath("given.png")));
+            replies.clear();
+            ChooserRequest given;
+            given.mode = ChooserRequest::SaveFiles;
+            given.title = "Save them";
+            given.folder = home.path();
+            given.files = {"given.png"};
+            choosing = open(given);
+            QVERIFY(choosing);
+            QTRY_VERIFY(barOf(choosing));
+            shown = paneOf(choosing);
+            QTRY_VERIFY(!shown->folder()->loading());
+            QVERIFY(answer(barOf(choosing), {}));
+            QTRY_COMPARE(shown->message(), refusal);
+            QVERIFY(replies.isEmpty());
+            closed = choosing;
+            choosing->close();
+            QTRY_VERIFY(!closed);
+            QVERIFY(QFile::remove(home.filePath("given.png")));
         }
 
         // Ctrl+F opens the app's filters, and the keyboard picks one.

@@ -6605,6 +6605,15 @@ private slots:
         QTRY_COMPARE(contents(there + "/file.txt"), QByteArray("after the move"));
         ops.undo();
         QTRY_VERIFY(ops.busy().isEmpty() && Unlocked::covers(nested));
+        // A search from above sees it go when it's deleted itself.
+        FolderModel over;
+        over.setPath(home.path());
+        over.setQuery("file.txt");
+        QTRY_COMPARE(over.rowCount(), 1);
+        ops.deleteForever({nested});
+        QTRY_VERIFY(ops.busy().isEmpty() && !QFileInfo::exists(nested));
+        QTRY_COMPARE(over.rowCount(), 0);
+        over.setPath(outside.path());
 
         // Kept, and then changed there by the user, it's kept again at the end.
         put(root + "/twice.txt", "before");
@@ -6690,6 +6699,11 @@ private slots:
         QVERIFY2(Unlocked::isCopy(shut), qPrintable(problem));
         put(shut, "saved, then shut");
         QVERIFY(::chmod(QFile::encodeName(shut).constData(), 0) == 0);
+        // Nor what an editor is halfway through saving.
+        put(root + "/half.txt", "before");
+        const QString half = Unlocked::shareable(root + "/half.txt", &problem, &reporter, [](const QString &) {});
+        QVERIFY2(Unlocked::isCopy(half), qPrintable(problem));
+        QVERIFY(QFile::rename(half, half + "~"));
         // Nor one with a later edit than what's kept of it.
         put(root + "/later.txt", "before");
         QStringList saidLater;
@@ -6715,14 +6729,16 @@ private slots:
         QCOMPARE(contents(only), QByteArray("the only one"));
         QCOMPARE(contents(later), QByteArray("the second edit"));
         QVERIFY(QFileInfo::exists(shut));
-        QCOMPARE(notes.size(), 3);
-        for (const QString &path : {only, shut, later})
+        // Those said before aren't said again.
+        QCOMPARE(contents(half + "~"), QByteArray("before"));
+        QCOMPARE(notes.size(), 2);
+        for (const QString &path : {shut, QFileInfo(half).absolutePath()})
             QVERIFY(std::any_of(notes.cbegin(), notes.cend(), [&path](const auto &note) { return note.body.contains(path); }));
         // Nothing clears it up later either: each is marked, and nothing else
         // is left.
         const QString left = QFileInfo(QFileInfo(only).absolutePath()).absolutePath();
-        QCOMPARE(QDir(left).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 3);
-        for (const QString &path : {only, shut, later})
+        QCOMPARE(QDir(left).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 4);
+        for (const QString &path : {only, shut, later, half})
             QVERIFY(::stat(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), &now) == 0 && (now.st_mode & S_ISVTX));
         QVERIFY(QDir(left).removeRecursively());
     }

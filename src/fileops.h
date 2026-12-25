@@ -163,7 +163,9 @@ public:
     Q_INVOKABLE static bool isUnlocked(const QString &path);
     Q_INVOKABLE static bool insideUnlocked(const QString &path);
     Q_INVOKABLE static bool leadsToUnlocked(const QString &path);
-    Q_INVOKABLE static bool isUnlockedFolder(const QString &path);
+    // Where the folder at `path` is unlocked, when it is: a link to it is gone
+    // by. Empty otherwise.
+    Q_INVOKABLE static QString unlockedFolder(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
     static QString originalPath(const QString &trashedPath);
     // When it was trashed, from its note.

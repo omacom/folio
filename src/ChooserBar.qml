@@ -57,8 +57,9 @@ Item {
         if (naming && typed.trim().length > 0) {
             const path = typed.includes("/") || typed.startsWith("~") ? backend.typedPath(typed) : backend.path + "/" + typed
             if (fileOps.leadsToUnlocked(path)) {
-                if (fileOps.isUnlockedFolder(path)) {
-                    backend.navigate(path)
+                const inside = fileOps.unlockedFolder(path)
+                if (inside !== "") {
+                    backend.navigate(inside)
                     nameField.text = ""
                 } else {
                     refuse()
@@ -86,6 +87,11 @@ Item {
             } else if (pane.current.isDir) {
                 backend.open(pane.current.path)
             }
+            return
+        }
+        // One already there may be a link to an item in such a folder.
+        if (paths.some(path => fileOps.leadsToUnlocked(path))) {
+            refuse()
             return
         }
         // The app names the files it saves, so a folder taking one of those

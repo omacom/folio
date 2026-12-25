@@ -2122,8 +2122,11 @@ bool FileOps::leadsToUnlocked(const QString &path) {
     return Unlocked::leadsInto(path);
 }
 
-bool FileOps::isUnlockedFolder(const QString &path) {
-    return Unlocked::covers(path) && Unlocked::isFolder(path);
+QString FileOps::unlockedFolder(const QString &path) {
+    for (const QString &at : {path, QFileInfo(path).canonicalFilePath()})
+        if (Unlocked::covers(at) && Unlocked::isFolder(at))
+            return at;
+    return {};
 }
 
 bool FileOps::insideUnlocked(const QString &path) {

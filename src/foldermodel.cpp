@@ -2044,6 +2044,8 @@ void FolderModel::reload() {
     const QStringList expanded = expandable() ? QStringList(m_expanded.begin(), m_expanded.end()) : QStringList();
     // A search of a folder shows its matches as they're found.
     if (!query.isEmpty() && path != recentPath() && !isPluginView(path) && !isTrash(path)) {
+        // Read again when an unlocked folder in it changes, or goes.
+        m_unlocked = m_unlocked || Unlocked::within(path);
         searchHere(generation);
         return;
     }
