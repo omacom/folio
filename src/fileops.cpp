@@ -948,7 +948,8 @@ bool FileOps::sameDrive(const QString &path, const QString &folder) {
 }
 
 bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
-    if (!QFileInfo(folder).isDir() || inTrash(folder) || Unlocked::covers(folder))
+    if (!QFileInfo(folder).isDir() || inTrash(folder) || Unlocked::covers(folder)
+        || Unlocked::covers(QFileInfo(folder).canonicalFilePath()))
         return false;
     const QString target = QDir::cleanPath(folder);
     bool any = false;

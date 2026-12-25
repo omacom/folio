@@ -28,6 +28,7 @@ public:
     // An item as the helper read it: what a link inside the folder leads to,
     // or the link itself with `linkError` saying why it wasn't followed.
     struct Item {
+        // From stat(), its real path from the unlocked folder.
         QByteArray name;
         struct stat st{};
         bool ok = false;
@@ -49,7 +50,9 @@ public:
     static bool contains(const QString &path);
 
     // Each returns false, or -1, with errno set when it fails.
-    static bool list(const QString &folder, QVector<Item> *items);
+    // `each` returns false when it has enough, which ends it at once.
+    static bool list(const QString &folder, const std::function<bool(Item &&)> &each);
+    static bool list(const QString &folder, QVector<Item> *items, const std::function<bool()> &stop = {});
     static bool stat(const QString &path, Item *item);
     // A regular file opened for reading; the caller closes it.
     static int open(const QString &path);
@@ -75,7 +78,7 @@ public:
     static bool open(QFile &file, const QString &path);
     // Copies an item out to `to`, which the user owns: a folder with all it
     // holds, the links in it as what they lead to (inside the folder), and
-    // the rest left out. Only the user can read what's made, or it isn't.
+    // the rest left out, which `error` says though it returns true. Only the user can read what's made, or it isn't.
     // `bytes` counts what's copied; `stop` ends it,
     // removing a file stopped partway. `made` says whether it made anything
     // at `to`, even when it failed after.
@@ -113,6 +116,10 @@ public:
     // Run instead of pkexec and the installed helper, for tests: the
     // folder's real path is added.
     static inline QStringList command;
+
+private:
+    static bool copyTree(const QString &from, const QString &to, QString *error, const std::function<bool()> &stop,
+                         std::atomic<qint64> *bytes, bool *made, bool *whole);
 
 signals:
     // An unlocked folder changed through Folio, or one can't be read any

@@ -45,10 +45,41 @@ int open2(int dir, const std::string &path, int flags, unsigned long long resolv
     return int(::syscall(SYS_openat2, dir, path.empty() ? "." : path.c_str(), &how, sizeof how));
 }
 
+std::string whereIs(int fd) {
+    char path[PATH_MAX];
+    const ssize_t length = ::readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), path, sizeof path);
+    return length > 0 && length < ssize_t(sizeof path) ? std::string(path, size_t(length)) : std::string();
+}
+
+// The real path of what's open as `fd`, from the folder. False when it isn't
+// in it.
+bool pathInside(int fd, std::string *relative) {
+    const std::string base = whereIs(root), path = whereIs(fd);
+    if (base.empty() || (path != base && path.compare(0, base.size() + 1, base + '/') != 0))
+        return false;
+    *relative = path == base ? std::string() : path.substr(base.size() + 1);
+    return true;
+}
+
 // Beneath the folder, and on its own mount: links are followed only while
 // they stay inside it, and a drive or a folder mounted inside isn't entered.
 int beneath(const std::string &path, int flags) {
-    return open2(root, path, flags, RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
+    const int fd = open2(root, path, flags, RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
+    if (fd >= 0 || errno != EXDEV)
+        return fd;
+    // It left the folder on the way, by an absolute link perhaps, which can
+    // still lead back in. Where it ends is found without opening it, and
+    // that's opened by its real path, by the same rules and by no link.
+    const int end = open2(root, path, O_PATH, RESOLVE_NO_MAGICLINKS);
+    std::string real;
+    const bool inside = end >= 0 && pathInside(end, &real);
+    if (end >= 0)
+        ::close(end);
+    if (!inside) {
+        errno = EXDEV;
+        return -1;
+    }
+    return open2(root, real, flags, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV);
 }
 
 bool sendPacket(const void *data, size_t size, int fd = -1) {
@@ -156,6 +187,13 @@ bool list(const std::string &folder) {
             ::closedir(dir);
             return false;
         }
+        // Folio says nothing while it's answered but that it has enough.
+        char said;
+        if (::recv(sock, &said, 1, MSG_PEEK | MSG_DONTWAIT) == 1 && said == P::Stop) {
+            ::recv(sock, &said, 1, 0);
+            ::closedir(dir);
+            return failed(ECANCELED);
+        }
     }
     const int error = errno;
     ::closedir(dir);
@@ -177,7 +215,14 @@ bool stat(const std::string &path) {
     ::close(parent);
     if (!item.ok)
         return failed(item.linkError ? item.linkError : ENOENT);
-    return sendItem(item, "") && done();
+    // Its real path too, by which it's followed when it's renamed.
+    std::string real;
+    if (const int fd = beneath(path, O_PATH); fd >= 0) {
+        if (!pathInside(fd, &real))
+            real.clear();
+        ::close(fd);
+    }
+    return sendItem(item, real.c_str()) && done();
 }
 
 // Opens for reading what `path` (opened with O_PATH, and closed here) is, a
@@ -249,21 +294,27 @@ bool rename(const std::string &from, const std::string &to) {
     return renamed ? done() : failed(error);
 }
 
-// The attributes `from` has given to `to` too; not a file capability, which
-// what's written now isn't trusted with. 0, or why its ACL couldn't be:
-// without that, others than before could read what's written.
+// The attributes `from` has given to `to` too, or why one couldn't be:
+// what's written is never less than the original in more than its contents.
+// Not a file capability, which what's written now isn't trusted with, nor
+// what the kernel signed the old contents with.
 int copyAttributes(int from, int to) {
-    std::vector<char> names(65536), value(65536);
+    std::vector<char> names(65536), value(65536), there(65536);
     const ssize_t size = ::flistxattr(from, names.data(), names.size());
-    if (size < 0 && errno != EOPNOTSUPP)
-        return errno;
+    if (size < 0)
+        return errno == EOPNOTSUPP ? 0 : errno;
     for (ssize_t i = 0; i < size; i += ssize_t(std::strlen(names.data() + i)) + 1) {
-        const char *name = names.data() + i;
-        if (std::strcmp(name, "security.capability") == 0)
+        const std::string name = names.data() + i;
+        if (name == "security.capability" || name == "security.ima" || name == "security.evm")
             continue;
-        const ssize_t length = ::fgetxattr(from, name, value.data(), value.size());
-        const bool given = length >= 0 && ::fsetxattr(to, name, value.data(), size_t(length), 0) == 0;
-        if (!given && std::strcmp(name, "system.posix_acl_access") == 0)
+        const ssize_t length = ::fgetxattr(from, name.c_str(), value.data(), value.size());
+        if (length < 0)
+            return errno;
+        // A label the new file was given already may not be ours to set.
+        if (::fgetxattr(to, name.c_str(), there.data(), there.size()) == length
+            && std::memcmp(value.data(), there.data(), size_t(length)) == 0)
+            continue;
+        if (::fsetxattr(to, name.c_str(), value.data(), size_t(length), 0) != 0)
             return errno;
     }
     return 0;
@@ -271,7 +322,13 @@ int copyAttributes(int from, int to) {
 
 bool sameFile(const struct stat &a, const struct stat &b) {
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size
-           && a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec;
+           && a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
+           && a.st_mode == b.st_mode && a.st_uid == b.st_uid && a.st_gid == b.st_gid;
+}
+
+// Nor has anything else about it changed, an ACL say. Renaming it counts.
+bool untouched(const struct stat &a, const struct stat &b) {
+    return sameFile(a, b) && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
 }
 
 int exchange(int parent, const std::string &a, const std::string &b) {
@@ -293,8 +350,7 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
         return EINVAL;
     }
     // Checked on the file opened here, so no change to it can come between.
-    if (!sameFile(st, expected) || st.st_ctim.tv_sec != expected.st_ctim.tv_sec
-        || st.st_ctim.tv_nsec != expected.st_ctim.tv_nsec) {
+    if (!untouched(st, expected)) {
         ::close(original);
         return ESTALE;
     }
@@ -346,7 +402,7 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
         error = errno;
     // Still the file that was opened, as it was: nothing changed it meanwhile.
     struct stat now;
-    if (!error && (::fstatat(parent, leaf.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0 || !sameFile(now, st)))
+    if (!error && (::fstatat(parent, leaf.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0 || !untouched(now, st)))
         error = ESTALE;
     std::string temporary;
     bool named = false;
@@ -391,32 +447,52 @@ int replaceAt(int parent, const std::string &leaf, int data, const struct stat &
     return error;
 }
 
-bool replace(std::string path, int data, const struct stat &expected) {
+bool replace(const std::string &path, int data, const struct stat &expected) {
     struct stat in;
     if (::fstat(data, &in) != 0 || !S_ISREG(in.st_mode))
         return failed(EINVAL);
-    std::string leaf;
-    int parent = -1;
-    // A link's file is replaced, not the link. Each step is opened beneath the
-    // folder, so a link that leads out of it ends here.
-    for (int links = 0;; ++links) {
-        parent = parentOf(path, &leaf);
-        if (parent < 0)
-            return failed(errno);
-        char target[PATH_MAX];
-        const ssize_t length = ::readlinkat(parent, leaf.c_str(), target, sizeof target);
-        if (length < 0)
-            break;
-        ::close(parent);
-        if (links == 40 || length == 0 || length == ssize_t(sizeof target) || target[0] == '/')
-            return failed(links == 40 ? ELOOP : EXDEV);
-        path = path.substr(0, path.size() - leaf.size()) + std::string(target, size_t(length));
-    }
+    // By its real path: a link's file is replaced, not the link.
+    const int file = beneath(path, O_PATH);
+    if (file < 0)
+        return failed(errno);
+    std::string real, leaf;
+    const bool inside = pathInside(file, &real);
+    ::close(file);
+    const int parent = inside ? parentOf(real, &leaf) : -1;
+    if (parent < 0)
+        return failed(inside ? errno : EXDEV);
     P::Item item{};
     item.ok = 1;
     const int error = replaceAt(parent, leaf, data, expected, &item.st);
     ::close(parent);
     return error ? failed(error) : sendItem(item, "") && done();
+}
+
+int removeAt(int parent, const char *name);
+
+// Removes what's in the folder open as `fd`, which is closed.
+int empty(int fd) {
+    DIR *dir = ::fdopendir(fd);
+    if (!dir) {
+        const int error = errno;
+        ::close(fd);
+        return error;
+    }
+    int error = 0;
+    for (;;) {
+        errno = 0;
+        const dirent *entry = ::readdir(dir);
+        if (!entry) {
+            error = errno;
+            break;
+        }
+        if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0)
+            continue;
+        if ((error = removeAt(::dirfd(dir), entry->d_name)) != 0)
+            break;
+    }
+    ::closedir(dir);
+    return error;
 }
 
 // Removes `name` in `parent`, a folder with all it holds. Links are removed,
@@ -439,32 +515,18 @@ int removeAt(int parent, const char *name) {
         ::close(fd);
         return EAGAIN;
     }
-    DIR *dir = ::fdopendir(fd);
-    if (!dir) {
-        const int error = errno;
-        ::close(fd);
-        return error;
-    }
-    int error = 0;
-    for (;;) {
-        errno = 0;
-        const dirent *entry = ::readdir(dir);
-        if (!entry) {
-            error = errno;
-            break;
-        }
-        if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0)
-            continue;
-        if ((error = removeAt(::dirfd(dir), entry->d_name)) != 0)
-            break;
-    }
-    ::closedir(dir);
-    if (error)
+    if (const int error = empty(fd))
         return error;
     return ::unlinkat(parent, name, AT_REMOVEDIR) == 0 ? 0 : errno;
 }
 
 bool remove(const std::string &path) {
+    // The folder itself is the user's to remove, once it's empty.
+    if (path.empty()) {
+        const int fd = beneath(path, O_RDONLY | O_DIRECTORY);
+        const int error = fd < 0 ? errno : empty(fd);
+        return error ? failed(error) : done();
+    }
     std::string leaf;
     const int parent = parentOf(path, &leaf);
     if (parent < 0)
@@ -556,6 +618,8 @@ void serve() {
         case P::Rename: answered = paths.size() == 2 ? rename(path(0), path(1)) : failed(EINVAL); break;
         case P::Remove: answered = paths.size() == 1 ? remove(path(0)) : failed(EINVAL); break;
         case P::Replace: answered = replacing ? replace(path(0), passed, expected) : failed(EINVAL); break;
+        // Said as the last answer was already on its way: nothing to stop.
+        case P::Stop: answered = true; break;
         case P::Connect:
             answered = passed >= 0 ? connect(passed) : failed(EINVAL);
             passed = -1;
@@ -616,12 +680,14 @@ int main(int argc, char **argv) {
         failed(EPERM);
         return 1;
     }
-    // The real path, link by link: none may be on the way. Opened to be
-    // read, so a folder it can't read either is said at once.
+    // The real path, link by link: none may be on the way, nor in home a
+    // mount, by which a folder from anywhere can be there. Opened to be read,
+    // so a folder it can't read either is said at once.
     const int baseFd = ::open(base.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
     root = baseFd < 0 ? -1
                       : open2(baseFd, folder.substr(prefix.size()), O_RDONLY | O_DIRECTORY,
-                              RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS);
+                              RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS
+                                  | (base == "/" ? 0 : RESOLVE_NO_XDEV));
     struct stat st;
     if (root < 0 || ::fstat(root, &st) != 0) {
         failed(errno);

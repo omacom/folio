@@ -992,7 +992,7 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
     if (Unlocked::covers(absPath)) {
         // An unlocked folder, read by its helper.
         QVector<Unlocked::Item> items;
-        if (!Unlocked::list(absPath, &items)) {
+        if (!Unlocked::list(absPath, &items, stop)) {
             if (error)
                 *error = errno == ENOENT || errno == ENOTDIR ? QObject::tr("This folder no longer exists.") : deniedError();
             return entries;
@@ -1165,47 +1165,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
     const QString absRoot = QFileInfo(root).absoluteFilePath();
     const SearchFilter wanted(query);
     const CompiledFilter compiledFilter(filter);
-    // An unlocked folder is searched through its helper, the same way:
-    // breadth first, and never into a linked folder.
-    if (Unlocked::covers(absRoot)) {
-        QMimeDatabase mimes;
-        const QString rootPrefix = absRoot.endsWith(QLatin1Char('/')) ? absRoot : absRoot + QLatin1Char('/');
-        std::deque<QString> folders{absRoot};
-        while (!folders.empty() && entries.size() < limit) {
-            if (stop && stop())
-                return {};
-            const QString currentDir = std::move(folders.front());
-            folders.pop_front();
-            QVector<Unlocked::Item> items;
-            if (!Unlocked::list(currentDir, &items))
-                continue;
-            const QString dirPrefix = currentDir.endsWith(QLatin1Char('/')) ? currentDir : currentDir + QLatin1Char('/');
-            for (const Unlocked::Item &item : std::as_const(items)) {
-                if (stop && stop())
-                    return {};
-                if (skipDotEntry(item.name.constData(), showHidden))
-                    continue;
-                const QString name = exactFilename(item.name.constData());
-                if (name.isNull())
-                    continue;
-                const bool isDir = item.ok && S_ISDIR(item.st.st_mode);
-                if (entries.size() < limit && wanted.matchesName(name, isDir)) {
-                    Entry e = entryFromStat(name, dirPrefix + name, item.ok ? &item.st : nullptr, mimes, item.linkError);
-                    e.name = (dirPrefix + name).mid(rootPrefix.size());
-                    if (compiledFilter.matches(e))
-                        entries.push_back(std::move(e));
-                }
-                if (isDir && !item.link)
-                    folders.push_back(dirPrefix + name);
-            }
-            tell(false);
-        }
-        tell(true);
-        sortEntries(entries, sort, locale, foldersFirst);
-        return entries;
-    }
-    struct stat top;
-    if (::stat(QFile::encodeName(absRoot).constData(), &top) != 0)
+    struct stat top{};
+    if (::stat(QFile::encodeName(absRoot).constData(), &top) != 0 && !Unlocked::covers(absRoot))
         return entries;
 
     // Breadth first, so what's near comes before what's deep when there are
@@ -1218,11 +1179,31 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
             return {};
         const QString currentDir = std::move(folders.front());
         folders.pop_front();
+        const QString dirPrefix = currentDir.endsWith(QLatin1Char('/')) ? currentDir : currentDir + QLatin1Char('/');
+        // An unlocked folder, wherever it's come upon, is read by its helper.
+        if (Unlocked::covers(currentDir)) {
+            Unlocked::list(currentDir, [&](Unlocked::Item &&item) {
+                const QString name = exactFilename(item.name.constData());
+                if (skipDotEntry(item.name.constData(), showHidden) || name.isNull())
+                    return !stop || !stop();
+                const bool isDir = item.ok && S_ISDIR(item.st.st_mode);
+                if (entries.size() < limit && wanted.matchesName(name, isDir)) {
+                    Entry e = entryFromStat(name, dirPrefix + name, item.ok ? &item.st : nullptr, mimes, item.linkError);
+                    e.name = (dirPrefix + name).mid(rootPrefix.size());
+                    if (compiledFilter.matches(e))
+                        entries.push_back(std::move(e));
+                }
+                if (isDir && !item.link)
+                    folders.push_back(dirPrefix + name);
+                tell(false);
+                return entries.size() < limit && (!stop || !stop());
+            });
+            continue;
+        }
         DIR *dir = ::opendir(QFile::encodeName(currentDir).constData());
         if (!dir)
             continue;
         const int dfd = ::dirfd(dir);
-        const QString dirPrefix = currentDir.endsWith(QLatin1Char('/')) ? currentDir : currentDir + QLatin1Char('/');
         while (dirent *ent = ::readdir(dir)) {
             const char *raw = ent->d_name;
             if (skipDotEntry(raw, showHidden))
@@ -1993,13 +1974,19 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
 
 static int itemCountBounded(const QString &folder, bool showHidden, const std::function<bool()> &stop, int limit) {
     if (Unlocked::covers(folder)) {
-        QVector<Unlocked::Item> items;
-        if (!Unlocked::list(folder, &items) || (stop && stop()))
-            return -1;
-        const auto counted = std::count_if(items.cbegin(), items.cend(), [showHidden](const Unlocked::Item &item) {
-            return !skipDotEntry(item.name.constData(), showHidden) && isExactFilename(item.name.constData());
+        int counted = 0, scanned = 0;
+        bool stopped = false;
+        const bool read = Unlocked::list(folder, [&](Unlocked::Item &&item) {
+            stopped = stop && stop();
+            if (!skipDotEntry(item.name.constData(), showHidden)) {
+                ++scanned;
+                counted += isExactFilename(item.name.constData());
+            }
+            return !stopped && (limit <= 0 || scanned <= limit);
         });
-        return limit > 0 && counted > limit ? -2 : int(counted);
+        if (!read || stopped)
+            return -1;
+        return limit > 0 && scanned > limit ? -2 : counted;
     }
     DIR *dir = ::opendir(QFile::encodeName(folder).constData());
     if (!dir)

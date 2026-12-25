@@ -16,11 +16,13 @@ namespace UnlockProtocol {
 
 enum : char {
     List = 'L',    // path: an 'E' for each item in that folder
-    Stat = 'S',    // path: one 'E', with no name
+    Stat = 'S',    // path: one 'E', its name its real path from the folder
     Open = 'O',    // path: a regular file, open for reading
     MakeFolder = 'M',
     Rename = 'N',  // from, to: never over an item that's there
-    Remove = 'D',  // path: a file, a link, or a folder with all it holds
+    Remove = 'D',  // path: a file, a link, or a folder with all it holds;
+                   // of the unlocked folder, only what it holds
+    Stop = 'Q',    // while List answers: enough; not answered itself
     // path, then a struct stat of the regular file it leads to as Folio last
     // knew it, with a regular file's descriptor attached: what that holds
     // takes the file's place, whole or not at all, keeping its owner,

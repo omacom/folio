@@ -53,7 +53,7 @@ FolioMenu {
     // when no app claims the type.
     readonly property bool canOpenWith: forItem && forFiles && targetMime !== "inode/symlink" && !(forFolder && unlocked)
     // The unlocked folder itself goes to the trash, as an item where it is.
-    readonly property bool insideUnlocked: forItem && forFiles && paths.some(path => fileOps.insideUnlocked(path))
+    readonly property bool insideUnlocked: forItem && forFiles && paths.length > 0 && paths.every(path => fileOps.insideUnlocked(path))
     // In an unlocked folder nothing is put or moved out, only copied out.
     readonly property bool unlocked: forFiles && (forItem ? paths.some(path => fileOps.isUnlocked(path)) : fileOps.isUnlocked(folder))
     // A selected item in the folder being shown stands for the whole
