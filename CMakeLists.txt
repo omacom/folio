@@ -87,6 +87,14 @@ qt_add_resources(folio_core "folio_assets"
 add_executable(folio src/main.cpp)
 target_link_libraries(folio PRIVATE folio_core)
 
+# Reads a folder the user may not open, as root through pkexec, for one
+# Folio while it runs. Plain C++ with no library, since it runs as root.
+add_executable(folio-unlock-helper helper/unlock-helper.cpp)
+target_compile_options(folio-unlock-helper PRIVATE -Wall -Wextra)
+set_target_properties(folio-unlock-helper PROPERTIES AUTOMOC OFF)
+target_compile_definitions(folio_core PRIVATE
+  FOLIO_UNLOCK_HELPER="${CMAKE_INSTALL_FULL_LIBEXECDIR}/folio/folio-unlock-helper")
+
 # Where an installed Folio finds its bundled plugins: /usr/share/folio/plugins
 # for the usual -DCMAKE_INSTALL_PREFIX=/usr.
 target_compile_definitions(folio_core PRIVATE
@@ -105,7 +113,9 @@ if(BUILD_TESTING)
     # for fast parallel builds.
     target_compile_options(${ARG_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O1>)
     # The bundled plugins, which the tests run against stubs.
-    target_compile_definitions(${ARG_NAME} PRIVATE FOLIO_PLUGINS="${CMAKE_SOURCE_DIR}/plugins")
+    target_compile_definitions(${ARG_NAME} PRIVATE FOLIO_PLUGINS="${CMAKE_SOURCE_DIR}/plugins"
+      FOLIO_UNLOCK_HELPER_BUILT="$<TARGET_FILE:folio-unlock-helper>")
+    add_dependencies(${ARG_NAME} folio-unlock-helper)
     add_test(NAME ${ARG_NAME} COMMAND ${ARG_NAME})
     set_tests_properties(${ARG_NAME} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
   endfunction()
@@ -124,6 +134,7 @@ endif()
 # package does, so a packager needs no list of files of their own. Tests stay
 # out of it.
 install(TARGETS folio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS folio-unlock-helper RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/folio)
 install(FILES share/folio.desktop share/folio-chooser.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 # Other apps' Open and Save dialogs: `folio chooser` is an xdg-desktop-portal
 # FileChooser backend, which D-Bus starts on demand.

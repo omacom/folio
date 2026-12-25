@@ -38,6 +38,35 @@ Item {
         // directory choice, rather than misreading stale rows as empty.
         if (chooser.mode === "directory" && pane.loadedPath !== backend.folder.path)
             return
+        // The app asking couldn't read or write there: the folder is
+        // unlocked for this Folio alone. Looked at in what's picked, since
+        // answer() leaves out what it can't see itself. One folder picked to
+        // open is gone into.
+        const refuse = () => backend.showMessage(qsTr("Another app can't use an unlocked folder. Copy what it needs out of it first."))
+        const goingIn = items.length === 1 && pane.current.isDir && pane.current.path === items[0]
+        const wanted = chooser.mode === "directory" ? (items.length > 0 ? items : [backend.path])
+                     : chooser.mode === "saveFiles" ? [backend.path]
+                     : chooser.mode === "open" && !goingIn ? items : []
+        if (wanted.some(path => fileOps.leadsToUnlocked(path))) {
+            refuse()
+            return
+        }
+        // So with a name typed to save as, read the way answer() reads it: a
+        // bare name exactly as typed. A folder's is gone into.
+        const typed = nameField.text
+        if (naming && typed.trim().length > 0) {
+            const path = typed.includes("/") || typed.startsWith("~") ? backend.typedPath(typed) : backend.path + "/" + typed
+            if (fileOps.leadsToUnlocked(path)) {
+                const inside = fileOps.unlockedFolder(path)
+                if (inside !== "") {
+                    backend.navigate(inside)
+                    nameField.text = ""
+                } else {
+                    refuse()
+                }
+                return
+            }
+        }
         const paths = chooser.answer(backend.path, items, nameField.text)
         if (paths.length === 0) {
             // Nothing to answer with yet: a folder typed as the name is gone
@@ -58,6 +87,11 @@ Item {
             } else if (pane.current.isDir) {
                 backend.open(pane.current.path)
             }
+            return
+        }
+        // One already there may be a link to an item in such a folder.
+        if (paths.some(path => fileOps.leadsToUnlocked(path))) {
+            refuse()
             return
         }
         // The app names the files it saves, so a folder taking one of those
