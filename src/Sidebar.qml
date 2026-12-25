@@ -514,9 +514,8 @@ Rectangle {
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
+                    MenuHandler {
+                        onOpened: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
                     }
                 }
             }
@@ -567,9 +566,8 @@ Rectangle {
                         y: visible && sidebar.draggedPin.index < pinRow.index ? parent.height - height : 0
                         color: theme.accent
                     }
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
+                    MenuHandler {
+                        onOpened: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
                     }
                 }
             }
@@ -618,10 +616,9 @@ Rectangle {
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
+                    MenuHandler {
                         enabled: viewRow.modelData.icon === "recent"
-                        onTapped: (point) => sidebar.showRecentMenu(null, point.scenePosition)
+                        onOpened: (point) => sidebar.showRecentMenu(null, point.scenePosition)
                     }
                 }
             }
@@ -657,9 +654,8 @@ Rectangle {
                         translator.language // Re-read when the language (and so its digits) changes.
                         return modelData.free < 0 ? "" : Format.free(modelData.free)
                     }
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: (point) => sidebar.showDriveMenu(driveRow.modelData, null, point.scenePosition)
+                    MenuHandler {
+                        onOpened: (point) => sidebar.showDriveMenu(driveRow.modelData, null, point.scenePosition)
                     }
                     IconButton {
                         id: eject

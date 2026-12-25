@@ -522,9 +522,8 @@ FocusScope {
                         onHeightChanged: if (!revealed) revealNext()
                         ColumnDrop { items: column; folder: ancestor.path }
                         ColumnEmptyClick { items: column; folder: ancestor.path }
-                        TapHandler {
-                            acceptedButtons: Qt.RightButton
-                            onTapped: (point) => {
+                        MenuHandler {
+                            onOpened: (point) => {
                                 const index = column.indexAt(point.position.x, point.position.y)
                                 view.contextMenu(index >= 0 ? column.model.get(index) : null, ancestor.path, point.scenePosition)
                             }
@@ -563,9 +562,8 @@ FocusScope {
                 model: backend.folder
                 onContentYChanged: if (!backend.navigating && !view.selectingPicked) view.lastPickedPath = ""
 
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: (point) => view.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+                MenuHandler {
+                    onOpened: (point) => view.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
                 }
                 Band { view: here; rowHeight: view.rowHeight }
                 ColumnDrop { items: here; folder: backend.path }
@@ -616,9 +614,8 @@ FocusScope {
                 height: row.height
                 visible: view.selected.isDir === true
                 onVisibleChanged: Qt.callLater(row.forceLayout)
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: (point) => {
+                MenuHandler {
+                    onOpened: (point) => {
                         const index = inside.indexAt(point.position.x, point.position.y)
                         view.contextMenu(index >= 0 ? inside.model.get(index) : null, view.selected.path, point.scenePosition)
                     }

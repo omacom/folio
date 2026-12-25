@@ -241,6 +241,8 @@ Item {
     // Like the tiles: dragged, a row is a file for the sidebar or another
     // app. The window carries the drag (see FileDrag).
     DragHandler {
+        // A finger scrolls the view instead.
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
         target: null
         enabled: row.kind !== "item"
         // Dragging a selected item takes the whole selection along. The list

@@ -180,6 +180,8 @@ Item {
 
         // A plugin's item isn't a file to hand anywhere.
         DragHandler {
+            // A finger scrolls the view instead.
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
             target: null
             enabled: tile.kind !== "item"
             // Dragging a selected item takes the whole selection along. The list

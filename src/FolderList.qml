@@ -76,9 +76,8 @@ FileListView {
 
     // Right-click on an item (selecting it) or on empty space.
     signal contextMenu(var item, string folder, point at)
-    TapHandler {
-        acceptedButtons: Qt.RightButton
-        onTapped: (point) => list.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+    MenuHandler {
+        onOpened: (point) => list.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
     }
 
     focus: true

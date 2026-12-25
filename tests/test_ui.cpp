@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
+#include <QStyleHints>
 
 #include <algorithm>
 #include <cmath>
@@ -2901,13 +2902,67 @@ private slots:
         // Scrolled well down, by putting the cursor far on.
         root->setProperty("cursor", 60);
         // In the columns, in the column of the folder shown, after its parent's.
-        const QPoint at(viewType == "FolderColumns" ? 390 : 200, window->height() / 2);
+        // On a tile in the grid, not in the space around one.
+        const QPoint at(viewType == "FolderColumns" ? 390 : 100, 160);
         QVariant expected;
         // Once the view has scrolled to the cursor and drawn what's there.
         QTRY_VERIFY((QMetaObject::invokeMethod(root.get(), "nameAt", Q_RETURN_ARG(QVariant, expected), Q_ARG(QVariant, at.x()), Q_ARG(QVariant, at.y())),
                      !expected.toString().isEmpty()));
         QTest::mouseClick(window, Qt::RightButton, {}, at);
         QTRY_COMPARE(root->property("menuFor").toString(), expected.toString());
+
+        // On a touchscreen a tap opens no menu, holding does, and a swipe
+        // scrolls rather than dragging the file away.
+        root->setProperty("menuFor", "");
+        static QPointingDevice *finger = QTest::createTouchDevice();
+        QTest::touchEvent(window, finger).press(0, at, window);
+        QTest::touchEvent(window, finger).release(0, at, window);
+        QCOMPARE(root->property("menuFor").toString(), QString());
+        QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+        QTest::touchEvent(window, finger).press(0, at, window);
+        QTRY_COMPARE(root->property("menuFor").toString(), expected.toString());
+        QTest::touchEvent(window, finger).release(0, at, window);
+        QTest::touchEvent(window, finger).press(0, at, window);
+        for (int y = 5; y <= 240; y += 5) {
+            QTest::qWait(10);
+            QTest::touchEvent(window, finger).move(0, at + QPoint(0, y), window);
+        }
+        QTest::touchEvent(window, finger).release(0, at + QPoint(0, 240), window);
+        QVariant after;
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "nameAt", Q_RETURN_ARG(QVariant, after), Q_ARG(QVariant, at.x()), Q_ARG(QVariant, at.y())));
+        QVERIFY(after.toString() != expected.toString());
+    }
+
+    // Holding a sidebar row opens its menu without also going to its folder
+    // when the finger lifts.
+    void holdingAButtonOpensItsMenuWithoutClickingIt()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Templates as T
+            Window {
+                width: 200; height: 100; visible: true
+                property int clicks: 0
+                property int menus: 0
+                T.AbstractButton { anchors.fill: parent; onClicked: clicks++; MenuHandler { onOpened: menus++ } }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/HoldTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        static QPointingDevice *finger = QTest::createTouchDevice();
+        const QPoint at(100, 50);
+        QTest::touchEvent(window, finger).press(0, at, window);
+        QTRY_COMPARE(root->property("menus").toInt(), 1);
+        QTest::touchEvent(window, finger).release(0, at, window);
+        QCOMPARE(root->property("clicks").toInt(), 0);
+        QTest::touchEvent(window, finger).press(0, at, window);
+        QTest::touchEvent(window, finger).release(0, at, window);
+        QCOMPARE(root->property("clicks").toInt(), 1);
+        QCOMPARE(root->property("menus").toInt(), 1);
     }
 
     // The columns' own right-click handlers, for a folder on the way here
