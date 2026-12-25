@@ -7,6 +7,7 @@
 #include <QWindow>
 
 #ifdef FOLIO_QPA_KEYS
+#include <private/qguiapplication_p.h>
 #include <qpa/qwindowsysteminterface.h>
 #endif
 
@@ -31,16 +32,19 @@ static bool typing(QWindow *window) {
     return query.value(Qt::ImEnabled).toBool();
 }
 
-// As if `key` had been pressed or let go of: with Qt's private QPA header,
-// Qt's shortcuts see it too (the preview steps and scrolls with them),
-// before the window does.
-static void send(QWindow *window, QEvent::Type type, int key, Qt::KeyboardModifiers modifiers,
-                 bool autoRepeat, ushort count) {
+// Sends `event` on to the window as `key`. With Qt's private headers, Qt's
+// shortcuts see it too (the preview steps and scrolls with them), before the
+// window does.
+static void send(QWindow *window, const QKeyEvent *event, int key, Qt::KeyboardModifiers modifiers) {
 #ifdef FOLIO_QPA_KEYS
+    // Qt takes `modifiers` to be the ones held from here on, and menus and
+    // drags go by those: they're put back to what they are.
+    const Qt::KeyboardModifiers held = QGuiApplication::keyboardModifiers();
     QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
-        window, type, key, modifiers, QString(), autoRepeat, count);
+        window, event->type(), key, modifiers, QString(), event->isAutoRepeat(), event->count());
+    QGuiApplicationPrivate::modifier_buttons = held;
 #else
-    QKeyEvent replacement(type, key, modifiers, QString(), autoRepeat, count);
+    QKeyEvent replacement(event->type(), key, modifiers, QString(), event->isAutoRepeat(), event->count());
     QCoreApplication::sendEvent(window, &replacement);
 #endif
 }
@@ -52,10 +56,20 @@ bool VimKeys::eventFilter(QObject *watched, QEvent *event) {
     case QEvent::MouseButtonPress:
         m_g = false;
         return false;
-    case QEvent::ShortcutOverride:
-        if (static_cast<QKeyEvent *>(event)->key() != Qt::Key_G)
+    case QEvent::ShortcutOverride: {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() != Qt::Key_G)
             m_g = false;
-        return false;
+        // Pressed anew: a release that went to another window is forgotten.
+        if (!key->isAutoRepeat())
+            m_down.remove(key->key());
+        // Held down, it stays what it was pressed as, though it's a shortcut
+        // by now (K, on a video that k stepped to).
+        if (!m_down.contains(key->key()))
+            return false;
+        event->accept();
+        return true;
+    }
     case QEvent::KeyPress:
     case QEvent::KeyRelease:
         break;
@@ -73,19 +87,16 @@ bool VimKeys::eventFilter(QObject *watched, QEvent *event) {
     // focus or Shift changed in between, and a letter stays a letter.
     // Held down, it repeats as it was pressed.
     const auto held = m_down.constFind(key->key());
-    if (event->type() == QEvent::KeyRelease || (key->isAutoRepeat() && held != m_down.constEnd())) {
+    if (event->type() == QEvent::KeyRelease || key->isAutoRepeat()) {
         if (held == m_down.constEnd())
             return false;
         const Down down = *held;
         if (event->type() == QEvent::KeyRelease && !key->isAutoRepeat())
             m_down.erase(held);
         if (down.to)
-            send(window, event->type(), down.to, down.modifiers, key->isAutoRepeat(), key->count());
+            send(window, key, down.to, down.modifiers);
         return true;
     }
-
-    // Pressed anew: a release that went to another window is forgotten.
-    m_down.remove(key->key());
 
     const Qt::KeyboardModifiers modifiers = key->modifiers() & ~Qt::KeypadModifier;
     const bool shift = modifiers == Qt::ShiftModifier;
@@ -121,6 +132,6 @@ bool VimKeys::eventFilter(QObject *watched, QEvent *event) {
     }
     m_g = false;
     m_down.insert(key->key(), down);
-    send(window, QEvent::KeyPress, down.to, down.modifiers, key->isAutoRepeat(), key->count());
+    send(window, key, down.to, down.modifiers);
     return true;
 }

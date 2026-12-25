@@ -33,7 +33,7 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Tab, Shift+Tab | Sidebar, panes and details |
 | ? | Every other shortcut |
 
-Vim's movement keys are there for those who want them: put `vimKeys=true` under `[General]` in `~/.config/folio/folio.conf` and open Files again. h, j, k and l then move as the arrows do (with Shift, they extend the selection), gg goes to the first item and G to the last. Those letters no longer narrow the folder; / still searches. In a text field they stay letters, and a key that is a shortcut of its own keeps it: K plays and pauses a video or a song in the preview.
+Vim's movement keys are there for those who want them: put `vimKeys=true` under `[General]` in `~/.config/folio/folio.conf` and open Files again. h, j, k and l then do what the arrows do, with Shift too, gg goes to the first item and G to the last. Those letters no longer narrow the folder; / still searches. In a text field they stay letters, and a key that is a shortcut of its own keeps it: K plays and pauses a video or a song in the preview.
 
 ## Open and save dialogs
 

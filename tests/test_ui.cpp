@@ -1,5 +1,9 @@
 #include "test_helpers.h"
 
+#ifdef FOLIO_QPA_KEYS
+#include <qpa/qwindowsysteminterface.h>
+#endif
+
 #include <QClipboard>
 #include <QImage>
 #include <QMimeData>
@@ -106,6 +110,9 @@ private slots:
                 }
                 TextInput { objectName: "field"; y: 160; width: 200; height: 20 }
                 Shortcut { sequence: "Escape"; onActivated: {} }
+                property int plays: 0
+                property alias playing: play.enabled
+                Shortcut { id: play; sequence: "K"; enabled: false; onActivated: ++plays }
             }
         )", QUrl("file:///VimKeysTest.qml"));
         std::unique_ptr<QObject> root(component.create());
@@ -194,6 +201,47 @@ private slots:
         QTest::keyRelease(window, Qt::Key_J);
         QCOMPARE(field->property("text").toString(), QString("jkgjj"));
         QCOMPARE(at(), 3);
+
+        // A letter held down stays one when focus leaves the text field.
+        QTest::keyPress(window, Qt::Key_K);
+        list->forceActiveFocus();
+        QKeyEvent letter(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k", true);
+        QCoreApplication::sendEvent(window, &letter);
+        QTest::keyRelease(window, Qt::Key_K);
+        QCOMPARE(at(), 3);
+
+#ifdef FOLIO_QPA_KEYS
+        const auto type = [&](QEvent::Type type, int key, Qt::KeyboardModifiers modifiers, const QString &text, bool autoRepeat = false) {
+            QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+                window, type, key, modifiers, text, autoRepeat);
+        };
+        // Held down as Up, k stays Up where K becomes a shortcut (a video
+        // stepped to); pressed anew, it's the shortcut.
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k");
+        QCOMPARE(at(), 2);
+        root->setProperty("playing", true);
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k", true);
+        QCOMPARE(at(), 1);
+        QCOMPARE(root->property("plays").toInt(), 0);
+        type(QEvent::KeyRelease, Qt::Key_K, Qt::NoModifier, "k");
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k");
+        type(QEvent::KeyRelease, Qt::Key_K, Qt::NoModifier, "k");
+        QCOMPARE(at(), 1);
+        QCOMPARE(root->property("plays").toInt(), 1);
+
+        // Shift is held as long as it is, whatever the keys are sent as:
+        // a menu offers Delete rather than Trash by it.
+        type(QEvent::KeyPress, Qt::Key_J, Qt::ShiftModifier, "J");
+        type(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier, QString());
+        type(QEvent::KeyRelease, Qt::Key_J, Qt::NoModifier, "j");
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::NoModifier);
+        type(QEvent::KeyPress, Qt::Key_G, Qt::ShiftModifier, "G");
+        QCOMPARE(at(), 4);
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::ShiftModifier);
+        type(QEvent::KeyRelease, Qt::Key_G, Qt::ShiftModifier, "G");
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::ShiftModifier);
+        type(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier, QString());
+#endif
     }
 
     void dragPicturesAllowPendingItemsAndWindowsToDisappear()
