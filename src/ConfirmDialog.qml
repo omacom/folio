@@ -1,10 +1,9 @@
 import QtQuick
 import QtQuick.Layouts
 
-// Asks before something that can't be undone (emptying the trash, deleting
-// for good). Enter confirms, Escape or a click outside cancels. Asked about
-// erasing a whole drive, Enter cancels instead, and the button that erases
-// it is red: that one only goes ahead when it's chosen.
+// Escape or a click outside cancels. Enter normally confirms, but when
+// erasing a drive or deleting on a drive without trash, Cancel starts
+// focused and the destructive button is red.
 FolioDialog {
     id: dialog
 
