@@ -50,10 +50,14 @@ Item {
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
     readonly property int metaWidth: Math.round(96 * theme.textScale)
-    readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
-    readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12
+    // Match the header at every depth. Only spare name space can be used
+    // for indentation, or a size can end up under the Modified heading.
+    readonly property int leadingWidth: (tree ? 8 + Math.round(18 * theme.textScale) : 14) + picture + 12
     readonly property int minWidthForSize: leadingWidth + 120 + (12 + metaWidth) + 14
     readonly property int minWidthForDate: minWidthForSize + (24 + metaWidth)
+    readonly property int reservedWidth: showDate ? minWidthForDate : showSize ? minWidthForSize : leadingWidth + 120 + 14
+    readonly property int leadingInset: tree ? 4 + Math.min(depth * (Math.round(picture / 2) + 10),
+                                                          Math.max(0, width - reservedWidth)) : 14
 
     // The name always gets room: in a narrow window the date goes first,
     // then the size. (The icon says what kind a file is; there's no column

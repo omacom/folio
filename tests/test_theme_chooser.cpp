@@ -2246,6 +2246,13 @@ private slots:
         QCOMPARE(fileRow->property("showSize").toBool(), true);
         QCOMPARE(fileRow->property("showDate").toBool(), true);
 
+        fileRow->setProperty("depth", 4);
+        root->setProperty("rowWidth", 490);
+        QCoreApplication::processEvents();
+        QVERIFY(fileRow->property("showSize").toBool());
+        QVERIFY(fileRow->property("showDate").toBool());
+        fileRow->setProperty("depth", 0);
+
         // 2. Switch live to textScale == 1.5 (base-size = 18).
         const QString tmp = dir.filePath("shell.tmp");
         write(tmp, "[font]\nbase-size = 18\n");
@@ -2315,10 +2322,10 @@ private slots:
         verifyFileRowFits(719, true, false);
         verifyFileRowFits(720, true, true);
 
-        // Deeply indented tree rows at 1.5x hide date until the indented minimum fits.
+        // Deep rows keep the same columns as the header without overflowing.
         fileRow->setProperty("depth", 8);
         QCoreApplication::processEvents();
-        verifyFileRowFits(720, true, false);
+        verifyFileRowFits(720, true, true);
         verifyFileRowFits(735, true, true);
 
         // At textScale == 0.75 (base-size = 9), fixed chrome + tree indentation +
@@ -2334,10 +2341,11 @@ private slots:
         verifyFileRowFits(363, true, true);
         fileRow->setProperty("depth", 4);
         QCoreApplication::processEvents();
-        verifyFileRowFits(285, false, false);
+        verifyFileRowFits(285, true, false);
         verifyFileRowFits(339, true, false);
         verifyFileRowFits(360, true, false);
-        verifyFileRowFits(434, true, false);
+        verifyFileRowFits(363, true, true);
+        verifyFileRowFits(434, true, true);
         verifyFileRowFits(435, true, true);
 
         // Restore 1.5x for ChooserBar checks below.

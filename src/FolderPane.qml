@@ -20,16 +20,19 @@ FocusScope {
     // Each sort order, for the sidebar's button and its menu, and for Ctrl+S
     // and Ctrl+Shift+S.
     readonly property var sortOrders: [
-        { mode: "name", label: qsTr("Name"), glyph: "sort-name", tip: qsTr("Sorted by name") },
+        { mode: "name", reverse: "name-desc", label: qsTr("Name"), glyph: "sort-name",
+          tip: backend.folder.sortMode === "name-desc" ? qsTr("Name") + " ↓" : qsTr("Sorted by name") },
         { mode: "kind", label: qsTr("Kind"), glyph: "sort-kind", tip: qsTr("Sorted by kind") },
         { mode: "modified", label: qsTr("Newest"), glyph: "sort-newest", tip: qsTr("Newest first") },
         { mode: "oldest", label: qsTr("Oldest"), glyph: "sort-oldest", tip: qsTr("Oldest first") },
-        { mode: "size", label: qsTr("Size"), glyph: "sort-size", tip: qsTr("Biggest first") }
+        { mode: "size", reverse: "smallest", label: qsTr("Size"), glyph: "sort-size",
+          tip: backend.folder.sortMode === "smallest" ? qsTr("Size") + " ↑" : qsTr("Biggest first") }
     ]
-    readonly property var currentSort: sortOrders.find(o => o.mode === backend.folder.sortMode) || sortOrders[0]
+    readonly property var currentSort: sortOrders.find(o => o.mode === backend.folder.sortMode
+                                                        || o.reverse === backend.folder.sortMode) || sortOrders[0]
     // Ctrl+S and Ctrl+Shift+S, through the sort orders.
     function stepSort(by) {
-        const i = sortOrders.findIndex(o => o.mode === backend.folder.sortMode)
+        const i = sortOrders.indexOf(currentSort)
         backend.chooseSort(sortOrders[(i + by + sortOrders.length) % sortOrders.length].mode)
         // The sort button is out at the sidebar's foot: the order chosen
         // from the keyboard is said over the files, where the eyes are.
@@ -485,6 +488,37 @@ FocusScope {
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
     }
 
+    component SortHeading: AbstractButton {
+        id: heading
+        required property string ascending
+        required property string descending
+        property bool largestFirst: false
+        property bool alignRight: false
+        readonly property string order: backend.folder.sortMode
+        readonly property bool sorted: order === ascending || order === descending
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        Layout.fillHeight: true
+        padding: 0
+        onClicked: {
+            const reverse = sorted ? order === ascending : largestFirst
+            backend.chooseSort(reverse ? descending : ascending)
+            pane.focusView()
+        }
+        background: Rectangle {
+            color: heading.hovered ? Qt.alpha(theme.foreground, 0.06) : "transparent"
+            radius: theme.radius
+        }
+        contentItem: FolioText {
+            size: 12
+            color: heading.sorted ? theme.accent : heading.hovered ? theme.foreground : theme.secondaryForeground
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: heading.alignRight ? Text.AlignRight : Text.AlignLeft
+            elide: Text.ElideRight
+            text: heading.text + (heading.sorted ? (heading.order === heading.ascending ? " ↑" : " ↓") : "")
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -756,7 +790,63 @@ FocusScope {
             }
         }
 
-        Item { implicitHeight: 16 }
+        Item { implicitHeight: listHeader.visible ? 4 : 16 }
+
+        // Keep the header outside the flickable so it never covers a file or a drag selection.
+        Item {
+            id: listHeader
+            visible: pane.viewMode === "list" && !pane.inView && backend.path !== "recent:"
+            enabled: !pane.asking
+            Layout.fillWidth: true
+            Layout.leftMargin: 20
+            Layout.rightMargin: 24
+            implicitHeight: Math.round(32 * theme.textScale)
+            readonly property int metaWidth: Math.round(96 * theme.textScale)
+            readonly property int nameInset: (backend.folder.expandable ? 8 + Math.round(18 * theme.textScale) : 14)
+                                              + Math.round(20 * pane.zoom * theme.textScale) + 12
+            readonly property int sizeThreshold: nameInset + 120 + 12 + metaWidth + 14
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: listHeader.nameInset
+                anchors.rightMargin: 14
+                spacing: 12
+                SortHeading {
+                    objectName: "sortByName"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: qsTr("Name")
+                    ascending: "name"
+                    descending: "name-desc"
+                }
+                SortHeading {
+                    objectName: "sortBySize"
+                    visible: listHeader.width >= Math.max(Math.round(380 * theme.textScale), listHeader.sizeThreshold)
+                    Layout.preferredWidth: listHeader.metaWidth
+                    text: qsTr("Size")
+                    alignRight: true
+                    largestFirst: true
+                    ascending: "smallest"
+                    descending: "size"
+                }
+                SortHeading {
+                    objectName: "sortByModified"
+                    visible: listHeader.width >= Math.max(Math.round(480 * theme.textScale),
+                                                        listHeader.sizeThreshold + 24 + listHeader.metaWidth)
+                    Layout.preferredWidth: listHeader.metaWidth
+                    Layout.leftMargin: 12
+                    text: qsTr("Modified")
+                    largestFirst: true
+                    ascending: "oldest"
+                    descending: "modified"
+                }
+            }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Qt.alpha(theme.foreground, 0.12)
+            }
+        }
 
         // Columns, list or grid: each takes the folder's model and keeps the
         // pane's one selection. Loaded by URL so unused views aren't compiled
