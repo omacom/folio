@@ -42,6 +42,7 @@
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"
+#include "vimkeys.h"
 #include "windows.h"
 
 // Temporarily sets environment variable `name` to `value` (or unsets it when

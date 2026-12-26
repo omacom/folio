@@ -1,5 +1,9 @@
 #include "test_helpers.h"
 
+#ifdef FOLIO_QPA_KEYS
+#include <qpa/qwindowsysteminterface.h>
+#endif
+
 #include <QClipboard>
 #include <QImage>
 #include <QMimeData>
@@ -71,6 +75,173 @@ private slots:
         QVERIFY(!picture->capture(nullptr));
         QCOMPARE(ready.count(), 1);
         QTRY_COMPARE(shown(preview), QColor(Qt::green));
+    }
+
+    // vimKeys=true: h/j/k/l are the arrows, gg is Home and G is End, but
+    // never in a text field, and not at all with the setting off.
+    void vimKeysMoveOutsideTextFields()
+    {
+        const auto installed = [] { return qApp->findChild<VimKeys *>(QString(), Qt::FindDirectChildrenOnly); };
+        VimKeys::install(qApp);
+        QVERIFY(!installed());
+        QSettings().setValue("vimKeys", true);
+        VimKeys::install(qApp);
+        QVERIFY(installed());
+        auto removeKeys = qScopeGuard([&] { delete installed(); });
+
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 200; height: 200; visible: true
+                ListView {
+                    objectName: "list"
+                    width: 200; height: 150
+                    model: 5
+                    focus: true
+                    delegate: Item { width: 200; height: 20 }
+                    Keys.onPressed: (event) => {
+                        if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            currentIndex = event.key === Qt.Key_Home ? 0 : count - 1
+                            event.accepted = true
+                        }
+                    }
+                }
+                TextInput { objectName: "field"; y: 160; width: 200; height: 20 }
+                Shortcut { sequence: "Escape"; onActivated: {} }
+                property int plays: 0
+                property alias playing: play.enabled
+                Shortcut { id: play; sequence: "K"; enabled: false; onActivated: ++plays }
+            }
+        )", QUrl("file:///VimKeysTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *list = root->findChild<QQuickItem *>("list");
+        auto *field = root->findChild<QQuickItem *>("field");
+        QVERIFY(list && field);
+        window->requestActivate();
+        QTRY_VERIFY(list->hasActiveFocus());
+        const auto at = [&] { return list->property("currentIndex").toInt(); };
+        // QTest types Shift+G as "g"; a keyboard types "G".
+        const auto sendG = [&](QEvent::Type type, bool autoRepeat, const QString &text = "g",
+                               Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QKeyEvent event(type, Qt::Key_G, modifiers, text, autoRepeat);
+            QCoreApplication::sendEvent(window, &event);
+        };
+
+        QCOMPARE(at(), 0);
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_J);
+        QCOMPARE(at(), 2);
+        QTest::keyClick(window, Qt::Key_K);
+        QCOMPARE(at(), 1);
+        sendG(QEvent::KeyPress, false, "G", Qt::ShiftModifier);
+        sendG(QEvent::KeyRelease, false, "G", Qt::ShiftModifier);
+        QCOMPARE(at(), 4);
+        // One g waits for the second.
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 4);
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 0);
+        // A g followed by another key is dropped.
+        QTest::keyClick(window, Qt::Key_G);
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 1);
+        // So is a g followed by a click.
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_G);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(100, 190));
+        list->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 2);
+
+        // So is a g followed by a shortcut.
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_G);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 3);
+        // A g held down is one g.
+        QTest::keyClick(window, Qt::Key_K);
+        sendG(QEvent::KeyPress, false);
+        for (int i = 0; i < 3; ++i) {
+            sendG(QEvent::KeyRelease, true);
+            sendG(QEvent::KeyPress, true);
+        }
+        sendG(QEvent::KeyRelease, false);
+        QCOMPARE(at(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        // G typed with Caps Lock is End too.
+        QTest::keyClick(window, Qt::Key_K);
+        sendG(QEvent::KeyPress, false, "G");
+        sendG(QEvent::KeyRelease, false, "G");
+        QCOMPARE(at(), 4);
+        QTest::keyClick(window, Qt::Key_K);
+        QTest::keyClick(window, Qt::Key_K);
+
+        field->forceActiveFocus();
+        for (const Qt::Key key : {Qt::Key_J, Qt::Key_K, Qt::Key_G})
+            QTest::keyClick(window, key);
+        QCOMPARE(field->property("text").toString(), QString("jkg"));
+        QCOMPARE(at(), 2);
+
+        // Let go of in another window, a j is a letter when next held down
+        // in a text field.
+        list->forceActiveFocus();
+        QTest::keyPress(window, Qt::Key_J);
+        QCOMPARE(at(), 3);
+        field->forceActiveFocus();
+        QTest::keyPress(window, Qt::Key_J);
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_J, Qt::NoModifier, "j", true);
+        QCoreApplication::sendEvent(window, &repeat);
+        QTest::keyRelease(window, Qt::Key_J);
+        QCOMPARE(field->property("text").toString(), QString("jkgjj"));
+        QCOMPARE(at(), 3);
+
+        // A letter held down stays one when focus leaves the text field.
+        QTest::keyPress(window, Qt::Key_K);
+        list->forceActiveFocus();
+        QKeyEvent letter(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k", true);
+        QCoreApplication::sendEvent(window, &letter);
+        QTest::keyRelease(window, Qt::Key_K);
+        QCOMPARE(at(), 3);
+
+#ifdef FOLIO_QPA_KEYS
+        const auto type = [&](QEvent::Type type, int key, Qt::KeyboardModifiers modifiers, const QString &text, bool autoRepeat = false) {
+            QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+                window, type, key, modifiers, text, autoRepeat);
+        };
+        // Held down as Up, k stays Up where K becomes a shortcut (a video
+        // stepped to); pressed anew, it's the shortcut.
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k");
+        QCOMPARE(at(), 2);
+        root->setProperty("playing", true);
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k", true);
+        QCOMPARE(at(), 1);
+        QCOMPARE(root->property("plays").toInt(), 0);
+        type(QEvent::KeyRelease, Qt::Key_K, Qt::NoModifier, "k");
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k");
+        type(QEvent::KeyRelease, Qt::Key_K, Qt::NoModifier, "k");
+        QCOMPARE(at(), 1);
+        QCOMPARE(root->property("plays").toInt(), 1);
+
+        // Shift is held as long as it is, whatever the keys are sent as:
+        // a menu offers Delete rather than Trash by it.
+        type(QEvent::KeyPress, Qt::Key_J, Qt::ShiftModifier, "J");
+        type(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier, QString());
+        type(QEvent::KeyRelease, Qt::Key_J, Qt::NoModifier, "j");
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::NoModifier);
+        type(QEvent::KeyPress, Qt::Key_G, Qt::ShiftModifier, "G");
+        QCOMPARE(at(), 4);
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::ShiftModifier);
+        type(QEvent::KeyRelease, Qt::Key_G, Qt::ShiftModifier, "G");
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::ShiftModifier);
+        type(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier, QString());
+#endif
     }
 
     void dragPicturesAllowPendingItemsAndWindowsToDisappear()
@@ -2399,7 +2570,8 @@ private slots:
         QCOMPARE(folder->selectedCount(), 2);
         folder->setExpanded(0, true);
         QTRY_COMPARE(folder->rowCount(), 3);
-        QCOMPARE(root->property("cursor").toInt(), 2);
+        // The view moves its cursor when it next lays out.
+        QTRY_COMPARE(root->property("cursor").toInt(), 2);
         QCOMPARE(folder->get(2).value("name").toString(), QString("beside.txt"));
         QCOMPARE(folder->selectedCount(), 2);
 

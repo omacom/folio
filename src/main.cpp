@@ -29,6 +29,7 @@
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"
+#include "vimkeys.h"
 #include "windows.h"
 
 static constexpr const char *kPreviewSynopsis =
@@ -163,6 +164,7 @@ static void setUp(QGuiApplication &app) {
     qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
     qmlRegisterType<HeldDrag>("Folio", 1, 0, "HeldDrag");
     InputMode::registerQml();
+    VimKeys::install(&app);
 }
 
 // `folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE`:
