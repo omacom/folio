@@ -3856,6 +3856,335 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
     }
+
+    void sidebarPinnedFirstOrdersSectionsKeyboardActionsAndDragReorder()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString docs = home.filePath("Documents");
+        const QString work = home.filePath("Work");
+        const QString first = home.filePath("Work/First");
+        const QString second = home.filePath("Work/Second");
+        const QString third = home.filePath("Work/Third");
+        const QString fourth = home.filePath("Work/Fourth");
+        for (const QString &dir : {docs, first, second, third, fourth})
+            QVERIFY(QDir().mkpath(dir));
+
+        const QString confPath = slotConfig->filePath("folio.conf");
+        QVERIFY(!Backend::pinnedFirstDefault());
+
+        Places places(home.path());
+        for (const QString &dir : {first, second, third})
+            QCOMPARE(places.pin(dir), QString());
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        Backend peer(home.path());
+        QVERIFY(!backend.pinnedFirst());
+        QVERIFY(!peer.pinnedFirst());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                property int sidebarHeight: 540
+                width: 650; height: 540; visible: true
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: win.sidebarHeight }
+                function rowNamed(name) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === name && item.clicked)
+                            return item
+                        stack.push(...item.children)
+                    }
+                    return null
+                }
+                function labelNamed(name) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === name && !item.clicked && item.visible)
+                            return item
+                        stack.push(...item.children)
+                    }
+                    return null
+                }
+                function loaderFor(suffix) {
+                    return Array.from(sidebar.children).find(c => c.source && String(c.source).endsWith(suffix))
+                }
+                function flickable() {
+                    return Array.from(sidebar.children).find(c => c.contentHeight !== undefined)
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarPinnedFirstTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *sidebar = root->findChild<QQuickItem *>("sidebar");
+        QVERIFY(sidebar);
+        QVariant flickVar;
+        QMetaObject::invokeMethod(root.get(), "flickable", Q_RETURN_ARG(QVariant, flickVar));
+        auto *flick = flickVar.value<QQuickItem *>();
+        QVERIFY(flick);
+
+        auto rowNamed = [&](const QString &name) -> QQuickItem * {
+            QVariant out;
+            QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, name));
+            return out.value<QQuickItem *>();
+        };
+        auto labelNamed = [&](const QString &name) -> QQuickItem * {
+            QVariant out;
+            QMetaObject::invokeMethod(root.get(), "labelNamed", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, name));
+            return out.value<QQuickItem *>();
+        };
+        auto loaderFor = [&](const QString &suffix) -> QQuickItem * {
+            QVariant out;
+            QMetaObject::invokeMethod(root.get(), "loaderFor", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, suffix));
+            return out.value<QQuickItem *>();
+        };
+        auto sceneY = [](QQuickItem *item) -> qreal {
+            return item ? item->mapToScene(QPointF(0, 0)).y() : -1.0;
+        };
+        auto centerOf = [](QQuickItem *item) -> QPoint {
+            return item ? item->mapToScene(QPointF(50, item->height() / 2)).toPoint() : QPoint();
+        };
+        auto pinOrder = [&]() {
+            QStringList names;
+            for (const QVariant &pin : places.pinned())
+                names << pin.toMap().value("name").toString();
+            return names;
+        };
+        auto drag = [&](const QPoint &from, const QPoint &over, const QPoint &release) {
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(window, (from + over) / 2);
+            QTest::mouseMove(window, over);
+            QTest::mouseMove(window, release);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, release);
+        };
+
+        // 1. Default order is unchanged: Home above Pinned, pinnedFirst not written to folio.conf.
+        QCOMPARE(sidebar->property("pinnedFirst").toBool(), false);
+        QCOMPARE(sidebar->property("homeAt").toInt(), 0);
+        QCOMPARE(sidebar->property("pinnedAt").toInt(), 2);
+        QCOMPARE(sidebar->property("viewsAt").toInt(), 5);
+        QTRY_VERIFY(rowNamed("Third") && labelNamed("Home") && labelNamed("Pinned") && labelNamed("Views")
+                    && sceneY(rowNamed("Third")) < sceneY(labelNamed("Views")));
+        const qreal defaultTopY = sceneY(labelNamed("Home"));
+        const qreal sectionGap = sceneY(labelNamed("Pinned")) - (sceneY(rowNamed("Work")) + rowNamed("Work")->height());
+        QVERIFY(sceneY(labelNamed("Home")) < sceneY(rowNamed("Documents")));
+        QVERIFY(sceneY(rowNamed("Work")) < sceneY(labelNamed("Pinned")));
+        QVERIFY(sceneY(labelNamed("Pinned")) < sceneY(rowNamed("First")));
+        QVERIFY(sceneY(rowNamed("Third")) < sceneY(labelNamed("Views")));
+        QVERIFY(!QSettings(confPath, QSettings::IniFormat).contains("pinnedFirst"));
+
+        // 2. Opt-in pinnedFirst=true in folio.conf syncs live and preserves across other setting writes.
+        {
+            QSettings conf(confPath, QSettings::IniFormat);
+            conf.setValue("pinnedFirst", true);
+            conf.sync();
+        }
+        backend.keepWorkingDirectory();
+        QVERIFY(Backend::pinnedFirstDefault());
+        QVERIFY(backend.pinnedFirst());
+        QVERIFY(peer.pinnedFirst());
+        QTRY_COMPARE(sidebar->property("pinnedFirst").toBool(), true);
+        backend.rememberSort(docs, QStringLiteral("size"));
+        backend.setFoldersFirst(true);
+        QVERIFY(Backend::pinnedFirstDefault());
+        QCOMPARE(QSettings(confPath, QSettings::IniFormat).value("pinnedFirst").toBool(), true);
+
+        // 3. Visual grouping and keyboard offsets place Pinned above Home.
+        QCOMPARE(sidebar->property("pinnedAt").toInt(), 0);
+        QCOMPARE(sidebar->property("homeAt").toInt(), 3);
+        QCOMPARE(sidebar->property("viewsAt").toInt(), 5);
+        QTRY_COMPARE(sceneY(labelNamed("Pinned")), defaultTopY);
+        QTRY_COMPARE(sceneY(labelNamed("Home")),
+                     sceneY(rowNamed("Third")) + rowNamed("Third")->height() + sectionGap);
+        QVERIFY(sceneY(labelNamed("Pinned")) < sceneY(rowNamed("First")));
+        QVERIFY(sceneY(rowNamed("First")) < sceneY(rowNamed("Second")));
+        QVERIFY(sceneY(rowNamed("Second")) < sceneY(rowNamed("Third")));
+        QVERIFY(sceneY(rowNamed("Third")) < sceneY(labelNamed("Home")));
+        QVERIFY(sceneY(labelNamed("Home")) < sceneY(rowNamed("Documents")));
+        QVERIFY(sceneY(rowNamed("Documents")) < sceneY(rowNamed("Work")));
+        QVERIFY(sceneY(rowNamed("Work")) < sceneY(labelNamed("Views")));
+
+        // 4. focusSidebar() matches active path or top visual row, and arrows walk visual order.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), 0);
+        QVERIFY(rowNamed("First")->property("focusedRow").toBool());
+
+        backend.navigate(docs);
+        QTRY_COMPARE(backend.path(), docs);
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), 3);
+        QVERIFY(rowNamed("Documents")->property("focusedRow").toBool());
+
+        backend.navigate(second);
+        QTRY_COMPARE(backend.path(), second);
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), 1);
+        QVERIFY(rowNamed("Second")->property("focusedRow").toBool());
+
+        // Down steps visually from Second -> Third -> Documents -> Work -> Recents.
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), 2);
+        QVERIFY(rowNamed("Third")->property("focusedRow").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), 3);
+        QVERIFY(rowNamed("Documents")->property("focusedRow").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.path(), docs);
+
+        // 5. Keyboard PlaceMenu actions distinguish Pinned (Unpin/Move) vs Home (Hide).
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", 0);
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QQuickItem *placeLoader = loaderFor("PlaceMenu.qml");
+        QTRY_VERIFY(placeLoader && placeLoader->property("active").toBool());
+        QObject *placeMenu = placeLoader->property("item").value<QObject *>();
+        QTRY_VERIFY(placeMenu && placeMenu->property("visible").toBool());
+        QCOMPARE(placeMenu->property("pinned").toBool(), true);
+        // Move Down on First (items: Rename, Unpin, Move Up [disabled], Move Down).
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(pinOrder(), QStringList({"Second", "First", "Third"}));
+        QCOMPARE(sidebar->property("cursor").toInt(), 1);
+        // Move Up restores original order and follows First back to 0.
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(placeMenu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(pinOrder(), QStringList({"First", "Second", "Third"}));
+        QCOMPARE(sidebar->property("cursor").toInt(), 0);
+
+        // On a Home row (cursor == homeAt), PlaceMenu has pinned=false and Delete does not unpin.
+        sidebar->setProperty("cursor", sidebar->property("homeAt").toInt());
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(placeMenu->property("visible").toBool());
+        QCOMPARE(placeMenu->property("pinned").toBool(), false);
+        QQuickItem *secondItem = nullptr;
+        QQuickItem *moveUpItem = nullptr;
+        QMetaObject::invokeMethod(placeMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, secondItem), Q_ARG(int, 1));
+        QMetaObject::invokeMethod(placeMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, moveUpItem), Q_ARG(int, 2));
+        QVERIFY(secondItem && moveUpItem);
+        QCOMPARE(secondItem->property("text").toString(), QString("Hide"));
+        QCOMPARE(moveUpItem->property("shown").toBool(), false);
+        QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+        QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCoreApplication::processEvents();
+        QCOMPARE(pinOrder(), QStringList({"First", "Second", "Third"}));
+
+        // On Recents (cursor == viewsAt), Alt+Return opens RecentMenu.
+        sidebar->setProperty("cursor", sidebar->property("viewsAt").toInt());
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QQuickItem *recentLoader = loaderFor("RecentMenu.qml");
+        QTRY_VERIFY(recentLoader && recentLoader->property("active").toBool());
+        QObject *recentMenu = recentLoader->property("item").value<QObject *>();
+        QTRY_VERIFY(recentMenu && recentMenu->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(recentMenu, "close"));
+        QTRY_VERIFY(!recentMenu->property("visible").toBool());
+
+        // 6. Mouse drag-reorder works above Home, rejects drops onto Home or outside sidebar.
+        QTRY_VERIFY(sceneY(rowNamed("First")) < sceneY(rowNamed("Third")));
+        drag(centerOf(rowNamed("First")), centerOf(rowNamed("Third")), centerOf(rowNamed("Third")));
+        QTRY_COMPARE(pinOrder(), QStringList({"Second", "Third", "First"}));
+
+        QTRY_VERIFY(sceneY(rowNamed("Second")) < sceneY(rowNamed("First")));
+        drag(centerOf(rowNamed("First")), centerOf(rowNamed("Documents")), centerOf(rowNamed("Documents")));
+        QCoreApplication::processEvents();
+        QCOMPARE(pinOrder(), QStringList({"Second", "Third", "First"}));
+
+        drag(centerOf(rowNamed("First")), centerOf(rowNamed("Second")), QPoint(400, centerOf(rowNamed("Second")).y()));
+        QCoreApplication::processEvents();
+        QCOMPARE(pinOrder(), QStringList({"Second", "Third", "First"}));
+
+        root->setProperty("sidebarHeight", 220);
+        QTRY_VERIFY(flick->property("contentHeight").toReal() > flick->height());
+        const QPoint secondMargin(4, centerOf(rowNamed("Second")).y());
+        drag(centerOf(rowNamed("First")), secondMargin, secondMargin);
+        QTRY_COMPARE(pinOrder(), QStringList({"First", "Second", "Third"}));
+        root->setProperty("sidebarHeight", 540);
+
+        // 7. Delete on a Pinned row unpins it; unpinning all pins moves Home cleanly back to top.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", 2);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(pinOrder(), QStringList({"First", "Second"}));
+        QCOMPARE(sidebar->property("homeAt").toInt(), 2);
+
+        places.unpin(first);
+        places.unpin(second);
+        QTRY_VERIFY(places.pinned().isEmpty());
+        QCOMPARE(sidebar->property("homeAt").toInt(), 0);
+        QTRY_COMPARE(sceneY(labelNamed("Home")), defaultTopY);
+        QVERIFY(!labelNamed("Pinned"));
+
+        // 8. Dragging a folder over an empty pinnedFirst sidebar shows Drop to pin above Home.
+        {
+            QMimeData data;
+            data.setUrls({QUrl::fromLocalFile(fourth)});
+            const QPointF overHome = rowNamed("Documents")->mapToItem(window->contentItem(), QPointF(40, 10));
+            QDragEnterEvent enter(overHome, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QGuiApplication::sendEvent(window, &enter);
+            QTRY_VERIFY(sidebar->property("dragging").toBool());
+            QQuickItem *dropLabel = nullptr;
+            QTRY_VERIFY((dropLabel = labelNamed("Drop to pin")) != nullptr);
+            QTRY_COMPARE(sceneY(labelNamed("Pinned")), defaultTopY);
+            QTRY_VERIFY(sceneY(labelNamed("Pinned")) < sceneY(dropLabel)
+                        && sceneY(dropLabel) < sceneY(labelNamed("Home")));
+            const QPointF onDrop = dropLabel->mapToItem(window->contentItem(),
+                                                        QPointF(dropLabel->width() / 2, dropLabel->height() / 2));
+            QDragMoveEvent move(onDrop, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QGuiApplication::sendEvent(window, &move);
+            QDropEvent drop(onDrop, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QGuiApplication::sendEvent(window, &drop);
+            QTRY_COMPARE(pinOrder(), QStringList({"Fourth"}));
+            QTRY_VERIFY(rowNamed("Fourth") != nullptr);
+            QTRY_COMPARE(sceneY(labelNamed("Home")),
+                         sceneY(rowNamed("Fourth")) + rowNamed("Fourth")->height() + sectionGap);
+            QVERIFY(sceneY(labelNamed("Pinned")) < sceneY(rowNamed("Fourth")));
+            QVERIFY(sceneY(rowNamed("Fourth")) < sceneY(rowNamed("Documents")));
+        }
+
+        // 9. Switching pinnedFirst back off restores Home at the top and Pinned below it.
+        {
+            QSettings conf(confPath, QSettings::IniFormat);
+            conf.setValue("pinnedFirst", false);
+            conf.sync();
+        }
+        backend.keepWorkingDirectory();
+        QTRY_COMPARE(sidebar->property("pinnedFirst").toBool(), false);
+        QCOMPARE(sidebar->property("homeAt").toInt(), 0);
+        QCOMPARE(sidebar->property("pinnedAt").toInt(), 2);
+        QTRY_COMPARE(sceneY(labelNamed("Home")), defaultTopY);
+        QTRY_COMPARE(sceneY(labelNamed("Pinned")),
+                     sceneY(rowNamed("Work")) + rowNamed("Work")->height() + sectionGap);
+        QVERIFY(sceneY(rowNamed("Work")) < sceneY(rowNamed("Fourth")));
+    }
 };
 
 QTEST_MAIN(PlacesDisksTests)

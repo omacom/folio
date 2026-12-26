@@ -8285,6 +8285,82 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void sidebarPinnedFirstInWindowFollowsFolioConfAndKeyboardFlow()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString docs = home.filePath("Documents");
+        const QString work = home.filePath("Work");
+        const QString alpha = home.filePath("Work/Alpha");
+        const QString beta = home.filePath("Work/Beta");
+        for (const QString &dir : {docs, alpha, beta})
+            QVERIFY(QDir().mkpath(dir));
+        write(docs + "/note.txt", "hi");
+        write(alpha + "/one.txt", "1");
+
+        // Opt in through folio.conf before opening the window.
+        {
+            QSettings conf(slotConfig->filePath("folio.conf"), QSettings::IniFormat);
+            conf.setValue("pinnedFirst", true);
+            conf.sync();
+        }
+
+        FolioWindowFixture f(home.path(), docs, QStringLiteral("list"), QSize(1024, 680), 1);
+        QVERIFY(f.ready);
+        QCOMPARE(f.backend->pinnedFirst(), true);
+        QCOMPARE(f.sidebar->property("pinnedFirst").toBool(), true);
+        QCOMPARE(f.places.pin(alpha), QString());
+        QCOMPARE(f.places.pin(beta), QString());
+
+        auto sidebarRowNamed = [&](const QString &name) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == name
+                       && it->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        QQuickItem *alphaRow = nullptr;
+        QQuickItem *betaRow = nullptr;
+        QQuickItem *docsRow = nullptr;
+        QTRY_VERIFY((alphaRow = sidebarRowNamed("Alpha")) != nullptr
+                    && (betaRow = sidebarRowNamed("Beta")) != nullptr
+                    && (docsRow = sidebarRowNamed("Documents")) != nullptr);
+        QTRY_VERIFY(alphaRow->mapToScene(QPointF(0, 0)).y() < betaRow->mapToScene(QPointF(0, 0)).y()
+                    && betaRow->mapToScene(QPointF(0, 0)).y() < docsRow->mapToScene(QPointF(0, 0)).y());
+
+        // Tab from Documents focuses the sidebar on Documents (below Pinned), not index 0.
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QCOMPARE(f.sidebar->property("cursor").toInt(), f.sidebar->property("homeAt").toInt());
+        QTRY_VERIFY(docsRow->property("keyed").toBool());
+
+        // Alt+Return on Documents opens Home's PlaceMenu (Hide), hiding Documents from Home.
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QQuickItem *placeLoader = nullptr;
+        for (QQuickItem *child : f.sidebar->childItems()) {
+            if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml")) {
+                placeLoader = child;
+                break;
+            }
+        }
+        QTRY_VERIFY(placeLoader && placeLoader->property("active").toBool());
+        QObject *placeMenu = placeLoader->property("item").value<QObject *>();
+        QTRY_VERIFY(placeMenu && placeMenu->property("visible").toBool());
+        QCOMPARE(placeMenu->property("pinned").toBool(), false);
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(f.places.hiddenFromHome(docs));
+        QTRY_VERIFY(!sidebarRowNamed("Documents"));
+
+        // Stepping up from Work lands on Beta then Alpha, and Return opens Alpha and focuses the pane.
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(betaRow->property("keyed").toBool());
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_VERIFY(alphaRow->property("keyed").toBool());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), alpha);
+        QTRY_VERIFY(!f.sidebar->hasActiveFocus());
+    }
 };
 
 QTEST_MAIN(UiTests)
