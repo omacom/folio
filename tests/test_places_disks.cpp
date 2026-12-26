@@ -3197,6 +3197,40 @@ private slots:
         QCOMPARE(rows.at(1).toMap().value("volume").toString(), at + "nvme0n1p2");
     }
 
+    void placesListsDataVolumesWithSystemBindMounts()
+    {
+        const QString at = "/org/freedesktop/UDisks2/block_devices/";
+        auto disk = [&](const QString &name, const QStringList &mounts) {
+            Disk d;
+            d.device = "/dev/" + name;
+            d.identity = name;
+            d.canPowerOff = true;
+            d.mounts = mounts;
+            d.filesystems = {at + name + "1"};
+            d.volumes = {{d.filesystems.first(), d.device + "1", "ext4", name, name, mounts, false}};
+            return d;
+        };
+        const Disk data = disk("sdb", {"/mnt/data", "/var/lib/docker"});
+        const Disk system = disk("sdc", {"/mnt/var", "/var"});
+        const Disk systemOnly = disk("sdd", {"/data", "/var/lib/libvirt"});
+        const Disk dataRoot = disk("sde", {"/mnt", "/var/lib/containers"});
+        const Disk root = disk("sda", {"/mnt/root", "/var/log"});
+        const QList<Places::Mount> mounted{
+            {"/mnt/data", "/dev/sdb1", "ext4", "Data"},
+            {"/mnt/var", "/dev/sdc1", "ext4", "Var"},
+            {"/mnt/root", "/dev/sda1", "ext4", "Root"},
+            {"/data", "/dev/sdd1", "ext4", "State"},
+            {"/mnt", "/dev/sde1", "ext4", "Containers"},
+        };
+        const QVariantList rows = Places::physicalDrives(
+            Places::mountsForDisks({data, system, systemOnly, dataRoot, root}, mounted, "/dev/sda1"));
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).toMap().value("path").toString(), QString("/mnt/data"));
+        QCOMPARE(rows.at(1).toMap().value("path").toString(), QString("/mnt"));
+        for (const QVariant &row : rows)
+            QVERIFY(row.toMap().value("release").toString().isEmpty());
+    }
+
     void placesMountThroughUDisks()
     {
         QTemporaryDir home;

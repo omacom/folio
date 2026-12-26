@@ -112,13 +112,27 @@ bool sameDevice(const QString &a, const QString &b) {
     return !ca.isEmpty() && !cb.isEmpty() && ca == cb;
 }
 
-// Whether a volume is mounted anywhere the system itself lives (or is the root
-// device itself).
-bool isSystemVolume(const Disk::Volume &volume, const QString &systemDevice) {
-    if (!systemDevice.isEmpty() && sameDevice(volume.device, systemDevice))
-        return true;
+bool hasSystemMount(const Disk::Volume &volume) {
     return std::any_of(volume.mounts.begin(), volume.mounts.end(),
                        [](const QString &m) { return Disks::isSystemMount(QDir::cleanPath(m)); });
+}
+
+// A data drive can back a bind mount under /var and still appear in Devices.
+bool hideSystemVolume(const Disk::Volume &volume, const QString &systemDevice) {
+    if (sameDevice(volume.device, systemDevice))
+        return true;
+    if (!hasSystemMount(volume))
+        return false;
+    static const QStringList dataMountRoots{"/mnt", "/media", "/run/media"};
+    bool hasDataMount = false;
+    for (const QString &mount : volume.mounts) {
+        const QString root = QDir::cleanPath(mount);
+        if (Disks::isSystemMount(root, /*includeDescendants=*/false))
+            return true;
+        hasDataMount = hasDataMount || std::any_of(dataMountRoots.begin(), dataMountRoots.end(),
+                                                 [&](const QString &dir) { return root == dir || root.startsWith(dir + "/"); });
+    }
+    return !hasDataMount;
 }
 
 QString shortestMount(QStringList mounts) {
@@ -645,12 +659,12 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
 
         int unlabeledCount = 0;
         for (const Disk::Volume &volume : volumes) {
-            if (!volume.hintIgnore && !isSystemVolume(volume, systemDevice) && volume.label.isEmpty())
+            if (!volume.hintIgnore && !hideSystemVolume(volume, systemDevice) && volume.label.isEmpty())
                 ++unlabeledCount;
         }
 
         for (const Disk::Volume &volume : volumes) {
-            if (volume.hintIgnore || isSystemVolume(volume, systemDevice)) {
+            if (volume.hintIgnore || hideSystemVolume(volume, systemDevice)) {
                 markHandled(volume.mounts, volume.device);
                 continue;
             }
@@ -702,7 +716,8 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
                     label = Disks::name(disk);
                 mount.label = label;
                 mount.canEject = ejectable;
-                mount.canUnmount = !volume.block.isEmpty() || (!diskHoldsSystem && !disk.filesystems.isEmpty());
+                mount.canUnmount = !hasSystemMount(volume)
+                                   && (!volume.block.isEmpty() || (!diskHoldsSystem && !disk.filesystems.isEmpty()));
                 mount.identity = disk.identity;
                 mount.disk = Disks::activityKey(disk);
                 mount.filesystem = volume.block;
@@ -918,7 +933,7 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
             const bool matches = std::any_of(volume.mounts.begin(), volume.mounts.end(),
                                              [&](const QString &m) { return QDir::cleanPath(m) == clean; });
             if (matches && !volume.block.isEmpty()) {
-                if (isSystemVolume(volume, {}))
+                if (hasSystemMount(volume))
                     return Places::tr("The drive was changed or removed.");
                 return disks->unmount(volume.block);
             }

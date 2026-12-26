@@ -469,18 +469,19 @@ QList<Disk> Disks::parse(const Objects &objects) {
     return list;
 }
 
-bool Disks::isSystemMount(const QString &root) {
+bool Disks::isSystemMount(const QString &root, bool includeDescendants) {
     // Where the system itself lives; a drive mounted here is the computer,
     // not a device.
     static const QStringList roots{"/", "/boot", "/efi", "/home", "/var", "/usr", "/opt", "/srv",
                                    "/root", "/tmp", "/nix", "/snap", "/swap"};
-    return roots.contains(root)
-           || std::any_of(roots.begin() + 1, roots.end(), [&](const QString &r) { return root.startsWith(r + "/"); })
-           || root.startsWith("/.");
+    return roots.contains(root) || root.startsWith("/.")
+           || (includeDescendants && std::any_of(roots.begin() + 1, roots.end(),
+                                                 [&](const QString &r) { return root.startsWith(r + "/"); }));
 }
 
 bool Disks::holdsSystem(const Disk &disk) {
-    return disk.inUse || std::any_of(disk.mounts.begin(), disk.mounts.end(), isSystemMount);
+    return disk.inUse || std::any_of(disk.mounts.begin(), disk.mounts.end(),
+                                    [](const QString &root) { return isSystemMount(root); });
 }
 
 QString Disks::name(const Disk &disk) {
