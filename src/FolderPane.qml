@@ -195,8 +195,10 @@ FocusScope {
     // follow.
     onActiveFocusChanged: if (activeFocus && host) host.activePane = pane
     function focusView() { if (view.item) view.item.focusView() }
-    // Rename… in a sidebar folder's menu.
+    // Rename… in a sidebar folder's menu: Home folders rename on disk,
+    // while pinned bookmarks update only their sidebar label.
     function renameFolder(path) { openRename({ path: path, isDir: true }) }
+    function renamePin(path, name) { openDialog("RenameDialog.qml", d => d.openPin(path, name)) }
     // A place picked in the sidebar: the columns start at it.
     function startAt(path) { if (view.item && view.item.startAt) view.item.startAt(path) }
 

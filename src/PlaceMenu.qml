@@ -1,6 +1,7 @@
 import QtQuick
 
-// The menu of a folder in the sidebar's Home or Pinned section: Rename…,
+// The menu of a folder in the sidebar's Home or Pinned section: Rename…
+// (renaming the folder in Home, or only the bookmark's label when pinned),
 // Hide (taking it out of Home, until Show in Home in its own menu puts it
 // back) or Unpin, and Trash, which with Shift held becomes Delete… (for
 // good, after asking).
@@ -15,6 +16,7 @@ FolioMenu {
     readonly property int pinIndex: pinned ? places.pinned.findIndex(pin => pin.path === place.path) : -1
 
     signal renameRequested(string path)
+    signal renamePinRequested(string path, string name)
     signal trashRequested(string path)
     signal deleteRequested(string path)
     signal movePinRequested(string path, string destination)
@@ -33,7 +35,8 @@ FolioMenu {
 
     FolioMenuItem {
         text: qsTr("Rename…")
-        onTriggered: menu.renameRequested(menu.place.path)
+        onTriggered: menu.pinned ? menu.renamePinRequested(menu.place.path || "", menu.place.name || "")
+                                 : menu.renameRequested(menu.place.path)
     }
     FolioMenuItem {
         text: menu.pinned ? qsTr("Unpin") : qsTr("Hide")
