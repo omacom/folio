@@ -3318,6 +3318,385 @@ private slots:
         singleWin->close();
         QTRY_VERIFY(!closingSingle);
     }
+
+    // Optional Folio-only textScale in ~/.config/folio/folio.conf multiplies the
+    // system text scale (shell.toml or platform font fallback), keeping default
+    // behavior unchanged, clamping bounds to [0.75, 2.0], falling back to 1.0 on
+    // invalid values, and reloading live.
+    void themeConfigTextScaleMultipliesSystemScale()
+    {
+        QTemporaryDir config;
+        QVERIFY(config.isValid());
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", config.path());
+
+        // 1. Native QSettings IniFormat parsing, bounds, invalid fallback, sections, and coexistence.
+        QCOMPARE(Theme::configTextScale(config.filePath("missing.conf")), 1.0);
+        int probeId = 0;
+        const auto probeScale = [&](const QByteArray &content) {
+            const QString path = config.filePath(QStringLiteral("probe-%1.conf").arg(++probeId));
+            write(path, content);
+            return Theme::configTextScale(path);
+        };
+        QCOMPARE(probeScale(""), 1.0);
+        QCOMPARE(probeScale("textScale = 1.25\n"), 1.25);
+        QCOMPARE(probeScale("[General]\nviewMode=columns\ntextScale=1.4\n"), 1.4);
+        QCOMPARE(probeScale("[General]\ntextScale=\"1.3\"\n"), 1.3);
+        QCOMPARE(probeScale("[General]\n; textScale = 1.8\ntextScale = 1.2\n"), 1.2);
+        QCOMPARE(probeScale("[General]\ntextScale=1.2 ; trailing\n"), 1.2);
+        // [%General] is the escaped literal group "General", not top-level [General]; other sections are ignored.
+        QCOMPARE(probeScale("[%General]\ntextScale=1.3\n"), 1.0);
+        QCOMPARE(probeScale("[sorts]\ntextScale=1.75\n[opened]\ntextScale=1.6\n"), 1.0);
+        QCOMPARE(probeScale("[General]\ntextScale=1.5\ntextScale=1.1\n[sorts]\ntextScale=1.9\n"), 1.1);
+        // Bounds clamping to [0.75, 2.0].
+        QCOMPARE(probeScale("[General]\ntextScale=0.2\n"), 0.75);
+        QCOMPARE(probeScale("[General]\ntextScale=0.75\n"), 0.75);
+        QCOMPARE(probeScale("[General]\ntextScale=2.0\n"), 2.0);
+        QCOMPARE(probeScale("[General]\ntextScale=4.5\n"), 2.0);
+        // Invalid values fall back to 1.0 (unchanged).
+        for (const QByteArray &bad : {QByteArray(""), QByteArray("abc"), QByteArray("1.25x"),
+                                      QByteArray("'1.2'"), QByteArray("1.2 trailing"), QByteArray("1.2 # trailing"),
+                                      QByteArray("1,5"), QByteArray("0"), QByteArray("-1.2"),
+                                      QByteArray("nan"), QByteArray("inf"), QByteArray("-inf")}) {
+            QCOMPARE(probeScale("[General]\ntextScale=" + bad + "\n"), 1.0);
+        }
+        // Duplicate assignment where the last value is invalid falls back to 1.0.
+        QCOMPARE(probeScale("[General]\ntextScale=1.5\ntextScale=invalid\n"), 1.0);
+        // QSettings round-trip preserves textScale alongside Folio's own settings.
+        const QString roundTrip = config.filePath("roundtrip.conf");
+        {
+            write(roundTrip, "[General]\ntextScale=1.35\n");
+            QSettings s(roundTrip, QSettings::IniFormat);
+            s.setValue("viewMode", QStringLiteral("grid"));
+            s.setValue("zoom", 1.25);
+            s.sync();
+        }
+        QCOMPARE(Theme::configTextScale(roundTrip), 1.35);
+
+        // 2. System fallback (no shell.toml): default unchanged, Folio multiplier scales it live.
+        const qreal basePoints = QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSizeF();
+        const qreal systemFallback = Theme::textScaleFor(basePoints);
+
+        const QString themeDir = config.filePath("theme");
+        QDir(themeDir).mkpath("theme");
+        Theme theme(themeDir);
+        QSignalSpy changed(&theme, &Theme::fontChanged);
+        theme.followSystemFont();
+        QVERIFY(qFuzzyCompare(theme.textScale(), systemFallback));
+
+        // Creating ~/.config/folio/folio.conf live multiplies the system fallback scale.
+        QVERIFY(QDir(config.path()).mkpath("folio"));
+        const QString folioConf = config.filePath("folio/folio.conf");
+        write(folioConf, "[General]\ntextScale=1.25\n");
+        const qreal expectedFallbackScaled = std::clamp(systemFallback * 1.25, 0.75, 2.0);
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(theme.textScale(), expectedFallbackScaled), 2000);
+        QCOMPARE(QGuiApplication::font().pixelSize(), qRound(13 * expectedFallbackScaled));
+        QVERIFY(changed.count() >= 1);
+
+        // Invalid value in folio.conf reverts live to the system fallback scale.
+        const QString tmp = config.filePath("folio.tmp");
+        write(tmp, "[General]\ntextScale=not-a-number\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(folioConf).constData()), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(theme.textScale(), systemFallback), 2000);
+
+        // 3. Multiplying theme shell.toml and user omarchy/shell.toml, plus combined clamping.
+        write(themeDir + "/theme/shell.toml", "[font]\nbase-size = 14\n");
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(theme.textScale(), 14.0 / 12.0), 2000);
+
+        write(tmp, "[General]\ntextScale=1.2\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(folioConf).constData()), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(theme.textScale(), (14.0 / 12.0) * 1.2), 2000);
+
+        QVERIFY(QDir(config.path()).mkpath("omarchy"));
+        const QString shellPath = config.filePath("omarchy/shell.toml");
+        write(shellPath, "[font]\nbase-size = 15\n"); // 1.25 * 1.2 = 1.5
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(theme.textScale(), 1.5), 2000);
+        QCOMPARE(QGuiApplication::font().pixelSize(), qRound(13 * 1.5));
+
+        // Combined product clamps at upper bound 2.0 (1.5 * 1.5 -> 2.0) and lower bound 0.75 (0.75 * 0.8 -> 0.75).
+        write(shellPath, "[font]\nbase-size = 18\n"); // 1.5
+        write(tmp, "[General]\ntextScale=1.5\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(folioConf).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 2.0, 2000);
+        QCOMPARE(QGuiApplication::font().pixelSize(), 26);
+
+        write(shellPath, "[font]\nbase-size = 9\n"); // 0.75
+        write(tmp, "[General]\ntextScale=0.8\n");
+        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(folioConf).constData()), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 0.75, 2000);
+
+        // Removing folio.conf returns live to the system shell.toml scale.
+        write(shellPath, "[font]\nbase-size = 15\n"); // 1.25 * 0.8 = 1.0
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.0, 2000);
+        QVERIFY(QFile::remove(folioConf));
+        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.25, 2000);
+    }
+
+    // Folio-only textScale keeps file and folder names legible without clipping
+    // across columns, list (including narrow/deep rows), and grid views.
+    void configTextScaleKeepsNamesUnclippedAcrossViews()
+    {
+        QTemporaryDir home, cfgDir;
+        QVERIFY(home.isValid() && cfgDir.isValid());
+        const QString longFolder = QStringLiteral("Quarterly Financial Planning Archive 2026");
+        const QString longFile = QStringLiteral("Annual-Consolidated-Statement-Final-Revision-2026.txt");
+        const QString nestedFolder = QStringLiteral("Nested");
+        const QString deepFolder = QStringLiteral("Deep");
+        const QString deepFile = QStringLiteral("deeply-nested-quarterly-summary-2026.txt");
+        QVERIFY(QDir(home.path()).mkpath(longFolder + "/" + nestedFolder + "/" + deepFolder));
+        write(home.filePath(longFolder + "/" + nestedFolder + "/" + deepFolder + "/" + deepFile), "inside");
+        write(home.filePath(longFile), "hello world");
+
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", cfgDir.path());
+        QVERIFY(QDir(cfgDir.path()).mkpath("omarchy"));
+        QVERIFY(QDir(cfgDir.path()).mkpath("folio"));
+        write(cfgDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 12\n");
+        const QString folioConf = cfgDir.filePath("folio/folio.conf");
+        const QString folioTmp = cfgDir.filePath("folio.tmp");
+        write(folioConf, "[General]\ntextScale=1\n");
+
+        Theme theme(cfgDir.filePath("theme"));
+        theme.followSystemFont();
+        QCOMPARE(theme.textScale(), 1.0);
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->count(), 2);
+        FileOps fileOps;
+        Translator translator(cfgDir.filePath("language"), sourceFolder() + "/i18n");
+        Thumbnails thumbnails(cfgDir.filePath("cache"), {cfgDir.filePath("none")});
+
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        const auto loadOk = host.loadData(R"qml(
+            import QtQuick
+            Window {
+                id: win
+                width: 900; height: 600; visible: true
+                property string mode: "columns"
+                property real viewZoom: 1.0
+                property int viewWidth: 900
+                Loader {
+                    id: loader
+                    objectName: "viewLoader"
+                    width: win.viewWidth
+                    height: win.height
+                    source: win.mode === "list" ? "FolderList.qml"
+                          : win.mode === "grid" ? "FolderGrid.qml"
+                          : "FolderColumns.qml"
+                    onLoaded: item.zoom = Qt.binding(() => win.viewZoom)
+                }
+            }
+        )qml", QUrl::fromLocalFile(sourceFolder() + "/ConfigTextScaleViewsTest.qml"));
+        QVERIFY2(loadOk, qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *loader = window->findChild<QQuickItem *>("viewLoader");
+        QVERIFY(loader);
+
+        const auto setFolioScale = [&](qreal scale) {
+            if (qFuzzyCompare(theme.textScale(), scale))
+                return;
+            write(folioTmp, "[General]\ntextScale=" + QByteArray::number(scale) + "\n");
+            QCOMPARE(::rename(QFile::encodeName(folioTmp).constData(), QFile::encodeName(folioConf).constData()), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(theme.textScale(), scale), 2000);
+        };
+
+        const auto findRowByName = [&](QQuickItem *scope, const QString &name) -> QQuickItem * {
+            return findVisibleItem(scope, [&](QQuickItem *item) {
+                return item->property("name").toString() == name && item->property("path").isValid();
+            });
+        };
+
+        const auto findTextChild = [&](QQuickItem *parent, const QString &text) -> QQuickItem * {
+            return findVisibleItem(parent, [&](QQuickItem *item) {
+                return item->inherits("QQuickText") && item->property("text").toString() == text;
+            });
+        };
+
+        const auto verifyRowGeometry = [&](QQuickItem *rowItem, const QString &name, qreal scale,
+                                           qreal expectedWidth, qreal expectedHeight, const char *context) {
+            QVERIFY2(rowItem, context);
+            QQuickItem *nameText = nullptr;
+            QTRY_VERIFY2((nameText = findTextChild(rowItem, name)) != nullptr, context);
+            QTRY_COMPARE(rowItem->width(), expectedWidth);
+            QTRY_COMPARE(rowItem->height(), expectedHeight);
+            QTRY_COMPARE(nameText->property("font").value<QFont>().pixelSize(), qRound(13 * scale));
+            QTRY_VERIFY2(rowItem->height() >= nameText->implicitHeight(),
+                         qPrintable(QString("%1: row height=%2 < text height=%3")
+                                        .arg(context).arg(rowItem->height()).arg(nameText->implicitHeight())));
+            QTRY_VERIFY2([&] {
+                const QPointF tl = nameText->mapToItem(rowItem, QPointF(0, 0));
+                const QPointF br = nameText->mapToItem(rowItem, QPointF(nameText->width(), nameText->height()));
+                return nameText->width() > 0 && tl.x() >= -0.5 && tl.y() >= -0.5
+                       && br.x() <= rowItem->width() + 0.5 && br.y() <= rowItem->height() + 0.5;
+            }(), qPrintable(QString("%1: name rect [%2,%3 %4x%5] outside row %6x%7")
+                                .arg(context)
+                                .arg(nameText->mapToItem(rowItem, QPointF(0, 0)).x())
+                                .arg(nameText->mapToItem(rowItem, QPointF(0, 0)).y())
+                                .arg(nameText->width()).arg(nameText->height())
+                                .arg(rowItem->width()).arg(rowItem->height())));
+        };
+
+        for (const qreal scale : {1.0, 1.5, 2.0}) {
+            setFolioScale(scale);
+            if (QTest::currentTestFailed())
+                return;
+
+            const qreal expectedRowHeight = qRound(32 * scale);
+            const qreal expectedColWidth = qRound(260 * scale);
+
+            // 1. Columns view: folder and file rows fit vertically and horizontally, columnWidth scales.
+            host.root->setProperty("mode", QStringLiteral("columns"));
+            host.root->setProperty("viewWidth", 900);
+            host.root->setProperty("viewZoom", 1.0);
+            QQuickItem *columnsView = nullptr;
+            QTRY_VERIFY((columnsView = loader->property("item").value<QQuickItem *>()) != nullptr
+                        && columnsView->property("columnWidth").isValid());
+            QTRY_COMPARE(columnsView->property("columnWidth").toInt(), int(expectedColWidth));
+            QQuickItem *colFolder = nullptr;
+            QQuickItem *colFile = nullptr;
+            QTRY_VERIFY((colFolder = findRowByName(columnsView, longFolder)) != nullptr);
+            QTRY_VERIFY((colFile = findRowByName(columnsView, longFile)) != nullptr);
+            verifyRowGeometry(colFolder, longFolder, scale, expectedColWidth, expectedRowHeight, "columns-folder");
+            if (QTest::currentTestFailed())
+                return;
+            verifyRowGeometry(colFile, longFile, scale, expectedColWidth, expectedRowHeight, "columns-file");
+            if (QTest::currentTestFailed())
+                return;
+
+            // 2. List view: standard width, compact zoom (0.75), and narrow split-pane width (172 px).
+            host.root->setProperty("mode", QStringLiteral("list"));
+            host.root->setProperty("viewWidth", 900);
+            host.root->setProperty("viewZoom", 1.0);
+            QQuickItem *listView = nullptr;
+            QTRY_VERIFY((listView = loader->property("item").value<QQuickItem *>()) != nullptr
+                        && listView->inherits("QQuickListView"));
+            QQuickItem *listFolder = nullptr;
+            QQuickItem *listFile = nullptr;
+            QTRY_VERIFY((listFolder = findRowByName(listView, longFolder)) != nullptr);
+            QTRY_VERIFY((listFile = findRowByName(listView, longFile)) != nullptr);
+            verifyRowGeometry(listFolder, longFolder, scale, 900.0, expectedRowHeight, "list-folder");
+            if (QTest::currentTestFailed())
+                return;
+            verifyRowGeometry(listFile, longFile, scale, 900.0, expectedRowHeight, "list-file");
+            if (QTest::currentTestFailed())
+                return;
+
+            // Narrow split pane width must elide inside the row rather than overflow past right edge.
+            host.root->setProperty("viewWidth", 172);
+            QTRY_COMPARE(listView->width(), 172.0);
+            QTRY_VERIFY((listFolder = findRowByName(listView, longFolder)) != nullptr);
+            QTRY_VERIFY((listFile = findRowByName(listView, longFile)) != nullptr);
+            verifyRowGeometry(listFolder, longFolder, scale, 172.0, expectedRowHeight, "list-narrow-folder");
+            if (QTest::currentTestFailed())
+                return;
+            verifyRowGeometry(listFile, longFile, scale, 172.0, expectedRowHeight, "list-narrow-file");
+            if (QTest::currentTestFailed())
+                return;
+
+            // Expanded tree rows at growing indentation must still stay within narrow row bounds.
+            host.root->setProperty("viewWidth", 260);
+            QTRY_COMPARE(listView->width(), 260.0);
+            const QString longFolderPath = home.filePath(longFolder);
+            const QString nestedPath = longFolderPath + "/" + nestedFolder;
+            const QString deepPath = nestedPath + "/" + deepFolder;
+            const QString deepFilePath = deepPath + "/" + deepFile;
+            const int folderIdx = backend.folder()->indexOfPath(longFolderPath);
+            QVERIFY(folderIdx >= 0);
+            backend.folder()->setExpanded(folderIdx, true);
+            QTRY_VERIFY(backend.folder()->indexOfPath(nestedPath) >= 0);
+            backend.folder()->setExpanded(backend.folder()->indexOfPath(nestedPath), true);
+            QTRY_VERIFY(backend.folder()->indexOfPath(deepPath) >= 0);
+            backend.folder()->setExpanded(backend.folder()->indexOfPath(deepPath), true);
+            QTRY_VERIFY(backend.folder()->indexOfPath(deepFilePath) >= 0);
+            QQuickItem *nestedRow = nullptr;
+            QQuickItem *deepRow = nullptr;
+            QQuickItem *deepFileRow = nullptr;
+            QTRY_VERIFY((nestedRow = findRowByName(listView, nestedFolder)) != nullptr);
+            QTRY_VERIFY((deepRow = findRowByName(listView, deepFolder)) != nullptr);
+            QTRY_VERIFY((deepFileRow = findRowByName(listView, deepFile)) != nullptr);
+            QCOMPARE(nestedRow->property("depth").toInt(), 1);
+            QCOMPARE(deepRow->property("depth").toInt(), 2);
+            QCOMPARE(deepFileRow->property("depth").toInt(), 3);
+            verifyRowGeometry(nestedRow, nestedFolder, scale, 260.0, expectedRowHeight, "list-narrow-nested");
+            if (QTest::currentTestFailed())
+                return;
+            verifyRowGeometry(deepRow, deepFolder, scale, 260.0, expectedRowHeight, "list-narrow-deep");
+            if (QTest::currentTestFailed())
+                return;
+            verifyRowGeometry(deepFileRow, deepFile, scale, 260.0, expectedRowHeight, "list-narrow-deep-file");
+            if (QTest::currentTestFailed())
+                return;
+            backend.folder()->collapseAll();
+            QTRY_COMPARE(backend.folder()->count(), 2);
+
+            // Compact zoom (0.75) still fits scaled text vertically without clipping.
+            host.root->setProperty("viewWidth", 900);
+            host.root->setProperty("viewZoom", 0.75);
+            const qreal compactRowHeight = qRound(32 * 0.75 * scale);
+            QTRY_COMPARE(listView->property("rowHeight").toInt(), int(compactRowHeight));
+            QTRY_VERIFY((listFile = findRowByName(listView, longFile)) != nullptr);
+            verifyRowGeometry(listFile, longFile, scale, 900.0, compactRowHeight, "list-zoom075-file");
+            if (QTest::currentTestFailed())
+                return;
+
+            // 3. Grid view: 2-line wrapped file/folder names and subtitles fit inside tiles without overlap or clipping.
+            host.root->setProperty("mode", QStringLiteral("grid"));
+            host.root->setProperty("viewWidth", 900);
+            host.root->setProperty("viewZoom", 1.0);
+            QQuickItem *gridView = nullptr;
+            QTRY_VERIFY((gridView = loader->property("item").value<QQuickItem *>()) != nullptr
+                        && gridView->inherits("QQuickGridView"));
+            for (const qreal gridZoom : {1.0, 0.75}) {
+                host.root->setProperty("viewZoom", gridZoom);
+                QTRY_VERIFY(qFuzzyCompare(gridView->property("zoom").toReal(), gridZoom));
+                for (const QString &name : {longFolder, longFile}) {
+                    QQuickItem *tile = nullptr;
+                    QTRY_VERIFY((tile = findRowByName(gridView, name)) != nullptr);
+                    QQuickItem *artBox = tile->findChild<QQuickItem *>("picture");
+                    QQuickItem *nameLabel = nullptr;
+                    QTRY_VERIFY((nameLabel = findTextChild(tile, name)) != nullptr);
+                    QVERIFY(artBox);
+                    QTRY_COMPARE(tile->width(), gridView->property("cellWidth").toReal());
+                    QTRY_COMPARE(tile->height(), gridView->property("cellHeight").toReal());
+                    QTRY_COMPARE(nameLabel->property("font").value<QFont>().pixelSize(), qRound(12 * scale));
+                    QQuickItem *subtitle = nullptr;
+                    QTRY_VERIFY(([&] {
+                        for (QQuickItem *child : tile->childItems()) {
+                            if (child != nameLabel && child->inherits("QQuickText") && child->isVisible()) {
+                                subtitle = child;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }()));
+                    QTRY_VERIFY2([&] {
+                        const QPointF artBottom = artBox->mapToItem(tile, QPointF(0, artBox->height()));
+                        const QPointF nameTL = nameLabel->mapToItem(tile, QPointF(0, 0));
+                        const QPointF nameBR = nameLabel->mapToItem(tile, QPointF(nameLabel->width(), nameLabel->height()));
+                        const QPointF subTL = subtitle->mapToItem(tile, QPointF(0, 0));
+                        const QPointF subBR = subtitle->mapToItem(tile, QPointF(subtitle->width(), subtitle->height()));
+                        return nameTL.y() >= artBottom.y() - 0.5
+                               && subTL.y() >= nameBR.y() - 0.5
+                               && nameTL.x() >= -0.5 && nameBR.x() <= tile->width() + 0.5
+                               && subBR.y() <= tile->height() - 12.0 + 0.5;
+                    }(), qPrintable(QString("grid tile geometry failed at scale=%1 zoom=%2: subBottom=%3 tileH=%4")
+                                        .arg(scale).arg(gridZoom)
+                                        .arg(subtitle->mapToItem(tile, QPointF(subtitle->width(), subtitle->height())).y())
+                                        .arg(tile->height())));
+                }
+            }
+        }
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
 };
 
 QTEST_MAIN(ThemeChooserTests)

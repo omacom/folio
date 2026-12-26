@@ -57,6 +57,16 @@ o.window("folio-chooser", { tag = "+floating-window" })
 
 Two things it leaves out. Some apps add their own choices to a dialog (an encoding, say); those aren't shown, and the app keeps its defaults. And the dialog isn't attached to the app's window: it opens as a window of its own, not over the app.
 
+## Text scale
+
+Files follows your system text size (`~/.config/omarchy/shell.toml`, falling back to the system fixed-width font size). To scale text in Files alone without changing the rest of the desktop, add `textScale` to `~/.config/folio/folio.conf`:
+
+```ini
+[General]
+textScale=1.25
+```
+
+`textScale` is an optional multiplier on the system text scale (default `1.0`), applied live without restarting. Both the multiplier and the effective scale are clamped to `0.75` to `2.0`, and missing or invalid values fall back to `1.0`.
 
 Files is C++ and Qt Quick. `bin/build` compiles it into `build/folio`, and `bin/test` runs the tests. Omarchy installs it from [omarchy-pkgs](https://github.com/omacom/omarchy-pkgs).
 

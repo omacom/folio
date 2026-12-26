@@ -78,7 +78,8 @@ public:
     // font and through fontFamily and textScale: when the platform theme says
     // it changed (qtengine's font or size), when fontconfig's own choice of it
     // does (omarchy-font-set rewrites ~/.config/fontconfig/fonts.conf), when
-    // Omarchy's display text size changes (~/.config/omarchy/shell.toml).
+    // Omarchy's display text size changes (~/.config/omarchy/shell.toml), or
+    // when Folio's own textScale multiplier changes (~/.config/folio/folio.conf).
     void followSystemFont();
     // How much to scale text drawn for Omarchy's default size (11pt) to show
     // it at `points`, kept to what Folio's layout holds.
@@ -86,6 +87,10 @@ public:
     // Text scale from an Omarchy shell.toml (`[font] base-size`, anchored at
     // 12px = 1.0), clamped to Folio's layout range, or 0 when unset.
     static qreal shellTextScale(const QString &shellConfig);
+    // Optional Folio-only textScale multiplier from ~/.config/folio/folio.conf
+    // (`[General] textScale`), clamped to Folio's layout range, or 1.0 when
+    // unset or invalid.
+    static qreal configTextScale(const QString &folioConfig);
     // The family fontconfig gives for `family` (an alias like monospace) as
     // its configuration says now, or `family` when it gives none.
     static QString resolveFamily(const QString &family);
