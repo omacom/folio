@@ -51,6 +51,7 @@ Item {
 
     Accessible.role: Accessible.ListItem
     Accessible.name: row.name
+    Accessible.description: row.isDir ? qsTr("Folder") : ""
     Accessible.selectable: true
     Accessible.selected: row.selected
     Accessible.onPressAction: {

@@ -7884,6 +7884,7 @@ private slots:
         const auto pressRow = [](QQuickItem *item) {
             auto *accessible = QAccessible::queryAccessibleInterface(item);
             QVERIFY(accessible && accessible->actionInterface());
+            QCOMPARE(accessible->text(QAccessible::Description), QString("Folder"));
             accessible->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
         };
         QTRY_VERIFY((ancA = findList(dirA)) != nullptr);

@@ -43,6 +43,7 @@ Item {
 
     Accessible.role: Accessible.ListItem
     Accessible.name: tile.name
+    Accessible.description: tile.isDir ? qsTr("Folder") : ""
     Accessible.selectable: true
     Accessible.selected: tile.selected
     Accessible.onPressAction: tile.clicked(Qt.NoModifier)
