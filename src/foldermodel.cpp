@@ -1,4 +1,5 @@
 #include "foldermodel.h"
+#include "folderorder.h"
 #include "fileops.h"
 
 #include <QCache>
@@ -45,6 +46,12 @@ static QString desktopRecentFile() {
 }
 
 FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
+    connect(&FolderOrder::instance(), &FolderOrder::changed, this, [this](const QString &folder) {
+        if (m_sort == "custom" && (folder == m_path || m_expanded.contains(folder)))
+            reload();
+    });
+    connect(this, &FolderModel::expandableChanged, this, &FolderModel::placeableChanged);
+    connect(this, &FolderModel::filterChanged, this, &FolderModel::placeableChanged);
     // Copies, saves and downloads change a folder in bursts; wait for the
     // burst to settle instead of relisting on every event.
     m_debounce.setSingleShot(true);
@@ -1223,7 +1230,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
 QStringList FolderModel::sortModes() {
     // "modified" is newest first; it keeps its name so saved settings
     // from before "oldest" existed still read right.
-    return {"name", "kind", "modified", "oldest", "size"};
+    return {"name", "kind", "modified", "oldest", "size", "custom"};
 }
 
 static QCollator collatorFor(const QLocale &locale) {
@@ -1237,8 +1244,10 @@ static QCollator collatorFor(const QLocale &locale) {
 struct Order {
     explicit Order(const QString &sort, bool foldersFirst = false)
         : newest(sort == "modified"), oldest(sort == "oldest"), size(sort == "size"), kind(sort == "kind"),
-          foldersFirst(foldersFirst) {}
+          foldersFirst(foldersFirst), ranks(sort == "custom" ? FolderOrder::ranks() : nullptr) {}
     bool newest, oldest, size, kind, foldersFirst;
+    // Set for the order items were dragged into.
+    std::shared_ptr<const QHash<QString, int>> ranks;
 
     // Whether `a` comes before `b`, `collate` comparing their names (or,
     // given true, their extensions) as a collator does.
@@ -1246,6 +1255,14 @@ struct Order {
     bool operator()(const FolderModel::Entry &a, const FolderModel::Entry &b, const Collate &collate) const {
         if (foldersFirst && a.isDir != b.isDir)
             return a.isDir;
+        // Items not placed yet come first, newest first, so what's new is seen.
+        if (ranks) {
+            const int ra = ranks->value(a.path, -1), rb = ranks->value(b.path, -1);
+            if (ra != rb)
+                return ra < rb;
+            if (a.modified != b.modified)
+                return a.modified > b.modified;
+        }
         if (newest && a.modified != b.modified)
             return a.modified > b.modified;
         if (oldest && a.modified != b.modified)
@@ -1278,7 +1295,7 @@ void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, cons
     }
     const QCollator collator = collatorFor(locale);
     const Order comesBefore(sort, foldersFirst);
-    const bool byNameOnly = !comesBefore.newest && !comesBefore.oldest && !comesBefore.size && !comesBefore.kind;
+    const bool byNameOnly = !comesBefore.newest && !comesBefore.oldest && !comesBefore.size && !comesBefore.kind && !comesBefore.ranks;
     // By name, every entry's key is needed up front. By date, size or kind,
     // compute name keys lazily on ties so sorting a large folder by date or
     // size skips generating thousands of unused ICU sort keys, while still
@@ -2394,6 +2411,45 @@ void FolderModel::insertFound(const QVector<Entry> &found) {
         endInsertRows();
     }
     emit countChanged();
+}
+
+bool FolderModel::holds(const QList<QUrl> &urls) const {
+    if (urls.isEmpty())
+        return false;
+    for (const QUrl &url : urls)
+        if (!url.isLocalFile() || QFileInfo(QDir::cleanPath(url.toLocalFile())).path() != m_path)
+            return false;
+    return true;
+}
+
+QString FolderModel::place(const QList<QUrl> &urls, const QString &anchor, bool after) {
+    if (!placeable() || m_loading)
+        return {};
+    QStringList moving;
+    for (const QUrl &url : urls)
+        if (url.isLocalFile())
+            moving << QFileInfo(QDir::cleanPath(url.toLocalFile())).fileName();
+    QStringList names;
+    int at = -1;
+    for (const Entry &e : std::as_const(m_entries)) {
+        if (e.depth > 0)
+            continue;
+        const QString name = QFileInfo(e.path).fileName();
+        if (e.path == anchor)
+            at = int(names.size()) + (after && !moving.contains(name) ? 1 : 0);
+        if (!moving.contains(name))
+            names << name;
+    }
+    if (at < 0 || moving.isEmpty())
+        return {};
+    // Hidden items keep an order of their own for when they're shown.
+    if (!m_showHidden)
+        for (const QString &name : FolderOrder::names(m_path))
+            if (name.startsWith('.') && !names.contains(name) && !moving.contains(name))
+                names << name;
+    for (const QString &name : std::as_const(moving))
+        names.insert(at++, name);
+    return FolderOrder::set(m_path, names);
 }
 
 bool FolderModel::expandable() const {

@@ -30,6 +30,7 @@ FileListView {
     Keys.onPressed: (event) => selecting.handleKey(event)
 
     Band { view: list; rowHeight: list.rowHeight }
+    OrderDrop { view: list; folder: backend.path }
 
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item

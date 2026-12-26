@@ -94,6 +94,7 @@ Item {
         case "sort-newest": return "M6 4v16M3 17l3 3 3-3" + circle(16.5, 12, 5) + "M16.5 9v3.2l2.2 1.4"
         case "sort-oldest": return "M6 20V4M3 7l3-3 3 3" + circle(16.5, 12, 5) + "M16.5 9v3.2l2.2 1.4"
         case "sort-size": return "M6 4v16M3 17l3 3 3-3M12 6h9M12 12h6.5M12 18h4"
+        case "sort-custom": return "M6 4v16M3 7l3-3 3 3M3 17l3 3 3-3M12 6h9M12 12h9M12 18h9"
         case "play": return "M8 5v14l11-7z"
         case "pause": return "M8 5v14M16 5v14"
         case "open": return "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"

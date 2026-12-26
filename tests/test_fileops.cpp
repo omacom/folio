@@ -5,9 +5,13 @@
 
 #include <QClipboard>
 #include <QEventLoopLocker>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLockFile>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QSaveFile>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QThread>
@@ -19,6 +23,7 @@
 #include <thread>
 
 #include "filemanager1.h"
+#include "folderorder.h"
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -3101,6 +3106,73 @@ private slots:
         QCOMPARE(FolderModel::listTrash(dirs, "txt", false, "name", {}, 1).size(), 1);
         int checks = 0;
         QVERIFY(FolderModel::listTrash(dirs, {}, false, "name", [&] { return ++checks > 2; }).isEmpty());
+    }
+
+    // The dragged order is saved whole: another Folio's change shows by
+    // itself, and a file that can't be read or locked is never written over.
+    void customOrderIsKeptSafe()
+    {
+        QTemporaryDir home;
+        const QString root = home.filePath("files"), file = home.filePath("order.json");
+        QDir().mkpath(root);
+        const auto write = [](const QString &path, const QByteArray &data) {
+            QFile out(path);
+            return out.open(QIODevice::WriteOnly) && out.write(data) == data.size();
+        };
+        for (const char *name : {"a.txt", "b.txt", "c.txt"})
+            QVERIFY(write(root + '/' + name, "x"));
+        const auto read = [&] {
+            QFile in(file);
+            return in.open(QIODevice::ReadOnly) ? in.readAll() : QByteArray();
+        };
+        FolderOrder::setFile(file);
+        const auto restore = qScopeGuard([] { FolderOrder::setFile({}); });
+        FolderModel model;
+        model.setPath(root, "custom", false);
+        QTRY_COMPARE(model.count(), 3);
+        const auto names = [&] {
+            QStringList out;
+            for (int i = 0; i < model.count(); ++i)
+                out << model.get(i).value("name").toString();
+            return out;
+        };
+        QCOMPARE(FolderOrder::set(root, {"c.txt", "a.txt", "b.txt"}), QString());
+        QTRY_COMPARE(names(), (QStringList{"c.txt", "a.txt", "b.txt"}));
+        // Read back from the disk, not from memory.
+        FolderOrder::setFile(file);
+        QCOMPARE(FolderOrder::names(root), (QStringList{"c.txt", "a.txt", "b.txt"}));
+
+        // Another Folio's change.
+        QSaveFile other(file);
+        QVERIFY(other.open(QIODevice::WriteOnly));
+        other.write(QJsonDocument(QJsonObject{{root, QJsonArray{"b.txt", "c.txt", "a.txt"}}}).toJson());
+        QVERIFY(other.commit());
+        QTRY_COMPARE(names(), (QStringList{"b.txt", "c.txt", "a.txt"}));
+
+        // While another holds the lock: given up on, and said.
+        const QList<QUrl> moving{QUrl::fromLocalFile(root + "/a.txt")};
+        const QByteArray saved = read();
+        {
+            QLockFile held(file + ".lock");
+            QVERIFY(held.lock());
+            QVERIFY(model.place(moving, root + "/b.txt", false).contains(file));
+            FileOps ops;
+            QSignalSpy failed(&ops, &FileOps::failed);
+            QCOMPARE(ops.rename(root + "/b.txt", "d.txt"), QString());
+            QCOMPARE(failed.size(), 1);
+            QCOMPARE(ops.rename(root + "/d.txt", "b.txt"), QString());
+        }
+        QCOMPARE(read(), saved);
+
+        // Damaged: left as it is, and the order last known stays in use.
+        QVERIFY(write(file, "{ \"cut sho"));
+        QVERIFY(model.place(moving, root + "/b.txt", false).contains(file));
+        QCOMPARE(read(), QByteArray("{ \"cut sho"));
+        QCOMPARE(FolderOrder::names(root), (QStringList{"b.txt", "c.txt", "a.txt"}));
+        // Whole again, it's read and written as before.
+        QVERIFY(write(file, saved));
+        QCOMPARE(model.place(moving, root + "/b.txt", false), QString());
+        QTRY_COMPARE(names(), (QStringList{"a.txt", "b.txt", "c.txt"}));
     }
 
     void folderSortsFiveWays()

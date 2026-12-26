@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include "folderorder.h"
 #include "disks.h"
 #include "foldermodel.h"
 #include "notifications.h"
@@ -2206,8 +2207,11 @@ QString FileOps::rename(const QString &path, const QString &name) {
         return taken(destination) ? tr("%1 already exists here.").arg(clean)
                                   : tr("Couldn't rename %1.").arg(info.fileName());
     remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
+    const QString unplaced = FolderOrder::renamed(path, destination);
     emit renamed(path, destination);
     emit done(info.absolutePath(), clean);
+    if (!unplaced.isEmpty())
+        emit failed(unplaced);
     return {};
 }
 
@@ -2520,8 +2524,12 @@ void FileOps::step(bool undoing) {
             // each flipped step is now at `path`, from `other`.
             if (change.kind == Renaming)
                 for (const Step &step : result.steps.mid(result.left))
-                    if (!step.trash && !step.folder)
+                    if (!step.trash && !step.folder) {
+                        const QString unplaced = FolderOrder::renamed(step.other, step.path);
                         emit renamed(step.other, step.path);
+                        if (!unplaced.isEmpty())
+                            emit failed(unplaced);
+                    }
             // What's back in a folder is selected there, as after a paste.
             for (const Step &step : result.steps.mid(result.left))
                 if (!step.folder && (!step.trash || step.other.isEmpty())) {
