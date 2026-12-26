@@ -1018,6 +1018,193 @@ private slots:
         QTRY_COMPARE(root->property("selected").toString(), QString("2025"));
     }
 
+    // A file in Recents says which folder it's in, and its button goes there
+    // with the file selected.
+    void recentsPreviewOpensTheFilesFolder()
+    {
+        QTemporaryDir home, data;
+        const auto restore = dataHomeAt(data.path());
+        QVERIFY(QDir().mkpath(home.filePath("Work/Reports")));
+        const QString file = home.filePath("Work/Reports/report.txt");
+        write(file, "x");
+        // Sorted before the report, so a selection left on the first item shows.
+        write(home.filePath("Work/Reports/another.txt"), "x");
+        QVERIFY(FolderModel::recordRecent(file));
+        // Listed above it, one with its name, so coming back to the first
+        // item, or to the first of that name, shows too.
+        write(home.filePath("Work/report.txt"), "x");
+        QVERIFY(FolderModel::recordRecent(home.filePath("Work/report.txt")));
+
+        FolioWindowFixture f(home.path(), home.path(), "columns", QSize(1200, 700), 1);
+        QVERIFY(f.ready);
+        const auto shown = [&](const char *name) {
+            return findVisibleItem(f.window->contentItem(), [&](QQuickItem *item) {
+                return item->objectName() == QLatin1String(name);
+            });
+        };
+        const auto button = [&] { return shown("folderButton"); };
+        const auto cursor = [&] { return f.pane->property("current").toMap().value("path").toString(); };
+        const auto arrived = [&] {
+            return f.backend->path() == home.filePath("Work/Reports") && !f.backend->folder()->loading()
+                && cursor() == file && f.backend->folder()->selectedPaths() == QStringList{file};
+        };
+
+        // By pointer.
+        f.backend->navigate(FolderModel::recentPath());
+        QTRY_COMPARE(cursor(), home.filePath("Work/report.txt"));
+        QVERIFY(QMetaObject::invokeMethod(f.pane, "focusView"));
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(cursor(), file);
+        QTRY_VERIFY(button());
+        QVERIFY(shown("location"));
+        QCOMPARE(shown("location")->property("text").toString(), QString("~/Work/Reports"));
+        f.clickInPane(f.pane, button());
+        QTRY_VERIFY(arrived());
+        // In the folder itself, the path bar already says where the file is.
+        QTRY_VERIFY(!button() && !shown("location"));
+
+        // By keyboard: Tab goes from the files to the button.
+        f.backend->back();
+        QCOMPARE(f.backend->path(), FolderModel::recentPath());
+        // The cursor's path is the same in both, so it can't tell when
+        // Recents is in; the button can.
+        QTRY_VERIFY(!f.backend->folder()->loading() && f.backend->folder()->path() == FolderModel::recentPath());
+        QTRY_VERIFY(button());
+        QCOMPARE(cursor(), file);
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList{file});
+        QVERIFY(QMetaObject::invokeMethod(f.pane, "focusView"));
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        // Shift+Tab from the sidebar arrives at the last button, Tab from the
+        // files at the first, which is Opens with when there are apps to pick.
+        const auto tabToButton = [&] {
+            for (int i = 0; i < 2 && !button()->hasActiveFocus(); ++i)
+                QTest::keyClick(f.window, Qt::Key_Tab);
+            return button()->hasActiveFocus();
+        };
+        QVERIFY(tabToButton());
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_VERIFY(button()->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        QVERIFY(tabToButton());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(arrived());
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+
+        // Back from the root too, the one folder without a name.
+        f.backend->back();
+        QTRY_VERIFY(!f.backend->folder()->loading() && button());
+        QCOMPARE(cursor(), file);
+        f.backend->navigate("/");
+        QTRY_VERIFY(!f.backend->folder()->loading() && f.backend->folder()->path() == "/" && cursor() != file);
+        f.backend->back();
+        QTRY_VERIFY(!f.backend->folder()->loading() && button());
+        QCOMPARE(cursor(), file);
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList{file});
+    }
+
+    void recentsPreviewStepsThroughItsButtonsAndFitsAShortPane_data()
+    {
+        QTest::addColumn<int>("textSize");
+        QTest::addColumn<int>("height");
+        QTest::newRow("default-text") << 12 << 480;
+        QTest::newRow("large-text") << 18 << 515;
+    }
+
+    // With an app to pick as well, Tab takes the two buttons in turn, and in a
+    // short pane both they and Open still fit.
+    void recentsPreviewStepsThroughItsButtonsAndFitsAShortPane()
+    {
+        QFETCH(int, textSize);
+        QFETCH(int, height);
+        QTemporaryDir home, data, config;
+        const auto restore = dataHomeAt(data.path());
+        const auto configEnv = envGuard("XDG_CONFIG_HOME", config.path());
+        QVERIFY(QDir().mkpath(config.filePath("omarchy")));
+        write(config.filePath("omarchy/shell.toml"), "[font]\nbase-size = " + QByteArray::number(textSize) + "\n");
+        const QString file = home.filePath("report.txt");
+        write(file, "x");
+        QVERIFY(FolderModel::recordRecent(file));
+
+        Backend backend(home.path());
+        backend.navigate(FolderModel::recentPath());
+        QTRY_VERIFY(!backend.folder()->loading() && backend.folder()->count() == 1);
+        Theme theme(home.filePath("theme"));
+        const auto restoreFont = qScopeGuard([font = QGuiApplication::font()] { QGuiApplication::setFont(font); });
+        theme.followSystemFont();
+        QCOMPARE(theme.textScale(), textSize / 12.0);
+        FileOps fileOps;
+        Places places(home.path());
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 480; height: 480; visible: true
+                PreviewPane {
+                    objectName: "details"
+                    anchors.fill: parent
+                    folderPane: QtObject {
+                        readonly property var current: backend.folder.get(0)
+                        readonly property bool inTrash: false
+                        readonly property var paneBackend: backend
+                        readonly property var paneFileOps: QtObject {
+                            signal modesChanged(var paths)
+                            function appsFor() { return [{ name: "Plain", id: "p", isDefault: true }, { name: "Other", id: "o", isDefault: false }] }
+                            function defaultAppName() { return "Plain" }
+                        }
+                    }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/RecentsPreviewTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        window->resize(480, height);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *details = root->findChild<QQuickItem *>("details");
+        auto *folderButton = root->findChild<QQuickItem *>("folderButton");
+        auto *openButton = root->findChild<QQuickItem *>("openButton");
+        QVERIFY(details && folderButton && openButton);
+        QTRY_COMPARE(details->property("buttons").toList().size(), 2);
+
+        const auto focused = [&] {
+            return window->activeFocusItem() ? window->activeFocusItem()->property("text").toString() : QString();
+        };
+        const auto step = [&](int by) {
+            QVariant moved;
+            QMetaObject::invokeMethod(details, "moveKeyboard", Q_RETURN_ARG(QVariant, moved), Q_ARG(QVariant, by));
+            return moved.toBool();
+        };
+        QMetaObject::invokeMethod(details, "focusKeyboard", Q_ARG(QVariant, 1));
+        QCOMPARE(focused(), QString("Plain"));
+        QVERIFY(step(1));
+        QCOMPARE(focused(), QString("Open folder"));
+        QVERIFY(!step(1));
+        QVERIFY(step(-1));
+        QCOMPARE(focused(), QString("Plain"));
+        QVERIFY(!step(-1));
+        QMetaObject::invokeMethod(details, "focusKeyboard", Q_ARG(QVariant, -1));
+        QCOMPARE(focused(), QString("Open folder"));
+
+        QTRY_VERIFY(openButton->mapToItem(details, QPointF(0, openButton->height())).y() <= details->height());
+        QVERIFY(folderButton->mapToItem(details, QPointF(0, folderButton->height())).y()
+                <= openButton->mapToItem(details, QPointF()).y());
+    }
+
     // An unreadable folder's preview column says why it couldn't be read,
     // wrapped inside the column, rather than claiming "No items" like an empty one.
     void columnsPreviewShowsErrorForUnreadableFolder()
@@ -3706,7 +3893,7 @@ private slots:
         QTRY_VERIFY(detailsItem() && detailsItem()->property("takesKeyboard").toBool());
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
-        QMetaObject::invokeMethod(detailsItem(), "focusKeyboard");
+        QMetaObject::invokeMethod(detailsItem(), "focusKeyboard", Q_ARG(QVariant, 1));
         QTRY_VERIFY(detailsItem()->property("hasKeyboard").toBool());
         QVERIFY(!here->hasActiveFocus());
         window->resize(315, 500);

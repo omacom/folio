@@ -66,6 +66,8 @@ FocusScope {
     // The cursor's item, carried across a switch of view and a re-read of
     // the folder. By path: Recents can list two files of the same name.
     property string lastPath: ""
+    // The item the cursor was on when Recents was left, for coming back to it.
+    property string recentPath
     property string loadedPath: ""
     // The search the loaded listing answered.
     property string loadedQuery: ""
@@ -433,9 +435,12 @@ FocusScope {
             // cursor on what it found.
             const newSearch = backend.folder.query.length > 0
                             && backend.folder.query !== pane.loadedQuery
+            const wasPath = pane.loadedPath
             pane.loadedPath = backend.folder.path
             pane.loadedQuery = backend.folder.query
             const row = backend.folder.indexOfPath(pane.lastPath)
+            if (!same && wasPath === "recent:")
+                pane.recentPath = pane.lastPath
             // A file chooser answering with the folder shown (saving, or
             // picking a folder) arrives with no cursor: one on a subfolder,
             // the first or the one just left, would look chosen, its
@@ -450,7 +455,11 @@ FocusScope {
             if ((answersHere || leaveUnselected) && arrived) {
                 backend.folder.selectOnly(-1)
                 view.item.letGo()
-            } else if (pending)
+            } else if (leftBehind && backend.folder.path === "recent:")
+                // The folder just left isn't in Recents; the file it was left
+                // from is. Not by pending, which is empty coming back from /.
+                view.item.select(backend.folder.indexOfPath(pane.recentPath), false)
+            else if (pending)
                 view.item.select(backend.folder.indexOf(pending), false)
             else if (!same || newSearch)
                 view.item.select(-1, false)
