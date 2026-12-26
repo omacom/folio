@@ -357,13 +357,14 @@ The section comes after Devices, sections ordered by plugin id, and shows
 while the plugin has items. Its rows are either:
 
 - `"rows": "all"` (the default): every item, in the plugin's order.
-- `"rows": "opened"`: only the items you've opened, most recently opened
-  first, at most `limit` of them (6 by default), while they're among the
-  plugin's items. Each has a ✕ on hover to take it off the sidebar. This
-  needs a `view`, where the rest are found.
+- `"rows": "opened"`: only the items you've opened — the `limit` most
+  recently opened ones (6 by default) that are among the plugin's items,
+  shown in the plugin's order so clicking a row doesn't reshuffle the
+  sidebar. Each has a ✕ on hover to take it off the sidebar. This needs a
+  `view`, where the rest are found.
 
 Remembering is Folio's job: opening an item from its row or from the view
-puts it at the top. Folio keeps the 20 most recent ids per plugin in its
+marks it most recent so it stays within the limit. Folio keeps the 20 most recent ids per plugin in its
 settings, so an item that goes away for a while (a machine asleep) comes back
 to the sidebar when it reappears. When the plugin itself goes away
 (uninstalled, or its `requires` missing), its section goes with it but the
