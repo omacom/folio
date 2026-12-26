@@ -96,6 +96,11 @@ public:
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
     Q_INVOKABLE void forward();
+    // Switches the bar between the path you navigated and the real path
+    // it resolves to, without adding a history step.
+    Q_INVOKABLE void toggleResolvedPath();
+    // Whether that switch would do anything in this folder.
+    Q_INVOKABLE bool canToggleResolvedPath() const;
     // Runs a plugin's action on the paths, sent to `target` (an item's id)
     // for a submenu, showing its busy text meanwhile and what it says when
     // it's done.
@@ -134,6 +139,12 @@ public:
     // Whether the folder should arrive with no item selected (e.g., clicking
     // empty space in a column).
     Q_INVOKABLE bool leaveUnselected() const { return m_arrival == Arrival::Unselected; }
+    // Whether the folder is the one just shown, under its other name (the
+    // path bar's switch): its selection and open folders came across.
+    Q_INVOKABLE bool swapped() const { return m_arrival == Arrival::Swapped; }
+    // `path` (an item of the folder before the switch) under the name it has
+    // after it.
+    Q_INVOKABLE QString swapRemap(const QString &path) const;
     // The path as it's shown for editing (~ for home), going to a typed
     // path (a folder, or a file to select in its folder; ~ works; or a
     // server's address, connecting to it), and completing the last part of
@@ -199,7 +210,7 @@ signals:
     void activateRequested();
 
 private:
-    enum class Arrival { First, Unselected, Picked, LeftBehind };
+    enum class Arrival { First, Unselected, Picked, LeftBehind, Swapped };
 
     static QString gvfsRoot();
     QString trashPath() const;
@@ -228,10 +239,23 @@ private:
     // A GVfs mount's name on screen: its plugin item's name, or its host.
     QString mountName(const QString &mount) const;
     QString driveName(const QString &root) const;
+    // The other name for `clean`, given the folder just left and its
+    // pairing, or the resolved path when `clean` itself goes through a
+    // link. Empty when there's nothing to switch to.
+    QString pairedPath(const QString &previous, const QString &previousAlt, const QString &clean) const;
+    static QString tildePath(const QString &path, const QString &home);
+    static void markCrumbLink(QVariantMap &crumb, const QString &path, const QString &home);
 
     QString m_home;
     FolderModel m_folder;
     QStringList m_history;
+    // The other name for each history folder (the real path if you
+    // navigated through a link, or the link path after a swap). Empty
+    // when the folder has only one name.
+    QStringList m_alts;
+    // The folder's two names for the switch in progress (see swapped()).
+    QString m_swapFrom;
+    QString m_swapTo;
     int m_index = -1;
     QString m_message;
     QString m_notice;

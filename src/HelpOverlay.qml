@@ -47,6 +47,7 @@ Rectangle {
             [qsTr("Back / forward"), [["Alt", "←"], ["Alt", "→"]]],
             [qsTr("Go home"), [["Alt", "Home"]]],
             [qsTr("Type a path or a server's address"), [["Ctrl", "L"], ["Alt", "D"]]],
+            [qsTr("Show the real or the navigated path"), [["Ctrl", "Shift", "L"], ["Shift", "~" + qsTr("click the path")]]],
             [qsTr("Show only what matches, as you type"), [["~" + qsTr("type a name")]]],
             [qsTr("Search this folder and below"), [["/"]]],
             [qsTr("Search by extension, alone or after a name"), [["/", "~ext:jpg,png"]]],
@@ -61,6 +62,7 @@ Rectangle {
         ]},
         { title: qsTr("Files"), shortcuts: [
             [qsTr("Copy, cut, paste"), [["Ctrl", "C"], ["Ctrl", "X"], ["Ctrl", "V"]]],
+            [qsTr("Paste as links"), [["Ctrl", "M"]]],
             [qsTr("Copy the path as text"), [["Ctrl", "Shift", "C"]]],
             [qsTr("Rename"), [["F2"]]],
             [qsTr("Duplicate"), [["Ctrl", "Shift", "D"]]],
