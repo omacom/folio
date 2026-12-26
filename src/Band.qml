@@ -1,6 +1,7 @@
 import QtQuick
 
-// Rubber-band selection: press on empty space and drag a rectangle over
+// Rubber-band selection: press on empty space (or, in a list, a row's open
+// ground past its name: see FileRow) and drag a rectangle over
 // items to select them (with Ctrl or Alt, add them to what's selected). A click
 // on empty space without dragging clears the selection. Lives inside a view's
 // content, so the rectangle scrolls with it.
@@ -46,6 +47,63 @@ MouseArea {
         }
     }
 
+    Component.onCompleted: if (view.band !== undefined) view.band = band
+
+    // A drag from a row's open ground, carried by the row (which the press
+    // never gets past): `at` in the band's own coordinates.
+    function begin(at, modifiers) {
+        if (ownsSelection)
+            view.forceActiveFocus()
+        active = true
+        start = at
+        end = at
+        dragging = false
+        adding = (modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
+        before = []
+        if (adding && folder.selectedCount > 0)
+            for (let i = 0; i < view.count; ++i)
+                if (folder.isSelected(i))
+                    before.push(i)
+    }
+    function drawTo(at, onScreen) {
+        if (!active)
+            return
+        end = at
+        if (!dragging && Math.abs(end.x - start.x) + Math.abs(end.y - start.y) < 6)
+            return
+        dragging = true
+        const area = Qt.rect(Math.min(start.x, end.x), Math.min(start.y, end.y),
+                             Math.abs(end.x - start.x), Math.abs(end.y - start.y))
+        const rows = before.slice()
+        const bounds = rangeFor ? rangeFor(area) : [0, view.count - 1]
+        const first = Math.max(0, bounds[0])
+        const last = Math.min(view.count - 1, bounds[1])
+        // An item already in `before` may go in twice; selectRows takes
+        // each once.
+        for (let i = first; i <= last; ++i)
+            if (hit(rectOf(i), area))
+                rows.push(i)
+        folder.selectRows(rows)
+        // Dragging past the top or bottom edge scrolls.
+        const maxScroll = Math.max(0, view.contentHeight - view.height)
+        if (onScreen > view.height - 24)
+            view.contentY = Math.min(maxScroll, view.contentY + 16)
+        else if (onScreen < 24)
+            view.contentY = Math.max(0, view.contentY - 16)
+    }
+    // Ends a band begun on a row: what it went over stays selected.
+    function finishFromRow() {
+        if (!active)
+            return
+        active = false
+        dragging = false
+        if (!ownsSelection) {
+            const paths = folder.selectedPaths()
+            folder.clearSelection()
+            finished(paths)
+        }
+    }
+
     z: -1
     width: view.width
     height: Math.max(view.height, view.contentHeight)
@@ -63,45 +121,10 @@ MouseArea {
             mouse.accepted = false
             return
         }
-        if (ownsSelection)
-            view.forceActiveFocus()
-        active = true
-        start = Qt.point(mouse.x, mouse.y)
-        end = start
-        dragging = false
-        adding = (mouse.modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
-        before = []
-        if (adding && folder.selectedCount > 0)
-            for (let i = 0; i < view.count; ++i)
-                if (folder.isSelected(i))
-                    before.push(i)
+        begin(Qt.point(mouse.x, mouse.y), mouse.modifiers)
     }
     onPositionChanged: (mouse) => {
-        if (!active)
-            return
-        end = Qt.point(mouse.x, mouse.y)
-        if (!dragging && Math.abs(end.x - start.x) + Math.abs(end.y - start.y) < 6)
-            return
-        dragging = true
-        const area = Qt.rect(Math.min(start.x, end.x), Math.min(start.y, end.y),
-                             Math.abs(end.x - start.x), Math.abs(end.y - start.y))
-        const rows = before.slice()
-        const bounds = rangeFor ? rangeFor(area) : [0, view.count - 1]
-        const first = Math.max(0, bounds[0])
-        const last = Math.min(view.count - 1, bounds[1])
-        // An item already in `before` may go in twice; selectRows takes
-        // each once.
-        for (let i = first; i <= last; ++i)
-            if (hit(rectOf(i), area))
-                rows.push(i)
-        folder.selectRows(rows)
-        // Dragging past the top or bottom edge scrolls.
-        const onScreen = mouse.y - view.contentY
-        const maxScroll = Math.max(0, view.contentHeight - view.height)
-        if (onScreen > view.height - 24)
-            view.contentY = Math.min(maxScroll, view.contentY + 16)
-        else if (onScreen < 24)
-            view.contentY = Math.max(0, view.contentY - 16)
+        drawTo(Qt.point(mouse.x, mouse.y), mouse.y - view.contentY)
     }
     onReleased: (mouse) => {
         if (!active)
