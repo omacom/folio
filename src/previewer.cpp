@@ -298,6 +298,8 @@ void Previewer::relist() {
         }
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, locale, latest, generation] {
+        if (*latest != generation)
+            return QVector<FolderModel::Entry>{};
         return FolderModel::list(folder, showHidden, sort, nullptr, [&] { return *latest != generation; }, locale, foldersFirst);
     }));
 }

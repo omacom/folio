@@ -9,6 +9,8 @@
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QScopeGuard>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <cstdio>
@@ -16,6 +18,7 @@
 #include <memory>
 #include <vector>
 
+#include "backend.h"
 #include "chooser.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
@@ -296,6 +299,16 @@ struct Session {
     }
 };
 
+// Give active workers time to finish before Qt teardown while bounding the wait
+// for an unresponsive filesystem.
+static void drainBackgroundPools() {
+    // Leave time for UDisks' five-second GetManagedObjects deadline.
+    Places::drainBackgroundWork(5500);
+    Backend::drainBackgroundWork(1000);
+    FolderModel::drainBackgroundWork(1000);
+    QThreadPool::globalInstance()->waitForDone(2000);
+}
+
 int main(int argc, char *argv[]) {
     // Handle `-h`/`--help` before constructing QGuiApplication (so help works
     // without a display server) and detect `folio chooser`: xdg-desktop-portal
@@ -324,6 +337,7 @@ int main(int argc, char *argv[]) {
         appArgv = preQt.chooserArgv.data();
     }
     QGuiApplication app(appArgc, appArgv);
+    const auto drainWorkers = qScopeGuard([] { drainBackgroundPools(); });
     // Apps opened from Folio keep the session's Qt settings.
     if (preQt.chooser) {
         if (sessionPortalSetting.isNull())
