@@ -2671,6 +2671,9 @@ private slots:
                     return row;
             return nullptr;
         };
+        // The card takes its place once the list has its height, and a click
+        // aimed at where the checkbox is before then would miss it.
+        QTRY_VERIFY(list->height() > 0);
         clickItem(f.window, regexBox);
         QTRY_VERIFY(regexBox->property("checked").toBool());
         QTRY_VERIFY(row("a (1).txt"));
@@ -2858,6 +2861,7 @@ private slots:
         };
         reopen();
         QTRY_VERIFY(row("shot 3.png"));
+        QTRY_VERIFY(list->height() >= row("shot 3.png")->height());
         clickItem(f.window, row("shot 3.png"));
         QTRY_COMPARE(said(), QString("Type what to replace it with."));
         QTest::keyClick(f.window, Qt::Key_Escape);
@@ -2932,6 +2936,9 @@ private slots:
         };
 
         QTRY_VERIFY(row("a (1).txt"));
+        // The list has no height yet as the dialog opens, and a click aimed
+        // at where a row is then would miss it.
+        QTRY_VERIFY(list->height() >= row("a (1).txt")->height());
         clickItem(f.window, row("a (1).txt"));
         QTRY_COMPARE(replace(), QString("a (1)"));
         QTRY_VERIFY(asking());
