@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QSettings>
 #include <QUrl>
 #include <QFileInfo>
 #include <QStandardPaths>
@@ -66,15 +67,16 @@ FolioBookmark parseBookmarkLine(const QString &line) {
 
 // Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
 // retained for plugins, but only local folders can be shown as pins today.
-QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
+template <typename Listed>
+QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, Listed &&listed) {
     QVariantList pinned;
     QStringList seen;
     for (const FolioBookmark &entry : bookmarks) {
         if (entry.localPath.isEmpty())
             continue;
-        // Home's visible folders are already under Home; Omarchy also seeds
-        // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
+        // The folders the sidebar lists have their rows already; Omarchy
+        // also seeds a few of those as bookmarks for the file dialogs.
+        if (listed(entry.localPath) || seen.contains(entry.localPath)
             || !QFileInfo(entry.localPath).isDir())
             continue;
         seen << entry.localPath;
@@ -153,11 +155,13 @@ Places::Places(const QString &home, QObject *parent)
 void Places::refresh() {
     // Told only when a list changed: each time it's told, the sidebar
     // makes all its rows again, and the poll mostly finds nothing new.
-    const QVariantList places = m_places, pinned = m_pinned, views = m_views;
+    const QVariantList library = m_library, places = m_places, pinned = m_pinned, views = m_views;
+    const bool homeAsRow = m_homeAsRow;
     refreshPlaces();
     refreshPinned();
     refreshDevices();
-    if (m_places != places || m_pinned != pinned || m_views != views)
+    if (m_library != library || m_places != places || m_pinned != pinned || m_views != views
+        || m_homeAsRow != homeAsRow)
         emit changed();
 }
 
@@ -170,23 +174,46 @@ QString Places::userDirectory(int location, const QString &fallback) const {
     return m_home + "/" + fallback;
 }
 
-// The sidebar's Home section is every folder in home but the hidden ones,
-// the way they appear in the home folder itself, so whatever someone keeps
-// at the top of their home (Work, omarchy, Dropbox) is one click away
-// without pinning it.
-void Places::refreshPlaces() {
-    QVariantList places;
-    auto add = [&](const QString &name, const QString &path, const QString &icon) {
-        places << QVariantMap{{"name", name}, {"path", path}, {"icon", icon}};
-    };
-    // The XDG folders keep their own glyphs, wherever user-dirs points.
-    const QHash<QString, QString> icons{
+// The XDG folders keep their own glyphs, wherever user-dirs points.
+QHash<QString, QString> Places::readLibraryGlyphs() const {
+    return {
         {userDirectory(QStandardPaths::DocumentsLocation, "Documents"), "documents"},
         {userDirectory(QStandardPaths::DownloadLocation, "Downloads"), "downloads"},
         {userDirectory(QStandardPaths::PicturesLocation, "Pictures"), "pictures"},
         {userDirectory(QStandardPaths::MusicLocation, "Music"), "music"},
         {userDirectory(QStandardPaths::MoviesLocation, "Videos"), "videos"},
     };
+}
+
+bool Places::listed(const QString &path) const {
+    if (!m_homeAsRow)
+        return listedUnderHome(path, m_home, m_hidden);
+    return path == QDir::cleanPath(m_home)
+           || (m_libraryGlyphs.contains(path) && listedUnderHome(path, m_home, m_hidden));
+}
+
+void Places::setHomeAsRow(bool asRow) {
+    if (asRow == m_homeAsRow)
+        return;
+    QDir().mkpath(QFileInfo(settingsPath()).absolutePath());
+    QSettings(settingsPath(), QSettings::IniFormat).setValue("homeAsRow", asRow);
+    m_homeAsRow = asRow;
+    // Home's folders are pins in one and rows of Home in the other.
+    refreshPinned();
+    emit changed();
+}
+
+// The sidebar's Home section is every folder in home but the hidden ones,
+// the way they appear in the home folder itself, so whatever someone keeps
+// at the top of their home (Work, omarchy, Dropbox) is one click away
+// without pinning it. The XDG folders among them (Documents, Downloads,
+// Music, Pictures and Videos) are its Library instead, together above Home,
+// where a long home can't bury them.
+void Places::refreshPlaces() {
+    QVariantList library, places;
+    m_libraryGlyphs = readLibraryGlyphs();
+    // Another Folio (a file chooser, say) may have changed it since.
+    m_homeAsRow = QSettings(settingsPath(), QSettings::IniFormat).value("homeAsRow", false).toBool();
 
     QStringList names = QDir(m_home).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort);
     QCollator collator;
@@ -205,12 +232,17 @@ void Places::refreshPlaces() {
         ++labelCounts[homeName(name)];
     for (const QString &name : names) {
         const QString path = m_home + "/" + name;
-        const QString label = homeName(name);
+        const QString label = labelCounts.value(homeName(name)) > 1 ? name : homeName(name);
+        if (const QString glyph = m_libraryGlyphs.value(path); !glyph.isEmpty()) {
+            library << QVariantMap{{"name", label}, {"path", path}, {"icon", glyph}};
+            continue;
+        }
         // Omarchy's own folder shows Omarchy's mark.
-        add(labelCounts.value(label) > 1 ? name : label, path,
-            icons.value(path, name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")));
+        places << QVariantMap{{"name", label}, {"path", path},
+                              {"icon", name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")}};
     }
 
+    m_library = library;
     m_places = places;
 
     // Views: lists that aren't a folder of their own. The sidebar names
@@ -237,6 +269,10 @@ QString Places::hiddenPath() const {
     return configPath() + "/folio/hidden-in-home";
 }
 
+QString Places::settingsPath() const {
+    return m_realHome ? QSettings().fileName() : configPath() + "/folio/folio.conf";
+}
+
 // A JSON array of names, so a name with any character in it (a newline
 // even) is kept whole.
 QStringList Places::readHidden() const {
@@ -259,14 +295,18 @@ bool Places::writeHidden(const QStringList &names) {
     return file.commit();
 }
 
+bool Places::hidden(const QString &path) const {
+    return inHome(path, m_home) && m_hidden.contains(QFileInfo(path).fileName());
+}
+
 bool Places::hiddenFromHome(const QString &path) const {
     const QString clean = QDir::cleanPath(path);
-    return inHome(clean, m_home) && m_hidden.contains(QFileInfo(clean).fileName());
+    return hidden(clean) && (!m_homeAsRow || m_libraryGlyphs.contains(clean));
 }
 
 void Places::hideFromHome(const QString &path) {
     const QString clean = QDir::cleanPath(path);
-    if (!inHome(clean, m_home) || hiddenFromHome(clean))
+    if (!inHome(clean, m_home) || hidden(clean))
         return;
     QStringList names = readHidden();
     names << QFileInfo(clean).fileName();
@@ -295,7 +335,7 @@ void Places::showInHome(const QString &path) {
 
 void Places::renamed(const QString &from, const QString &to) {
     const QString before = QDir::cleanPath(from), after = QDir::cleanPath(to);
-    if (hiddenFromHome(before)) {
+    if (hidden(before)) {
         QStringList names = readHidden();
         names.removeAll(QFileInfo(before).fileName());
         if (inHome(after, m_home))
@@ -443,7 +483,7 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    m_pinned = parseBookmarks(bookmarks, [this](const QString &path) { return listed(path); });
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -459,7 +499,7 @@ QString Places::pin(const QString &path) {
     const QFileInfo info(clean);
     if (!info.isDir())
         return tr("Only folders can be pinned.");
-    if (listedUnderHome(clean, m_home, m_hidden))
+    if (listed(clean))
         return tr("%1 is already under Home.").arg(displayName(info.fileName()));
     if (isPinned(clean))
         return {};
@@ -501,8 +541,7 @@ bool Places::movePin(const QString &path, const QString &destination) {
     const QString fromPath = QDir::cleanPath(path);
     const QString toPath = QDir::cleanPath(destination);
     auto isPin = [&](const QString &candidate) {
-        return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
+        return !candidate.isEmpty() && !listed(candidate) && QFileInfo(candidate).isDir();
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
