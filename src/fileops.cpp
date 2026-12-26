@@ -1998,8 +1998,8 @@ QString FileOps::originalPath(const QString &trashedPath) {
     return {};
 }
 
-QDateTime FileOps::deletedAt(const QString &trashedPath) {
-    QFile info(infoFileFor(trashedPath));
+static QDateTime readDeletionDate(const QString &infoPath) {
+    QFile info(infoPath);
     if (info.fileName().isEmpty() || !info.open(QIODevice::ReadOnly))
         return {};
     for (const QByteArray &line : info.readAll().split('\n'))
@@ -2007,6 +2007,14 @@ QDateTime FileOps::deletedAt(const QString &trashedPath) {
             // Local time, without a zone, as the spec writes it.
             return QDateTime::fromString(QString::fromUtf8(line.mid(13).trimmed()), Qt::ISODate);
     return {};
+}
+
+QDateTime FileOps::deletedAt(const QString &trashedPath) {
+    return readDeletionDate(infoFileFor(trashedPath));
+}
+
+QDateTime FileOps::deletedAt(const QString &trashDir, const QString &name) {
+    return readDeletionDate(trashDir + "/info/" + name + ".trashinfo");
 }
 
 QString FileOps::restoreOne(const QString &trashedPath, QString *error, Job *job) {

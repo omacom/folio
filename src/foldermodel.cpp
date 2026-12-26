@@ -137,6 +137,7 @@ bool FolderModel::sameListing(const QVector<Entry> &a, const QVector<Entry> &b) 
         // Name, subtitle, icon and details too: a plugin's item keeps its
         // path (its id) when they change.
         if (a[i].path != b[i].path || a[i].size != b[i].size || a[i].modified != b[i].modified
+            || a[i].deleted != b[i].deleted
             || a[i].isDir != b[i].isDir || a[i].kind != b[i].kind || a[i].mime != b[i].mime
             || a[i].name != b[i].name || a[i].extension != b[i].extension
             || a[i].icon != b[i].icon || a[i].details != b[i].details || a[i].depth != b[i].depth)
@@ -188,6 +189,7 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const {
     case IsDirRole: return e.isDir;
     case SizeRole: return e.size;
     case ModifiedRole: return e.modified;
+    case DeletedRole: return e.deleted;
     case KindRole: return e.kind;
     case MimeRole: return e.mime;
     case ExtensionRole: return e.extension;
@@ -203,7 +205,7 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> FolderModel::roleNames() const {
     return {
         {NameRole, "name"}, {PathRole, "path"}, {IsDirRole, "isDir"}, {SizeRole, "size"},
-        {ModifiedRole, "modified"}, {KindRole, "kind"}, {MimeRole, "mime"},
+        {ModifiedRole, "modified"}, {DeletedRole, "deleted"}, {KindRole, "kind"}, {MimeRole, "mime"},
         {ExtensionRole, "extension"}, {ItemCountRole, "itemCount"}, {SelectedRole, "selected"},
         {IconRole, "icon"}, {DepthRole, "depth"}, {ExpandedRole, "expanded"},
     };
@@ -1028,8 +1030,27 @@ QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs,
             return {};
         if (!query.isEmpty() && entries.size() >= limit)
             break;
-        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst)
-                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
+        auto found = query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst)
+                                     : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
+        // Each item's deletion date comes from its .trashinfo note; a search
+        // match inside a trashed folder shares the folder's own note, cached
+        // once per top-level entry.
+        QHash<QString, QDateTime> notes;
+        for (Entry &entry : found) {
+            if (stop && stop())
+                return {};
+            const qsizetype slash = entry.name.indexOf('/');
+            if (slash < 0) {
+                entry.deleted = FileOps::deletedAt(dir, entry.name);
+            } else {
+                const QString top = entry.name.left(slash);
+                auto it = notes.constFind(top);
+                if (it == notes.cend())
+                    it = notes.insert(top, FileOps::deletedAt(dir, top));
+                entry.deleted = *it;
+            }
+        }
+        entries += std::move(found);
     }
     sortEntries(entries, sort, locale, foldersFirst);
     return entries;
@@ -1242,14 +1263,18 @@ struct Order {
 
     // Whether `a` comes before `b`, `collate` comparing their names (or,
     // given true, their extensions) as a collator does.
+    static const QDateTime &dateFor(const FolderModel::Entry &e) {
+        return e.deleted.isValid() ? e.deleted : e.modified;
+    }
+
     template <typename Collate>
     bool operator()(const FolderModel::Entry &a, const FolderModel::Entry &b, const Collate &collate) const {
         if (foldersFirst && a.isDir != b.isDir)
             return a.isDir;
-        if (newest && a.modified != b.modified)
-            return a.modified > b.modified;
-        if (oldest && a.modified != b.modified)
-            return a.modified < b.modified;
+        if (newest && dateFor(a) != dateFor(b))
+            return dateFor(a) > dateFor(b);
+        if (oldest && dateFor(a) != dateFor(b))
+            return dateFor(a) < dateFor(b);
         // Biggest first; folders have no size of their own, so when mixed with
         // files they sort after them by name.
         if (size) {
@@ -2194,7 +2219,7 @@ QVariantMap FolderModel::get(int row) const {
 QVariantMap FolderModel::toMap(const Entry &entry) {
     return {
         {"name", entry.name}, {"path", entry.path}, {"isDir", entry.isDir}, {"size", entry.size},
-        {"modified", entry.modified}, {"kind", entry.kind}, {"mime", entry.mime},
+        {"modified", entry.modified}, {"deleted", entry.deleted}, {"kind", entry.kind}, {"mime", entry.mime},
         {"extension", entry.extension}, {"itemCount", entry.itemCount}, {"icon", entry.icon},
         {"details", entry.details}, {"depth", entry.depth},
     };

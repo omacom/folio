@@ -91,6 +91,7 @@ FileListView {
     model: backend.folder
 
     delegate: FileRow {
+        required deleted
         width: list.width
         zoom: list.zoom
         detailed: true
