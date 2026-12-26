@@ -63,7 +63,10 @@ FocusScope {
     readonly property real viewZoom: Math.max(zoomSteps[0], zoom)
     function zoomBy(step) {
         const at = zoomSteps.indexOf(viewZoom)
-        zoom = zoomSteps[Math.max(0, Math.min(zoomSteps.length - 1, (at < 0 ? zoomSteps.indexOf(1) : at) + step))]
+        const next = Math.max(0, Math.min(zoomSteps.length - 1, (at < 0 ? zoomSteps.indexOf(1) : at) + step))
+        // At the list or columns minimum, leave a smaller saved grid zoom alone.
+        if (next !== at)
+            zoom = zoomSteps[next]
     }
     function cycleView() {
         viewMode = viewMode === "columns" ? "list" : viewMode === "list" ? "grid" : "columns"
@@ -935,6 +938,7 @@ FocusScope {
         sidebarToggle: pane.sidebarToggle
         sidebarOpen: pane.sidebarToggle && pane.host.sidebarOpen
         onToggleSidebar: pane.host.toggleSidebar()
+        onRevealSidebar: if (!pane.host.sidebarOpen) pane.host.toggleSidebar()
         onCloseRequested: pane.closeRequested()
     }
 

@@ -232,13 +232,16 @@ ApplicationWindow {
             }
         }
 
-        MouseArea {
+        Item {
             visible: win.sidebarOpen
             anchors.fill: parent
             anchors.leftMargin: sidebar.width + 1
             anchors.topMargin: parent.barHeight
             anchors.bottomMargin: chooserBar.item ? chooserBar.item.barHeight : 0
-            onClicked: sidebar.finish()
+            // Observe outside taps without taking the press from a file's drag handler.
+            TapHandler {
+                onTapped: sidebar.finish()
+            }
         }
         Sidebar {
             id: sidebar

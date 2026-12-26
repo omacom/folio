@@ -16,6 +16,7 @@ Rectangle {
     property bool sidebarToggle: false
     property bool sidebarOpen: false
     signal toggleSidebar()
+    signal revealSidebar()
     // Hide back/forward when a narrow pane at large text scale needs the room
     // for the path and close button; Alt+← / Alt+→ still work.
     readonly property bool showNav: width >= Math.round((closable ? 180 : 120) * theme.textScale)
@@ -136,6 +137,17 @@ Rectangle {
             active: bar.sidebarOpen
             text: active ? qsTr("Hide sidebar") : qsTr("Show sidebar")
             onClicked: bar.toggleSidebar()
+
+            DropArea {
+                anchors.fill: parent
+                keys: ["text/uri-list"]
+                onEntered: (drag) => {
+                    drag.accepted = drag.hasUrls
+                    if (drag.accepted)
+                        bar.revealSidebar()
+                }
+                onDropped: (drop) => drop.accepted = false
+            }
         }
 
         PlainField {
