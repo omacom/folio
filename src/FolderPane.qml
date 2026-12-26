@@ -314,6 +314,7 @@ FocusScope {
             if (dialogLoader.item && dialogLoader.item.creating)
                 dialogLoader.item.close()
         }
+        function onStartAtRequested(path) { pane.startAt(path) }
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
             const row = backend.folder.indexOfPath(path)

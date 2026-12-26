@@ -1760,6 +1760,7 @@ private slots:
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.rootContext()->setContextProperty("chooser", QVariant::fromValue<QObject *>(nullptr));
         engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
 
         QQmlComponent component(&engine);
@@ -1814,6 +1815,149 @@ private slots:
         backend.navigate(emptyDir);
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
+    }
+
+    // Opening a plugin's sidebar item starts the columns view at its folder,
+    // scrolling home out of sight to the left just as Home's own rows do,
+    // whether the item opens a local path directly or through a run command.
+    void pluginItemsStartColumnsAtOpenedFolder()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        const QString cloud = home.filePath("Google Drive");
+        const QString missing = home.filePath("Missing");
+        QVERIFY(QDir().mkpath(cloud + "/Test"));
+
+        const QString pollScript = QStringLiteral(
+            "#!/bin/sh\n"
+            "cat <<'EOF'\n"
+            "{\"items\":["
+            "{\"id\":\"mounted\",\"name\":\"Google Drive\",\"open\":{\"path\":\"%1\"}},"
+            "{\"id\":\"unmounted\",\"name\":\"Cloud Run\",\"open\":{\"run\":[\"./open\"]}},"
+            "{\"id\":\"missing\",\"name\":\"Missing Folder\",\"open\":{\"path\":\"%2\"}}"
+            "]}\n"
+            "EOF\n").arg(cloud, missing);
+        const QString openScript = QStringLiteral(
+            "#!/bin/sh\n"
+            "printf '{\"path\":\"%1\"}\\n'\n").arg(cloud);
+        writePlugin(pluginDir.path(), "cloud",
+                    R"({"folio": 1, "poll": {"command": ["./poll"]}, "section": {"title": "Cloud", "rows": "all"}})",
+                    {{"poll", pollScript.toUtf8()}, {"open", openScript.toUtf8()}});
+
+        Plugins plugins("en", {pluginDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.sections().size(), 1);
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        backend.navigate(home.path());
+        Places places(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.rootContext()->setContextProperty("chooser", QVariant::fromValue<QObject *>(nullptr));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 1200; height: 480; visible: true
+                Item {
+                    id: paneStub
+                    property var paneBackend: backend
+                    property var paneFileOps: fileOps
+                    property bool asking: false
+                    property string viewMode: "columns"
+                    property var currentSort: ({ glyph: "sort-name", tip: "Sorted by name" })
+                    property var sortOrders: []
+                    function startAt(path) { columns.startAt(path) }
+                    function focusView() { columns.focusView() }
+                }
+                Connections {
+                    target: backend
+                    function onStartAtRequested(path) { paneStub.startAt(path) }
+                }
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: parent.height; pane: paneStub }
+                FolderColumns { id: columns; x: 190; width: parent.width - 190; height: parent.height }
+                function scrolled() {
+                    const flick = columns.children[columns.children.length - 1]
+                    return flick.contentX
+                }
+                function rowNamed(label) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === label && item.clicked)
+                            return item
+                        for (let i = 0; i < item.children.length; ++i)
+                            stack.push(item.children[i])
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PluginStartAtTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        const auto scrolled = [&] {
+            QVariant x;
+            QMetaObject::invokeMethod(root.get(), "scrolled", Q_RETURN_ARG(QVariant, x));
+            return x.toReal();
+        };
+        const auto clickRow = [&](const QString &label) {
+            QVariant rowVar;
+            QMetaObject::invokeMethod(root.get(), "rowNamed", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, label));
+            auto *row = qobject_cast<QQuickItem *>(rowVar.value<QObject *>());
+            QVERIFY2(row, qPrintable("missing sidebar row: " + label));
+            QMetaObject::invokeMethod(row, "clicked");
+        };
+
+        // Starting from home, clicking a plugin item with open.path hides home's column.
+        QTRY_COMPARE(backend.path(), home.path());
+        QCOMPARE(scrolled(), 0.0);
+        clickRow("Google Drive");
+        QTRY_COMPARE(backend.path(), cloud);
+        QTRY_COMPARE(scrolled(), 261.0);
+
+        // Going up reveals home again.
+        backend.goUp();
+        QTRY_COMPARE(backend.path(), home.path());
+        QTRY_COMPARE(scrolled(), 0.0);
+
+        // Starting from home, clicking a plugin item with open.run returning a path hides home's column too.
+        clickRow("Cloud Run");
+        QTRY_COMPARE(backend.path(), cloud);
+        QTRY_COMPARE(scrolled(), 261.0);
+
+        // Clicking the plugin item when already at its folder (after navigating directly) hides home again.
+        backend.goUp();
+        QTRY_COMPARE(scrolled(), 0.0);
+        backend.navigate(cloud);
+        QTRY_COMPARE(backend.path(), cloud);
+        QTRY_COMPARE(scrolled(), 0.0);
+        clickRow("Google Drive");
+        QTRY_COMPARE(scrolled(), 261.0);
+
+        // A failed open leaves no pending scroll when the folder later appears.
+        backend.goUp();
+        QTRY_COMPARE(scrolled(), 0.0);
+        clickRow("Missing Folder");
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(QDir().mkpath(missing));
+        backend.navigate(missing);
+        QTRY_COMPARE(backend.path(), missing);
+        QTRY_COMPARE(scrolled(), 0.0);
     }
 };
 
