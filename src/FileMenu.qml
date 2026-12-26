@@ -24,6 +24,8 @@ FolioMenu {
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
     signal pinRequested(string path)
+    // A folder, to open in another tab beside the one shown.
+    signal newTabRequested(string path)
     // A file, and its type (empty when the menu didn't read one), to open
     // in an app other than those that say they can.
     signal openWithRequested(string path, string mime)
@@ -133,6 +135,11 @@ FolioMenu {
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
+    }
+    FolioMenuItem {
+        shown: fileMenu.forFolder && fileMenu.forFiles && !chooser && fileMenu.targetMime !== "inode/symlink"
+        text: qsTr("Open in New Tab")
+        onTriggered: fileMenu.newTabRequested(fileMenu.target.path)
     }
     // Every app that says it can open this type, the default first.
     FolioMenu {
