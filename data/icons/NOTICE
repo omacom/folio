@@ -1,0 +1,16 @@
+File type icons
+================
+
+data/icons/catppuccin/
+    Generated from catppuccin/vscode-icons (MIT). The association table in
+    src/fileicons_data.cpp comes from that project's src/defaults/fileIcons.ts.
+    See LICENSE.catppuccin.
+
+data/icons/filetypes/
+    Folio's category icons, adapted from Strata's Lucide-derived line icons
+    (MIT; the icons themselves are ISC via Lucide). See LICENSE.strata and
+    LICENSE.lucide.
+
+The icons are bundled into the binary and recolored at render time: Catppuccin
+icons use the Mocha or Latte palette, while Folio's category icons follow the
+current theme's accent.
