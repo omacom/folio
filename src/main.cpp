@@ -1,6 +1,7 @@
 // folio — Omarchy's file manager: airy, keyboard-first, and following the theme.
 
 #include <QDir>
+#include <QEventLoop>
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -30,6 +31,7 @@
 #include "thumbnails.h"
 #include "translator.h"
 #include "windows.h"
+#include "workspace.h"
 
 static constexpr const char *kPreviewSynopsis =
     "folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE";
@@ -395,23 +397,43 @@ int main(int argc, char *argv[]) {
         return app.exec();
     }
 
+    QString select;
+    const QString start = Windows::startPath(target, &select);
+    // A folder asked for goes to the Folio on this workspace, if there's
+    // one. Started without one, or with one that isn't there, Folio always
+    // opens a window. Before the interface is loaded, which isn't needed.
+    const QString asked = QUrl(target).isLocalFile() ? QUrl(target).toLocalFile() : target;
+    if (!fileManagerService && !asked.isEmpty() && (QFileInfo::exists(asked) || QFileInfo(asked).isSymLink())) {
+        QEventLoop answer;
+        bool shown = false, answered = false;
+        Workspace(Workspace::runningSocket()).show(nullptr, start, select, [&](bool went) {
+            shown = went;
+            answered = true;
+            answer.quit();
+        });
+        if (!answered)
+            answer.exec();
+        if (shown)
+            return 0;
+    }
+
     Windows *windows = ensureSession();
     // D-Bus activation already has a FileManager1 request waiting; let that
     // request open the first window instead of opening Home before it arrives.
     if (fileManagerService) {
         if (!FileManager1::registerOn(windows))
             return 1;
+        WorkspaceService::registerOn(windows);
         // Quit if activation never opens a window, without interrupting any
         // running FileOps jobs that hold their own QEventLoopLocker.
         QTimer::singleShot(30000, &app, [] { QEventLoopLocker idle; });
         return app.exec();
     }
 
-    QString select;
-    const QString start = Windows::startPath(target, &select);
     if (!windows->open(start, select))
         return 1;
     FileManager1::registerOn(windows);
+    WorkspaceService::registerOn(windows);
 
     return app.exec();
 }

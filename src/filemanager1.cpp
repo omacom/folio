@@ -8,13 +8,15 @@
 #include "backend.h"
 #include "windows.h"
 
-FileManager1::FileManager1(Windows *windows) : QDBusAbstractAdaptor(windows), m_windows(windows) {}
+FileManager1::FileManager1(Windows *windows, const Workspace &workspace)
+    : QDBusAbstractAdaptor(windows), m_windows(windows), m_workspace(workspace) {}
 
 bool FileManager1::registerOn(Windows *windows) {
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected())
         return false;
     auto *adaptor = new FileManager1(windows);
+    adaptor->m_running = true;
     const QString path = QStringLiteral("/org/freedesktop/FileManager1");
     if (bus.registerObject(path, windows)) {
         if (bus.registerService(QStringLiteral("org.freedesktop.FileManager1")))
@@ -35,8 +37,8 @@ static QString firstLocalPath(const QStringList &uris) {
     return {};
 }
 
-// Open a new window so the compositor places it on the active workspace
-// instead of reusing a window on another workspace (#261). If the requested
+// Opens a new window, which the compositor places on the active workspace,
+// rather than reusing one on another workspace (#261). If the requested
 // folder fails to open, fall back to Home while keeping the error banner.
 static void openInNewWindow(Windows *windows, const QString &folder, const QString &select = {}) {
     Backend *backend = windows->open(folder, select);
@@ -46,11 +48,22 @@ static void openInNewWindow(Windows *windows, const QString &folder, const QStri
     }
 }
 
+// The Folio on the active workspace goes there; without one, a new window
+// opens on that workspace.
+void FileManager1::show(const QString &folder, const QString &select) {
+    if (m_running)
+        m_workspace = Workspace(Workspace::runningSocket());
+    m_workspace.show(m_windows, folder, select, [windows = m_windows, folder, select](bool shown) {
+        if (!shown)
+            openInNewWindow(windows, folder, select);
+    });
+}
+
 void FileManager1::ShowFolders(const QStringList &uris, const QString &) {
     const QString path = firstLocalPath(uris);
     if (path.isEmpty())
         return;
-    openInNewWindow(m_windows, path);
+    show(path);
 }
 
 void FileManager1::ShowItems(const QStringList &uris, const QString &) {
@@ -59,9 +72,9 @@ void FileManager1::ShowItems(const QStringList &uris, const QString &) {
         return;
     const QFileInfo info(path);
     if (info.fileName().isEmpty())
-        openInNewWindow(m_windows, path);
+        show(path);
     else
-        openInNewWindow(m_windows, info.absolutePath(), info.fileName());
+        show(info.absolutePath(), info.fileName());
 }
 
 // There is no properties dialog; the preview pane shows the same details.
