@@ -73,7 +73,7 @@ Item {
         width: 128 * tile.zoom
         height: 92 * tile.zoom
         anchors.top: parent.top
-        anchors.topMargin: 18
+        anchors.topMargin: tile.zoom < 0.75 ? 12 : 18
         anchors.horizontalCenter: parent.horizontalCenter
 
         Item {
@@ -136,7 +136,7 @@ Item {
     FolioText {
         id: label
         anchors.top: artBox.bottom
-        anchors.topMargin: 12
+        anchors.topMargin: tile.zoom < 0.75 ? 8 : 12
         anchors.horizontalCenter: parent.horizontalCenter
         width: parent.width - 28
         text: tile.name

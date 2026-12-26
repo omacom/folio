@@ -18,6 +18,9 @@ Rectangle {
     // rows, ⏎ (or →, toward the files) opens one and hands the keyboard
     // back to the files, and Delete does what a row's ✕ does.
     property int cursor: 0
+    property bool overlay: false
+    signal focusRequested()
+    signal closeRequested()
     // The pane the sidebar acts on, the one used last, its backend and its file work.
     property var pane
     property var target: pane ? pane.paneBackend : backend
@@ -32,6 +35,7 @@ Rectangle {
         target.navigate(path)
     }
     function finish() {
+        closeRequested()
         if (pane)
             pane.focusView()
     }
@@ -102,6 +106,7 @@ Rectangle {
     }
 
     function focusSidebar() {
+        focusRequested()
         // Start on the row for where we are (a plugin's item for anywhere
         // in what it opens), or the top.
         let at = 0
@@ -138,6 +143,10 @@ Rectangle {
     Keys.onRightPressed: if (!LayoutMirroring.enabled) activate(cursor)
     Keys.onLeftPressed: if (LayoutMirroring.enabled) activate(cursor)
     Keys.onEscapePressed: finish()
+    Connections {
+        target: sidebar.target
+        function onPathChanged() { if (sidebar.overlay && !sidebar.dragging) sidebar.finish() }
+    }
     // A pinned folder is unpinned, a plugin's item taken off the sidebar.
     Keys.onDeletePressed: {
         const row = rows[cursor]
