@@ -586,12 +586,10 @@ struct FolioWindowFixture {
                 }))
                 return;
         }
-        sidebar = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
-            return item->metaObject()->indexOfMethod("focusSidebar()") >= 0;
-        });
+        sidebar = window->findChild<QQuickItem *>("sidebar");
         if (!sidebar)
             return;
-        if (minRightWidth > 0) {
+        if (minRightWidth > 0 || window->property("compact").toBool()) {
             ready = true;
         } else {
             ready = QTest::qWaitFor([&] {

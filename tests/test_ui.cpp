@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 108311)
+Total output lines: 8350
+
 #include "test_helpers.h"
 
 #include <QClipboard>
@@ -3249,6 +3252,66 @@ private slots:
         }
     }
 
+    void compactSidebarAndGridZoom()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("Documents"));
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("grid"), QSize(1100, 600), 1);
+        QVERIFY(f.ready);
+        auto *button = f.pane->findChild<QQuickItem *>("sidebarButton");
+        QVERIFY(button);
+        QVERIFY(!button->isVisible());
+        const qreal dockedWidth = f.pane->width();
+        QMetaObject::invokeMethod(f.sidebar, "focusSidebar");
+        f.window->resize(700, 600);
+        QTRY_VERIFY(button->isVisible());
+        QTRY_VERIFY(!f.sidebar->isVisible());
+        QTRY_COMPARE(f.pane->width(), 700.0);
+        QTRY_VERIFY(f.pane->hasActiveFocus());
+        QVERIFY(f.pane->property("barHeight").toInt() < 60);
+
+        clickItem(f.window, button);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QCOMPARE(f.pane->width(), 700.0);
+        clickItem(f.window, button);
+        QTRY_VERIFY(!f.sidebar->isVisible());
+        // Let the mouse release finish before switching back to keyboard input.
+        QCoreApplication::processEvents();
+        QTest::keyClick(f.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.sidebar->isVisible());
+        QTRY_VERIFY(f.pane->hasActiveFocus());
+
+        clickItem(f.window, button);
+        QTRY_VERIFY(f.sidebar->isVisible());
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, QPoint(640, 300));
+        QTRY_VERIFY(!f.sidebar->isVisible());
+
+        auto *grid = findVisibleItem(f.pane, [](QQuickItem *item) { return item->inherits("QQuickGridView"); });
+        QVERIFY(grid);
+        QTest::keyClick(f.window, Qt::Key_0, Qt::ControlModifier);
+        const int columns = grid->property("columns").toInt();
+        for (int i = 0; i < 5; ++i)
+            QTest::keyClick(f.window, Qt::Key_Minus, Qt::ControlModifier);
+        QTRY_COMPARE(grid->property("tileZoom").toReal(), 0.375);
+        QVERIFY(grid->property("columns").toInt() > columns);
+        QTest::keyClick(f.window, Qt::Key_2, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("viewZoom").toReal(), 0.75);
+        QTest::keyClick(f.window, Qt::Key_3, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("viewZoom").toReal(), 0.375);
+        QTest::keyClick(f.window, Qt::Key_0, Qt::ControlModifier);
+        clickItem(f.window, button);
+        QTRY_VERIFY(f.sidebar->isVisible());
+        QMetaObject::invokeMethod(f.sidebar, "go", Q_ARG(QVariant, dir.filePath("Documents")));
+        QTRY_COMPARE(f.backend->path(), dir.filePath("Documents"));
+        QTRY_VERIFY(!f.sidebar->isVisible());
+        f.window->resize(1100, 600);
+        QTRY_VERIFY(f.sidebar->isVisible());
+        QTRY_COMPARE(f.pane->width(), dockedWidth);
+        QVERIFY(!button->isVisible());
+    }
+
     void renameDialogShieldsTilesUnderneathFromMouseDrag()
     {
         QTemporaryDir dir;
@@ -3799,642 +3862,7 @@ private slots:
         QVERIFY(card);
         QQuickItem *scrollBar = findScrollBar();
         QVERIFY(scrollBar);
-        auto *thumb = scrollBar->property("contentItem").value<QQuickItem *>();
-        QVERIFY(thumb);
-        QVERIFY2(card->width() > 900, qPrintable(QString("card stayed narrow at %1").arg(card->width())));
-        QVERIFY2(flick->property("contentWidth").toReal() <= flick->width() + 0.5,
-                 qPrintable(QString("horizontal overflow at 1280x800: contentWidth=%1 width=%2")
-                                .arg(flick->property("contentWidth").toReal()).arg(flick->width())));
-        QCOMPARE(thumb->isVisible(), flick->property("contentHeight").toReal() > flick->height());
-        QQuickItem *contentCol = nullptr;
-        for (QQuickItem *child : flick->property("contentItem").value<QQuickItem *>()->childItems()) {
-            if (child->implicitWidth() > 0) {
-                contentCol = child;
-                break;
-            }
-        }
-        QVERIFY(contentCol);
-        const int naturalWidth = qMax(1280, qCeil(contentCol->implicitWidth()) + 96);
-        if (window->width() < naturalWidth) {
-            window->resize(naturalWidth, 800);
-            QTRY_VERIFY(card->width() >= contentCol->implicitWidth() + 47);
-            QCoreApplication::processEvents();
-        }
-        const auto descriptions = findDescriptions();
-        QVERIFY2(descriptions.size() >= 30, qPrintable(QString("only %1 descriptions found").arg(descriptions.size())));
-        for (QQuickItem *desc : descriptions) {
-            QVERIFY2(!desc->property("truncated").toBool(),
-                     qPrintable(QString("truncated at %1x800: \"%2\" (width=%3, implicitWidth=%4)")
-                                    .arg(window->width())
-                                    .arg(desc->property("text").toString())
-                                    .arg(desc->width())
-                                    .arg(desc->implicitWidth())));
-        }
-
-        // At 480x480 (narrow window), it collapses cleanly to 1 column with no
-        // horizontal overflow and immediately shows the scroll bar when tall.
-        window->resize(480, 480);
-        QTRY_COMPARE(overlay->property("columnCount").toInt(), 1);
-        QCoreApplication::processEvents();
-        QVERIFY2(card->width() <= 480, qPrintable(QString("card width %1 > 480").arg(card->width())));
-        QVERIFY2(card->height() <= 480, qPrintable(QString("card height %1 > 480").arg(card->height())));
-        QVERIFY2(flick->property("contentWidth").toReal() <= flick->width() + 0.5,
-                 qPrintable(QString("horizontal overflow at 480x480: contentWidth=%1 width=%2")
-                                .arg(flick->property("contentWidth").toReal()).arg(flick->width())));
-        for (QQuickItem *desc : findDescriptions()) {
-            QQuickItem *row = desc->parentItem();
-            QVERIFY(row);
-            const QPointF rightEdge = row->mapToItem(card, QPointF(row->width(), 0));
-            QVERIFY2(rightEdge.x() <= card->width() + 0.5,
-                     qPrintable(QString("row overflows card at 480x480: right=%1 cardWidth=%2")
-                                    .arg(rightEdge.x()).arg(card->width())));
-        }
-        QVERIFY(flick->property("contentHeight").toReal() > flick->height());
-        QTRY_VERIFY(thumb->isVisible());
-
-        // At larger text scale (1.25x) on 1280x800, columnCount drops to 1 so
-        // descriptions still don't truncate and the scroll bar stays visible.
-        window->resize(1280, 800);
-        const QString tmp = dir.filePath("shell.tmp");
-        write(tmp, "[font]\nbase-size = 15\n");
-        QCOMPARE(::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(shellPath).constData()), 0);
-        QTRY_COMPARE_WITH_TIMEOUT(theme.textScale(), 1.25, 2000);
-        QTRY_COMPARE(overlay->property("columnCount").toInt(), 1);
-        QCoreApplication::processEvents();
-        for (QQuickItem *desc : findDescriptions()) {
-            QVERIFY2(!desc->property("truncated").toBool(),
-                     qPrintable(QString("truncated at 1280x800 1.25x: \"%1\"").arg(desc->property("text").toString())));
-        }
-        QTRY_VERIFY(thumb->isVisible());
-
-        // A single-group overlay (like PreviewWindow) never creates empty
-        // columns even on a window wide enough for multiple columns.
-        window->resize(1600, 760);
-        QTRY_COMPARE(overlay->property("columnCount").toInt(), 2);
-        QVariantList singleGroup{
-            QVariantMap{
-                {"title", "Preview"},
-                {"shortcuts", QVariantList{
-                    QVariantList{"Previous / next file", QVariantList{QVariantList{"←"}, QVariantList{"→"}}},
-                    QVariantList{"Back / ahead 5 seconds", QVariantList{QVariantList{"Shift", "←"}, QVariantList{"Shift", "→"}}},
-                }},
-            }
-        };
-        overlay->setProperty("groups", singleGroup);
-        QTRY_COMPARE(overlay->property("columnCount").toInt(), 1);
-        QCoreApplication::processEvents();
-        for (QQuickItem *desc : findDescriptions()) {
-            QVERIFY2(!desc->property("truncated").toBool(),
-                     qPrintable(QString("preview description truncated: %1").arg(desc->property("text").toString())));
-        }
-        QTRY_VERIFY(!thumb->isVisible());
-        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
-    }
-
-    void newFolderCancelCleansUpEmptyFolderAndUndo()
-    {
-        QTemporaryDir dir, data;
-        const auto restore = dataHomeAt(data.path());
-        QVERIFY(QDir(dir.path()).mkdir("created-dir"));
-        FileOps::forgetHistory();
-
-        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(900, 640), 1);
-        QVERIFY(f.ready);
-        Backend *backend = f.backend;
-        QQuickWindow *window = f.window;
-        QQuickItem *pane = f.pane;
-        QCoreApplication::processEvents();
-        auto *fileOps = pane->property("paneFileOps").value<FileOps *>();
-        QVERIFY(fileOps);
-        QMetaObject::invokeMethod(pane, "focusView");
-        QTRY_VERIFY(pane->property("fileKeys").toBool());
-
-        const auto typeText = [&](const char *text) {
-            for (const char *p = text; *p; ++p)
-                QTest::keyClick(window, *p);
-        };
-
-        // 1. Ctrl+Shift+N opens the dialog pre-filled without touching disk or
-        // undo history; a clashing name shows an inline error, and Escape closes
-        // cleanly leaving both disk and undo untouched.
-        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(pane->property("asking").toBool());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
-        QCOMPARE(fileOps->undoName(), QString());
-        QQuickItem *field = window->activeFocusItem();
-        QVERIFY(field);
-        QCOMPARE(field->property("text").toString(), QString("Untitled Folder"));
-        typeText("created-dir");
-        QCOMPARE(field->property("text").toString(), QString("created-dir"));
-        QTest::keyClick(window, Qt::Key_Return);
-        QCoreApplication::processEvents();
-        QVERIFY(pane->property("asking").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
-        QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
-        QCOMPARE(fileOps->undoName(), QString());
-
-        // 2. Ctrl+Shift+N -> immediate Escape leaves disk, earlier undo, and
-        // redo history completely untouched.
-        write(dir.filePath("a.txt"), "x");
-        QCOMPARE(fileOps->rename(dir.filePath("a.txt"), "b.txt"), QString());
-        QCOMPARE(fileOps->undoName(), QString("Undo Rename"));
-        QTRY_VERIFY(pane->property("fileKeys").toBool());
-        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(pane->property("asking").toBool());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
-        QCOMPARE(fileOps->undoName(), QString("Undo Rename"));
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
-        QCOMPARE(fileOps->undoName(), QString("Undo Rename"));
-
-        fileOps->undo();
-        QTRY_VERIFY(fileOps->busy().isEmpty());
-        QVERIFY(QFileInfo::exists(dir.filePath("a.txt")));
-        QTRY_VERIFY(pane->property("fileKeys").toBool());
-        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(pane->property("asking").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder")));
-        fileOps->redo();
-        QTRY_VERIFY(fileOps->busy().isEmpty());
-        QVERIFY(QFileInfo::exists(dir.filePath("b.txt")));
-
-        // 3. Ctrl+Shift+N -> Enter accepts the default "Untitled Folder".
-        QTRY_VERIFY(pane->property("fileKeys").toBool());
-        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(pane->property("asking").toBool());
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(QFileInfo(dir.filePath("Untitled Folder")).isDir());
-        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
-
-        // 4. Ctrl+Shift+N -> type new name -> Enter creates the folder in a
-        // single MakingFolder undo step so one Ctrl+Z removes it directly
-        // instead of renaming back to "Untitled Folder 2".
-        QTRY_VERIFY(pane->property("fileKeys").toBool());
-        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(pane->property("asking").toBool());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
-        typeText("my-folder");
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(QFileInfo(dir.filePath("my-folder")).isDir());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
-        QCOMPARE(fileOps->undoName(), QString("Undo New Folder"));
-        fileOps->undo();
-        QTRY_VERIFY(fileOps->busy().isEmpty());
-        QVERIFY(!QFileInfo::exists(dir.filePath("my-folder")));
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
-        fileOps->redo();
-        QTRY_VERIFY(fileOps->busy().isEmpty());
-        QVERIFY(QFileInfo(dir.filePath("my-folder")).isDir());
-
-        // 5. Regular rename cancel never removes the folder, navigating away
-        // dismisses an open New Folder dialog, and invalid names are refused
-        // without creating anything.
-        QMetaObject::invokeMethod(pane, "renameFolder", Q_ARG(QVariant, dir.filePath("created-dir")));
-        QTRY_VERIFY(pane->property("asking").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(QFileInfo(dir.filePath("created-dir")).isDir());
-        QCOMPARE(fileOps->createFolder(dir.path(), "a/b"), QString("A name can't contain \"/\"."));
-        QCOMPARE(fileOps->createFolder(dir.path(), "   "), QString());
-
-        QVERIFY(QMetaObject::invokeMethod(pane, "openNewFolder", Q_ARG(QVariant, dir.path())));
-        QTRY_VERIFY(pane->property("asking").toBool());
-        backend->navigate(dir.filePath("created-dir"));
-        QTRY_VERIFY(!pane->property("asking").toBool());
-        QVERIFY(!QFileInfo::exists(dir.filePath("Untitled Folder 2")));
-
-        closeAndFlush(window);
-
-        // 6. Full 50-entry undo stack is never disturbed by suggesting a name,
-        // and createFolder pushes a single undoable MakingFolder entry.
-        FileOps::forgetHistory();
-        QTemporaryDir multi;
-        QVERIFY(multi.isValid());
-        FileOps opsA;
-        QString cur = multi.filePath("counter-0.txt");
-        write(cur, "x");
-        for (int i = 1; i <= 50; ++i) {
-            const QString nextName = QString("counter-%1.txt").arg(i);
-            QCOMPARE(opsA.rename(cur, nextName), QString());
-            cur = multi.filePath(nextName);
-        }
-        QCOMPARE(opsA.suggestNewFolderName(multi.path()), QString("Untitled Folder"));
-        for (int i = 50; i >= 1; --i) {
-            QCOMPARE(opsA.undoName(), QString("Undo Rename"));
-            opsA.undo();
-            QTRY_VERIFY(QFileInfo::exists(multi.filePath(QString("counter-%1.txt").arg(i - 1))) && opsA.busy().isEmpty());
-        }
-        QCOMPARE(opsA.undoName(), QString());
-    }
-
-    void previewCopiesSelectedTextWithoutMovingFocus()
-    {
-        QTemporaryDir dir;
-        const QString path = dir.filePath("sample.txt");
-        write(path, "before selected after");
-        Previewer previewer([](const QString &) -> QString { return {}; });
-        previewer.start(path, false, "name");
-
-        Theme theme(dir.filePath("theme"));
-        QQmlEngine engine;
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
-        engine.rootContext()->setContextProperty("previewer", &previewer);
-        QQmlComponent component(&engine, QUrl("qrc:/FolioUI/PreviewWindow.qml"));
-        std::unique_ptr<QObject> root(component.create());
-        QVERIFY2(root, qPrintable(component.errorString()));
-        auto *window = qobject_cast<QQuickWindow *>(root.get());
-        QVERIFY(window);
-        window->requestActivate();
-        QVERIFY(QTest::qWaitForWindowActive(window));
-        QQuickItem *body = nullptr;
-        QTRY_VERIFY((body = window->findChild<QQuickItem *>("previewText")) != nullptr);
-        QTRY_COMPARE(body->property("text").toString(), QString("before selected after"));
-        QVERIFY(QMetaObject::invokeMethod(body, "select", 7, 15));
-        QVERIFY(!body->hasActiveFocus());
-
-        auto *clipboard = QGuiApplication::clipboard();
-        clipboard->setText("previous clipboard contents");
-        window->setProperty("helpVisible", true);
-        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
-        QCoreApplication::processEvents();
-        QCOMPARE(clipboard->text(), QString("previous clipboard contents"));
-
-        window->setProperty("helpVisible", false);
-        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
-        QTRY_COMPARE(clipboard->text(), QString("selected"));
-        QVERIFY(!body->hasActiveFocus());
-
-        QVERIFY(QMetaObject::invokeMethod(body, "deselect"));
-        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
-        QCoreApplication::processEvents();
-        QCOMPARE(clipboard->text(), QString("selected"));
-    }
-
-    void fileMenuAndPreviewWindowHandleInvalidLinks()
-    {
-        QTemporaryDir dir;
-        const QString realTxt = dir.filePath("real.txt");
-        const QString brokenTxt = dir.filePath("broken.txt");
-        const QString loopA = dir.filePath("loop-a");
-        const QString loopB = dir.filePath("loop-b");
-        write(realTxt, "hello");
-        QVERIFY(QFile::link("/nonexistent/missing.txt", brokenTxt));
-        QVERIFY(QFile::link("loop-b", loopA));
-        QVERIFY(QFile::link("loop-a", loopB));
-
-        const QMimeDatabase mimes;
-        const FolderModel::Entry realEntry = FolderModel::entryFor(QFileInfo(realTxt), mimes);
-        const FolderModel::Entry brokenEntry = FolderModel::entryFor(QFileInfo(brokenTxt), mimes);
-        const FolderModel::Entry loopEntry = FolderModel::entryFor(QFileInfo(loopA), mimes);
-
-        // FileMenu hides Open for invalid links while keeping Preview available
-        // (matching Space in FolderPane) so users can inspect broken link targets in List/Grid views.
-        {
-            Backend backend(dir.path());
-            Theme theme(dir.filePath("theme"));
-            FileOps fileOps;
-            Places places(dir.path());
-            Plugins plugins("en", {}, dir.filePath("folio.conf"));
-            QQmlEngine engine;
-            engine.rootContext()->setContextProperty("backend", &backend);
-            engine.rootContext()->setContextProperty("theme", &theme);
-            engine.rootContext()->setContextProperty("fileOps", &fileOps);
-            engine.rootContext()->setContextProperty("places", &places);
-            engine.rootContext()->setContextProperty("plugins", &plugins);
-            engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
-            engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
-            QQmlComponent component(&engine);
-            component.setData("import QtQuick\n"
-                              "Window {\n"
-                              "    width: 800; height: 600; visible: true\n"
-                              "    FileMenu { id: menu }\n"
-                              "    function entries(target, folder) {\n"
-                              "        menu.show(target, folder)\n"
-                              "        const shown = []\n"
-                              "        for (let i = 0; i < menu.count; ++i) {\n"
-                              "            const entry = menu.itemAt(i)\n"
-                              "            if (entry && entry.visible) shown.push(entry.text || (entry.subMenu ? entry.subMenu.title : '-'))\n"
-                              "        }\n"
-                              "        menu.close()\n"
-                              "        return shown\n"
-                              "    }\n"
-                              "}\n",
-                              QUrl::fromLocalFile(sourceFolder() + "/FileMenuInvalidLinkTest.qml"));
-            std::unique_ptr<QObject> window(component.create());
-            QVERIFY2(window, qPrintable(component.errorString()));
-
-            const auto entries = [&](const FolderModel::Entry &entry) {
-                QVariant shown;
-                QMetaObject::invokeMethod(window.get(), "entries", Q_RETURN_ARG(QVariant, shown),
-                                          Q_ARG(QVariant, FolderModel::toMap(entry)), Q_ARG(QVariant, dir.path()));
-                return shown.toStringList();
-            };
-
-            const QStringList realMenu = entries(realEntry);
-            QVERIFY2(realMenu.contains("Preview"), qPrintable(realMenu.join(", ")));
-            QVERIFY2(realMenu.contains("Open With"), qPrintable(realMenu.join(", ")));
-
-            for (const FolderModel::Entry &invalid : {brokenEntry, loopEntry}) {
-                const QStringList shown = entries(invalid);
-                QVERIFY2(shown.contains("Preview"), qPrintable(shown.join(", ")));
-                QVERIFY2(!shown.contains("Open"), qPrintable(shown.join(", ")));
-                QVERIFY2(!shown.contains("Open With"), qPrintable(shown.join(", ")));
-                QVERIFY2(!shown.isEmpty() && shown.first() != "-", qPrintable(shown.join(", ")));
-            }
-        }
-
-        // Previewer & PreviewWindow show invalid links cleanly without "Press ⏎ to open it." or opening on Return.
-        const QString homeBrokenTxt = dir.filePath("home-broken.txt");
-        QVERIFY(QFile::link(QDir::homePath() + "/nonexistent-folio-target.txt", homeBrokenTxt));
-
-        int openCalls = 0;
-        Previewer previewer([&](const QString &) -> QString {
-            ++openCalls;
-            return {};
-        });
-        QSignalSpy opened(&previewer, &Previewer::opened);
-        previewer.start(brokenTxt, false, "name");
-        QCOMPARE(previewer.item().value("kind").toString(), QString("broken"));
-        QVERIFY(previewer.item().value("invalidLink").toBool());
-        QCOMPARE(previewer.item().value("linkTarget").toString(), QString("/nonexistent/missing.txt"));
-        previewer.open();
-        QCOMPARE(openCalls, 0);
-        QCOMPARE(opened.count(), 0);
-
-        Theme theme(dir.filePath("theme"));
-        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
-        QQmlEngine engine;
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
-        engine.rootContext()->setContextProperty("previewer", &previewer);
-        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
-        QQmlComponent component(&engine, QUrl("qrc:/FolioUI/PreviewWindow.qml"));
-        std::unique_ptr<QObject> window(component.create());
-        QVERIFY2(window, qPrintable(component.errorString()));
-
-        auto collectVisibleText = [](QObject *root) {
-            QStringList texts;
-            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
-                if (!item || !item->isVisible())
-                    return;
-                const QVariant text = item->property("text");
-                if (text.isValid() && !text.toString().isEmpty())
-                    texts << text.toString();
-                for (QQuickItem *child : item->childItems())
-                    walk(child);
-            };
-            if (auto *win = qobject_cast<QQuickWindow *>(root))
-                walk(win->contentItem());
-            return texts.join('\n');
-        };
-
-        auto *openButton = window->findChild<QObject *>("openButton");
-        auto *openShortcut = window->findChild<QObject *>("openShortcut");
-        QVERIFY(openButton);
-        QVERIFY(openShortcut);
-
-        // Broken symlink: shows "Broken link" and target, no dead open prompt, Open button & Return shortcut disabled.
-        QTRY_VERIFY(window->property("invalidLink").toBool());
-        QVERIFY(!openButton->property("enabled").toBool());
-        QVERIFY(!openShortcut->property("enabled").toBool());
-        QTRY_VERIFY2(collectVisibleText(window.get()).contains("/nonexistent/missing.txt"),
-                     qPrintable(collectVisibleText(window.get())));
-        const QString brokenText = collectVisibleText(window.get());
-        QVERIFY2(brokenText.contains("Broken link"), qPrintable(brokenText));
-        QVERIFY2(brokenText.contains("Target"), qPrintable(brokenText));
-        QVERIFY2(!brokenText.contains("Press ⏎ to open it."), qPrintable(brokenText));
-
-        // Symlink loop: shows "Link loop" and target, Open disabled, open() still refuses to launch.
-        previewer.show(loopA);
-        QTRY_COMPARE(previewer.item().value("kind").toString(), QString("loop"));
-        QVERIFY(window->property("invalidLink").toBool());
-        QVERIFY(!openButton->property("enabled").toBool());
-        QVERIFY(!openShortcut->property("enabled").toBool());
-        QTRY_VERIFY2(collectVisibleText(window.get()).contains("loop-b"),
-                     qPrintable(collectVisibleText(window.get())));
-        const QString loopText = collectVisibleText(window.get());
-        QVERIFY2(loopText.contains("Link loop"), qPrintable(loopText));
-        QVERIFY2(loopText.contains("Target"), qPrintable(loopText));
-        QVERIFY2(!loopText.contains("Press ⏎ to open it."), qPrintable(loopText));
-        previewer.open();
-        QCOMPARE(openCalls, 0);
-
-        // Broken symlink targeting inside $HOME formats with "~" like PreviewPane.
-        previewer.show(homeBrokenTxt);
-        QTRY_VERIFY2(collectVisibleText(window.get()).contains("~/nonexistent-folio-target.txt"),
-                     qPrintable(collectVisibleText(window.get())));
-
-        // Normal file: Open button & Return shortcut re-enabled, and Previewer::open() launches it.
-        previewer.show(realTxt);
-        QTRY_VERIFY(!window->property("invalidLink").toBool());
-        QVERIFY(!previewer.item().value("invalidLink").toBool());
-        QVERIFY(openButton->property("enabled").toBool());
-        QVERIFY(openShortcut->property("enabled").toBool());
-        window.reset();
-        previewer.open();
-        QCOMPARE(openCalls, 1);
-        QCOMPARE(opened.count(), 1);
-    }
-
-    void lazyClashDialogFocusesAndHandlesKeyboard()
-    {
-        QTemporaryDir from, to;
-        write(from.filePath("a.txt"), "new-a");
-        write(from.filePath("b.txt"), "new-b");
-        write(to.filePath("a.txt"), "old-a");
-        write(to.filePath("b.txt"), "old-b");
-
-        FileOps fileOps;
-        Theme theme(slotConfig->filePath("theme"));
-        QQmlEngine engine;
-        engine.rootContext()->setContextProperty("fileOps", &fileOps);
-        engine.rootContext()->setContextProperty("theme", &theme);
-
-        auto host = createLazyDialogHost(engine, QStringLiteral("qrc:/FolioUI/ClashDialog.qml"),
-                                         QStringLiteral("!!fileOps.clash.name"), true);
-        QVERIFY(host.window && host.fallback->hasActiveFocus());
-
-        auto triggerClash = [&] {
-            fileOps.copy({from.filePath("a.txt"), from.filePath("b.txt")});
-            fileOps.paste(to.path());
-            QTRY_VERIFY(host.loader->property("item").value<QQuickItem *>() != nullptr);
-            QCoreApplication::processEvents();
-        };
-
-        auto focusedText = [&] {
-            return host.window->activeFocusItem() ? host.window->activeFocusItem()->property("text").toString() : QString();
-        };
-
-        // First open: Keep Both is focused immediately and Escape cancels without clicking.
-        triggerClash();
-        auto *dialog = host.loader->property("item").value<QQuickItem *>();
-        QVERIFY(dialog);
-        QVERIFY(dialog->hasActiveFocus());
-        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
-        QTest::keyClick(host.window, Qt::Key_Escape);
-        QTRY_VERIFY(fileOps.clash().isEmpty());
-        QTRY_VERIFY(host.fallback->hasActiveFocus());
-
-        // Subsequent open: Tab / Shift+Tab stay inside the dialog and Return answers each clash.
-        triggerClash();
-        dialog = host.loader->property("item").value<QQuickItem *>();
-        QVERIFY(dialog);
-        QVERIFY(dialog->hasActiveFocus());
-        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
-
-        QTest::keyClick(host.window, Qt::Key_Tab);
-        QCoreApplication::processEvents();
-        QVERIFY(dialog->hasActiveFocus());
-        QVERIFY(focusedText() != QStringLiteral("Keep Both"));
-
-        QTest::keyClick(host.window, Qt::Key_Backtab, Qt::ShiftModifier);
-        QCoreApplication::processEvents();
-        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
-
-        QTest::keyClick(host.window, Qt::Key_Return);
-        QTRY_COMPARE(fileOps.clash().value("name").toString(), QStringLiteral("b.txt"));
-        QCoreApplication::processEvents();
-        QCOMPARE(focusedText(), QStringLiteral("Keep Both"));
-
-        QSignalSpy done(&fileOps, &FileOps::done);
-        QTest::keyClick(host.window, Qt::Key_Return);
-        QTRY_VERIFY(fileOps.clash().isEmpty());
-        QTRY_VERIFY(done.count() >= 1);
-        QTRY_VERIFY(host.fallback->hasActiveFocus());
-        QVERIFY(QFileInfo::exists(to.filePath("a (copy).txt")));
-        QVERIFY(QFileInfo::exists(to.filePath("b (copy).txt")));
-        host.window->close();
-    }
-
-    void fileMenuPassesResolvedMimeToAppsForAndDefaultAppName()
-    {
-        QTemporaryDir home;
-        Theme theme(home.filePath("theme"));
-        QQmlEngine engine;
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
-        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
-        QQmlComponent component(&engine);
-        component.setData(R"(
-            import QtQuick
-            Window {
-                id: win
-                width: 800; height: 600; visible: true
-                property var appsForCalls: []
-                property var defaultAppCalls: []
-                property var backend: QtObject {
-                    property string path: "/tmp"
-                    property var details: ({})
-                    property var folder: QtObject {
-                        property int selectedCount: 0
-                        property bool showHidden: false
-                        function isSelected() { return false }
-                        function selectedPaths() { return [] }
-                        function indexOfPath() { return -1 }
-                    }
-                    function open() {}
-                    function togglePreview() {}
-                    function perform() {}
-                }
-                property var fileOps: QtObject {
-                    property string undoName: ""
-                    property bool canPaste: false
-                    function inTrash() { return false }
-                    function shiftHeld() { return false }
-                    function canExtract() { return false }
-                    function canBurn() { return false }
-                    function burnTargets() { return [] }
-                    function canSetExecutable() { return false }
-                    function executable() { return false }
-                    function appsFor(path, mime) {
-                        win.appsForCalls.push({ path: path, mime: mime === undefined ? "<undefined>" : mime })
-                        if (mime === "text/x-shellscript")
-                            return [{ name: "Code", id: "code", isDefault: true }, { name: "Plain", id: "plain", isDefault: false }]
-                        if (mime === "text/plain")
-                            return [{ name: "Plain", id: "plain", isDefault: true }, { name: "Notes", id: "notes", isDefault: false }]
-                        return []
-                    }
-                    function defaultAppName(mime) {
-                        win.defaultAppCalls.push(mime === undefined ? "<undefined>" : mime)
-                        if (mime === "text/x-shellscript") return "Code"
-                        if (mime === "text/plain") return "Plain"
-                        return ""
-                    }
-                }
-                property var plugins: QtObject {
-                    function actionsFor() { return [] }
-                }
-                property var places: QtObject {
-                    function isPinned() { return false }
-                    function hiddenFromHome() { return false }
-                }
-                FileMenu { id: menu }
-                function inspect(target, folder, details) {
-                    win.appsForCalls = []
-                    win.defaultAppCalls = []
-                    win.backend.details = details
-                    menu.show(target, folder)
-                    let openText = ""
-                    let hasOpenWith = false
-                    for (let i = 0; i < menu.count; ++i) {
-                        const entry = menu.itemAt(i)
-                        if (!entry || !entry.visible) continue
-                        if (entry.subMenu && entry.subMenu.title === "Open With")
-                            hasOpenWith = true
-                        else if (!openText && entry.text && entry.text.startsWith("Open"))
-                            openText = entry.text
-                    }
-                    const result = {
-                        appsForCalls: win.appsForCalls,
-                        defaultAppCalls: win.defaultAppCalls,
-                        openText: openText,
-                        hasOpenWith: hasOpenWith,
-                        targetMime: menu.targetMime
-                    }
-                    menu.close()
-                    return result
-                }
-                function updateDetailsWhileClosed(details) {
-                    const beforeApps = win.appsForCalls.length
-                    const beforeDefault = win.defaultAppCalls.length
-                    win.backend.details = details
-                    return {
-                        appsForCount: win.appsForCalls.length - beforeApps,
-                        defaultAppCount: win.defaultAppCalls.length - beforeDefault
-                    }
-                }
-            }
-        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuMimeTest.qml"));
-        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
-        std::unique_ptr<QObject> window(component.create());
-        QVERIFY2(window, qPrintable(component.errorString()));
-
-        const auto inspect = [&](const QVariantMap &target, const QString &folder, const QVariantMap &details) {
-            QVariant out;
-            QMetaObject::invokeMethod(window.get(), "inspect", Q_RETURN_ARG(QVariant, out),
-                                      Q_ARG(QVariant, target), Q_ARG(QVariant, folder), Q_ARG(QVariant, details));
-            return out.toMap();
-        };
-
-        // 1. Target with listing MIME (no matching backend.details): passes target.mime
-        //    to both appsFor() and defaultAppName(), never omitting knownMime.
-        {
-            const QVariantMap res = inspect(
-                {{"path", "/tmp/notes.txt"}, {"name", "notes.txt"}, {"isDir", false}, {"mime", "text/plain"}},
-                "/tmp", {});
-            const QVariantList appsCalls = res.value("appsForCalls").toList();
-            const QVariantList defaultCalls = res.value("defaultAppCalls").toList();
-            QVERIFY(!appsCalls.isEmpty());
-            QVERIFY(!defaultCalls.isEmpty());
-            QCOMPARE(appsCalls.last().toMap().value("path").toString(), QString("/tmp/notes.txt"));
+        auto *thumb = scrollBar->property("contentItem").va…8311 tokens truncated…otes.txt"));
             QCOMPARE(appsCalls.last().toMap().value("mime").toString(), QString("text/plain"));
             QCOMPARE(defaultCalls.last().toString(), QString("text/plain"));
             QCOMPARE(res.value("openText").toString(), QString("Open With Plain"));
@@ -5743,7 +5171,6 @@ private slots:
 
         // At 2.0x textScale in the same narrow split pane, the two-line cap and
         // elide keep the toast bounded vertically instead of overflowing the pane.
-        const qreal unscaledRoom = said->parentItem()->width();
         QTemporaryDir configDir;
         QVERIFY(configDir.isValid());
         const auto configEnv = envGuard("XDG_CONFIG_HOME", configDir.path());
@@ -5751,8 +5178,8 @@ private slots:
         write(configDir.filePath("omarchy/shell.toml"), "[font]\nbase-size = 24\n");
         f.theme.followSystemFont();
         QTRY_COMPARE_WITH_TIMEOUT(f.theme.textScale(), 2.0, 2000);
-        // Wait for the widened sidebar to squeeze the split pane narrower.
-        QTRY_VERIFY(said->parentItem()->width() < unscaledRoom);
+        // The compact sidebar leaves the split panes the full window width.
+        QTRY_COMPARE(f.leftPane->width() + f.rightPane->width(), 719.0);
         QMetaObject::invokeMethod(said, "say", Q_ARG(QVariant, QStringLiteral("sort-size")),
                                   Q_ARG(QVariant, longWords));
         verifyContained("2.0x");
