@@ -1265,6 +1265,95 @@ private slots:
         QTRY_COMPARE(cursor(), home.filePath("files/file-10.txt"));
     }
 
+    void searchResultOpensContainingFolder_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<QString>("parent");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("nested-file") << QString("columns") << QString("Projects") << QString("report.txt");
+        QTest::newRow("nested-folder") << QString("grid") << QString("Projects") << QString("report drafts");
+        QTest::newRow("in-search-root") << QString("list") << QString(".") << QString("report.txt");
+    }
+
+    void searchResultOpensContainingFolder()
+    {
+        QFETCH(QString, mode);
+        QFETCH(QString, parent);
+        QFETCH(QString, name);
+        QTemporaryDir home;
+        const QString root = home.filePath("Documents");
+        const QString containing = QDir::cleanPath(QDir(root).filePath(parent));
+        QVERIFY(QDir().mkpath(containing));
+        const QString sibling = home.filePath("sibling.txt");
+        write(sibling, "x");
+        const QString result = QDir(containing).filePath(name);
+        if (name.endsWith(".txt"))
+            write(result, "x");
+        else
+            QVERIFY(QDir().mkdir(result));
+        write(QDir(containing).filePath("another.txt"), "x");
+
+        FolioWindowFixture f(home.path(), root, mode, QSize(1000, 640), containing == root ? 2 : 1);
+        QVERIFY(f.ready);
+        QVERIFY(QMetaObject::invokeMethod(f.pane, "focusView"));
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        QTest::keyClick(f.window, Qt::Key_Slash);
+        typeText(f.window, QStringLiteral("report"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        const auto cursor = [&] { return f.pane->property("current").toMap().value("path").toString(); };
+        QTRY_COMPARE(cursor(), result);
+
+        const auto menu = [&]() -> QObject * {
+            for (QObject *child : f.pane->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("forSelection") >= 0)
+                    return child;
+            return nullptr;
+        };
+        const auto action = [&]() -> QQuickItem * {
+            for (int i = 0; i < menu()->property("count").toInt(); ++i) {
+                QQuickItem *item = nullptr;
+                QMetaObject::invokeMethod(menu(), "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i));
+                if (item && item->property("text").toString() == QLatin1String("Open Containing Folder"))
+                    return item;
+            }
+            return nullptr;
+        };
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(menu() && menu()->property("visible").toBool());
+        QVERIFY(action() && action()->isVisible());
+        const QPoint center = action()->mapToScene(action()->boundingRect().center()).toPoint();
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, center);
+
+        QTRY_COMPARE(f.backend->path(), containing);
+        QTRY_VERIFY(f.backend->folder()->query().isEmpty());
+        QTRY_VERIFY(!f.backend->folder()->loading());
+        QTRY_COMPARE(cursor(), result);
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList{result});
+        QCOMPARE(f.backend->canBack(), containing != root);
+
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(menu()->property("visible").toBool());
+        QVERIFY(action() && !action()->property("shown").toBool());
+        QVERIFY(QMetaObject::invokeMethod(menu(), "close"));
+
+        if (mode == QLatin1String("columns")) {
+            f.backend->back();
+            QCOMPARE(f.backend->path(), root);
+            f.backend->folder()->setQuery("report");
+            QTRY_VERIFY(!f.backend->folder()->loading());
+            // The column above Documents still shows regular items while
+            // Documents is searching.
+            const QVariantMap row{{"path", sibling}, {"name", "sibling.txt"}, {"isDir", false}};
+            QVERIFY(QMetaObject::invokeMethod(f.pane, "showFileMenu",
+                                              Q_ARG(QVariant, row), Q_ARG(QVariant, home.path()),
+                                              Q_ARG(QVariant, QVariant::fromValue<QObject *>(nullptr)),
+                                              Q_ARG(QVariant, QPointF(220, 100)), Q_ARG(QVariant, false)));
+            QTRY_VERIFY(menu()->property("visible").toBool());
+            QVERIFY(action() && !action()->property("shown").toBool());
+            QVERIFY(QMetaObject::invokeMethod(menu(), "close"));
+        }
+    }
+
     void newFolderInAnEarlierColumnAsksItsName()
     {
         // The columns view makes a folder in whichever column was right-
