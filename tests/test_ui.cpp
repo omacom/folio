@@ -4569,6 +4569,8 @@ private slots:
 
         const QVariantList groups = host.root->property("groups").toList();
         bool foundHomeEnd = false;
+        bool foundOpenFolder = false;
+        bool foundParentFolder = false;
         bool foundAltD = false;
         bool foundSortOrder = false;
         bool foundFoldersFirst = false;
@@ -4583,6 +4585,14 @@ private slots:
                     const QVariantList expected{QVariantList{"Home"}, QVariantList{"End"}};
                     QCOMPARE(ways, expected);
                     foundHomeEnd = true;
+                } else if (title == QStringLiteral("Moving around") && label == QStringLiteral("Open folder")) {
+                    const QVariantList expected{QVariantList{"Alt", "↓"}};
+                    QCOMPARE(ways, expected);
+                    foundOpenFolder = true;
+                } else if (title == QStringLiteral("Moving around") && label == QStringLiteral("Go to the parent folder")) {
+                    const QVariantList expected{QVariantList{"Backspace"}, QVariantList{"Alt", "↑"}};
+                    QCOMPARE(ways, expected);
+                    foundParentFolder = true;
                 } else if (title == QStringLiteral("Moving around") && label == QStringLiteral("Type a path or a server's address")) {
                     const QVariantList expected{QVariantList{"Ctrl", "L"}, QVariantList{"Alt", "D"}};
                     QCOMPARE(ways, expected);
@@ -4599,6 +4609,8 @@ private slots:
             }
         }
         QVERIFY(foundHomeEnd);
+        QVERIFY(foundOpenFolder);
+        QVERIFY(foundParentFolder);
         QVERIFY(foundAltD);
         QVERIFY(foundSortOrder);
         QVERIFY(foundFoldersFirst);
@@ -6771,6 +6783,40 @@ private slots:
         QTRY_COMPARE(backend.path(), subPath);
         QTest::keyClick(window, Qt::Key_Up, Qt::AltModifier);
         QTRY_COMPARE(backend.path(), home.path());
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList{subPath});
+        QTest::keyClick(window, Qt::Key_Down, Qt::AltModifier);
+        QTRY_COMPARE(backend.path(), subPath);
+
+        // Chooser mode makes an accidental file open observable without launching an app.
+        backend.setChoosing(true);
+        QSignalSpy chosen(&backend, &Backend::chosen);
+        const QString files = home.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        backend.navigate(files);
+        QTRY_COMPARE(pane->property("currentIndex").toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Down, Qt::AltModifier);
+        QCOMPARE(backend.path(), files);
+        QCOMPARE(pane->property("currentIndex").toInt(), -1);
+
+        write(files + "/note.txt", "text");
+        write(files + "/archive.zip", "PK");
+        write(files + "/program", "#!/bin/sh\n");
+        QVERIFY(QFile::setPermissions(files + "/program", QFile::ReadOwner | QFile::ExeOwner));
+        backend.folder()->reload();
+        QTRY_COMPARE(backend.folder()->count(), 3);
+        for (int i = 0; i < 3; ++i) {
+            const QString path = backend.folder()->get(i).value("path").toString();
+            backend.showItem(path);
+            QTRY_COMPARE(pane->property("currentIndex").toInt(), i);
+            QTest::keyClick(window, Qt::Key_Down, Qt::AltModifier);
+            QCOMPARE(chosen.count(), 0);
+            QCOMPARE(backend.path(), files);
+            QCOMPARE(backend.message(), QString());
+            QCOMPARE(pane->property("currentIndex").toInt(), i);
+            QCOMPARE(backend.folder()->selectedPaths(), QStringList{path});
+        }
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(chosen.count(), 1);
     }
 
     void ctrlSpaceAddsTheCursorsItem_data()
