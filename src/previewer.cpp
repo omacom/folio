@@ -56,6 +56,11 @@ QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &ext
             return "image";
         return "thumbnail";
     }
+    // Before text, which some of these are written as.
+    static const QSet<QString> models{"model/stl", "model/step", "model/iges",
+                                      "model/gltf-binary", "model/gltf+json"};
+    if (models.contains(mime))
+        return "model";
     if (listsArchive(mime))
         return "archive";
     if (mime == "text/markdown")
