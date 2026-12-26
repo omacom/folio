@@ -13,6 +13,7 @@
 #include <QLocale>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QPointer>
 #include <QProcess>
 #include <QSet>
 #include <QStorageInfo>
@@ -57,6 +58,47 @@ static bool s_inHistory = false, s_onDrive = false;
 static void tellEveryone() {
     for (FileOps *ops : s_everyone)
         emit ops->historyChanged();
+}
+
+static QStringList parentFolders(const QStringList &paths) {
+    QStringList folders;
+    folders.reserve(paths.size());
+    for (const QString &path : paths)
+        if (!path.isEmpty())
+            folders << QFileInfo(path).absolutePath();
+    return folders;
+}
+
+// Merging existing directories can change folders below the drop target.
+static QStringList stepFolders(const QList<FileOps::Step> &steps, qsizetype left = 0) {
+    QStringList folders;
+    for (qsizetype i = 0; i < steps.size(); ++i) {
+        const auto &step = steps[i];
+        if (i < left && !step.back)
+            continue;
+        if (!step.path.isEmpty())
+            folders << QFileInfo(step.path).absolutePath();
+        if (!step.other.isEmpty())
+            folders << QFileInfo(step.other).absolutePath();
+    }
+    return folders;
+}
+
+static void notifyFoldersChanged(const QStringList &folders) {
+    QStringList unique;
+    for (const QString &folder : folders)
+        if (!folder.isEmpty())
+            unique << QDir::cleanPath(folder);
+    unique.removeDuplicates();
+    if (unique.isEmpty())
+        return;
+    QList<QPointer<FileOps>> targets;
+    targets.reserve(s_everyone.size());
+    for (FileOps *ops : s_everyone)
+        targets << ops;
+    for (const QPointer<FileOps> &ops : targets)
+        if (ops)
+            emit ops->foldersChanged(unique);
 }
 
 FileOps::FileOps(QObject *parent) : QObject(parent) {
@@ -1347,7 +1389,7 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
             result.made = transfer(paths, folder, mode, &result.error, choices, &job, &result.steps);
             return result;
         },
-        [this, paths, folder, releaseClipboard, duplicating, moving, name](const Outcome &result, const Job &job) {
+        [this, paths, folder, mode, releaseClipboard, duplicating, moving, name](const Outcome &result, const Job &job) {
             // Only the cut that was pasted is let go of; something copied
             // while it moved stays on the clipboard.
             bool cut = false;
@@ -1363,6 +1405,13 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
                 sayStopped(job);
             if (!result.made.isEmpty())
                 emit done(folder, result.made.first());
+            if (!result.made.isEmpty() || !result.steps.isEmpty()) {
+                QStringList changed = stepFolders(result.steps);
+                changed << folder;
+                if (mode != Copy)
+                    changed << parentFolders(paths);
+                notifyFoldersChanged(changed);
+            }
         },
         Lane::Files, transferPaths(paths, folder));
 }
@@ -1511,6 +1560,7 @@ void FileOps::compress(const QStringList &selected) {
             } else if (!result.made.isEmpty()) {
                 remember({Compressing, result.made.first(), 1, result.steps});
                 emit done(folder, result.made.first());
+                notifyFoldersChanged({folder});
             }
         },
         Lane::Files, paths);
@@ -1787,6 +1837,7 @@ void FileOps::extract(const QStringList &archives) {
                                                    : tr("Stopped extracting; only part was extracted."));
                         if (!result.made.isEmpty())
                             emit done(result.made.first(), result.made.last());
+                        notifyFoldersChanged(stepFolders(steps));
                     });
             };
             if (clashing.isEmpty()) {
@@ -1808,10 +1859,14 @@ void FileOps::trash(const QStringList &paths) {
         eachOutermost(paths, job, [&](const QString &path) {
             QString why;
             // In the trash, but not found there, it can't be undone.
-            if (const QString trashed = trashOne(path, &why); !trashed.isEmpty())
+            if (const QString trashed = trashOne(path, &why); !trashed.isEmpty()) {
                 result.steps << identified({true, path, trashed});
-            else if (!why.isEmpty())
+                result.made << QFileInfo(path).absolutePath();
+            } else if (!why.isEmpty()) {
                 result.failures << tr("%1 (%2)").arg(QFileInfo(path).fileName(), why);
+            } else {
+                result.made << QFileInfo(path).absolutePath();
+            }
         });
         return result;
     };
@@ -1822,6 +1877,8 @@ void FileOps::trash(const QStringList &paths) {
             emit failed(tr("Couldn't move to the trash: %1").arg(QLocale().createSeparatedList(result.failures)));
         else if (job.cancelled)
             sayStopped(job);
+        if (!result.made.isEmpty())
+            notifyFoldersChanged(result.made);
     };
     if (!m_busy.isEmpty()) {
         runBeside(paths, std::move(work), std::move(done));
@@ -2096,21 +2153,26 @@ void FileOps::restore(const QStringList &paths) {
                 QString error;
                 const QString to = restoreOne(path, &error, &job);
                 if (!to.isEmpty())
-                    result.made = {to};
+                    result.made << to;
                 else if (!error.isEmpty())
                     result.failures << error;
             });
             return result;
         },
-        [this, count](const Outcome &result, const Job &job) {
+        [this, paths, count](const Outcome &result, const Job &job) {
             if (!result.failures.isEmpty())
                 emit failed(result.failures.join(' '));
             else if (job.cancelled)
                 sayStopped(job);
             else if (!result.made.isEmpty()) {
-                const QFileInfo last(result.made.first());
+                const QFileInfo last(result.made.last());
                 emit notice(count == 1 ? tr("Restored %1 to %2.").arg(last.fileName(), last.absolutePath())
                                        : tr("Restored %Ln items.", "", count));
+            }
+            if (!result.made.isEmpty()) {
+                QStringList changed = parentFolders(result.made);
+                changed << parentFolders(paths);
+                notifyFoldersChanged(changed);
             }
         });
 }
@@ -2130,7 +2192,9 @@ void FileOps::deleteForever(const QStringList &paths) {
     auto work = [paths](Job &job) {
         Outcome result;
         eachOutermost(paths, job, [&](const QString &path) {
-            if (!deleteTrashed(path))
+            if (deleteTrashed(path))
+                result.made << QFileInfo(path).absolutePath();
+            else
                 result.failures << path;
         });
         return result;
@@ -2140,6 +2204,8 @@ void FileOps::deleteForever(const QStringList &paths) {
             emit failed(tr("Couldn't delete %Ln items.", "", result.failures.size()));
         else if (job.cancelled)
             sayStopped(job);
+        if (!result.made.isEmpty())
+            notifyFoldersChanged(result.made);
     };
     if (!m_busy.isEmpty()) {
         if (runBeside(paths, std::move(work), std::move(done)))
@@ -2208,6 +2274,7 @@ QString FileOps::rename(const QString &path, const QString &name) {
     remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
     emit renamed(path, destination);
     emit done(info.absolutePath(), clean);
+    notifyFoldersChanged({info.absolutePath()});
     return {};
 }
 
@@ -2238,6 +2305,7 @@ QString FileOps::createFolder(const QString &folder, const QString &name) {
                                   : tr("Couldn't create a folder here.");
     remember({MakingFolder, clean, 1, {identified({true, destination, {}})}});
     emit done(folder, clean);
+    notifyFoldersChanged({folder});
     return {};
 }
 
@@ -2529,6 +2597,7 @@ void FileOps::step(bool undoing) {
                     emit done(item.absolutePath(), item.fileName());
                     break;
                 }
+            notifyFoldersChanged(stepFolders(result.steps, result.left));
         },
         Lane::History);
 }

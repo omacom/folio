@@ -120,6 +120,10 @@ public:
     void classBegin() override;
     void componentComplete() override;
     Q_INVOKABLE void reload();
+    // Refreshes this model when any of `folders` matches it (or an expanded
+    // subfolder) on an unwatched GVfs mount, avoiding double reloads on
+    // watched local folders.
+    Q_INVOKABLE void refreshIfUnwatched(const QStringList &folders);
     Q_INVOKABLE void recount();
     Q_INVOKABLE QVariantMap get(int row) const;
     Q_INVOKABLE int indexOf(const QString &name) const;
@@ -259,6 +263,7 @@ signals:
     void expandFailed(const QString &message);
 
 private:
+    friend class PlacesDisksTests;
     void setLoading(bool loading);
     void loadPath();
     // A search of the folder and below, its matches shown as they're found.

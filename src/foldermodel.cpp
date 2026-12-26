@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "mounter.h"
 
 #include <QCache>
 #include <QCollator>
@@ -420,6 +421,8 @@ void FolderModel::loadPath() {
     // Plugins' views have nothing to watch: their plugins are polled. Recents
     // also watches its parent because its first listing may create the file,
     // and QSaveFile replaces it by renaming a temporary file into place.
+    // GVfs mounts are skipped because inotify_add_watch traverses FUSE
+    // synchronously on the UI thread and GVfs does not deliver remote events.
     if (!isPluginView(m_path)) {
         if (m_path == recentPath()) {
             const QString file = recentFile();
@@ -430,7 +433,7 @@ void FolderModel::loadPath() {
                 m_watcher.addPath(file);
             else if (const QString desktop = desktopRecentFile(); QFileInfo::exists(desktop))
                 m_watcher.addPath(desktop);
-        } else {
+        } else if (!Mounter::isGvfsPath(m_path)) {
             m_watcher.addPath(m_path);
         }
     }
@@ -1946,6 +1949,23 @@ int FolderModel::itemCount(const QString &folder, bool showHidden, const std::fu
     return itemCountBounded(folder, showHidden, stop, 0);
 }
 
+void FolderModel::refreshIfUnwatched(const QStringList &folders) {
+    if (m_parsing || m_path.isEmpty())
+        return;
+    for (const QString &folder : folders) {
+        if (folder.isEmpty())
+            continue;
+        const QString clean = QDir::cleanPath(folder);
+        if (!Mounter::isGvfsPath(clean))
+            continue;
+        if (clean == m_path || m_expanded.contains(clean)
+            || (!m_query.isEmpty() && clean.startsWith(m_path + QLatin1Char('/')))) {
+            reload();
+            return;
+        }
+    }
+}
+
 void FolderModel::reload() {
     if (m_path.isEmpty())
         return;
@@ -2471,7 +2491,8 @@ void FolderModel::setExpanded(int row, bool expanded) {
     }
 
     m_expanded.insert(folder);
-    m_watcher.addPath(folder);
+    if (!Mounter::isGvfsPath(folder))
+        m_watcher.addPath(folder);
     emit dataChanged(at, at, {ExpandedRole});
     const quint64 opening = ++m_openings;
     m_opening.insert(folder, opening);

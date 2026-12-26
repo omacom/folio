@@ -24,6 +24,8 @@
 #include <unistd.h>
 
 namespace {
+const QStringList serverSchemes{"sftp", "smb", "nfs", "ftp", "ftps", "dav", "davs"};
+
 QList<Backend *> &liveBackends() {
     static QList<Backend *> list;
     return list;
@@ -41,13 +43,16 @@ Backend::Backend(const QString &home, QObject *parent)
         emit noticeChanged();
     });
     connect(&m_mounter, &Mounter::mounted, this, [this](const QString &folder) {
-        setBusy({});
         // The mount's folder is known now, so the plugin's row can light up.
         if (m_plugins)
             m_plugins->mountsChanged();
-        arrive(folder);
+        // Navigation clears the connecting banner even if GIO is still working.
+        if (!m_busy.isEmpty())
+            arrive(folder);
     });
     connect(&m_mounter, &Mounter::failed, this, [this](const QString &error) {
+        if (m_busy.isEmpty())
+            return;
         setBusy({});
         // An empty error is the user cancelling the sign-in: nothing to report.
         if (!error.isEmpty())
@@ -70,6 +75,14 @@ Backend::Backend(const QString &home, QObject *parent)
 
 QString Backend::gvfsRoot() {
     return Mounter::root();
+}
+
+bool Backend::probesRemoteHome(const QString &url) {
+    const QUrl parsed(url);
+    if (!parsed.isValid() || parsed.host().isEmpty() || !serverSchemes.contains(parsed.scheme()))
+        return false;
+    const QString path = parsed.path();
+    return path.isEmpty() || path == "/";
 }
 
 // What a gvfs mount is called on screen: the host or server from its
@@ -341,11 +354,15 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
         return false;
     }
     // A relative path (from a plugin) would be taken from wherever Folio
-    // was started, which means nothing here.
-    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !QFileInfo(clean).isDir())) {
+    // was started, which means nothing here. Let the background listing
+    // report GVfs errors since even checking for a folder can block.
+    if (!FolderModel::isView(clean)
+        && (QDir::isRelativePath(clean) || (!Mounter::isGvfsPath(clean) && !QFileInfo(clean).isDir()))) {
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
+    ++m_arriveGeneration;
+    setBusy({});
     // Moving on clears any stale problem banner from the folder left behind.
     setMessage({});
     if (record) {
@@ -391,7 +408,7 @@ void Backend::keepWorkingDirectory() {
 
 void Backend::moveWorkingDirectory() {
     const QString p = path();
-    if (!FolderModel::isView(p) && !p.startsWith(gvfsRoot() + "/"))
+    if (!FolderModel::isView(p) && !Mounter::isGvfsPath(p))
         QDir::setCurrent(p);
 }
 
@@ -400,11 +417,40 @@ void Backend::open(const QString &path) {
         openItem(path);
         return;
     }
-    const QFileInfo info(path);
-    if (FolderModel::isView(path) || info.isDir()) {
+    if (FolderModel::isView(path)) {
         navigate(path);
         return;
     }
+    const QString clean = QDir::cleanPath(path);
+    if (Mounter::isGvfsPath(clean)) {
+        if (clean == gvfsRoot() || QFileInfo(clean).absolutePath() == gvfsRoot()) {
+            navigate(clean);
+            return;
+        }
+        const int row = m_folder.indexOfPath(clean);
+        if (row < 0) {
+            // Another column's item may not be in the current listing.
+            setBusy({});
+            probePath(clean, false, [this, path](const ArrivalProbe &probe) {
+                if (probe.isDir)
+                    navigate(probe.targetPath);
+                else
+                    openFile(path);
+            });
+            return;
+        }
+        if (m_folder.data(m_folder.index(row), FolderModel::IsDirRole).toBool()) {
+            navigate(clean);
+            return;
+        }
+    } else if (QFileInfo(path).isDir()) {
+        navigate(path);
+        return;
+    }
+    openFile(path);
+}
+
+void Backend::openFile(const QString &path) {
     if (const QString problem = FileOps::linkProblem(path); !problem.isEmpty()) {
         setMessage(problem);
         return;
@@ -508,36 +554,57 @@ void Backend::openItem(const QString &path) {
     }
 }
 
-void Backend::mount(const QString &url, const QString &name, bool verified) {
-    m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
-    m_mountName = name;
-    // Mounted already (by Folio or another app): straight there.
-    const QString folder = Mounter::destinationFor(url);
-    if (!folder.isEmpty() && QFileInfo::exists(folder)) {
-        arrive(folder);
-        return;
-    }
-    setBusy(tr("Connecting to %1…").arg(name));
-    m_mounter.mount(url, verified);
+void Backend::probePath(const QString &path, bool probeHome, std::function<void(const ArrivalProbe &)> done) {
+    const quint64 generation = ++m_arriveGeneration;
+    auto *watcher = new QFutureWatcher<ArrivalProbe>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, done] {
+        watcher->deleteLater();
+        if (generation == m_arriveGeneration)
+            done(watcher->result());
+    });
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, probeHome] {
+        const QFileInfo target(path);
+        if (probeHome && target.exists()) {
+            const QString home = path + QDir::homePath();
+            if (QFileInfo(home).isDir())
+                return ArrivalProbe{home, true, true, false};
+        }
+        return ArrivalProbe{path, target.exists(), target.isDir(), target.isSymLink()};
+    }));
 }
 
-void Backend::arrive(const QString &folder) {
-    // A bare server lands in the matching home folder when the other
-    // machine has one, which among one person's machines it usually does.
-    const QString remoteHome = folder + QDir::homePath();
-    const QFileInfo target(m_mountBare && QFileInfo(remoteHome).isDir() ? remoteHome : folder);
-    // An address can name a file, which opens its folder with it selected.
-    if (target.isDir() || (!target.exists() && !target.isSymLink()))
-        navigate(target.filePath());
-    else
-        showItem(target.filePath());
+void Backend::mount(const QString &url, const QString &name, bool verified) {
+    m_mountProbeHome = probesRemoteHome(url);
+    m_mountName = name;
+    setBusy(tr("Connecting to %1…").arg(name));
+    const QString folder = Mounter::destinationFor(url);
+    if (folder.isEmpty()) {
+        ++m_arriveGeneration;
+        m_mounter.mount(url, verified);
+    } else {
+        arrive(folder, url, verified);
+    }
+}
+
+void Backend::arrive(const QString &folder, const QString &fallbackUrl, bool verified) {
+    probePath(folder, m_mountProbeHome, [this, fallbackUrl, verified](const ArrivalProbe &probe) {
+        // A remembered mount may have gone away since we last used it.
+        if (!fallbackUrl.isEmpty() && !probe.exists) {
+            m_mounter.mount(fallbackUrl, verified);
+            return;
+        }
+        setBusy({});
+        if (probe.isDir || (!probe.exists && !probe.isSymLink))
+            navigate(probe.targetPath);
+        else
+            showItem(probe.targetPath);
+    });
 }
 
 QString Backend::serverAddress(const QString &text, QString *problem) {
     if (problem)
         problem->clear();
     const QString raw = text.trimmed();
-    static const QStringList schemes{"sftp", "smb", "nfs", "ftp", "ftps", "dav", "davs"};
     // Tolerant, so a path typed with spaces in it is escaped rather than
     // refused; QUrl puts the scheme in lower case. A Windows UNC path has no
     // query or fragment, so its folder names are set decoded.
@@ -559,7 +626,7 @@ QString Backend::serverAddress(const QString &text, QString *problem) {
         url.setScheme("dav");
     else if (url.scheme() == "webdavs")
         url.setScheme("davs");
-    if (!url.isValid() || !schemes.contains(url.scheme()) || url.host().isEmpty())
+    if (!url.isValid() || !serverSchemes.contains(url.scheme()) || url.host().isEmpty())
         return {};
     if (!url.password().isEmpty()) {
         if (problem)

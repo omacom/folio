@@ -101,8 +101,15 @@ Mounter::~Mounter() {
     finish();
 }
 
+QString Mounter::s_rootOverride;
+
 QString Mounter::root() {
-    return QStringLiteral("/run/user/%1/gvfs").arg(getuid());
+    return s_rootOverride.isEmpty() ? QStringLiteral("/run/user/%1/gvfs").arg(getuid()) : s_rootOverride;
+}
+
+bool Mounter::isGvfsPath(const QString &path) {
+    const QString gvfs = root();
+    return path == gvfs || path.startsWith(gvfs + QLatin1Char('/'));
 }
 
 QHash<QString, QString> &Mounter::known() {

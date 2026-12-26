@@ -49,6 +49,7 @@ public:
     // where its row is lit): worked out for SFTP, whose mount is named by
     // the URL alone, and known for the rest once mounted; empty otherwise.
     static QString root();
+    static bool isGvfsPath(const QString &path);
     static QString folderFor(const QString &url);
     // The folder `url` itself opens, inside its mount; empty when unknown.
     static QString destinationFor(const QString &url);
@@ -78,6 +79,7 @@ private:
     void setAsking(bool asking);
     void finish();
 
+    static QString s_rootOverride;
     GMountOperation *m_operation = nullptr;
     bool m_verified = false;
     QString m_url;

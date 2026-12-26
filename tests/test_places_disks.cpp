@@ -728,6 +728,316 @@ private slots:
         QCOMPARE(Mounter::folderFor("smb://nas/share"), QString());
     }
 
+    void probesRemoteHomeOnlyForBareServerAddresses()
+    {
+        for (const char *bare : {
+                 "sftp://nas",
+                 "sftp://nas/",
+                 "SFTP://me@studio.example.ts.net:2222/",
+                 "smb://nas",
+                 "smb://nas/",
+                 "nfs://nas/",
+                 "ftp://ftp.example.com/",
+                 "ftps://ftp.example.com/",
+                 "dav://cloud.example.com/",
+                 "davs://cloud.example.com/",
+             }) {
+            QVERIFY2(Backend::probesRemoteHome(bare), bare);
+        }
+
+        for (const char *other : {
+                 "sftp://nas/srv/www",
+                 "smb://nas/media",
+                 "nfs://nas/srv/export",
+                 "ftp://ftp.example.com/pub/",
+                 "davs://cloud.example.com/remote.php",
+                 "mtp://Google_Pixel_8/",
+                 "mtp://[usb:001,004]/",
+                 "gphoto2://[usb:001,004]/",
+                 "afc://00008110-00123456/",
+                 "file:///tmp",
+                 "http://example.com/",
+                 "sftp://",
+                 "",
+             }) {
+            QVERIFY2(!Backend::probesRemoteHome(other), other);
+        }
+    }
+
+    void arrivalRunsAsynchronouslyAndRespectsRemoteHomeAndCancellation()
+    {
+        QTemporaryDir home, fakeGvfs;
+        QVERIFY(home.isValid() && fakeGvfs.isValid());
+        Mounter::s_rootOverride = fakeGvfs.path();
+        const auto restoreRoot = qScopeGuard([] { Mounter::s_rootOverride.clear(); });
+
+        const QString phoneRoot = fakeGvfs.filePath("mtp:host=Pixel_8");
+        const QString phoneHome = phoneRoot + QDir::homePath();
+        QVERIFY(QDir().mkpath(phoneHome));
+        write(phoneRoot + "/photo.jpg", "jpeg");
+
+        const QString serverRoot = fakeGvfs.filePath("sftp:host=studio");
+        const QString serverHome = serverRoot + QDir::homePath();
+        QVERIFY(QDir().mkpath(serverHome));
+
+        const QString otherDir = home.filePath("Other");
+        QVERIFY(QDir().mkpath(otherDir));
+
+        const QString phoneUrl = QStringLiteral("mtp://Pixel_8/");
+        Mounter::known()[phoneUrl] = phoneRoot;
+        const auto clearKnown = qScopeGuard([&] { Mounter::known().remove(phoneUrl); });
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_VERIFY(!backend.folder()->loading());
+
+        // Mounter::mounted keeps busy up until the async arrival probe finishes,
+        // and skips remoteHome when probesRemoteHome is false.
+        backend.m_mountProbeHome = false;
+        backend.setBusy("Connecting to Pixel 8…");
+        emit backend.m_mounter.mounted(phoneRoot);
+        QCOMPARE(backend.busy(), QString("Connecting to Pixel 8…"));
+        QCOMPARE(backend.path(), home.path());
+        QTRY_COMPARE(backend.path(), phoneRoot);
+        QTRY_VERIFY(backend.busy().isEmpty());
+
+        // Known-destination mount for a bare server probes and lands in remoteHome.
+        backend.mount("sftp://studio/", "Studio", true);
+        QCOMPARE(backend.busy(), QString("Connecting to Studio…"));
+        QCOMPARE(backend.path(), phoneRoot);
+        QTRY_COMPARE(backend.path(), QDir::cleanPath(serverHome));
+        QTRY_VERIFY(backend.busy().isEmpty());
+
+        // Known-destination mount for a bare MTP phone skips remoteHome even if present.
+        backend.mount(phoneUrl, "Pixel 8", false);
+        QCOMPARE(backend.busy(), QString("Connecting to Pixel 8…"));
+        QTRY_COMPARE(backend.path(), phoneRoot);
+        QTRY_VERIFY(backend.busy().isEmpty());
+
+        // File target routes to showItem (opens parent folder and selects file).
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+        backend.m_mountProbeHome = false;
+        backend.arrive(phoneRoot + "/photo.jpg");
+        QCOMPARE(backend.path(), home.path());
+        QTRY_COMPARE(backend.path(), phoneRoot);
+        QCOMPARE(backend.takeSelection(), QString("photo.jpg"));
+
+        // Navigating elsewhere cancels an in-flight arrival probe and clears busy.
+        backend.m_mountProbeHome = false;
+        backend.setBusy("Connecting to Studio…");
+        backend.arrive(serverRoot);
+        backend.navigate(otherDir);
+        QCOMPARE(backend.path(), otherDir);
+        QVERIFY(backend.busy().isEmpty());
+        QVERIFY(FolderModel::listingPool().waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), otherDir);
+        QVERIFY(backend.busy().isEmpty());
+
+        // Starting another mount supersedes an in-flight arrival probe.
+        backend.mount("sftp://studio/", "Studio", true);
+        backend.mount(phoneUrl, "Pixel 8", false);
+        QCOMPARE(backend.busy(), QString("Connecting to Pixel 8…"));
+        QTRY_COMPARE(backend.path(), phoneRoot);
+        QVERIFY(FolderModel::listingPool().waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), phoneRoot);
+        QVERIFY(backend.busy().isEmpty());
+
+        // A stale known destination falls through to Mounter::mount asynchronously.
+        const QString staleUri = QUrl::fromLocalFile(home.path()).toString();
+        Mounter::known()[staleUri] = fakeGvfs.filePath("mtp:host=Missing");
+        const auto clearStale = qScopeGuard([&] { Mounter::known().remove(staleUri); });
+        QSignalSpy failed(backend.mounter(), &Mounter::failed);
+        backend.mount(staleUri, "Missing Phone", false);
+        QCOMPARE(backend.busy(), QString("Connecting to Missing Phone…"));
+        QTRY_COMPARE(failed.count(), 1);
+        QVERIFY(backend.busy().isEmpty());
+        QVERIFY(backend.message().contains("Missing Phone"));
+    }
+
+    void navigatingAwayDiscardsLateMountReplies()
+    {
+        QTemporaryDir home;
+        Backend backend(home.path());
+        backend.mount(QUrl::fromLocalFile(home.path()).toString(), "Device", false);
+        QVERIFY(backend.mounter()->busy());
+        backend.navigate(home.path());
+        QVERIFY(backend.busy().isEmpty());
+        QTRY_VERIFY(!backend.mounter()->busy());
+        QVERIFY(backend.message().isEmpty());
+
+        emit backend.mounter()->mounted(home.filePath("late"));
+        QVERIFY(FolderModel::listingPool().waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(backend.message().isEmpty());
+    }
+
+    void gvfsPathsSkipWatcherAndSyncDirCheck()
+    {
+        QTemporaryDir localDir, fakeGvfs;
+        QVERIFY(localDir.isValid() && fakeGvfs.isValid());
+        Mounter::s_rootOverride = fakeGvfs.path();
+        const auto restoreRoot = qScopeGuard([] { Mounter::s_rootOverride.clear(); });
+
+        const QString gvfsMount = fakeGvfs.filePath("mtp:host=Pixel_8");
+        const QString gvfsSub = gvfsMount + "/DCIM";
+        QVERIFY(QDir().mkpath(gvfsSub));
+
+        QVERIFY(Mounter::isGvfsPath(fakeGvfs.path()));
+        QVERIFY(Mounter::isGvfsPath(gvfsMount));
+        QVERIFY(Mounter::isGvfsPath(gvfsSub));
+        QVERIFY(!Mounter::isGvfsPath(localDir.path()));
+        QVERIFY(!Mounter::isGvfsPath(fakeGvfs.path() + "2/other"));
+
+        FolderModel model;
+        model.setPath(localDir.path());
+        QVERIFY(model.m_watcher.directories().contains(localDir.path()));
+
+        model.setPath(gvfsMount);
+        QVERIFY(model.m_watcher.directories().isEmpty());
+        QTRY_VERIFY(!model.loading());
+
+        const int dcimRow = model.indexOf("DCIM");
+        QVERIFY(dcimRow >= 0);
+        model.setExpanded(dcimRow, true);
+        QVERIFY(model.m_watcher.directories().isEmpty());
+
+        model.setPath(fakeGvfs.path());
+        QVERIFY(model.m_watcher.directories().isEmpty());
+
+        model.setPath(localDir.path());
+        QVERIFY(model.m_watcher.directories().contains(localDir.path()));
+
+        Backend backend(localDir.path());
+        backend.navigate(localDir.path());
+        QTRY_VERIFY(!backend.folder()->loading());
+
+        // Local missing paths still fail synchronously.
+        const QString missingLocal = localDir.filePath("missing");
+        QVERIFY(!backend.go(missingLocal, true));
+        QCOMPARE(backend.path(), localDir.path());
+        QVERIFY(backend.message().contains("isn't a folder"));
+
+        // An item in a different column isn't in the current listing.
+        backend.open(gvfsSub);
+        QCOMPARE(backend.path(), localDir.path());
+        QTRY_COMPARE(backend.path(), gvfsSub);
+
+        // GVfs paths skip the synchronous UI-thread stat and let FolderModel surface errors.
+        const QString missingGvfs = gvfsMount + "/missing";
+        QVERIFY(backend.go(missingGvfs, true));
+        QCOMPARE(backend.path(), missingGvfs);
+        QTRY_VERIFY(!backend.folder()->loading());
+        QVERIFY(!backend.folder()->error().isEmpty());
+    }
+
+    void gvfsMutationsRefreshUnwatchedModels()
+    {
+        QTemporaryDir localDir, fakeGvfs;
+        QVERIFY(localDir.isValid() && fakeGvfs.isValid());
+        Mounter::s_rootOverride = fakeGvfs.path();
+        const auto restoreRoot = qScopeGuard([] { Mounter::s_rootOverride.clear(); });
+
+        const QString gvfsMount = fakeGvfs.filePath("mtp:host=Pixel_8");
+        const QString gvfsSub = gvfsMount + "/DCIM";
+        QVERIFY(QDir().mkpath(gvfsSub));
+        write(gvfsMount + "/old.txt", "hello");
+        write(localDir.filePath("local.txt"), "local");
+
+        FileOps::forgetHistory();
+        const auto clearHistory = qScopeGuard([] { FileOps::forgetHistory(); });
+        FileOps ops;
+
+        FolderModel gvfsModel;
+        gvfsModel.setPath(gvfsMount);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+        QTRY_VERIFY(!gvfsModel.loading());
+        QCOMPARE(gvfsModel.indexOf("Photos"), -1);
+
+        QObject::connect(&ops, &FileOps::foldersChanged, &gvfsModel, &FolderModel::refreshIfUnwatched);
+        QSignalSpy changedSpy(&ops, &FileOps::foldersChanged);
+
+        // New Folder emits done before foldersChanged so selection is queued
+        // ahead of the unwatched refresh, and the new folder appears without a watcher.
+        QStringList signalOrder;
+        QObject orderGuard;
+        QObject::connect(&ops, &FileOps::done, &orderGuard, [&](const QString &, const QString &) {
+            signalOrder << "done";
+        });
+        QObject::connect(&ops, &FileOps::foldersChanged, &orderGuard, [&](const QStringList &) {
+            signalOrder << "foldersChanged";
+        });
+        QCOMPARE(ops.createFolder(gvfsMount, "Photos"), QString());
+        QCOMPARE(signalOrder, QStringList({"done", "foldersChanged"}));
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(changedSpy.last().first().toStringList(), QStringList{gvfsMount});
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOf("Photos") >= 0);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+
+        // Renaming a file inside the GVfs mount refreshes the unwatched listing.
+        changedSpy.clear();
+        QCOMPARE(ops.rename(gvfsMount + "/old.txt", "renamed.txt"), QString());
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(changedSpy.last().first().toStringList(), QStringList{gvfsMount});
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOf("renamed.txt") >= 0 && gvfsModel.indexOf("old.txt") < 0);
+
+        // Deleting a file inside the GVfs mount refreshes the unwatched listing.
+        changedSpy.clear();
+        ops.deleteForever({gvfsMount + "/renamed.txt"});
+        QTRY_COMPARE(changedSpy.count(), 1);
+        QCOMPARE(changedSpy.last().first().toStringList(), QStringList{gvfsMount});
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOf("renamed.txt") < 0);
+
+        // Creating a folder inside an expanded GVfs subfolder refreshes the tree.
+        const int dcimRow = gvfsModel.indexOf("DCIM");
+        QVERIFY(dcimRow >= 0);
+        gvfsModel.setExpanded(dcimRow, true);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+        QCOMPARE(ops.createFolder(gvfsSub, "Camera"), QString());
+        QTRY_VERIFY(!gvfsModel.loading() && gvfsModel.indexOfPath(gvfsSub + "/Camera") >= 0);
+        QVERIFY(gvfsModel.m_watcher.directories().isEmpty());
+
+        // Watched local folders are not redundantly reloaded by refreshIfUnwatched.
+        FolderModel localModel;
+        localModel.setPath(localDir.path());
+        QVERIFY(localModel.m_watcher.directories().contains(localDir.path()));
+        QTRY_VERIFY(!localModel.loading());
+        QSignalSpy localLoaded(&localModel, &FolderModel::loaded);
+        localModel.refreshIfUnwatched({localDir.path()});
+        QVERIFY(!localModel.loading());
+        QVERIFY(FolderModel::listingPool().waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(localLoaded.count(), 0);
+    }
+
+    void gvfsMergeRefreshesTheOpenDestinationSubfolder()
+    {
+        QTemporaryDir source, mount;
+        QVERIFY(source.isValid() && mount.isValid());
+        Mounter::s_rootOverride = mount.path();
+        const auto restoreRoot = qScopeGuard([] { Mounter::s_rootOverride.clear(); });
+        QVERIFY(QDir(source.path()).mkpath("album/photos"));
+        QVERIFY(QDir(mount.path()).mkpath("album/photos"));
+        write(source.filePath("album/photos/new.jpg"), "jpeg");
+
+        FileOps ops;
+        const auto clearHistory = qScopeGuard([] { FileOps::forgetHistory(); });
+        FolderModel photos;
+        connect(&ops, &FileOps::foldersChanged, &photos, &FolderModel::refreshIfUnwatched);
+        photos.setPath(mount.filePath("album/photos"));
+        QTRY_VERIFY(!photos.loading());
+        QCOMPARE(photos.indexOf("new.jpg"), -1);
+        ops.copy({source.filePath("album")});
+        ops.paste(mount.path());
+        QVERIFY(ops.clash().value("merge").toBool());
+        ops.answerClash("replace", false);
+        QTRY_VERIFY(QFileInfo::exists(mount.filePath("album/photos/new.jpg")));
+        QTRY_VERIFY(photos.indexOf("new.jpg") >= 0);
+    }
+
     void sidebarReordersPinsWithMouseAndKeyboard()
     {
         QTemporaryDir home;

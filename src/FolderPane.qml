@@ -384,6 +384,7 @@ FocusScope {
             else
                 backend.expectSelection(name)
         }
+        function onFoldersChanged(folders) { backend.folder.refreshIfUnwatched(folders) }
         function onFailed(message) { backend.showMessage(message) }
         function onNotice(notice) { backend.showNotice(notice) }
         // Work asked for takes the last problem's place in the banner: a

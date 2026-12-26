@@ -509,6 +509,10 @@ FocusScope {
                             function onChanged() { if (column.model) column.model.reload() }
                         }
                         Connections {
+                            target: fileOps
+                            function onFoldersChanged(folders) { if (column.model) column.model.refreshIfUnwatched(folders) }
+                        }
+                        Connections {
                             target: view
                             function onRowHeightChanged() { Qt.callLater(column.revealNext) }
                         }
@@ -634,6 +638,10 @@ FocusScope {
                 Connections {
                     target: translator
                     function onChanged() { insideFolder.reload() }
+                }
+                Connections {
+                    target: fileOps
+                    function onFoldersChanged(folders) { insideFolder.refreshIfUnwatched(folders) }
                 }
                 Band {
                     view: inside
