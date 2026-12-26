@@ -252,7 +252,8 @@ signals:
     void itemsChanged();
     void filterChanged();
     void selectionChanged();
-    void loaded();
+    // A remembered listing can arrive before its background re-read.
+    void loaded(bool fromCache);
     void expandableChanged();
     // A folder opened in place couldn't be read (or read again), and was
     // closed: `message` says which, and why.
