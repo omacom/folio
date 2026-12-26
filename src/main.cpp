@@ -174,7 +174,7 @@ static int preview(QGuiApplication &app) {
     bool foldersFirst = false;
     bool follow = false;
     bool endOfOptions = false;
-    QString sort = "name";
+    QString sort;
     QString path;
     while (!args.isEmpty()) {
         const QString arg = args.takeFirst();
@@ -250,8 +250,10 @@ static int preview(QGuiApplication &app) {
     // live: Folio's own font.
     theme.followSystemFont();
     Thumbnails thumbnails;
+    const auto [resolvedSort, resolvedFoldersFirst] =
+        Previewer::resolveOrder(path, sort, foldersFirst, follow);
     Previewer previewer;
-    previewer.start(path, showHidden, sort, foldersFirst);
+    previewer.start(path, showHidden, resolvedSort, resolvedFoldersFirst);
     if (follow)
         previewer.connectToFolio();
 

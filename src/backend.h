@@ -68,8 +68,9 @@ public:
     // Tests keep theirs in a file of their own.
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
+    static QString defaultSort();
     static bool foldersFirstDefault();
-    static void setSettingsFile(const QString &file) { s_settingsFile = file; }
+    static void setSettingsFile(const QString &file);
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
     // the folder to follow its parent again.

@@ -57,6 +57,17 @@ o.window("folio-chooser", { tag = "+floating-window" })
 
 Two things it leaves out. Some apps add their own choices to a dialog (an encoding, say); those aren't shown, and the app keeps its defaults. And the dialog isn't attached to the app's window: it opens as a window of its own, not over the app.
 
+## Settings
+
+Files stores its settings in `~/.config/folio/folio.conf` (under `[General]`). To change the fallback sort order for folders without a saved override of their own, set `defaultSort` to `name` (the default), `kind`, `modified`, `oldest` or `size`:
+
+```ini
+[General]
+defaultSort=modified
+foldersFirst=false
+```
+
+Per-folder sort choices inherit down to subfolders and override `defaultSort`. `foldersFirst` defaults to `false` and can also be toggled from the sort menu or with `Ctrl+Alt+S`. Standalone `folio preview` uses these settings unless `--sort` or `--folders-first` is passed on the command line.
 
 Files is C++ and Qt Quick. `bin/build` compiles it into `build/folio`, and `bin/test` runs the tests. Omarchy installs it from [omarchy-pkgs](https://github.com/omacom/omarchy-pkgs).
 
