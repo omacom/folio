@@ -1815,6 +1815,76 @@ private slots:
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
     }
+
+    void pluginItemsOpenInNewWindowOnlyWhenLocalFolder()
+    {
+        QTemporaryDir root, home, data;
+        const auto restoreData = dataHomeAt(data.path());
+        const QString localFolder = home.filePath("Projects");
+        const QString freshTrash = data.filePath("Trash/files");
+        QVERIFY(QDir().mkpath(localFolder));
+
+        const QString pluginDir = root.filePath("plugins/places");
+        QVERIFY(QDir().mkpath(pluginDir));
+        write(pluginDir + "/manifest.json", R"({
+            "folio": 1,
+            "poll": { "command": ["./poll"] },
+            "section": { "title": "Places", "rows": "opened" },
+            "view": { "title": "All Places" }
+        })");
+        const QString pollScript = QStringLiteral("#!/bin/sh\ncat <<'EOF'\n"
+            "{\"items\":["
+            "{\"id\":\"local\",\"name\":\"Local\",\"open\":{\"path\":\"%1\"}},"
+            "{\"id\":\"trash\",\"name\":\"Trash\",\"open\":{\"path\":\"%2\"}},"
+            "{\"id\":\"remote\",\"name\":\"Remote\",\"open\":{\"mount\":\"sftp://example.test/\"}},"
+            "{\"id\":\"cmd\",\"name\":\"Run\",\"open\":{\"run\":[\"/bin/true\"]}}"
+            "]}\nEOF\n").arg(localFolder, freshTrash);
+        write(pluginDir + "/poll", pollScript.toUtf8());
+        QFile::setPermissions(pluginDir + "/poll",
+                              QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+        Plugins plugins("en", {root.filePath("plugins")}, root.filePath("folio.conf"));
+        QTRY_VERIFY(plugins.views().contains("plugin:places"));
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        backend.navigate(home.path());
+        QSignalSpy opened(&backend, &Backend::newWindowRequested);
+        QSignalSpy itemOpened(&backend, &Backend::newWindowItemRequested);
+
+        // Local-folder plugin item opens in a new window and records itself in opened history.
+        QVERIFY(backend.newWindow("plugin:places/local", true));
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(opened.last().at(0).toString(), localFolder);
+        QCOMPARE(opened.last().at(2).toBool(), true);
+        QCOMPARE(backend.path(), home.path());
+        QTRY_COMPARE(plugins.sections().first().toMap().value("rows").toList().size(), 1);
+
+        // A plugin item pointing at a fresh Trash directory prepares it just like direct Trash navigation.
+        QVERIFY(!QFileInfo::exists(freshTrash));
+        QVERIFY(backend.newWindow("plugin:places/trash", true));
+        QCOMPARE(opened.count(), 2);
+        QCOMPARE(opened.last().at(0).toString(), QDir::cleanPath(freshTrash));
+        QVERIFY(QFileInfo(freshTrash).isDir());
+
+        // Mount plugin item opens through a new window without touching the current pane;
+        // run plugin items return false and never act in the current pane.
+        QVERIFY(backend.newWindow("plugin:places/remote", true));
+        QCOMPARE(itemOpened.count(), 1);
+        QCOMPARE(itemOpened.last().at(0).toString(), QString("plugin:places/remote"));
+        QVERIFY(!backend.newWindow("plugin:places/cmd", true));
+        QCOMPARE(opened.count(), 2);
+        QCOMPARE(itemOpened.count(), 1);
+        QCOMPARE(backend.path(), home.path());
+        QVERIFY(backend.busy().isEmpty());
+
+        // Registered plugin view opens in a new window; unregistered one fails.
+        QVERIFY(backend.newWindow("plugin:places", true));
+        QCOMPARE(opened.count(), 3);
+        QCOMPARE(opened.last().at(0).toString(), QString("plugin:places"));
+        QVERIFY(!backend.newWindow("plugin:missing", true));
+        QCOMPARE(opened.count(), 3);
+    }
 };
 
 QTEST_MAIN(PluginsTests)

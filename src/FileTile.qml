@@ -40,6 +40,7 @@ Item {
 
     signal clicked(int modifiers)
     signal activated()
+    signal openNewWindow()
 
     // Pictures and drawings round their corners with the theme: square on
     // Omarchy's default, softly rounded on themes that round windows.
@@ -233,8 +234,29 @@ Item {
 
         TapHandler {
             id: tap
-            onTapped: tile.clicked(tap.point.modifiers)
-            onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) tile.activated()
+            // Remember the first tap's modifiers so a plain click followed
+            // quickly by Ctrl+click (or vice versa) never qualifies as a
+            // double-click.
+            property int firstTapModifiers: -1
+            onTapped: {
+                if (tap.tapCount === 1)
+                    firstTapModifiers = tap.point.modifiers
+                tile.clicked(tap.point.modifiers)
+            }
+            onDoubleTapped: {
+                if (tap.point.modifiers !== firstTapModifiers)
+                    return
+                if (tap.point.modifiers === Qt.NoModifier)
+                    tile.activated()
+                else if (tap.point.modifiers === Qt.ControlModifier && tile.isDir && !backend.choosing)
+                    tile.openNewWindow()
+            }
+        }
+        TapHandler {
+            id: middleTap
+            acceptedButtons: Qt.MiddleButton
+            enabled: tile.isDir && !backend.choosing
+            onTapped: if (middleTap.tapCount === 1) tile.openNewWindow()
         }
     }
 

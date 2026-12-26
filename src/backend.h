@@ -49,6 +49,9 @@ class Backend : public QObject {
     // bar's buttons.
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
+    // True when this backend serves a file chooser dialog rather than a
+    // regular Files window.
+    Q_PROPERTY(bool choosing READ choosing CONSTANT)
 
 public:
     explicit Backend(const QString &home = {}, QObject *parent = nullptr);
@@ -136,10 +139,10 @@ public:
     Q_INVOKABLE bool leaveUnselected() const { return m_arrival == Arrival::Unselected; }
     // The path as it's shown for editing (~ for home), going to a typed
     // path (a folder, or a file to select in its folder; ~ works; or a
-    // server's address, connecting to it), and completing the last part of
-    // one to a folder name.
+    // server's address, connecting to it — in a new window when `inNewWindow`
+    // is true), and completing the last part of one to a folder name.
     Q_INVOKABLE QString typedPath() const;
-    Q_INVOKABLE bool goTyped(const QString &text);
+    Q_INVOKABLE bool goTyped(const QString &text, bool inNewWindow = false);
     Q_INVOKABLE QString completePath(const QString &text) const;
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.
@@ -147,8 +150,13 @@ public:
     // A line from the preview: the file it moved to, or "step -1"/"step 1"
     // asking for the row above or below.
     void previewSaid(const QString &line);
-    // Ctrl+N: another window, on the folder this one shows.
-    Q_INVOKABLE void newWindow();
+    // Ctrl+N: another window, on `folder` (or the folder this one shows).
+    // Accepts a local folder, a view (`recent:`, `plugin:<id>`), or a
+    // plugin's folder/mount item; `run` items return false without acting.
+    // With `startAt`, the columns view in the new window starts at `folder`
+    // (as picking a place in the sidebar does). Returns whether a window was
+    // requested.
+    Q_INVOKABLE bool newWindow(const QString &folder = {}, bool startAt = false);
     // In a file chooser, opening a file picks it (chosen) rather than opening
     // it in its app, and there are no other windows to open.
     void setChoosing(bool choosing) { m_choosing = choosing; }
@@ -187,7 +195,9 @@ signals:
     void describingChanged();
     void navigatingChanged();
     void historyChanged();
-    void newWindowRequested(const QString &path);
+    void newWindowRequested(const QString &path, const QString &select, bool startAt);
+    void newWindowServerRequested(const QString &address);
+    void newWindowItemRequested(const QString &itemPath);
     void chosen(const QString &path);
     void selectRequested(const QString &name);
     // The preview moved to `path`, in the folder shown or a folder opened in
@@ -203,6 +213,9 @@ private:
 
     static QString gvfsRoot();
     QString trashPath() const;
+    // Empty when `clean` can be navigated to or opened in a new window;
+    // otherwise the message shown in the window.
+    QString folderProblem(const QString &clean) const;
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
     bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});

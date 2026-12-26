@@ -61,7 +61,7 @@ Windows::~Windows() {
     }
 }
 
-Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser) {
+Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser, bool choosing) {
     // A context per pane overrides `backend` and `fileOps`; everything else
     // comes from the contexts above it, shared.
     Pane pane;
@@ -74,21 +74,33 @@ Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, Q
     pane.backend->setFileOps(pane.fileOps);
     pane.context->setContextProperty("backend", pane.backend);
     pane.context->setContextProperty("fileOps", pane.fileOps);
-    if (chooser) {
+    if (chooser)
         pane.context->setContextProperty("chooser", chooser);
+    if (chooser || choosing)
         pane.backend->setChoosing(true);
-    }
     pane.item = component.create(pane.context);
     if (!pane.item) {
         qWarning().noquote() << component.errorString();
         release(pane);
         return {};
     }
-    connect(pane.backend, &Backend::newWindowRequested, this, [this](const QString &path) { open(path); });
+    connect(pane.backend, &Backend::newWindowRequested, this,
+            [this](const QString &path, const QString &select, bool startAt) {
+                open(path, select, nullptr, {}, startAt);
+            });
+    connect(pane.backend, &Backend::newWindowServerRequested, this, [this](const QString &address) {
+        if (Backend *b = open(QDir::homePath()))
+            b->goTyped(address);
+    });
+    connect(pane.backend, &Backend::newWindowItemRequested, this, [this](const QString &itemPath) {
+        if (Backend *b = open(QDir::homePath()))
+            b->open(itemPath);
+    });
     return pane;
 }
 
-Backend *Windows::open(const QString &folder, const QString &select, QObject *chooser, const QString &parentWindow) {
+Backend *Windows::open(const QString &folder, const QString &select, QObject *chooser, const QString &parentWindow,
+                       bool startAt) {
     Pane main = makePane(m_component, m_engine->rootContext(), chooser);
     auto *window = qobject_cast<QQuickWindow *>(main.item);
     if (!window) {
@@ -101,6 +113,10 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     connect(window, &QQuickWindow::closing, this, [this, window] { close(window); });
 
     if (select.isEmpty()) {
+        if (startAt) {
+            if (QObject *pane = window->property("activePane").value<QObject *>())
+                QMetaObject::invokeMethod(pane, "startAt", Q_ARG(QVariant, folder));
+        }
         main.backend->navigate(folder);
     } else {
         if (select.startsWith('.'))
@@ -140,10 +156,9 @@ QObject *Windows::openSplit(QObject *window, const QString &folder) {
         return nullptr;
     if (!w->split.item) {
         // Inside the window's context, with its own backend and file work.
-        w->split = makePane(m_pane, w->main.context);
+        w->split = makePane(m_pane, w->main.context, nullptr, w->main.backend->choosing());
         if (!w->split.item)
             return nullptr;
-        w->split.backend->setChoosing(w->main.backend->choosing());
         // Owned here, not by QML's garbage collector, though QML holds it.
         QQmlEngine::setObjectOwnership(w->split.item, QQmlEngine::CppOwnership);
         w->split.backend->navigate(folder);

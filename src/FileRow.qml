@@ -45,6 +45,7 @@ Item {
 
     signal clicked(int modifiers)
     signal activated()
+    signal openNewWindow()
     signal toggled()
 
     implicitHeight: Math.round(32 * zoom * theme.textScale)
@@ -238,8 +239,28 @@ Item {
     readonly property point tapScenePosition: tap.point.scenePosition
     TapHandler {
         id: tap
-        onTapped: row.clicked(tap.point.modifiers)
-        onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) row.activated()
+        // Remember the first tap's modifiers so a plain click followed quickly
+        // by Ctrl+click (or vice versa) never qualifies as a double-click.
+        property int firstTapModifiers: -1
+        onTapped: {
+            if (tap.tapCount === 1)
+                firstTapModifiers = tap.point.modifiers
+            row.clicked(tap.point.modifiers)
+        }
+        onDoubleTapped: {
+            if (tap.point.modifiers !== firstTapModifiers)
+                return
+            if (tap.point.modifiers === Qt.NoModifier)
+                row.activated()
+            else if (tap.point.modifiers === Qt.ControlModifier && row.isDir && !backend.choosing)
+                row.openNewWindow()
+        }
+    }
+    TapHandler {
+        id: middleTap
+        acceptedButtons: Qt.MiddleButton
+        enabled: row.isDir && !backend.choosing
+        onTapped: if (middleTap.tapCount === 1) row.openNewWindow()
     }
 
     // Like the tiles: dragged, a row is a file for the sidebar or another

@@ -311,15 +311,24 @@ FocusScope {
         backend.open(target)
         return true
     }
-    function pickItem(path, modifiers, scenePos) {
+    function pickItem(path, isDir, modifiers, scenePos) {
+        // Ctrl+double-click on a folder in an ancestor or preview column opens
+        // it in a new window without navigating this pane; let the delegate
+        // stay put so the second tap fires its own double-tap handler directly.
+        if (modifiers === Qt.ControlModifier && isDir && !backend.choosing)
+            return
         if (resumeDoubleClick(modifiers, scenePos))
             return
         pendingBand = null
         here.forceActiveFocus()
         backend.showItem(path)
-        lastPickedPath = path
-        lastPickedAt = Date.now()
-        lastPickedPos = scenePos
+        if (modifiers === Qt.NoModifier) {
+            lastPickedPath = path
+            lastPickedAt = Date.now()
+            lastPickedPos = scenePos
+        } else {
+            lastPickedPath = ""
+        }
     }
     function pickItems(folder, paths) {
         if (!folder || paths.length === 0)
@@ -538,8 +547,9 @@ FocusScope {
                             zoom: view.zoom
                             chevron: true
                             trail: name === ancestor.next
-                            onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
+                            onClicked: (modifiers) => view.pickItem(path, isDir, modifiers, tapScenePosition)
                             onActivated: backend.open(path)
+                            onOpenNewWindow: backend.newWindow(path)
                         }
                     }
                     Separator { }
@@ -597,6 +607,7 @@ FocusScope {
                         here.forceActiveFocus()
                     }
                     onActivated: backend.open(path)
+                    onOpenNewWindow: backend.newWindow(path)
                 }
 
                 ColumnEmpty {
@@ -648,8 +659,9 @@ FocusScope {
                     zoom: view.zoom
                     chevron: true
                     current: selected
-                    onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
+                    onClicked: (modifiers) => view.pickItem(path, isDir, modifiers, tapScenePosition)
                     onActivated: backend.open(path)
+                    onOpenNewWindow: backend.newWindow(path)
                 }
 
                 ColumnEmpty {

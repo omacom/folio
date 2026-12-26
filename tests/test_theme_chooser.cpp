@@ -3318,6 +3318,117 @@ private slots:
         singleWin->close();
         QTRY_VERIFY(!closingSingle);
     }
+
+    void chooserDisablesNewWindowAndHighlightsFirstVisiblePlaceMenuItem()
+    {
+        QTemporaryDir home, state;
+        const QString downloads = home.filePath("Downloads");
+        const QString nested = downloads + "/Nested";
+        QVERIFY(QDir().mkpath(nested));
+        write(nested + "/pick.txt", "data");
+
+        Translator translator;
+        Theme theme(state.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {}, state.filePath("folio.conf"));
+        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins, &places);
+
+        ChooserRequest req;
+        req.mode = ChooserRequest::Open;
+        req.title = QStringLiteral("Open");
+        req.folder = nested;
+        int answeredCount = 0;
+        auto *dialog = new ChooserDialog(req, ":1.1", [&](uint, const QVariantMap &) { ++answeredCount; });
+
+        Backend *backend = windows.open(nested, {}, dialog);
+        QVERIFY(backend);
+        dialog->setParent(backend);
+        QPointer<QQuickWindow> win(qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last()));
+        QVERIFY(win);
+        const auto close = qScopeGuard([&] { if (win) closeAndFlush(win); });
+        win->resize(875, 600);
+        win->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(win));
+        QTRY_VERIFY(win->property("settled").toBool());
+        QTRY_COMPARE(backend->path(), nested);
+        const int windowCountBefore = folioWindows().size();
+
+        // 1. PlaceMenu in chooser hides "Open in New Window" and highlights "Rename…" (index 2).
+        QQuickItem *sidebar = findVisibleItem(win->contentItem(), [](QQuickItem *item) {
+            return item->metaObject()->indexOfMethod("focusSidebar()") >= 0;
+        });
+        QVERIFY(sidebar);
+        QMetaObject::invokeMethod(sidebar, "focusSidebar");
+        QTRY_VERIFY(sidebar->hasActiveFocus());
+        sidebar->setProperty("cursor", 0);
+        QTest::keyClick(win, Qt::Key_Return, Qt::AltModifier);
+
+        QObject *placeMenu = nullptr;
+        QTRY_VERIFY(([&] {
+            for (QObject *child : sidebar->children()) {
+                if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml")) {
+                    placeMenu = child->property("item").value<QObject *>();
+                    return placeMenu && placeMenu->property("visible").toBool();
+                }
+            }
+            return false;
+        })());
+        const int idx = placeMenu->property("currentIndex").toInt();
+        QQuickItem *currentItem = nullptr;
+        QMetaObject::invokeMethod(placeMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, currentItem), Q_ARG(int, idx));
+        QVERIFY(currentItem);
+        QCOMPARE(currentItem->property("shown").toBool(), true);
+        QCOMPARE(currentItem->property("text").toString(), QString("Rename…"));
+        QMetaObject::invokeMethod(placeMenu, "close");
+        QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+        // 2. Middle-clicking the Home label or a breadcrumb does not navigate, edit, or open a new window.
+        QQuickItem *homeLabel = findVisibleItem(sidebar, [](QQuickItem *item) {
+            return item->property("text").toString() == "Home";
+        });
+        QVERIFY(homeLabel);
+        QTest::mouseClick(win, Qt::MiddleButton, Qt::NoModifier,
+                          homeLabel->mapToScene(QPointF(homeLabel->width() / 2, homeLabel->height() / 2)).toPoint());
+        QCoreApplication::processEvents();
+        QCOMPARE(backend->path(), nested);
+        QCOMPARE(folioWindows().size(), windowCountBefore);
+
+        QQuickItem *downloadsCrumb = findVisibleItem(win->contentItem(), [&](QQuickItem *item) {
+            return item->property("text").toString() == "Downloads"
+                && item->parentItem()
+                && item->parentItem()->property("modelData").toMap().value("path").toString() == downloads;
+        });
+        QVERIFY(downloadsCrumb);
+        QTest::mouseClick(win, Qt::MiddleButton, Qt::NoModifier,
+                          downloadsCrumb->mapToScene(QPointF(downloadsCrumb->width() / 2, downloadsCrumb->height() / 2)).toPoint());
+        QCoreApplication::processEvents();
+        QCOMPARE(backend->path(), nested);
+        QCOMPARE(folioWindows().size(), windowCountBefore);
+
+        // 3. Help overlay in a chooser omits "Open folder in a new window".
+        win->setProperty("helpVisible", true);
+        QTRY_VERIFY(findVisibleItem(win->contentItem(), [](QQuickItem *item) {
+            return item->property("text").toString() == "New window";
+        }) != nullptr);
+        QVERIFY(findVisibleItem(win->contentItem(), [](QQuickItem *item) {
+            return item->property("text").toString() == "Open folder in a new window";
+        }) == nullptr);
+        win->setProperty("helpVisible", false);
+
+        // 4. Ctrl+Return answers the chooser (closing it) rather than opening a new window.
+        QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(answeredCount, 1);
+        QTRY_COMPARE(folioWindows().size(), 0);
+    }
 };
 
 QTEST_MAIN(ThemeChooserTests)

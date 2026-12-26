@@ -8285,6 +8285,607 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void sidebarOpensFolderInNewWindow()
+    {
+        QTemporaryDir home, state;
+        const QString downloads = home.filePath("Downloads");
+        const QString work = home.filePath("Work");
+        const QString pinnedSub = work + "/PinnedSub";
+        QVERIFY(QDir().mkpath(downloads));
+        QVERIFY(QDir().mkpath(pinnedSub));
+        write(pinnedSub + "/a.txt", "a");
+
+        Translator translator;
+        Theme theme(state.filePath("theme"));
+        Places places(home.path());
+        places.pin(pinnedSub);
+        Plugins plugins("en", {}, state.filePath("folio.conf"));
+        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins, &places);
+
+        Backend *backend = windows.open(home.path());
+        QVERIFY(backend);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        const auto closeMain = qScopeGuard([&] { closeAndFlush(window); });
+        window->setProperty("viewMode", "columns");
+        window->resize(1000, 600);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+
+        QQuickItem *sidebar = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->metaObject()->indexOfMethod("focusSidebar()") >= 0;
+        });
+        QVERIFY(sidebar);
+
+        auto expectNewWindow = [&](const QString &expectedPath, const std::function<void()> &trigger, bool checkStartAt = false) {
+            const QList<QWindow *> before = folioWindows();
+            trigger();
+            QQuickWindow *created = nullptr;
+            QTRY_VERIFY((created = findNewFolioWindow(before)) != nullptr);
+            const auto closeCreated = qScopeGuard([&] { closeAndFlush(created); });
+            QCOMPARE(folioWindows().size(), before.size() + 1);
+            QCOMPARE(windows.latest()->path(), expectedPath);
+            QCOMPARE(backend->path(), home.path());
+            if (checkStartAt) {
+                QQuickItem *newPane = created->property("activePane").value<QQuickItem *>();
+                QVERIFY(newPane);
+                QQuickItem *cols = findVisibleItem(newPane, [&](QQuickItem *item) {
+                    return item != newPane && item->property("hidden").isValid()
+                        && item->metaObject()->indexOfMethod("startAt(QVariant)") >= 0;
+                });
+                QVERIFY(cols);
+                QTRY_VERIFY(cols->property("hidden").toInt() > 0);
+            }
+        };
+
+        // 1. Ctrl+click and Middle-click on a sidebar Home folder open it in a new window with startAt.
+        QQuickItem *downloadsRow = nullptr;
+        QTRY_VERIFY((downloadsRow = findVisibleItem(sidebar, [&](QQuickItem *item) {
+            return item->property("text").toString() == "Downloads" && item->property("dropPath").toString() == downloads;
+        })) != nullptr);
+        const QPoint rowCenter = downloadsRow->mapToScene(QPointF(downloadsRow->width() / 2, downloadsRow->height() / 2)).toPoint();
+        expectNewWindow(downloads, [&] {
+            QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, rowCenter);
+        }, true);
+
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(downloads, [&] {
+            QTest::mouseClick(window, Qt::MiddleButton, Qt::NoModifier, rowCenter);
+        });
+
+        // 2. Home section label Ctrl+click opens Home in a new window.
+        QQuickItem *homeLabel = findVisibleItem(sidebar, [](QQuickItem *item) {
+            return item->property("text").toString() == "Home";
+        });
+        QVERIFY(homeLabel);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(home.path(), [&] {
+            QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier,
+                              homeLabel->mapToScene(QPointF(homeLabel->width() / 2, homeLabel->height() / 2)).toPoint());
+        });
+
+        // 3. Keyboard Ctrl+Return and keypad Ctrl+Enter open a new window; Ctrl+Shift+Return does nothing.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QMetaObject::invokeMethod(sidebar, "focusSidebar");
+        QTRY_VERIFY(sidebar->hasActiveFocus());
+        sidebar->setProperty("cursor", 0);
+        expectNewWindow(downloads, [&] {
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        });
+
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QMetaObject::invokeMethod(sidebar, "focusSidebar");
+        sidebar->setProperty("cursor", 0);
+        expectNewWindow(downloads, [&] {
+            QTest::keyClick(window, Qt::Key_Enter, Qt::ControlModifier);
+        });
+
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QMetaObject::invokeMethod(sidebar, "focusSidebar");
+        sidebar->setProperty("cursor", 0);
+        const QList<QWindow *> beforeShift = folioWindows();
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeShift.size());
+        QCOMPARE(backend->path(), home.path());
+
+        // 4. PlaceMenu "Open in New Window" opens a new window.
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QObject *placeMenu = nullptr;
+        QTRY_VERIFY(([&] {
+            for (QObject *child : sidebar->children()) {
+                if (child->property("source").toUrl().toString().endsWith("PlaceMenu.qml")) {
+                    placeMenu = child->property("item").value<QObject *>();
+                    return placeMenu && placeMenu->property("visible").toBool();
+                }
+            }
+            return false;
+        })());
+        QCOMPARE(placeMenu->property("currentIndex").toInt(), 0);
+        expectNewWindow(downloads, [&] {
+            QTest::keyClick(window, Qt::Key_Return);
+        });
+
+        // 5. Middle-clicking a pinned row's visible dismiss (✕) button does not open a new window;
+        //    when keyboard navigation hides the button under the pointer, a Ctrl+click or middle-click
+        //    pressed there still opens the pinned folder even if the button reappears before release.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QMetaObject::invokeMethod(sidebar, "focusSidebar");
+        sidebar->setProperty("cursor", sidebar->property("pinnedAt").toInt());
+        QQuickItem *pinRow = nullptr;
+        QTRY_VERIFY((pinRow = findVisibleItem(sidebar, [&](QQuickItem *item) {
+            return item->property("dropPath").toString() == pinnedSub;
+        })) != nullptr);
+        QQuickItem *dismissBtn = findVisibleItem(pinRow, [](QQuickItem *item) {
+            return item->property("glyph").toString() == "close";
+        });
+        QVERIFY(dismissBtn);
+        const QPoint dismissPt = dismissBtn->mapToScene(QPointF(dismissBtn->width() / 2, dismissBtn->height() / 2)).toPoint();
+        const QList<QWindow *> beforeDismiss = folioWindows();
+        QTest::mouseClick(window, Qt::MiddleButton, Qt::NoModifier, dismissPt);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeDismiss.size());
+
+        QTest::mouseMove(window, dismissPt);
+        QTRY_VERIFY(dismissBtn->isVisible());
+        sidebar->setProperty("cursor", 0);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_VERIFY(!dismissBtn->isVisible());
+        expectNewWindow(pinnedSub, [&] {
+            QTest::mousePress(window, Qt::LeftButton, Qt::ControlModifier, dismissPt);
+            QTRY_VERIFY(dismissBtn->isVisible());
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::ControlModifier, dismissPt);
+        });
+        QCOMPARE(backend->path(), home.path());
+        QCOMPARE(places.pinned().size(), 1);
+
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QMetaObject::invokeMethod(sidebar, "focusSidebar");
+        QTest::mouseMove(window, dismissPt - QPoint(2, 0));
+        QTest::mouseMove(window, dismissPt);
+        QTRY_VERIFY(dismissBtn->isVisible());
+        sidebar->setProperty("cursor", 0);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_VERIFY(!dismissBtn->isVisible());
+        expectNewWindow(pinnedSub, [&] {
+            QTest::mousePress(window, Qt::MiddleButton, Qt::NoModifier, dismissPt);
+            QTRY_VERIFY(dismissBtn->isVisible());
+            QTest::mouseRelease(window, Qt::MiddleButton, Qt::NoModifier, dismissPt);
+        });
+        QCOMPARE(backend->path(), home.path());
+        QCOMPARE(places.pinned().size(), 1);
+
+        // 6. Double Ctrl+click and double middle-click on a sidebar row open only one window
+        //    and do not navigate the current pane.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(downloads, [&] {
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::ControlModifier, rowCenter);
+            QTest::qWait(50);
+        });
+        QCOMPARE(backend->path(), home.path());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(downloads, [&] {
+            QTest::mouseDClick(window, Qt::MiddleButton, Qt::NoModifier, rowCenter);
+            QTest::qWait(50);
+        });
+        QCOMPARE(backend->path(), home.path());
+    }
+
+    void mainViewsOpenFolderInNewWindow()
+    {
+        QTemporaryDir home, state;
+        const QString alpha = home.filePath("Alpha");
+        const QString beta = home.filePath("Beta");
+        const QString nested = alpha + "/Nested";
+        QVERIFY(QDir().mkpath(nested));
+        QVERIFY(QDir().mkpath(beta));
+        write(home.filePath("note.txt"), "hello");
+        write(nested + "/inside.txt", "world");
+
+        Translator translator;
+        Theme theme(state.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {}, state.filePath("folio.conf"));
+        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins, &places);
+
+        Backend *backend = windows.open(home.path());
+        QVERIFY(backend);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        const auto closeMain = qScopeGuard([&] { closeAndFlush(window); });
+        window->setProperty("viewMode", "list");
+        window->resize(1000, 600);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        QTRY_COMPARE(backend->folder()->rowCount(), 3);
+
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+
+        auto expectNewWindow = [&](const QString &expectedPath, const QString &sourcePath, const std::function<void()> &trigger) {
+            const QList<QWindow *> before = folioWindows();
+            trigger();
+            QQuickWindow *created = nullptr;
+            QTRY_VERIFY((created = findNewFolioWindow(before)) != nullptr);
+            const auto closeCreated = qScopeGuard([&] { closeAndFlush(created); });
+            QCOMPARE(folioWindows().size(), before.size() + 1);
+            QCOMPARE(windows.latest()->path(), expectedPath);
+            QCOMPARE(backend->path(), sourcePath);
+        };
+
+        // 1. List view: Ctrl+Return and keypad Ctrl+Enter open selected dir; file is ignored.
+        QMetaObject::invokeMethod(pane, "focusView");
+        backend->showItem(alpha);
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({alpha}));
+        expectNewWindow(alpha, home.path(), [&] {
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        });
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(alpha, home.path(), [&] {
+            QTest::keyClick(window, Qt::Key_Enter, Qt::ControlModifier);
+        });
+
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        backend->showItem(home.filePath("note.txt"));
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({home.filePath("note.txt")}));
+        const QList<QWindow *> beforeFileKey = folioWindows();
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeFileKey.size());
+
+        // 2. List view: single Ctrl+click toggles multi-selection without opening a window;
+        //    middle-click and Ctrl+double-click open the folder in a new window.
+        QQuickItem *alphaRow = nullptr;
+        QTRY_VERIFY((alphaRow = findVisibleItem(pane, [&](QQuickItem *item) {
+            return item->property("path").toString() == alpha && item->property("isDir").toBool();
+        })) != nullptr);
+        const QPoint alphaPt = alphaRow->mapToScene(QPointF(alphaRow->width() / 2, alphaRow->height() / 2)).toPoint();
+        const QList<QWindow *> beforeSelect = folioWindows();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, alphaPt);
+        QTRY_VERIFY(backend->folder()->selectedPaths().contains(alpha));
+        QVERIFY(backend->folder()->selectedPaths().contains(home.filePath("note.txt")));
+        QCOMPARE(folioWindows().size(), beforeSelect.size());
+
+        expectNewWindow(alpha, home.path(), [&] {
+            QTest::mouseClick(window, Qt::MiddleButton, Qt::NoModifier, alphaPt);
+        });
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(alpha, home.path(), [&] {
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::ControlModifier, alphaPt);
+        });
+
+        // Mixed-modifier rapid clicks within the double-click interval on a stable list row
+        // must reach TapHandler's double-tap path without opening a new window (plain then Ctrl)
+        // or entering the folder in place (Ctrl then plain).
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        auto findLeftTap = [](QQuickItem *root) -> QObject * {
+            for (QObject *obj : root->findChildren<QObject *>()) {
+                if (obj->inherits("QQuickTapHandler")
+                        && obj->property("firstTapModifiers").isValid())
+                    return obj;
+            }
+            return nullptr;
+        };
+        QObject *alphaRowTap = findLeftTap(alphaRow);
+        QVERIFY(alphaRowTap);
+        const QList<QWindow *> beforeListMixed = folioWindows();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, alphaPt, 10);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, alphaPt);
+        QCOMPARE(alphaRowTap->property("tapCount").toInt(), 2);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeListMixed.size());
+        QCOMPARE(backend->path(), home.path());
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, alphaPt, 10);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, alphaPt);
+        QCOMPARE(alphaRowTap->property("tapCount").toInt(), 2);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeListMixed.size());
+        QCOMPARE(backend->path(), home.path());
+
+        // 3. Grid view (FileTile): middle-click and Ctrl+double-click open folder in a new window;
+        //    mixed-modifier rapid clicks on a tile do neither.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        pane->setProperty("viewMode", "grid");
+        QQuickItem *alphaTile = nullptr;
+        QTRY_VERIFY((alphaTile = findVisibleItem(pane, [&](QQuickItem *item) {
+            return item->property("path").toString() == alpha && item->property("isDir").toBool();
+        })) != nullptr);
+        const QPoint tilePt = alphaTile->mapToScene(QPointF(alphaTile->width() / 2, alphaTile->height() / 2)).toPoint();
+        expectNewWindow(alpha, home.path(), [&] {
+            QTest::mouseClick(window, Qt::MiddleButton, Qt::NoModifier, tilePt);
+        });
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(alpha, home.path(), [&] {
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::ControlModifier, tilePt);
+        });
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QObject *alphaTileTap = findLeftTap(alphaTile);
+        QVERIFY(alphaTileTap);
+        const QList<QWindow *> beforeTileMixed = folioWindows();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, tilePt, 10);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, tilePt);
+        QCOMPARE(alphaTileTap->property("tapCount").toInt(), 2);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeTileMixed.size());
+        QCOMPARE(backend->path(), home.path());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, tilePt, 10);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, tilePt);
+        QCOMPARE(alphaTileTap->property("tapCount").toInt(), 2);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeTileMixed.size());
+        QCOMPARE(backend->path(), home.path());
+
+        // 4. Columns view: Ctrl+double-click in the preview (`inside`) and ancestor columns opens
+        //    exactly one window without changing the source pane's path or selection.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        pane->setProperty("viewMode", "columns");
+        backend->showItem(alpha);
+        QTRY_COMPARE(backend->path(), home.path());
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({alpha}));
+
+        QQuickItem *nestedPreviewRow = nullptr;
+        QTRY_VERIFY(([&] {
+            nestedPreviewRow = findVisibleItem(pane, [&](QQuickItem *item) {
+                return item->property("path").toString() == nested && item->property("isDir").toBool();
+            });
+            if (!nestedPreviewRow || nestedPreviewRow->width() <= 0)
+                return false;
+            const QPointF pt = nestedPreviewRow->mapToScene(QPointF(nestedPreviewRow->width() / 2, nestedPreviewRow->height() / 2));
+            return pt.x() > pane->x() + 200 && pt.x() < window->width() - 10;
+        })());
+        QCoreApplication::processEvents();
+        const QPoint nestedPt = nestedPreviewRow->mapToScene(QPointF(nestedPreviewRow->width() / 2, nestedPreviewRow->height() / 2)).toPoint();
+        expectNewWindow(nested, home.path(), [&] {
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::ControlModifier, nestedPt);
+        });
+        QCOMPARE(backend->path(), home.path());
+        QCOMPARE(backend->folder()->selectedPaths(), QStringList({alpha}));
+
+        // Navigate into Alpha so home is an ancestor column; Ctrl+double-click Beta in ancestor column.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        backend->navigate(alpha);
+        QTRY_COMPARE(backend->path(), alpha);
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({nested}));
+        QQuickItem *betaAncestorRow = nullptr;
+        QTRY_VERIFY((betaAncestorRow = findVisibleItem(pane, [&](QQuickItem *item) {
+            return item->property("path").toString() == beta && item->property("isDir").toBool();
+        })) != nullptr);
+        const QPoint betaPt = betaAncestorRow->mapToScene(QPointF(betaAncestorRow->width() / 2, betaAncestorRow->height() / 2)).toPoint();
+        expectNewWindow(beta, alpha, [&] {
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::ControlModifier, betaPt);
+        });
+        QCOMPARE(backend->path(), alpha);
+        QCOMPARE(backend->folder()->selectedPaths(), QStringList({nested}));
+
+        // Plain click in ancestor column followed immediately by Ctrl+click must NOT open a window.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        const QList<QWindow *> beforeMixed = folioWindows();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, betaPt, 10);
+        QTRY_COMPARE(backend->path(), home.path());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, betaPt);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeMixed.size());
+
+        // 5. FileMenu "Open in New Window" on a folder.
+        backend->showItem(alpha);
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({alpha}));
+        QMetaObject::invokeMethod(pane, "showFileMenu",
+                                  Q_ARG(QVariant, backend->folder()->get(backend->folder()->indexOf("Alpha"))),
+                                  Q_ARG(QVariant, home.path()), Q_ARG(QVariant, QVariant()),
+                                  Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, false));
+        QObject *fileMenu = nullptr;
+        QTRY_VERIFY(([&] {
+            for (QObject *child : pane->children()) {
+                if (child->property("source").toUrl().toString().endsWith("FileMenu.qml")) {
+                    fileMenu = child->property("item").value<QObject *>();
+                    return fileMenu && fileMenu->property("visible").toBool();
+                }
+            }
+            return false;
+        })());
+        QQuickItem *openNewWinItem = nullptr;
+        const int count = fileMenu->property("count").toInt();
+        for (int i = 0; i < count; ++i) {
+            QQuickItem *entry = nullptr;
+            QMetaObject::invokeMethod(fileMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, entry), Q_ARG(int, i));
+            if (entry && entry->property("text").toString() == "Open in New Window") {
+                openNewWinItem = entry;
+                break;
+            }
+        }
+        QVERIFY(openNewWinItem && openNewWinItem->property("shown").toBool());
+        expectNewWindow(alpha, home.path(), [&] {
+            QMetaObject::invokeMethod(openNewWinItem, "triggered");
+        });
+    }
+
+    void pathBarAndSplitPaneOpenInNewWindow()
+    {
+        QTemporaryDir home, state;
+        const QString downloads = home.filePath("Downloads");
+        const QString nested = downloads + "/Nested";
+        QVERIFY(QDir().mkpath(nested));
+        write(downloads + "/alpha.txt", "hello");
+        write(downloads + "/.secret.txt", "hidden");
+        write(nested + "/file.txt", "world");
+
+        Translator translator;
+        Theme theme(state.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {}, state.filePath("folio.conf"));
+        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
+
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins, &places);
+
+        Backend *backend = windows.open(nested);
+        QVERIFY(backend);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        const auto closeMain = qScopeGuard([&] { closeAndFlush(window); });
+        window->setProperty("viewMode", "list");
+        window->resize(1000, 600);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        QTRY_COMPARE(backend->path(), nested);
+
+        auto expectNewWindow = [&](const QString &expectedPath, const QString &sourcePath, const std::function<void()> &trigger) {
+            const QList<QWindow *> before = folioWindows();
+            trigger();
+            QQuickWindow *created = nullptr;
+            QTRY_VERIFY((created = findNewFolioWindow(before)) != nullptr);
+            const auto closeCreated = qScopeGuard([&] { closeAndFlush(created); });
+            QCOMPARE(folioWindows().size(), before.size() + 1);
+            QCOMPARE(windows.latest()->path(), expectedPath);
+            QCOMPARE(backend->path(), sourcePath);
+        };
+
+        // 1. Breadcrumb Ctrl+click and Middle-click open that ancestor in a new window.
+        QQuickItem *downloadsCrumb = nullptr;
+        QTRY_VERIFY((downloadsCrumb = findVisibleItem(window->contentItem(), [&](QQuickItem *item) {
+            return item->property("text").toString() == "Downloads"
+                && item->width() > 0
+                && item->parentItem()
+                && item->parentItem()->x() > 0
+                && item->parentItem()->property("modelData").toMap().value("path").toString() == downloads;
+        })) != nullptr);
+        QCoreApplication::processEvents();
+        const QPoint crumbPt = downloadsCrumb->mapToScene(QPointF(downloadsCrumb->width() / 2, downloadsCrumb->height() / 2)).toPoint();
+        expectNewWindow(downloads, nested, [&] {
+            QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, crumbPt);
+        });
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        expectNewWindow(downloads, nested, [&] {
+            QTest::mouseDClick(window, Qt::MiddleButton, Qt::NoModifier, crumbPt);
+            QTest::qWait(50);
+        });
+
+        // 2. PathBar Ctrl+L field: Ctrl+Return opens typed folder or hidden file (selected)
+        //    in a new window without moving source pane.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QQuickItem *pathField = nullptr;
+        QTRY_VERIFY((pathField = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->hasActiveFocus() && item->inherits("QQuickTextInput");
+        })) != nullptr);
+        pathField->setProperty("text", downloads);
+        expectNewWindow(downloads, nested, [&] {
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        });
+
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY((pathField = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->hasActiveFocus() && item->inherits("QQuickTextInput");
+        })) != nullptr);
+        pathField->setProperty("text", downloads + "/.secret.txt");
+        {
+            const QList<QWindow *> before = folioWindows();
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+            QQuickWindow *created = nullptr;
+            QTRY_VERIFY((created = findNewFolioWindow(before)) != nullptr);
+            const auto closeCreated = qScopeGuard([&] { closeAndFlush(created); });
+            QCOMPARE(windows.latest()->path(), downloads);
+            QVERIFY(windows.latest()->folder()->showHidden());
+            QTRY_COMPARE(windows.latest()->folder()->selectedPaths(), QStringList({downloads + "/.secret.txt"}));
+            QCOMPARE(backend->path(), nested);
+        }
+
+        // 3. Search narrowing: Ctrl+Return opens first match if a folder, and never opens a file in source pane.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        backend->navigate(downloads);
+        QTRY_COMPARE(backend->path(), downloads);
+        QTRY_COMPARE(backend->folder()->rowCount(), 2);
+        QTest::keyClick(window, Qt::Key_N);
+        QTest::keyClick(window, Qt::Key_E);
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_COMPARE(backend->folder()->rowCount(), 1);
+        expectNewWindow(nested, downloads, [&] {
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        });
+
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(backend->folder()->rowCount(), 2);
+        QTest::keyClick(window, Qt::Key_A);
+        QTest::keyClick(window, Qt::Key_L);
+        QTest::keyClick(window, Qt::Key_P);
+        QTRY_COMPARE(backend->folder()->rowCount(), 1);
+        const QList<QWindow *> beforeNarrowFile = folioWindows();
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QTest::qWait(50);
+        QCOMPARE(folioWindows().size(), beforeNarrowFile.size());
+        QCOMPARE(backend->path(), downloads);
+        QTest::keyClick(window, Qt::Key_Escape);
+
+        // 4. Split right pane: Ctrl+Return opens selected dir from the right pane without touching either pane.
+        QMetaObject::invokeMethod(window, "openSplit");
+        QQuickItem *rightPane = nullptr;
+        QTRY_VERIFY((rightPane = window->property("rightPane").value<QQuickItem *>()) != nullptr);
+        auto *rightBackend = rightPane->property("paneBackend").value<Backend *>();
+        QVERIFY(rightBackend);
+        QTRY_COMPARE(rightBackend->path(), downloads);
+        rightBackend->showItem(nested);
+        QTRY_COMPARE(rightBackend->folder()->selectedPaths(), QStringList({nested}));
+        QMetaObject::invokeMethod(rightPane, "focusView");
+        expectNewWindow(nested, downloads, [&] {
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        });
+        QCOMPARE(rightBackend->path(), downloads);
+    }
 };
 
 QTEST_MAIN(UiTests)
