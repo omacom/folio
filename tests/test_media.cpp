@@ -1,5 +1,6 @@
 #include "test_helpers.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QImage>
 #include <QImageReader>
@@ -17,6 +18,50 @@
 #include <sys/stat.h>
 
 #include "previewer.h"
+
+namespace {
+
+void writeThreeMf(const QString &path, const QMap<QString, QByteArray> &parts, bool zip64 = false)
+{
+    QTemporaryDir package;
+    QVERIFY(package.isValid());
+    for (auto part = parts.cbegin(); part != parts.cend(); ++part) {
+        const QString file = package.filePath(part.key());
+        QVERIFY(QDir().mkpath(QFileInfo(file).absolutePath()));
+        write(file, part.value());
+    }
+    QStringList args{"--format", "zip"};
+    if (zip64)
+        args << "--options" << "zip:zip64";
+    args << "-cf" << path << "-C" << package.path() << parts.keys();
+    QProcess tar;
+    tar.start("bsdtar", args);
+    QVERIFY2(tar.waitForFinished() && tar.exitCode() == 0, tar.readAllStandardError().constData());
+}
+
+QByteArray encodedImage(int w, int h, const QColor &color, const char *format)
+{
+    QImage img(w, h, QImage::Format_RGB32);
+    img.fill(color);
+    QByteArray bytes;
+    QBuffer buf(&bytes);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, format);
+    return bytes;
+}
+
+QByteArray threeMfRels(const QByteArray &thumbTarget)
+{
+    QByteArray xml = R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                     R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">)"
+                     R"(<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>)";
+    if (!thumbTarget.isEmpty())
+        xml += R"(<Relationship Target=")" + thumbTarget + R"(" Id="rel1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>)";
+    xml += "</Relationships>";
+    return xml;
+}
+
+} // namespace
 
 class MediaTests : public FolioTestBase {
     Q_OBJECT
@@ -3012,6 +3057,118 @@ private slots:
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QCOMPARE(host->property("inTrashCalls").toInt(), 0);
     }
+
+    void thumbnailsReadEmbedded3mfCovers()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray png = encodedImage(240, 180, Qt::red, "PNG");
+        const QString part = dir.filePath("bracket.3mf");
+        writeThreeMf(part, {{"_rels/.rels", threeMfRels("/Auxiliaries/.thumbnails/cover.png")},
+                           {"Auxiliaries/.thumbnails/cover.png", png}}, true);
+
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        const QImage small = thumbnails.load(part, "model/3mf", 128);
+        QCOMPARE(small.size(), QSize(128, 96));
+        QCOMPARE(small.pixelColor(10, 10), QColor(Qt::red));
+        QCOMPARE(thumbnails.load(part, "model/3mf", 1024).size(), QSize(240, 180));
+        QVERIFY(QFileInfo::exists(dir.filePath("cache/normal/" + Thumbnails::cacheKey(part))));
+
+        const QString relative = dir.filePath("relative.3mf");
+        writeThreeMf(relative, {{"_RELS/.RELS", threeMfRels("metadata/my%20%5Bcover%5D.jpg")},
+                               {"Metadata/My [Cover].JPG", encodedImage(60, 90, Qt::blue, "JPEG")}});
+        QCOMPARE(thumbnails.load(relative, "model/3mf", 128).size(), QSize(60, 90));
+
+        const QString external = dir.filePath("external.png");
+        write(external, encodedImage(64, 48, Qt::green, "PNG"));
+        const QString thumbDir = dir.filePath("thumbnailers");
+        QVERIFY(QDir().mkpath(thumbDir));
+        write(thumbDir + "/custom-3mf.thumbnailer",
+              "[Thumbnailer Entry]\nExec=/bin/cp \"" + external.toUtf8() + "\" %o\nMimeType=model/3mf;\n");
+        Thumbnails withExternal(dir.filePath("external-cache"), {thumbDir});
+        const QImage chosen = withExternal.load(part, "model/3mf", 128);
+        QCOMPARE(chosen.size(), QSize(64, 48));
+        QCOMPARE(chosen.pixelColor(4, 4), QColor(Qt::green));
+    }
+
+    void thumbnailsFallBackWhen3mfCoverUnavailable()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        const auto failure = [&](const QString &file) {
+            return QFileInfo::exists(dir.filePath("cache/fail/folio/" + Thumbnails::cacheKey(file)));
+        };
+
+        const QString bare = dir.filePath("bare.3mf");
+        writeThreeMf(bare, {{"_rels/.rels", threeMfRels({})}});
+        QVERIFY(thumbnails.load(bare, "model/3mf", 128).isNull());
+        QVERIFY(failure(bare));
+
+        const QString oversized = dir.filePath("oversized.3mf");
+        const QByteArray cover = encodedImage(120, 90, Qt::red, "PNG");
+        const QByteArray rels = threeMfRels("/cover.png") + "<!--" + QByteArray(256 * 1024, 'x') + "-->";
+        writeThreeMf(oversized, {{"_rels/.rels", rels}, {"cover.png", cover}});
+        QVERIFY(thumbnails.load(oversized, "model/3mf", 128).isNull());
+        QVERIFY(failure(oversized));
+
+        const QString cancelled = dir.filePath("cancelled.3mf");
+        writeThreeMf(cancelled, {{"_rels/.rels", threeMfRels("/cover.png")}, {"cover.png", cover}});
+        const QString pidFile = dir.filePath("bsdtar.pid");
+        const QString hangTar = dir.filePath("bsdtar");
+        write(hangTar, "#!/bin/sh\n/bin/sleep 10 &\nprintf '%s\\n' \"$!\" > \"$FOLIO_TEST_ARCHIVE_PID\"\nwait\n");
+        QVERIFY(QFile::setPermissions(hangTar, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto restorePath = pathAt(dir.path());
+        const auto pidEnv = envGuard("FOLIO_TEST_ARCHIVE_PID", pidFile);
+        pid_t child = 0;
+        const auto cleanup = qScopeGuard([&] {
+            if (child > 0 && !ended(child))
+                ::kill(child, SIGKILL);
+        });
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const QImage stopped = thumbnails.load(cancelled, "model/3mf", 128, [&] {
+            if (!child)
+                child = contents(pidFile).trimmed().toInt();
+            return child > 0;
+        });
+        QVERIFY(child > 0);
+        QVERIFY2(elapsed.elapsed() < 2000, "Cancellation waited for the archive watchdog");
+        QTRY_VERIFY_WITH_TIMEOUT(ended(child), 1000);
+        QVERIFY(stopped.isNull());
+        QVERIFY(!failure(cancelled));
+    }
+
+    void thumbnailsShow3mfCoverInRowsAndPreviewPane()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString withCover = dir.filePath("bracket.3mf"), withoutCover = dir.filePath("bare.3mf");
+        writeThreeMf(withCover, {{"_rels/.rels", threeMfRels("/cover.png")},
+                                {"cover.png", encodedImage(240, 180, Qt::red, "PNG")}});
+        writeThreeMf(withoutCover, {{"_rels/.rels", threeMfRels({})}});
+        const auto dataDirs = envGuard("XDG_DATA_DIRS", dir.filePath("none"));
+        FolioWindowFixture ui(dir.path(), dir.path(), "columns", QSize(1400, 800), 2);
+        QVERIFY(ui.ready);
+        ui.backend->showItem(withCover);
+
+        QTRY_VERIFY(findVisibleItem(ui.pane, [&](QQuickItem *item) {
+            return item->inherits("QQuickImage") && item->parentItem()->objectName() == "picture"
+                   && item->property("source").toUrl().toString().contains("bracket.3mf")
+                   && item->property("implicitWidth").toInt() == 128;
+        }));
+        QTRY_VERIFY(findVisibleItem(ui.pane, [&](QQuickItem *item) {
+            return item->inherits("QQuickImage")
+                   && item->property("source").toUrl().toString().startsWith("image://thumb/1024/")
+                   && item->property("implicitWidth").toInt() == 240
+                   && item->property("implicitHeight").toInt() == 180;
+        }));
+        ui.backend->showItem(withoutCover);
+        QTRY_VERIFY(findVisibleItem(ui.pane, [](QQuickItem *item) {
+            return item->objectName() == "heroGlyph" && item->property("name").toString() == "file";
+        }));
+    }
+
 };
 
 QTEST_MAIN(MediaTests)

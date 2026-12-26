@@ -98,6 +98,10 @@ public:
     // it's called off the UI thread.
     static QString archiveNames(const QString &path, int shown = 500, bool *ok = nullptr,
                                 const std::function<bool()> &stop = {});
+    // Reads a single archive member to memory, capped at `limit` bytes.
+    // Like archiveNames(), this waits on bsdtar off the UI thread.
+    static QByteArray archiveMember(const QString &path, const QString &member, qsizetype limit,
+                                    const std::function<bool()> &stop);
     // The opening part of a text file, ending at a line when there's more,
     // or nothing when it looks binary. Laying out text takes the UI thread
     // about a third of a millisecond per KB, so the preview reads 128 KB.
