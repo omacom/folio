@@ -3295,6 +3295,15 @@ private slots:
         QVERIFY(grid->property("columns").toInt() > columns);
         QTest::keyClick(f.window, Qt::Key_2, Qt::ControlModifier);
         QTRY_COMPARE(f.pane->property("viewZoom").toReal(), 0.75);
+        QTest::keyClick(f.window, Qt::Key_Minus, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("zoom").toReal(), 0.375);
+        QTest::keyClick(f.window, Qt::Key_1, Qt::ControlModifier);
+        QTRY_COMPARE(f.pane->property("viewMode").toString(), QStringLiteral("columns"));
+        const QPoint wheelPos(350, 200);
+        QWheelEvent ctrlDown(wheelPos, f.window->mapToGlobal(wheelPos), QPoint(), QPoint(0, -120),
+                             Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QGuiApplication::sendEvent(f.window, &ctrlDown);
+        QCOMPARE(f.pane->property("zoom").toReal(), 0.375);
         QTest::keyClick(f.window, Qt::Key_3, Qt::ControlModifier);
         QTRY_COMPARE(f.pane->property("viewZoom").toReal(), 0.375);
         QTest::keyClick(f.window, Qt::Key_0, Qt::ControlModifier);
@@ -3307,6 +3316,95 @@ private slots:
         QTRY_VERIFY(f.sidebar->isVisible());
         QTRY_COMPARE(f.pane->width(), dockedWidth);
         QVERIFY(!button->isVisible());
+    }
+
+    void compactSidebarAcceptsFileDrags()
+    {
+        QTemporaryDir dir;
+        for (const char *name : {"Alpha", "Beta", "Gamma", "Documents"})
+            QVERIFY(QDir(dir.path()).mkdir(name));
+        const QString sourcePath = dir.filePath("notes.txt");
+        const QString destination = dir.filePath("Documents");
+        write(sourcePath, "sidebar drop");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("grid"), QSize(1100, 600), 5);
+        QVERIFY(f.ready);
+        auto *button = f.pane->findChild<QQuickItem *>("sidebarButton");
+        QVERIFY(button);
+        f.window->resize(700, 600);
+        QTRY_VERIFY(button->isVisible());
+        QTRY_VERIFY(!f.sidebar->isVisible());
+        clickItem(f.window, button);
+        QTRY_VERIFY(f.sidebar->isVisible());
+
+        // An open sidebar must leave the exposed file tiles draggable.
+        QQuickItem *tile = nullptr;
+        QTRY_VERIFY((tile = findVisibleItem(f.pane, [&](QQuickItem *item) {
+            return item->property("path").toString() == sourcePath && item->property("dragImage").isValid();
+        })));
+        QObject *handler = nullptr;
+        for (QObject *child : tile->findChildren<QObject *>()) {
+            if (child->inherits("QQuickDragHandler")) {
+                handler = child;
+                break;
+            }
+        }
+        QVERIFY(handler);
+        QSignalSpy started(handler, SIGNAL(activeChanged()));
+        QVERIFY(started.isValid());
+        const QPoint start = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2)).toPoint();
+        QVERIFY(start.x() > f.sidebar->width());
+        QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(f.window, start + QPoint(30, 0));
+        QTest::mouseMove(f.window, start + QPoint(60, 0));
+        QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, start + QPoint(60, 0));
+        QVERIFY(!started.isEmpty());
+        QTRY_VERIFY(f.sidebar->isVisible());
+        clickItem(f.window, button);
+        QTRY_VERIFY(!f.sidebar->isVisible());
+
+        // An ongoing drag over the button reveals the drop targets.
+        QMimeData data;
+        data.setUrls({QUrl::fromLocalFile(sourcePath)});
+        const auto center = [](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+        };
+        QDragEnterEvent enter(center(button), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(f.window, &enter);
+        QVERIFY(enter.isAccepted());
+        QTRY_VERIFY(f.sidebar->isVisible());
+        QQuickItem *place = nullptr;
+        QTRY_VERIFY((place = findVisibleItem(f.sidebar, [&](QQuickItem *item) {
+            return item->property("dropPath").toString() == destination;
+        })));
+        const QPointF at = center(place);
+        QDragMoveEvent move(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(f.window, &move);
+        QVERIFY(move.isAccepted());
+        QDropEvent drop(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(f.window, &drop);
+        QVERIFY(drop.isAccepted());
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("Documents/notes.txt")));
+
+        QTemporaryDir other;
+        QVERIFY(other.isValid());
+        data.setUrls({QUrl::fromLocalFile(other.path())});
+        const QPointF margin = f.sidebar->mapToScene(QPointF(5, 100));
+        QDragEnterEvent pinEnter(margin, Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(f.window, &pinEnter);
+        QVERIFY(pinEnter.isAccepted());
+        QQuickItem *pinLabel = nullptr;
+        QTRY_VERIFY((pinLabel = findVisibleItem(f.sidebar, [](QQuickItem *item) {
+            return item->property("text").toString() == QStringLiteral("Drop to pin");
+        })));
+        QTRY_VERIFY(center(pinLabel).y() > at.y() + place->height() / 2);
+        const QPointF pinAt = center(pinLabel);
+        QDragMoveEvent pinMove(pinAt, Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(f.window, &pinMove);
+        QVERIFY(pinMove.isAccepted());
+        QDropEvent pin(pinAt, Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(f.window, &pin);
+        QVERIFY(pin.isAccepted());
+        QTRY_VERIFY(f.places.isPinned(other.path()));
     }
 
     void renameDialogShieldsTilesUnderneathFromMouseDrag()
