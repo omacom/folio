@@ -421,7 +421,9 @@ void Backend::open(const QString &path) {
         return;
     }
     // The desktop's default app for the type, or for the nearest type it
-    // belongs to.
+    // belongs to; on a slow mount, once the file's been fetched.
+    if (m_fileOps && m_fileOps->openWhenRead(path))
+        return;
     if (const QString problem = FileOps::openInDefaultApp(path); !problem.isEmpty())
         setMessage(problem);
 }
@@ -715,6 +717,8 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             return; // The selection moved on while this was read.
         details.insert(watcher->result());
         const bool isArchive = Previewer::listsArchive(details.value("mime", mime).toString());
+        if (isArchive && !hasCachedText)
+            details.insert("listingArchive", true);
         if (isArchive && hasCachedText) {
             details.insert("text", cachedText);
             details.insert("archiveListed", true);
@@ -742,6 +746,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             if (generation != *m_describing)
                 return;
             const auto [text, ok] = names->result();
+            m_details.remove("listingArchive");
             m_details.insert("text", text);
             if (ok)
                 m_details.insert("archiveListed", true);
@@ -836,6 +841,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             }
         }
         if (resolvedKind == "image") {
+            FileOps::fetchHead(path);
             QImageReader reader(path);
             reader.setAutoTransform(true);
             // A decoder that throws (LibRaw, #164) leaves the size unknown,

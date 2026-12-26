@@ -398,6 +398,11 @@ FocusScope {
         wrapMode: Text.Wrap
         color: theme.secondaryForeground
     }
+    component ColumnLoading: LoadingNotice {
+        x: LayoutMirroring.enabled ? view.columnWidth - width - nameInset : nameInset
+        y: 8
+        readonly property int nameInset: 14 + Math.round(20 * view.zoom * theme.textScale) + 12
+    }
 
     // Catches the second tap of a cross-column double-click if Tap 1
     // scrolled the promoted column far enough to expose blank viewport
@@ -606,6 +611,11 @@ FocusScope {
                         : backend.folder.query || backend.folder.narrow ? qsTr("No matches")
                         : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("Empty")
                 }
+                // A folder slow to list (a cloud mount) shows it's working.
+                ColumnLoading {
+                    active: here.count === 0 && backend.folder.loading && backend.folder.query.length === 0
+                            && backend.folder.error.length === 0
+                }
             }
             Separator { }
 
@@ -655,6 +665,9 @@ FocusScope {
                 ColumnEmpty {
                     visible: inside.count === 0 && !inside.model.loading
                     text: inside.model.error.length > 0 ? inside.model.error : qsTr("Empty")
+                }
+                ColumnLoading {
+                    active: inside.count === 0 && inside.model.loading && inside.model.error.length === 0
                 }
             }
 
