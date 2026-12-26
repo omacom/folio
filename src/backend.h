@@ -69,6 +69,8 @@ public:
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
+    // Whether a new pane shows hidden files: the last Ctrl+H, remembered.
+    static bool showHiddenDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
@@ -76,6 +78,7 @@ public:
     Q_INVOKABLE void chooseSort(const QString &sort);
     bool foldersFirst() const { return m_folder.foldersFirst(); }
     Q_INVOKABLE void setFoldersFirst(bool foldersFirst);
+    Q_INVOKABLE void setShowHidden(bool show);
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }

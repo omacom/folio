@@ -1780,7 +1780,7 @@ private slots:
             burnTargets: () => [], canSetExecutable: () => false, executable: () => false,
             canExtract: () => false, openWith: () => {}, defaultAppName: () => "", open: () => {}
         }))");
-        const QJSValue backend = engine.evaluate("({ path: '/home/x', details: {}, folder: { showHidden: false } })");
+        const QJSValue backend = engine.evaluate("({ path: '/home/x', details: {}, folder: { showHidden: false }, setShowHidden: () => {} })");
         const QJSValue plugins = engine.evaluate("({ actionsFor: () => [] })");
         const QJSValue places = engine.evaluate("({ isPinned: () => false, hiddenFromHome: () => false })");
         engine.rootContext()->setContextProperty("fileOps", QVariant::fromValue(fileOps));
@@ -5675,8 +5675,10 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_H, Qt::ControlModifier);
         QTRY_VERIFY(f.backend->folder()->showHidden());
         QTRY_COMPARE(f.backend->folder()->count(), 4);
+        QVERIFY(Backend::showHiddenDefault());
         QTest::keyClick(f.window, Qt::Key_H, Qt::ControlModifier);
         QTRY_VERIFY(!f.backend->folder()->showHidden());
+        QVERIFY(!Backend::showHiddenDefault());
         QTRY_COMPARE(f.backend->folder()->count(), 3);
 
         // 4. Help button (?) toggles helpVisible and restores pane focus on dismiss.
@@ -5688,6 +5690,26 @@ private slots:
         QTRY_VERIFY(!f.window->property("helpVisible").toBool());
         QTRY_VERIFY(f.pane->hasActiveFocus());
         QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+    }
+
+    void splitShowsHiddenFilesAsThePaneSplitFrom()
+    {
+        // As the view and zoom are, not as last remembered.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("a.txt"), "x");
+        write(dir.filePath(".hidden"), "x");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1200, 640), 1);
+        QVERIFY(f.ready);
+        f.leftBackend->folder()->setShowHidden(true);
+        QTRY_COMPARE(f.leftBackend->folder()->count(), 2);
+        QVERIFY(QMetaObject::invokeMethod(f.window, "openSplit"));
+        auto *right = f.window->property("rightPane").value<QQuickItem *>();
+        QVERIFY(right);
+        auto *rightBackend = right->property("paneBackend").value<Backend *>();
+        QVERIFY(rightBackend);
+        QVERIFY(rightBackend->folder()->showHidden());
+        QTRY_COMPARE(rightBackend->folder()->count(), 2);
     }
 
     void sortSaidStaysInsideANarrowPane()
