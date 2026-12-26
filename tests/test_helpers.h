@@ -720,6 +720,7 @@ protected slots:
         // No test ever reaches the real udisks, which would change real disks.
         fakeDisks({});
         Backend::setSettingsFile(settings.filePath("folio.conf"));
+        FolderModel::setFavoritesFile(settings.filePath("favorites"));
         // Nor the desktop's notifications: what would be shown is kept.
         Notifications::setSender([this](const Notifications::Note &note) {
             notes << note;
@@ -737,6 +738,7 @@ protected slots:
         QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         Backend::setSettingsFile(slotConfig->filePath("folio.conf"));
+        FolderModel::setFavoritesFile(slotConfig->filePath("favorites"));
         const QString settingsPath = QSettings().fileName();
         QVERIFY2(settingsPath.startsWith(slotConfig->path() + '/'), qPrintable(settingsPath));
         QVERIFY(settingsPath != lastSlotSettingsPath);
@@ -760,6 +762,7 @@ protected slots:
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
         setUserSettingsDir(settings.path());
         Backend::setSettingsFile(settings.filePath("folio.conf"));
+        FolderModel::setFavoritesFile(settings.filePath("favorites"));
         slotConfig.reset();
     }
 

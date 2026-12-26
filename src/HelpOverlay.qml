@@ -70,6 +70,7 @@ Rectangle {
             [qsTr("Delete permanently (asks first)"), [["Shift", "Delete"]]],
             [qsTr("Undo / redo"), [["Ctrl", "Z"], ["Ctrl", "Shift", "Z"]]],
             [qsTr("Pin or unpin the folder"), [["Ctrl", "P"]]],
+            [qsTr("Favorite or unfavorite folders"), [["Ctrl", "D"]]],
             [qsTr("Everything else"), [["~" + qsTr("right-click")], ["Alt", "⏎"]]],
             [qsTr("Stop the work under way"), [["Escape"]]],
             [qsTr("Clear what waits behind it"), [["Shift", "Escape"]]]

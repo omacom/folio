@@ -24,6 +24,7 @@ Item {
     required property var size
     required property var modified
     required property bool selected
+    property bool favorite: false
 
     property bool current: false
     // The keyboard's cursor on an item that isn't selected (moved there with
@@ -257,18 +258,36 @@ Item {
     Component {
         id: folderArt
 
-        Shape {
+        Item {
             width: 128
             height: 92
-            preferredRendererType: Shape.CurveRenderer
-            ShapePath {
-                fillColor: tile.current || tile.dropLit ? Qt.tint(theme.folderFill, Qt.alpha(theme.accent, 0.3))
-                    : tile.pointerHovered ? Qt.tint(theme.folderFill, Qt.alpha(theme.foreground, 0.06))
-                    : theme.folderFill
-                strokeColor: tile.current || tile.showCursor || tile.dropLit ? theme.accent : "transparent"
-                strokeWidth: tile.dropLit ? 2.5 : tile.current ? 1.5 : 1
-                joinStyle: tile.iconRadius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin
-                PathSvg { path: tile.folderPath(tile.iconRadius) }
+
+            Shape {
+                anchors.fill: parent
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    fillColor: tile.current || tile.dropLit ? Qt.tint(theme.folderFill, Qt.alpha(theme.accent, 0.3))
+                        : tile.pointerHovered ? Qt.tint(theme.folderFill, Qt.alpha(theme.foreground, 0.06))
+                        : theme.folderFill
+                    strokeColor: tile.current || tile.showCursor || tile.dropLit ? theme.accent : "transparent"
+                    strokeWidth: tile.dropLit ? 2.5 : tile.current ? 1.5 : 1
+                    joinStyle: tile.iconRadius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin
+                    PathSvg { path: tile.folderPath(tile.iconRadius) }
+                }
+            }
+
+            Glyph {
+                objectName: "favoriteStar"
+                visible: tile.favorite
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: 16
+                anchors.rightMargin: 14
+                name: "star"
+                size: 16
+                scaled: false
+                color: tile.cut ? theme.secondaryForeground : theme.accent
+                fill: tile.cut ? "transparent" : Qt.alpha(theme.accent, 0.25)
             }
         }
     }
