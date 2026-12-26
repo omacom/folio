@@ -5,6 +5,8 @@
 #include <QPointer>
 #include <QQmlComponent>
 
+#include "spellcheck.h"
+
 class Backend;
 class FileOps;
 class Places;
@@ -73,4 +75,6 @@ private:
     // Panes queued for deleteLater(), tracked so ~Windows() can destroy any
     // still alive before the QQmlEngine unwinds.
     QList<QPointer<QObject>> m_releasing;
+    // Shared by every pane: spelling for rename and search fields.
+    SpellCheck m_spellCheck;
 };
