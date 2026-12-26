@@ -49,6 +49,16 @@ Item {
 
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
+    Accessible.role: Accessible.ListItem
+    Accessible.name: row.name
+    Accessible.description: row.isDir ? qsTr("Folder") : ""
+    Accessible.selectable: true
+    Accessible.selected: row.selected
+    Accessible.onPressAction: {
+        row.tapScenePosition = null
+        row.clicked(Qt.NoModifier)
+    }
+
     readonly property int metaWidth: Math.round(96 * theme.textScale)
     readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
     readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12
@@ -235,10 +245,15 @@ Item {
         if (hover.hovered)
             dragPicture.capture(row)
     }
-    readonly property point tapScenePosition: tap.point.scenePosition
+    // Where the click was, or null for a press from a screen reader, which
+    // has no place and so is never half of a double-click.
+    property var tapScenePosition: null
     TapHandler {
         id: tap
-        onTapped: row.clicked(tap.point.modifiers)
+        onTapped: {
+            row.tapScenePosition = tap.point.scenePosition
+            row.clicked(tap.point.modifiers)
+        }
         onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) row.activated()
     }
 
