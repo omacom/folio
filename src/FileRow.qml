@@ -41,7 +41,7 @@ Item {
     // The pane's size step: the row's height and picture grow with it, the
     // name and details don't, as with the grid's tiles.
     property real zoom: 1
-    readonly property int picture: Math.round(20 * zoom * theme.textScale)
+    readonly property int picture: columns.picture
 
     signal clicked(int modifiers)
     signal activated()
@@ -49,17 +49,22 @@ Item {
 
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
-    readonly property int metaWidth: Math.round(96 * theme.textScale)
-    readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
-    readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12
-    readonly property int minWidthForSize: leadingWidth + 120 + (12 + metaWidth) + 14
-    readonly property int minWidthForDate: minWidthForSize + (24 + metaWidth)
-
-    // The name always gets room: in a narrow window the date goes first,
-    // then the size. (The icon says what kind a file is; there's no column
-    // for it.)
-    readonly property bool showDate: detailed && width >= Math.max(Math.round(480 * theme.textScale), minWidthForDate)
-    readonly property bool showSize: detailed && width >= Math.max(Math.round(380 * theme.textScale), minWidthForSize)
+    // Its columns, laid out as the sort arrows over the list are.
+    RowColumns {
+        id: columns
+        width: row.width
+        tree: row.tree
+        depth: row.depth
+        zoom: row.zoom
+        detailed: row.detailed
+    }
+    readonly property int metaWidth: columns.metaWidth
+    readonly property int leadingInset: columns.leadingInset
+    readonly property int leadingWidth: columns.leadingWidth
+    readonly property int minWidthForSize: columns.minWidthForSize
+    readonly property int minWidthForDate: columns.minWidthForDate
+    readonly property bool showDate: columns.showDate
+    readonly property bool showSize: columns.showSize
 
     readonly property string glyph: Format.itemGlyph(row)
 
