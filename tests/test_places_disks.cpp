@@ -3856,6 +3856,218 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
     }
+
+    void readMountEntriesAndUnprobedPathClassification()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+#if GLIB_CHECK_VERSION(2, 82, 0)
+        const QString mountInfoPath = temp.filePath("mountinfo");
+        write(mountInfoPath,
+              "35 2 0:32 / / rw,noatime shared:1 - btrfs /dev/mapper/root rw\n"
+              "102 35 0:85 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+              "103 35 0:86 / /mnt/rclone\\040drive rw - fuse.rclone onedrive: rw\n"
+              "104 35 0:87 / /mnt/auto rw - autofs systemd-1 rw\n"
+              "105 35 0:88 / /mnt/auto-mounted rw - autofs systemd-1 rw\n"
+              "106 105 8:1 / /mnt/auto-mounted rw - ext4 /dev/sdb1 rw\n"
+              "107 35 0:89 / /mnt/net rw - cifs //nas/share rw\n"
+              "108 107 8:2 / /mnt/net/local rw - ext4 /dev/sdc1 rw\n"
+              "109 35 8:3 / /mnt/ntfs rw - fuseblk /dev/sdd1 rw\n");
+
+        const QList<Places::MountEntry> mounts = Places::readMountEntries(mountInfoPath);
+        QVERIFY(!mounts.isEmpty());
+        auto hasMount = [&](const QString &root, const QString &type) {
+            return std::any_of(mounts.cbegin(), mounts.cend(), [&](const Places::MountEntry &m) {
+                return m.root == root && m.type == type;
+            });
+        };
+        QVERIFY(hasMount(QStringLiteral("/mnt/rclone drive"), QStringLiteral("fuse.rclone")));
+        QVERIFY(hasMount(QStringLiteral("/mnt/auto"), QStringLiteral("autofs")));
+        QVERIFY(hasMount(QStringLiteral("/mnt/ntfs"), QStringLiteral("fuseblk")));
+#else
+        const QList<Places::MountEntry> mounts{
+            {QStringLiteral("/mnt/rclone drive"), QStringLiteral("fuse.rclone")},
+            {QStringLiteral("/mnt/auto"), QStringLiteral("autofs")},
+            {QStringLiteral("/mnt/auto-mounted"), QStringLiteral("autofs")},
+            {QStringLiteral("/mnt/auto-mounted"), QStringLiteral("ext4")},
+            {QStringLiteral("/mnt/net"), QStringLiteral("cifs")},
+            {QStringLiteral("/mnt/net/local"), QStringLiteral("ext4")},
+            {QStringLiteral("/mnt/ntfs"), QStringLiteral("fuseblk")},
+        };
+#endif
+
+        const QString gvfsRoot = QStringLiteral("/run/user/1000/gvfs");
+        const QString gvfsSmb = gvfsRoot + QStringLiteral("/smb-share:server=nas,share=media");
+
+        // GVfs SMB paths are recognized from Mounter::root() even with an empty mount table.
+        QVERIFY(Places::isUnprobedPath(gvfsSmb, {}, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(gvfsSmb + QStringLiteral("/Photos"), {}, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(QStringLiteral("/run/user/1000/gvfs2/dir"), {}, gvfsRoot));
+
+        // fuse.rclone, autofs, cifs, stacked local-over-autofs, nested local, and fuseblk.
+        QVERIFY(Places::isUnprobedPath(QStringLiteral("/mnt/rclone drive"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(QStringLiteral("/mnt/rclone drive/Docs"), mounts, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(QStringLiteral("/mnt/rclone drive2/Docs"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(QStringLiteral("/mnt/auto"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(QStringLiteral("/mnt/auto/share"), mounts, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(QStringLiteral("/mnt/auto-mounted/dir"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(QStringLiteral("/mnt/net/share"), mounts, gvfsRoot));
+        // The local mount is reached through CIFS, so its path cannot be resolved safely.
+        QVERIFY(Places::isUnprobedPath(QStringLiteral("/mnt/net/local/link"), mounts, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(QStringLiteral("/mnt/ntfs/dir"), mounts, gvfsRoot));
+
+        // Local symlinks are resolved locally without touching remote targets.
+        QVERIFY(QDir(temp.path()).mkpath("local-dir"));
+        QVERIFY(QDir(temp.path()).mkpath("sub"));
+        write(temp.filePath("local-file.txt"), "hello");
+        QCOMPARE(::symlink(QFile::encodeName(gvfsSmb).constData(),
+                           QFile::encodeName(temp.filePath("link-to-gvfs")).constData()), 0);
+        QCOMPARE(::symlink("link-to-gvfs",
+                           QFile::encodeName(temp.filePath("hop-to-gvfs")).constData()), 0);
+        QCOMPARE(::symlink("../link-to-gvfs",
+                           QFile::encodeName(temp.filePath("sub/rel-to-gvfs")).constData()), 0);
+        QCOMPARE(::symlink("/mnt/rclone drive/Docs",
+                           QFile::encodeName(temp.filePath("link-to-rclone")).constData()), 0);
+        QCOMPARE(::symlink("/mnt/auto",
+                           QFile::encodeName(temp.filePath("link-to-autofs")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(temp.filePath("local-dir")).constData(),
+                           QFile::encodeName(temp.filePath("link-to-local-dir")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(temp.filePath("local-file.txt")).constData(),
+                           QFile::encodeName(temp.filePath("link-to-local-file")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(temp.filePath("does-not-exist")).constData(),
+                           QFile::encodeName(temp.filePath("broken-local")).constData()), 0);
+        QCOMPARE(::symlink("loop-b", QFile::encodeName(temp.filePath("loop-a")).constData()), 0);
+        QCOMPARE(::symlink("loop-a", QFile::encodeName(temp.filePath("loop-b")).constData()), 0);
+
+        QVERIFY(Places::isUnprobedPath(temp.filePath("link-to-gvfs"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(temp.filePath("hop-to-gvfs"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(temp.filePath("sub/rel-to-gvfs"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(temp.filePath("link-to-rclone"), mounts, gvfsRoot));
+        QVERIFY(Places::isUnprobedPath(temp.filePath("link-to-autofs"), mounts, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(temp.filePath("link-to-local-dir"), mounts, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(temp.filePath("link-to-local-file"), mounts, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(temp.filePath("broken-local"), mounts, gvfsRoot));
+        QVERIFY(!Places::isUnprobedPath(temp.filePath("loop-a"), mounts, gvfsRoot));
+    }
+
+    void remotePinsAndHomeSymlinksStayNavigableWithoutProbing()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        for (const char *dir : {"Work", "Extra/local-pin"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        write(home.filePath("notes.txt"), "not a folder");
+        write(home.filePath("Extra/local-file"), "not a folder");
+
+        const QString gvfsRoot = Mounter::root();
+        const QString gvfsSmb = gvfsRoot + QStringLiteral("/smb-share:server=nas,share=media");
+        const QString gvfsPhotos = gvfsSmb + QStringLiteral("/Photos");
+        const QString rcloneMount = home.filePath("Extra/rclone-mount");
+        const QString rcloneProjects = rcloneMount + QStringLiteral("/Projects");
+        const QString autofsRoot = home.filePath("Extra/autofs-root");
+
+        // Symlinks in Home: local dir, local file, broken, loop, remote GVfs/rclone/autofs, and hidden.
+        QCOMPARE(::symlink(QFile::encodeName(home.filePath("Extra/local-pin")).constData(),
+                           QFile::encodeName(home.filePath("LocalDirLink")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(home.filePath("Extra/local-file")).constData(),
+                           QFile::encodeName(home.filePath("LocalFileLink")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(home.filePath("Extra/missing")).constData(),
+                           QFile::encodeName(home.filePath("BrokenLink")).constData()), 0);
+        QCOMPARE(::symlink("LoopB", QFile::encodeName(home.filePath("LoopA")).constData()), 0);
+        QCOMPARE(::symlink("LoopA", QFile::encodeName(home.filePath("LoopB")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(gvfsSmb).constData(),
+                           QFile::encodeName(home.filePath("NasLink")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(rcloneProjects).constData(),
+                           QFile::encodeName(home.filePath("RcloneLink")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(autofsRoot).constData(),
+                           QFile::encodeName(home.filePath("AutofsLink")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(gvfsSmb).constData(),
+                           QFile::encodeName(home.filePath(".HiddenNas")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(gvfsPhotos).constData(),
+                           QFile::encodeName(home.filePath("Extra/pinned-gvfs-link")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(home.filePath("Extra/local-pin")).constData(),
+                           QFile::encodeName(home.filePath("Extra/pinned-local-dir-link")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(home.filePath("Extra/local-file")).constData(),
+                           QFile::encodeName(home.filePath("Extra/pinned-local-file-link")).constData()), 0);
+        QCOMPARE(::symlink(QFile::encodeName(home.filePath("Extra/missing-local")).constData(),
+                           QFile::encodeName(home.filePath("Extra/pinned-broken-link")).constData()), 0);
+
+        const QList<Places::MountEntry> mounts{
+            {QStringLiteral("/"), QStringLiteral("btrfs")},
+            {rcloneMount, QStringLiteral("fuse.rclone")},
+            {autofsRoot, QStringLiteral("autofs")},
+        };
+
+        QStringList homeNames = Places::homeDirectoryNames(home.path(), mounts, gvfsRoot);
+        homeNames.sort();
+        QCOMPARE(homeNames, QStringList({"AutofsLink", "Extra", "LocalDirLink", "NasLink", "RcloneLink", "Work"}));
+
+        const auto bookmark = [](const QString &path, const QString &label = {}) {
+            return FolioBookmark{QString::fromLatin1(QUrl::fromLocalFile(path).toEncoded()), path, label};
+        };
+        const QList<FolioBookmark> entries{
+            bookmark(gvfsSmb, QStringLiteral("NAS Media")),
+            bookmark(gvfsPhotos),
+            bookmark(home.filePath("Extra/pinned-gvfs-link"), QStringLiteral("Photos Link")),
+            bookmark(rcloneProjects, QStringLiteral("OneDrive")),
+            bookmark(autofsRoot, QStringLiteral("AutoFS")),
+            bookmark(home.filePath("Extra/local-pin"), QStringLiteral("Local")),
+            bookmark(home.filePath("Extra/pinned-local-dir-link"), QStringLiteral("Local Dir Link")),
+            bookmark(home.filePath("Extra/pinned-local-file-link"), QStringLiteral("Local File Link")),
+            bookmark(home.filePath("Extra/pinned-broken-link"), QStringLiteral("Broken Link")),
+            bookmark(home.filePath("Extra/missing-local"), QStringLiteral("Missing")),
+            bookmark(home.filePath("Extra/local-file"), QStringLiteral("File")),
+        };
+        const QVariantList pins = Places::pinnedBookmarks(entries, home.path(), {}, mounts, gvfsRoot);
+        QStringList pinPaths, pinNames;
+        for (const QVariant &pin : pins) {
+            pinPaths << pin.toMap().value("path").toString();
+            pinNames << pin.toMap().value("name").toString();
+        }
+        QCOMPARE(pinPaths, QStringList({
+            gvfsSmb, gvfsPhotos, home.filePath("Extra/pinned-gvfs-link"),
+            rcloneProjects, autofsRoot, home.filePath("Extra/local-pin"),
+            home.filePath("Extra/pinned-local-dir-link"),
+        }));
+        QCOMPARE(pinNames, QStringList({
+            "NAS Media", "Photos", "Photos Link", "OneDrive", "AutoFS", "Local", "Local Dir Link",
+        }));
+
+        // End-to-end Places startup with a saved GVfs SMB pin and home symlink.
+        const QString jsonPath = home.filePath(".config/folio/bookmarks.json");
+        QVERIFY(QDir().mkpath(QFileInfo(jsonPath).absolutePath()));
+        const QJsonArray saved{
+            QJsonObject{{"uri", QString::fromLatin1(QUrl::fromLocalFile(gvfsSmb).toEncoded())},
+                        {"label", "NAS Media"}},
+            QJsonObject{{"uri", QString::fromLatin1(QUrl::fromLocalFile(home.filePath("Extra/local-pin")).toEncoded())},
+                        {"label", "Local"}},
+            QJsonObject{{"uri", QString::fromLatin1(QUrl::fromLocalFile(home.filePath("Extra/missing-local")).toEncoded())},
+                        {"label", "Missing"}},
+        };
+        write(jsonPath, QJsonDocument(saved).toJson());
+
+        Places places(home.path());
+        QStringList liveHomePaths;
+        for (const QVariant &p : places.places())
+            liveHomePaths << p.toMap().value("path").toString();
+        QVERIFY(liveHomePaths.contains(home.filePath("NasLink")));
+        QVERIFY(liveHomePaths.contains(home.filePath("LocalDirLink")));
+        QVERIFY(!liveHomePaths.contains(home.filePath("LocalFileLink")));
+        QVERIFY(!liveHomePaths.contains(home.filePath("BrokenLink")));
+
+        QStringList livePinPaths;
+        for (const QVariant &p : places.pinned())
+            livePinPaths << p.toMap().value("path").toString();
+        QCOMPARE(livePinPaths, QStringList({gvfsSmb, home.filePath("Extra/local-pin")}));
+        QCOMPARE(places.pinned().first().toMap().value("name").toString(), QString("NAS Media"));
+
+        // Reordering a saved GVfs SMB pin works without probing the share.
+        QVERIFY(places.movePin(gvfsSmb, home.filePath("Extra/local-pin")));
+        livePinPaths.clear();
+        for (const QVariant &p : places.pinned())
+            livePinPaths << p.toMap().value("path").toString();
+        QCOMPARE(livePinPaths, QStringList({home.filePath("Extra/local-pin"), gvfsSmb}));
+    }
 };
 
 QTEST_MAIN(PlacesDisksTests)
