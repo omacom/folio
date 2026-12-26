@@ -1138,6 +1138,23 @@ private slots:
         model.setExpanded(1, true);
         QTRY_COMPARE(names(), QStringList({"alpha", "  inner", "    deep.txt", "  x.txt", "beta", "top.txt"}));
 
+        // Scoped selectAll in a tree selects the cursor's folder (its direct
+        // children when on an expanded folder, or its siblings when inside
+        // one), never pulling in the root folder or deeper expanded branches.
+        model.selectAll(0); // on expanded "alpha"
+        QCOMPARE(model.selectedPaths(), QStringList({dir.filePath("alpha/inner"), dir.filePath("alpha/x.txt")}));
+        model.selectAll(3); // on "alpha/x.txt" inside "alpha"
+        QCOMPARE(model.selectedPaths(), QStringList({dir.filePath("alpha/inner"), dir.filePath("alpha/x.txt")}));
+        model.selectAll(1); // on expanded "alpha/inner"
+        QCOMPARE(model.selectedPaths(), QStringList({dir.filePath("alpha/inner/deep.txt")}));
+        model.selectAll(2); // on "alpha/inner/deep.txt" inside "alpha/inner"
+        QCOMPARE(model.selectedPaths(), QStringList({dir.filePath("alpha/inner/deep.txt")}));
+        model.selectAll(5); // on top-level "top.txt"
+        QCOMPARE(model.selectedPaths(), QStringList({dir.filePath("alpha"), dir.filePath("beta"), dir.filePath("top.txt")}));
+        model.selectAll(4); // on collapsed top-level "beta"
+        QCOMPARE(model.selectedPaths(), QStringList({dir.filePath("alpha"), dir.filePath("beta"), dir.filePath("top.txt")}));
+        model.clearSelection();
+
         // A file added inside shows, the folder read again with it.
         write(dir.filePath("alpha/y.txt"), "y");
         QTRY_COMPARE_WITH_TIMEOUT(names(), QStringList({"alpha", "  inner", "    deep.txt", "  x.txt", "  y.txt", "beta", "top.txt"}), 3000);
@@ -1190,6 +1207,85 @@ private slots:
         model.setQuery({});
         QVERIFY(loaded.wait(3000));
         QCOMPARE(names(), QStringList({"alpha", "beta", "top.txt"}));
+    }
+
+    void listSelectAllScopesToCursorFolder()
+    {
+        QTemporaryDir home, plugins;
+        QDir(home.path()).mkpath("files/alpha");
+        write(home.filePath("files/alpha/a.txt"), "a");
+        write(home.filePath("files/alpha/b.txt"), "b");
+        write(home.filePath("files/top.txt"), "t");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        Plugins bundled("en", {plugins.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &bundled);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", &places);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 900; height: 620; visible: true
+                property string viewMode: "list"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ListSelectAllTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *pane = root->property("paneItem").value<QObject *>();
+        QVERIFY(pane);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+
+        backend.navigate(home.filePath("files"));
+        QTRY_COMPARE(backend.folder()->count(), 2);
+        QTRY_COMPARE(pane->property("currentIndex").toInt(), 0);
+
+        // Expand "alpha" and press Ctrl+A while the cursor is on "alpha":
+        // only its children are selected, not the root folder's items.
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(backend.folder()->count(), 4);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(backend.folder()->selectedPaths(),
+                     QStringList({home.filePath("files/alpha/a.txt"), home.filePath("files/alpha/b.txt")}));
+
+        // Step inside "alpha" onto "a.txt" and press Ctrl+A: still only "alpha"'s items.
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(pane->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(backend.folder()->selectedPaths(),
+                     QStringList({home.filePath("files/alpha/a.txt"), home.filePath("files/alpha/b.txt")}));
+
+        // Move down to top-level "top.txt" and press Ctrl+A: selects top-level items only.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(pane->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(backend.folder()->selectedPaths(),
+                     QStringList({home.filePath("files/alpha"), home.filePath("files/top.txt")}));
     }
 
     void searchStartsOnItsFirstResult()

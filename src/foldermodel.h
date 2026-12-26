@@ -134,7 +134,7 @@ public:
     Q_INVOKABLE void toggleSelected(int row);
     Q_INVOKABLE void selectRange(int from, int to, bool add);
     Q_INVOKABLE void selectRows(const QList<int> &rows);
-    Q_INVOKABLE void selectAll();
+    Q_INVOKABLE void selectAll(int row = -1);
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE bool isSelected(int row) const;
     Q_INVOKABLE QStringList selectedPaths() const;
