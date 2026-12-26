@@ -3186,6 +3186,167 @@ private slots:
         QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("zdir"));
     }
 
+    void pasteSavesAPictureOnTheClipboard()
+    {
+        QTemporaryDir dir;
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        FileOps ops;
+        QSignalSpy done(&ops, &FileOps::done);
+        QSignalSpy failed(&ops, &FileOps::failed);
+
+        // A PNG as it came, under a name that's free.
+        auto *png = new QMimeData;
+        png->setData("image/png", QByteArray("\x89PNG\r\n\x1a\nfake", 12));
+        clipboard->setMimeData(png);
+        QVERIFY(ops.canPaste());
+        QSignalSpy asked(&ops, &FileOps::asked);
+        ops.paste(dir.path());
+        // Asking clears an earlier error; the file is written off the UI
+        // thread, said in the window as other work is.
+        QCOMPARE(asked.count(), 1);
+        QCOMPARE(ops.busy(), QString("Pasting the image…"));
+        QTRY_COMPARE(done.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.last().at(1).toString(), QString("Pasted Image.png"));
+        QFile first(dir.filePath("Pasted Image.png"));
+        QVERIFY(first.open(QIODevice::ReadOnly));
+        QCOMPARE(first.readAll(), QByteArray("\x89PNG\r\n\x1a\nfake", 12));
+
+        // A JPEG keeps its type.
+        auto *jpeg = new QMimeData;
+        jpeg->setData("image/jpeg", "jpeg bytes");
+        clipboard->setMimeData(jpeg);
+        ops.paste(dir.path());
+        QTRY_COMPARE(done.count(), 2);
+        QCOMPARE(done.last().at(1).toString(), QString("Pasted Image.jpg"));
+        QVERIFY(QFile::exists(dir.filePath("Pasted Image.png")));
+
+        // An image only Qt holds is saved as PNG, under the next free name
+        // rather than over the first.
+        QImage red(4, 4, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        auto *image = new QMimeData;
+        image->setImageData(red);
+        clipboard->setMimeData(image);
+        ops.paste(dir.path());
+        QTRY_COMPARE(done.count(), 3);
+        const QString third = done.last().at(1).toString();
+        QCOMPARE(third, QString("Pasted Image 2.png"));
+        QCOMPARE(QImage(dir.filePath(third)).pixelColor(0, 0), QColor(Qt::red));
+
+        // Undo takes the last one away.
+        ops.undo();
+        QTRY_VERIFY(!QFile::exists(dir.filePath(third)));
+
+        // Files on the clipboard win over a picture of them.
+        write(dir.filePath("a.txt"), "x");
+        QVERIFY(QDir(dir.path()).mkdir("into"));
+        QMimeData *both = FileOps::mimeDataFor({dir.filePath("a.txt")}, false);
+        both->setData("image/png", "icon");
+        clipboard->setMimeData(both);
+        ops.paste(dir.filePath("into"));
+        QTRY_VERIFY(QFile::exists(dir.filePath("into/a.txt")));
+        QVERIFY(!QFile::exists(dir.filePath("into/Pasted Image.png")));
+
+        // Plain text is nothing to paste.
+        auto *text = new QMimeData;
+        text->setText("hello");
+        clipboard->setMimeData(text);
+        QVERIFY(!ops.canPaste());
+        QCOMPARE(failed.count(), 0);
+
+        // Stopped, a paste leaves nothing behind and says so.
+        QSignalSpy notice(&ops, &FileOps::notice);
+        auto *big = new QMimeData;
+        big->setData("image/png", QByteArray(64 << 20, 'x'));
+        clipboard->setMimeData(big);
+        const int made = done.count();
+        ops.paste(dir.path());
+        ops.cancel();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.last().at(0).toString(), QString("Stopped pasting the image."));
+        QCOMPARE(done.count(), made);
+        QVERIFY(!QFile::exists(dir.filePath("Pasted Image 2.png")));
+
+        // Not into a folder other work is under way in: a copy held there on
+        // a pipe nobody writes to.
+        QVERIFY(QDir(dir.path()).mkdir("busy"));
+        const QByteArray pipe = QFile::encodeName(dir.filePath("pipe"));
+        QVERIFY(mkfifo(pipe.constData(), 0600) == 0);
+        QPointer<FileOps> other = new FileOps;
+        const auto cleanup = qScopeGuard([&] {
+            other->cancel();
+            other->deleteWhenDone();
+            QTRY_VERIFY(!other);
+        });
+        clipboard->setMimeData(FileOps::mimeDataFor({dir.filePath("pipe")}, false));
+        other->paste(dir.filePath("busy"));
+        QVERIFY(!other->busy().isEmpty());
+        auto *again = new QMimeData;
+        again->setData("image/png", "png");
+        clipboard->setMimeData(again);
+        ops.paste(dir.filePath("busy"));
+        QTRY_COMPARE(failed.count(), 1);
+        QVERIFY(!QFile::exists(dir.filePath("busy/Pasted Image.png")));
+    }
+
+    void pasteWritesAPictureThroughGioOntoAGvfsMount()
+    {
+        // As onto an MTP phone, which takes a file only through GIO.
+        FileOps::pastesThroughGio = true;
+        const auto restore = qScopeGuard([] { FileOps::pastesThroughGio = false; });
+        QTemporaryDir dir;
+        write(dir.filePath("Pasted Image.png"), "there first");
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        FileOps ops;
+        QSignalSpy done(&ops, &FileOps::done);
+        QSignalSpy failed(&ops, &FileOps::failed);
+
+        // Under the next free name, never over what's there, a few pieces long.
+        QByteArray bytes(3 << 20, 'p');
+        bytes[0] = 'a';
+        bytes[bytes.size() - 1] = 'z';
+        auto *png = new QMimeData;
+        png->setData("image/png", bytes);
+        clipboard->setMimeData(png);
+        ops.paste(dir.path());
+        QTRY_COMPARE(done.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(done.last().at(1).toString(), QString("Pasted Image 2.png"));
+        QFile pasted(dir.filePath("Pasted Image 2.png"));
+        QVERIFY(pasted.open(QIODevice::ReadOnly));
+        QCOMPARE(pasted.readAll(), bytes);
+        QFile first(dir.filePath("Pasted Image.png"));
+        QVERIFY(first.open(QIODevice::ReadOnly));
+        QCOMPARE(first.readAll(), QByteArray("there first"));
+
+        // Stopped, it leaves nothing behind and says so.
+        QSignalSpy notice(&ops, &FileOps::notice);
+        auto *big = new QMimeData;
+        big->setData("image/png", QByteArray(64 << 20, 'x'));
+        clipboard->setMimeData(big);
+        ops.paste(dir.path());
+        ops.cancel();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.last().at(0).toString(), QString("Stopped pasting the image."));
+        QCOMPARE(done.count(), 1);
+        QVERIFY(!QFile::exists(dir.filePath("Pasted Image 3.png")));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files).size(), 2);
+
+        // A folder it can't write in says why.
+        QVERIFY(QDir(dir.path()).mkdir("locked"));
+        QVERIFY(QFile::setPermissions(dir.filePath("locked"), QFile::ReadOwner | QFile::ExeOwner));
+        auto *again = new QMimeData;
+        again->setData("image/png", "png");
+        clipboard->setMimeData(again);
+        ops.paste(dir.filePath("locked"));
+        QTRY_COMPARE(failed.count(), 1);
+        QVERIFY(failed.last().at(0).toString().startsWith("Couldn't paste the image: "));
+        QVERIFY(QDir(dir.filePath("locked")).isEmpty());
+    }
+
     void folderSortsAsTheCollatorCompares()
     {
         // Names that differ in case, accents, numbers and nothing at all,

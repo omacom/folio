@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "mounter.h"
 #include "notifications.h"
 #include "previewer.h"
 
@@ -8,7 +9,9 @@
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
+#include <QBuffer>
 #include <QFutureWatcher>
+#include <QImage>
 #include <QGuiApplication>
 #include <QLocale>
 #include <QMimeData>
@@ -27,9 +30,11 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <future>
 #include <optional>
 #include <poll.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -169,9 +174,24 @@ QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
     return paths;
 }
 
+// A picture on the clipboard rather than files (a screenshot, or one
+// copied from a browser): its type, kept as it came when it's a common
+// one, or PNG for anything else Qt can read as an image.
+static QString clipboardImageType(const QMimeData *data) {
+    if (!data)
+        return {};
+    for (const char *type : {"image/png", "image/jpeg", "image/webp", "image/gif"})
+        if (data->hasFormat(type))
+            return type;
+    return data->hasImage() ? QStringLiteral("image/png") : QString();
+}
+
 bool FileOps::canPaste() const {
     const auto *clipboard = QGuiApplication::clipboard();
-    return clipboard && !pathsFrom(clipboard->mimeData(), nullptr).isEmpty();
+    if (!clipboard)
+        return false;
+    const QMimeData *data = clipboard->mimeData();
+    return !pathsFrom(data, nullptr).isEmpty() || !clipboardImageType(data).isEmpty();
 }
 
 bool FileOps::isCut(const QString &path) const {
@@ -250,6 +270,54 @@ static bool writeAll(int fd, const char *data, qint64 size) {
         size -= n;
     }
     return true;
+}
+
+// Makes `path` a new file holding `bytes` through GIO, as a GVfs mount
+// needs: an MTP phone refuses the writes a file opened through GVfs's
+// folder of mounts makes. Never over a file that's there (`taken` says so
+// instead), and stopped when asked; what it wrote of a stopped or failed
+// one goes.
+static bool createWithGio(const QByteArray &path, const QByteArray &bytes, FileOps::Job &job, bool *taken,
+                          QString *error) {
+    *taken = false;
+    GFile *file = g_file_new_for_path(path.constData());
+    GCancellable *cancellable = g_cancellable_new();
+    // Stop cancels from beside a write a quiet backend holds up.
+    std::promise<void> finished;
+    std::thread watch([&job, cancellable, ended = finished.get_future()] {
+        while (ended.wait_for(std::chrono::milliseconds(stopCheckMs)) == std::future_status::timeout) {
+            if (job.cancelled) {
+                g_cancellable_cancel(cancellable);
+                return;
+            }
+        }
+    });
+    GError *problem = nullptr;
+    GFileOutputStream *out = g_file_create(file, G_FILE_CREATE_NONE, cancellable, &problem);
+    bool ok = out;
+    for (qint64 at = 0; ok && at < bytes.size() && !job.cancelled; at += 1 << 20) {
+        const qint64 size = qMin<qint64>(1 << 20, bytes.size() - at);
+        ok = g_output_stream_write_all(G_OUTPUT_STREAM(out), bytes.constData() + at, size, nullptr, cancellable,
+                                       &problem);
+        job.bytes += size;
+    }
+    if (out) {
+        ok = g_output_stream_close(G_OUTPUT_STREAM(out), cancellable, ok ? &problem : nullptr) && ok && !job.cancelled;
+        g_object_unref(out);
+        if (!ok)
+            g_file_delete(file, nullptr, nullptr);
+    }
+    finished.set_value();
+    watch.join();
+    if (problem) {
+        *taken = g_error_matches(problem, G_IO_ERROR, G_IO_ERROR_EXISTS);
+        if (!job.cancelled)
+            *error = QString::fromUtf8(problem->message);
+        g_error_free(problem);
+    }
+    g_object_unref(cancellable);
+    g_object_unref(file);
+    return ok;
 }
 
 // Copies a file a piece at a time, so a big one can be stopped partway (and
@@ -882,17 +950,122 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
 
 void FileOps::paste(const QString &folder) {
     bool cut = false;
-    const QStringList paths = pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut);
-    if (paths.isEmpty())
+    const QMimeData *data = QGuiApplication::clipboard()->mimeData();
+    const QStringList paths = pathsFrom(data, &cut);
+    // Files win over a picture of them, which some apps put beside.
+    const QString imageType = paths.isEmpty() ? clipboardImageType(data) : QString();
+    if (paths.isEmpty() && imageType.isEmpty())
         return;
     // Only Delete puts things in the trash, with the note Restore needs.
     if (!QFileInfo(folder).isDir() || inTrash(folder)) {
         emit failed(tr("Files can't be pasted here."));
         return;
     }
+    if (!imageType.isEmpty()) {
+        pasteImage(data, imageType, folder);
+        return;
+    }
     // Cut files are gone from where they were once moved; pasting them
     // again would find nothing, so the clipboard lets go of them.
     transferOrQueue(paths, folder, cut ? Move : Copy, cut);
+}
+
+// Saves the clipboard's picture in `folder` as a new file, never over one
+// that's there, and selects it. Undo moves it to the trash. The picture is
+// taken from the clipboard here, then encoded and written off the UI
+// thread, once this pane's other work is done, and never into a folder
+// other panes' work is moving.
+void FileOps::pasteImage(const QMimeData *data, const QString &type, const QString &folder) {
+    if (!idle())
+        return;
+    if (overlapsActiveWork({folder})) {
+        emit failed(tr("Try again once the work under way is done."));
+        return;
+    }
+    const QByteArray given = data->hasFormat(type) ? data->data(type) : QByteArray();
+    const QImage image = given.isEmpty() ? qvariant_cast<QImage>(data->imageData()) : QImage();
+    const QString extension = given.isEmpty() ? QStringLiteral("png")
+                              : type == "image/jpeg" ? QStringLiteral("jpg")
+                                                     : type.mid(6);
+    // Named here, where tr() has the window's language.
+    const QString first = tr("Pasted Image"), next = tr("Pasted Image %1");
+    struct Pasted {
+        QString name, error;
+        bool stopped = false;
+    };
+    // Shown as other work is, so a slow drive doesn't make it look ignored.
+    inBackground(
+        [](const Job &) { return tr("Pasting the image…"); },
+        [given, image, extension, first, next, folder](Job &job) {
+            // Followed, so a link to a GVfs mount counts as one.
+            const bool gio = pastesThroughGio || QFileInfo(folder).canonicalFilePath().startsWith(Mounter::root() + '/');
+            QByteArray bytes = given;
+            if (bytes.isEmpty()) {
+                QBuffer buffer(&bytes);
+                buffer.open(QIODevice::WriteOnly);
+                image.save(&buffer, "PNG");
+            }
+            if (bytes.isEmpty())
+                return Pasted{{}, tr("Couldn't paste the image.")};
+            job.totalBytes = bytes.size();
+            for (int n = 1;; ++n) {
+                if (job.cancelled)
+                    return Pasted{{}, {}, true};
+                const QString name = (n == 1 ? first : next.arg(n)) + '.' + extension;
+                const QByteArray path = QFile::encodeName(QDir(folder).filePath(name));
+                if (gio) {
+                    bool taken;
+                    QString error;
+                    if (createWithGio(path, bytes, job, &taken, &error))
+                        return Pasted{name, {}};
+                    if (taken)
+                        continue;
+                    if (job.cancelled)
+                        return Pasted{{}, {}, true};
+                    return Pasted{{}, tr("Couldn't paste the image: %1").arg(error)};
+                }
+                // O_EXCL: a name taken since, even by a dangling link, takes the next.
+                const int fd = ::open(path.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+                if (fd < 0 && errno == EEXIST)
+                    continue;
+                if (fd < 0)
+                    return Pasted{{}, tr("Couldn't paste the image: %1").arg(QString::fromLocal8Bit(strerror(errno)))};
+                // A piece at a time, so Stop is seen on a slow drive; what was
+                // written of a stopped paste goes.
+                bool written = true;
+                for (qint64 at = 0; written && at < bytes.size() && !job.cancelled; at += 1 << 20) {
+                    const qint64 size = qMin<qint64>(1 << 20, bytes.size() - at);
+                    written = writeAll(fd, bytes.constData() + at, size);
+                    job.bytes += size;
+                }
+                if (written && job.cancelled) {
+                    ::close(fd);
+                    ::unlink(path.constData());
+                    return Pasted{{}, {}, true};
+                }
+                const int why = written ? 0 : errno;
+                if (::close(fd) != 0 || !written) {
+                    const int reason = why ? why : errno;
+                    ::unlink(path.constData());
+                    return Pasted{{}, tr("Couldn't paste the image: %1").arg(QString::fromLocal8Bit(strerror(reason)))};
+                }
+                return Pasted{name, {}};
+            }
+        },
+        [this, folder](const Pasted &pasted, const Job &) {
+            if (pasted.stopped) {
+                emit notice(tr("Stopped pasting the image."));
+                return;
+            }
+            if (!pasted.error.isEmpty()) {
+                emit failed(pasted.error);
+                return;
+            }
+            const QString path = QDir(folder).filePath(pasted.name);
+            remember({Copying, pasted.name, 1, {identified({true, path, {}})}});
+            emit done(folder, pasted.name);
+        },
+        Lane::Files, {folder});
 }
 
 bool FileOps::sameDrive(const QString &path, const QString &folder) {
