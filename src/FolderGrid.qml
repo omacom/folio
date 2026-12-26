@@ -22,6 +22,7 @@ GridView {
     Keys.onPressed: (event) => selecting.handleKey(event)
 
     Band {
+        id: band
         view: grid
         // Mirrored, the first column is on the right, flush with the edge
         // (the columns may not fill the width exactly).
@@ -42,7 +43,12 @@ GridView {
     signal contextMenu(var item, string folder, point at)
     TapHandler {
         acceptedButtons: Qt.RightButton
-        onTapped: (point) => grid.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+        onTapped: (point) => {
+            const p = point.position
+            const index = grid.indexAt(p.x, p.y)
+            const onTile = index >= 0 && band.hit(band.rectOf(index), Qt.rect(p.x, p.y, 0, 0))
+            grid.contextMenu(selecting.menuItem(onTile ? index : -1), backend.path, point.scenePosition)
+        }
     }
 
     clip: true

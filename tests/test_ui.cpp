@@ -2879,15 +2879,26 @@ private slots:
                 property string menuFor: ""
                 %1 { id: folderView; anchors.fill: parent; Component.onCompleted: focusView()
                      onContextMenu: (item, folder, at) => menuFor = item ? item.name : "" }
-                // The item drawn at a point of the window.
-                function nameAt(x, y) {
-                    const views = []
+                function fileView() {
                     const walk = (item) => {
-                        if (item.model === backend.folder && item.indexAt !== undefined) views.push(item)
-                        for (const child of item.children) walk(child)
+                        if (item.model === backend.folder && item.indexAt !== undefined) return item
+                        for (const child of item.children) {
+                            const found = walk(child)
+                            if (found) return found
+                        }
+                        return null
                     }
-                    walk(folderView)
-                    const view = views[0]
+                    return walk(folderView)
+                }
+                // The middle or side padding of the item drawn at a window point.
+                function itemPoint(x, y, padding) {
+                    const view = fileView()
+                    const p = view.mapFromItem(null, x, y)
+                    const item = view.itemAt(p.x + view.contentX, p.y + view.contentY)
+                    return item ? item.mapToItem(null, padding ? 2 : item.width / 2, item.height / 2) : Qt.point(-1, -1)
+                }
+                function nameAt(x, y) {
+                    const view = fileView()
                     const p = view.mapFromItem(null, x, y)
                     const index = view.indexAt(p.x + view.contentX, p.y + view.contentY)
                     return index >= 0 ? backend.folder.get(index).name : ""
@@ -2901,13 +2912,26 @@ private slots:
         // Scrolled well down, by putting the cursor far on.
         root->setProperty("cursor", 60);
         // In the columns, in the column of the folder shown, after its parent's.
-        const QPoint at(viewType == "FolderColumns" ? 390 : 200, window->height() / 2);
+        const QPoint probe(viewType == "FolderColumns" ? 390 : 200, window->height() / 2);
+        const auto itemPoint = [&](bool padding) {
+            QVariant point;
+            QMetaObject::invokeMethod(root.get(), "itemPoint", Q_RETURN_ARG(QVariant, point),
+                                      Q_ARG(QVariant, probe.x()), Q_ARG(QVariant, probe.y()), Q_ARG(QVariant, padding));
+            return point.toPointF().toPoint();
+        };
+        QPoint at;
         QVariant expected;
         // Once the view has scrolled to the cursor and drawn what's there.
+        QTRY_VERIFY((at = itemPoint(false), QRect(QPoint(), window->size()).contains(at)));
         QTRY_VERIFY((QMetaObject::invokeMethod(root.get(), "nameAt", Q_RETURN_ARG(QVariant, expected), Q_ARG(QVariant, at.x()), Q_ARG(QVariant, at.y())),
                      !expected.toString().isEmpty()));
         QTest::mouseClick(window, Qt::RightButton, {}, at);
         QTRY_COMPARE(root->property("menuFor").toString(), expected.toString());
+
+        const QStringList selected = backend.folder()->selectedPaths();
+        QTest::mouseClick(window, Qt::RightButton, {}, itemPoint(true));
+        QTRY_COMPARE(root->property("menuFor").toString(), QString());
+        QCOMPARE(backend.folder()->selectedPaths(), selected);
     }
 
     // The columns' own right-click handlers, for a folder on the way here

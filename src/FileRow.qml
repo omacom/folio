@@ -50,6 +50,7 @@ Item {
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
     readonly property int metaWidth: Math.round(96 * theme.textScale)
+    readonly property int sideInset: 4
     readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
     readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12
     readonly property int minWidthForSize: leadingWidth + 120 + (12 + metaWidth) + 14
@@ -78,8 +79,8 @@ Item {
     Rectangle {
         objectName: "rowHighlight"
         anchors.fill: parent
-        anchors.leftMargin: 4
-        anchors.rightMargin: 4
+        anchors.leftMargin: row.sideInset
+        anchors.rightMargin: row.sideInset
         radius: Math.min(4, theme.radius)
         border.width: row.dropLit ? 2 : row.showCursor ? 1 : 0
         border.color: theme.accent
