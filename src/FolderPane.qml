@@ -96,6 +96,7 @@ FocusScope {
         init(dialogLoader.item)
     }
     function openRename(target) { openDialog("RenameDialog.qml", d => d.open(target)) }
+    function openBatchRename(paths) { openDialog("BatchRenameDialog.qml", d => d.open(paths)) }
     function openNewFolder(folder) {
         if (!folder.startsWith("/")) {
             backend.showMessage(qsTr("Folders can't be made here."))
@@ -222,7 +223,17 @@ FocusScope {
     Shortcut { sequence: "Delete"; enabled: pane.fileKeys; onActivated: pane.deleteSelected() }
     // Shift+Delete skips the trash, after asking.
     Shortcut { sequence: "Shift+Del"; enabled: pane.fileKeys; onActivated: pane.confirmDelete(pane.selectedPaths()) }
-    Shortcut { sequence: "F2"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) pane.openRename(pane.current) }
+    // On several selected items, it replaces text in each of their names.
+    Shortcut {
+        sequence: "F2"
+        enabled: pane.fileKeys && !pane.inTrash
+        onActivated: {
+            if (backend.folder.selectedCount > 1)
+                pane.openBatchRename(backend.folder.selectedPaths())
+            else if (pane.current.path)
+                pane.openRename(pane.current)
+        }
+    }
     Shortcut { sequence: "Ctrl+Z"; enabled: pane.paneKeys; onActivated: fileOps.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: pane.paneKeys; onActivated: fileOps.redo() }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: pane.keys; onActivated: backend.folder.selectAll() }
@@ -477,6 +488,7 @@ FocusScope {
     Connections {
         target: fileMenuLoader.item
         function onRenameRequested(target) { pane.openRename(target) }
+        function onBatchRenameRequested(paths) { pane.openBatchRename(paths) }
         function onNewFolderRequested(folder) { pane.openNewFolder(folder) }
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
