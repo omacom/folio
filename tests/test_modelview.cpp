@@ -62,7 +62,7 @@ class TestModelView : public QObject {
     // for any other reason fails its test.
     static bool canDraw()
     {
-#ifdef FOLIO_HAS_MODEL_RENDERER
+#ifdef FOLIO_MODEL_RENDERER
         return QFile::exists("/dev/dri") || qEnvironmentVariableIsSet("FOLIO_TEST_MODELS");
 #else
         return false;
@@ -170,11 +170,9 @@ private slots:
 
     void withoutF3dTheThumbnailShows()
     {
-#ifdef FOLIO_HAS_MODEL_RENDERER
+#ifdef FOLIO_MODEL_RENDERER
         QSKIP("Built with F3D");
 #endif
-        if (QFile::exists(FOLIO_MODEL_RENDERER))
-            QSKIP("A Folio with F3D is installed");
         QTemporaryDir dir;
         QVERIFY(writeBox(dir.filePath("box.stl")));
         Preview preview(dir.filePath("box.stl"));

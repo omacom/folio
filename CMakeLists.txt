@@ -87,19 +87,22 @@ qt_add_resources(folio_core "folio_assets"
 add_executable(folio src/main.cpp)
 target_link_libraries(folio PRIVATE folio_core)
 
-# Turning 3D models around in the preview needs F3D's library; without it,
-# they show as thumbnails.
+# Turning 3D models around in the preview needs F3D's library, 4.0 or newer;
+# without it, they show as thumbnails.
 option(FOLIO_MODEL_PREVIEW "Preview 3D models with F3D, when it's installed" ON)
-target_compile_definitions(folio_core PUBLIC
-  FOLIO_MODEL_RENDERER="${CMAKE_INSTALL_FULL_LIBDIR}/folio/folio-model-renderer")
 if(FOLIO_MODEL_PREVIEW)
-  find_package(f3d QUIET COMPONENTS library)
+  find_package(f3d 4.0 QUIET COMPONENTS library)
 endif()
-if(TARGET f3d::libf3d)
+if(FOLIO_MODEL_PREVIEW AND TARGET f3d::libf3d)
   add_subdirectory(modelrenderer)
+  # Building Folio alone builds what it runs, too.
+  add_dependencies(folio folio-model-renderer)
+  # Only a Folio built with it looks for it.
+  target_compile_definitions(folio_core PUBLIC
+    FOLIO_MODEL_RENDERER="${CMAKE_INSTALL_FULL_LIBDIR}/folio/folio-model-renderer")
   message(STATUS "3D model previews: enabled")
 else()
-  message(STATUS "3D model previews: disabled (no F3D library)")
+  message(STATUS "3D model previews: disabled (turned off, or no F3D 4 library)")
 endif()
 
 # Where an installed Folio finds its bundled plugins: /usr/share/folio/plugins
@@ -136,7 +139,6 @@ if(BUILD_TESTING)
   folio_add_test(NAME test_modelview SOURCES tests/test_modelview.cpp)
   if(TARGET folio-model-renderer)
     add_dependencies(test_modelview folio-model-renderer)
-    target_compile_definitions(test_modelview PRIVATE FOLIO_HAS_MODEL_RENDERER)
   endif()
 endif()
 

@@ -38,21 +38,29 @@ ModelRenderer *ModelRenderer::instance() {
 }
 
 QString ModelRenderer::program() {
+#ifdef FOLIO_MODEL_RENDERER
     // Beside a Folio run from its build folder, or where it's installed.
     const QString built = QCoreApplication::applicationDirPath() + "/folio-model-renderer";
     return QFileInfo(built).isExecutable() ? built : QStringLiteral(FOLIO_MODEL_RENDERER);
+#else
+    // Built without F3D: none, even if another Folio's is still around.
+    return {};
+#endif
 }
 
 bool ModelRenderer::start() {
     if (m_process.state() != QProcess::NotRunning)
         return true;
+    const QString renderer = program();
+    if (renderer.isEmpty())
+        return false;
     if (m_memory < 0)
         m_memory = ::memfd_create("folio-model", MFD_CLOEXEC);
     if (m_memory < 0)
         return false;
     // Handed to this program only, not to others Folio starts.
     m_process.setChildProcessModifier([memory = m_memory] { ::fcntl(memory, F_SETFD, 0); });
-    m_process.start(program(), {QString::number(m_memory)});
+    m_process.start(renderer, {QString::number(m_memory)});
     return m_process.state() != QProcess::NotRunning;
 }
 
