@@ -1315,6 +1315,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(home.filePath("Untitled Folder")));
         auto *window = qobject_cast<QQuickWindow *>(root.get());
         QVERIFY(window);
+        verifyAccessibleField(window->activeFocusItem(), "New Folder");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!pane->property("asking").toBool());
         QVERIFY(QFileInfo(home.filePath("Untitled Folder")).isDir());
@@ -1695,6 +1696,7 @@ private slots:
         open();
         type("view");
         QCOMPARE(names(), QStringList({"Viewer"}));
+        verifyAccessibleField(window->activeFocusItem(), "Search applications");
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(lastOpened(), QStringList({path, "viewer"}));
         QVERIFY(!dialog->isVisible());
@@ -3460,6 +3462,7 @@ private slots:
         const QString bogus = dir.filePath("does-not-exist");
         type(bogus);
         QCOMPARE(pathField()->property("text").toString(), bogus);
+        verifyAccessibleField(pathField(), "A folder, or a server's address like sftp://host/");
         QTest::keyClick(window, Qt::Key_Return);
         QCoreApplication::processEvents();
         QVERIFY(pane->property("editingPath").toBool());
@@ -3524,6 +3527,7 @@ private slots:
         QTRY_VERIFY(pane->property("asking").toBool());
         QQuickItem *renameField = window->activeFocusItem();
         QVERIFY(renameField);
+        verifyAccessibleField(renameField, "Rename");
         QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
         QCoreApplication::processEvents();
         QVERIFY(!pane->property("editingPath").toBool());
@@ -5805,6 +5809,8 @@ private slots:
             QVERIFY(pathBar->property("searchFocused").toBool());
             typeText(f.window, QStringLiteral("La"));
             QTRY_COMPARE(m->narrow(), QStringLiteral("pLa"));
+            const QString here = QFileInfo(dir.path()).fileName();
+            verifyAccessibleField(f.window->activeFocusItem(), QString("Search %1").arg(here));
             QCOMPARE(m->count(), 1);
             QCOMPARE(m->get(0).value("name").toString(), QStringLiteral("plan.txt"));
             QCOMPARE(m->query(), QString());
@@ -5844,6 +5850,7 @@ private slots:
             });
             QVERIFY(searchField);
             QCOMPARE(searchField->property("text").toString(), QStringLiteral("plan"));
+            verifyAccessibleField(searchField, QString("Search %1 and below").arg(here));
             QTRY_COMPARE(m->count(), 2);
             QTest::keyClick(f.window, Qt::Key_Escape);
             QTRY_COMPARE(m->query(), QString());
