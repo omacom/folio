@@ -58,7 +58,7 @@ private slots:
             "actions": [{"id": "taildrop", "label": "Taildrop", "menu": "share", "to": "items", "files": true,
                          "command": ["./send"], "busy": "Sending to %1…"},
                         {"id": "link", "label": "Link", "command": ["./link"], "under": ["~/Dropbox/"],
-                         "types": ["image/png", "application/pdf"], "single": true, "detach": true}],
+                         "types": ["image/png", "application/pdf"], "single": true, "empty": true, "detach": true}],
             "details": {"command": ["./status"], "under": ["~/Dropbox/"], "types": ["text/plain"]}})", &error);
         QVERIFY2(manifest, qPrintable(error));
         QCOMPARE(manifest->required, QStringList({"tailscale"}));
@@ -73,13 +73,13 @@ private slots:
         QCOMPARE(manifest->viewEmpty, QString("No machines are online"));
         QCOMPARE(manifest->actions.size(), 2);
         QVERIFY(manifest->actions[0].share && manifest->actions[0].toItems && manifest->actions[0].files);
-        QVERIFY(!manifest->actions[0].single);
+        QVERIFY(!manifest->actions[0].single && !manifest->actions[0].empty);
         QCOMPARE(manifest->actions[0].busy, QString("Sending to %1…"));
         // An action is in the menu itself unless it says Share.
         QVERIFY(!manifest->actions[1].share);
         QCOMPARE(manifest->actions[1].under, QStringList({"~/Dropbox/"}));
         QCOMPARE(manifest->actions[1].types, QStringList({"image/png", "application/pdf"}));
-        QVERIFY(manifest->actions[1].single && manifest->actions[1].detach);
+        QVERIFY(manifest->actions[1].single && manifest->actions[1].empty && manifest->actions[1].detach);
         QCOMPARE(manifest->details, QStringList({"./status"}));
         QCOMPARE(manifest->detailsUnder, QStringList({"~/Dropbox/"}));
         QCOMPARE(manifest->detailsTypes, QStringList({"text/plain"}));
@@ -592,6 +592,98 @@ private slots:
         plugins.perform("git", "link", {files.filePath("repo/a.txt")}, {}, [&](const Plugins::Result &r) { result = r; });
         QTRY_VERIFY(result);
         QCOMPARE(result->copy, QString("https://git.example.com/a.txt"));
+    }
+
+    void pluginActionsOnEmptySpaceFollowOptInAndConditions()
+    {
+        QTemporaryDir folder, files;
+        QVERIFY(QDir(files.path()).mkpath("repo/sub"));
+        QVERIFY(QDir(files.path()).mkpath("other"));
+        const QString repo = files.filePath("repo");
+        const QString sub = files.filePath("repo/sub");
+        const QString other = files.filePath("other");
+        const QString note = files.filePath("repo/sub/note.txt");
+        write(note, "x");
+
+        writePlugin(folder.path(), "alpha",
+                    "{\"folio\": 1, \"actions\": ["
+                    "{\"id\": \"create\", \"label\": \"Create\", \"types\": [\"inode/directory\"], \"single\": true, \"empty\": true,"
+                    " \"command\": [\"./create\"], \"busy\": \"Creating %1…\","
+                    " \"targets\": [{\"id\": \"txt\", \"name\": \"New Text File\"}]},"
+                    "{\"id\": \"open-here\", \"label\": \"Open Here\", \"under\": [\"" + repo.toUtf8() + "/\"], \"empty\": true,"
+                    " \"command\": [\"./plain\"]},"
+                    "{\"id\": \"files-only\", \"label\": \"Files Only\", \"files\": true, \"empty\": true, \"command\": [\"./plain\"]},"
+                    "{\"id\": \"text-only\", \"label\": \"Text Only\", \"types\": [\"text/plain\"], \"empty\": true, \"command\": [\"./plain\"]},"
+                    "{\"id\": \"item-only\", \"label\": \"Item Only\", \"command\": [\"./plain\"]},"
+                    "{\"id\": \"share-dir\", \"label\": \"Share Folder\", \"menu\": \"share\", \"empty\": true, \"command\": [\"./plain\"]}]}",
+                    {{"create", "#!/bin/sh\nprintf '%s|%s|%s' \"$FOLIO_TARGET\" \"$FOLIO_TARGET_NAME\" \"$1\" > created\n"
+                                "echo '{\"notice\": \"Created.\"}'\n"},
+                     {"plain", "#!/bin/sh\nprintf '%s' \"$1\" > opened\n"},
+                     {"i18n/da.json", R"({"Create": "Opret", "New Text File": "Ny tekstfil", "Creating %1…": "Opretter %1…", "Created.": "Oprettet."})"}});
+        writePlugin(folder.path(), "beta",
+                    R"({"folio": 1, "poll": {"command": ["cat", "state.json"], "every": 86400}, "actions": [
+                        {"id": "send-dir", "label": "Send Folder", "menu": "share", "to": "items", "empty": true, "command": ["./send"]},
+                        {"id": "off", "label": "Off", "empty": true, "command": ["./send"]}]})",
+                    {{"state.json", R"({"items": [{"id": "box", "name": "box"}], "actions": ["send-dir"]})"},
+                     {"send", "#!/bin/sh\nprintf '%s|%s' \"$FOLIO_TARGET\" \"$1\" > sent\n"}});
+
+        Plugins plugins("da", {folder.path()}, files.filePath("folio.conf"));
+        auto actions = [&](const QStringList &paths, bool empty = false) {
+            QStringList list;
+            for (const QVariant &v : plugins.actionsFor(paths, empty))
+                list << v.toMap().value("menu").toString() + ":" + v.toMap().value("label").toString();
+            return list;
+        };
+
+        // On empty space inside repo/sub or repo itself: only opted-in actions
+        // that apply to a directory (and pass under, types, files, and poll
+        // availability) show, plain entries first and submenus after, translated.
+        // Standing in the listed `under` folder itself counts as inside.
+        QTRY_COMPARE(actions({sub}, true),
+                     QStringList({"main:Open Here", "share:Share Folder", "main:Opret", "share:Send Folder"}));
+        QCOMPARE(actions({repo}, true),
+                 QStringList({"main:Open Here", "share:Share Folder", "main:Opret", "share:Send Folder"}));
+        // Outside repo, the `under: [repo/]` action is excluded.
+        QCOMPARE(actions({other}, true), QStringList({"share:Share Folder", "main:Opret", "share:Send Folder"}));
+
+        // On selected items (`empty = false`), non-opted-in actions still show,
+        // `under: [repo/]` excludes `repo` itself when selected as an item, and
+        // `types: ["inode/directory"]` and `single: true` restrict `create`.
+        QCOMPARE(actions({repo}, false),
+                 QStringList({"main:Item Only", "share:Share Folder", "main:Opret", "share:Send Folder"}));
+        QCOMPARE(actions({sub}, false),
+                 QStringList({"main:Open Here", "main:Item Only", "share:Share Folder", "main:Opret", "share:Send Folder"}));
+        QCOMPARE(actions({note}, false),
+                 QStringList({"main:Open Here", "main:Files Only", "main:Text Only", "main:Item Only",
+                              "share:Share Folder", "share:Send Folder"}));
+        QCOMPARE(actions({sub, other}, false),
+                 QStringList({"main:Item Only", "share:Share Folder", "share:Send Folder"}));
+
+        // Non-directory, multi-path, relative, virtual, or missing targets never
+        // match empty-space queries.
+        for (const QStringList &invalid : {QStringList{}, QStringList{note}, QStringList{sub, other},
+                                           QStringList{files.filePath("missing")}, QStringList{"recent:"},
+                                           QStringList{"plugin:beta"}, QStringList{"."}})
+            QVERIFY2(plugins.actionsFor(invalid, true).isEmpty(), qPrintable(invalid.join(',')));
+
+        // Running both a plain action and a static-target submenu with the folder
+        // passes the folder path as $1 (and translated target metadata).
+        std::optional<Plugins::Result> result;
+        const QString busy = plugins.perform("alpha", "create", {sub}, "txt", [&](const Plugins::Result &r) { result = r; });
+        QCOMPARE(busy, QString("Opretter Ny tekstfil…"));
+        QTRY_VERIFY(result);
+        QCOMPARE(result->notice, QString("Oprettet."));
+        QCOMPARE(QString::fromUtf8(contents(folder.filePath("alpha/created"))), "txt|Ny tekstfil|" + sub);
+
+        result.reset();
+        plugins.perform("alpha", "open-here", {sub}, {}, [&](const Plugins::Result &r) { result = r; });
+        QTRY_VERIFY(result);
+        QCOMPARE(QString::fromUtf8(contents(folder.filePath("alpha/opened"))), sub);
+
+        // When a plugin's poll withdraws an action, it disappears from empty space too.
+        write(folder.filePath("beta/state.json"), R"({"items": [{"id": "box", "name": "box"}], "actions": []})");
+        plugins.refresh();
+        QTRY_COMPARE(actions({sub}, true), QStringList({"main:Open Here", "share:Share Folder", "main:Opret"}));
     }
 
     void pluginDetailsAreAskedForOnceAndKept()

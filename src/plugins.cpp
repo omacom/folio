@@ -141,12 +141,16 @@ QString whyNot(const Plugins::Run &run) {
 }
 
 // Whether the file or folder at `path`, of type `mime`, is inside one of
-// the folders `under` and of one of the `types`, either list matching
-// anything when empty. A type matches the types its type is a kind of too,
-// so text/plain takes a C file.
-bool fits(const QStringList &under, const QStringList &types, const QString &path, const QString &mime) {
+// the folders `under` (or is one itself when `includeRoot` is true) and of
+// one of the `types`, either list matching anything when empty. A type
+// matches the types its type is a kind of too, so text/plain takes a C file.
+bool fits(const QStringList &under, const QStringList &types, const QString &path, const QString &mime,
+          bool includeRoot = false) {
+    const QString cleanPath = QDir::cleanPath(path);
     const bool inside = under.isEmpty() || std::any_of(under.begin(), under.end(), [&](const QString &folder) {
-        return path.startsWith(QDir::cleanPath(Plugins::expand(folder)) + "/");
+        const QString root = QDir::cleanPath(Plugins::expand(folder));
+        const QString prefix = root == "/" ? QStringLiteral("/") : root + '/';
+        return (includeRoot && cleanPath == root) || cleanPath.startsWith(prefix);
     });
     if (!inside || types.isEmpty())
         return inside;
@@ -313,6 +317,7 @@ std::optional<Plugins::Manifest> Plugins::parseManifest(const QByteArray &json, 
         }
         action.files = entry.value("files").toBool();
         action.single = entry.value("single").toBool();
+        action.empty = entry.value("empty").toBool();
         action.detach = entry.value("detach").toBool();
         action.busy = entry.value("busy").toString();
         m.actions << action;
@@ -776,8 +781,9 @@ bool Plugins::available(const Manifest &plugin, const QString &action) const {
     return !actions || actions->contains(action);
 }
 
-QVariantList Plugins::actionsFor(const QStringList &paths) const {
-    if (paths.isEmpty())
+QVariantList Plugins::actionsFor(const QStringList &paths, bool empty) const {
+    if (paths.isEmpty()
+        || (empty && (paths.size() != 1 || !paths.first().startsWith('/') || !QFileInfo(paths.first()).isDir())))
         return {};
     // Types by name only: reading each file's start to tell would wait on
     // its disk while the menu opens.
@@ -789,15 +795,15 @@ QVariantList Plugins::actionsFor(const QStringList &paths) const {
     const bool folders = mimes.contains("inode/directory");
     auto applies = [&](const Action &action) {
         for (qsizetype i = 0; i < paths.size(); ++i)
-            if (!fits(action.under, action.types, paths[i], mimes[i]))
+            if (!fits(action.under, action.types, paths[i], mimes[i], empty))
                 return false;
         return true;
     };
     QVariantList plain, menus;
     for (const Manifest &m : m_manifests) {
         for (const Action &entry : m.actions) {
-            if (!available(m, entry.id) || (entry.single && paths.size() > 1) || (entry.files && folders)
-                || !applies(entry))
+            if (!available(m, entry.id) || (empty && !entry.empty) || (entry.single && paths.size() > 1)
+                || (entry.files && folders) || !applies(entry))
                 continue;
             QVariantMap shown{{"plugin", m.id}, {"id", entry.id}, {"label", text(m, entry.label)},
                               {"menu", entry.share ? "share" : "main"}};

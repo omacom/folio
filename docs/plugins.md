@@ -438,11 +438,14 @@ and `FOLIO_TARGET_NAME`.
 | `types` | Types the selection must be of, every item of it, as MIME types: `application/pdf`, or `image/*` for every kind of picture. A type takes the types that are kinds of it, so `text/plain` takes source code too, and a folder is `inode/directory`. Folio tells a file's type by its name. |
 | `files` | `true` when the entry can't take folders: it doesn't show while a folder is selected. |
 | `single` | `true` when the entry takes one item: it doesn't show for several. |
+| `empty` | `true` to also show on empty space in a folder, running with that folder as its path. The folder is checked as if it were selected: `"files": true` keeps it off empty space, a `"types"` list needs `inode/directory`, and `"under"` counts standing in a listed folder as inside. |
 | `busy` | What the status bar says while it runs; `%1` is the chosen target's name in a submenu, or the first file's name. Translated. |
 | `detach` | `true` to start it and not wait (see [Running commands](#running-commands)). |
 
 Actions show on files and folders wherever Folio lists real ones, never in a
-view or in the trash. Those in the menu itself come together after Compress (or Extract, and
+view or in the trash. One with `"empty": true` also shows on empty space in a
+real folder (never in the trash, Recents or a plugin's view), as if that folder
+itself were selected. Those in the menu itself come together after Compress (or Extract, and
 Burn), just before Share; the others are Share's entries. Each lot comes in
 plugin id order, plain entries first and submenus after them, and Share
 itself is left out when none of its entries applies.
