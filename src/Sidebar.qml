@@ -538,7 +538,7 @@ Rectangle {
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
-                    dismissText: qsTr("Unpin")
+                    dismissText: sidebar.target && sidebar.target.showPinUnpinButton === false ? "" : qsTr("Unpin")
                     onDismissed: places.unpin(pinRow.modelData.path)
 
                     readonly property Item pinOver: pinDrag.active ? sidebar.pinAt(pinDrag.centroid.scenePosition) : null

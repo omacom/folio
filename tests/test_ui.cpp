@@ -8285,6 +8285,220 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    // Opting out of [sidebar] showUnpinButton hides only the bookmark row's
+    // hover/keyed close button, preserving defaults, keyboard Delete, PlaceMenu
+    // Unpin, plugin dismiss buttons, and removable-device eject buttons.
+    void sidebarBookmarkUnpinButtonOptOut()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Work/Alpha"));
+        QVERIFY(QDir(home.path()).mkpath("Work/Beta"));
+        const QString alpha = home.filePath("Work/Alpha");
+        const QString beta = home.filePath("Work/Beta");
+        const QString settingsPath = slotConfig->filePath("folio.conf");
+
+        Places realPlaces(home.path());
+        QCOMPARE(realPlaces.pin(alpha), QString());
+        QCOMPARE(realPlaces.pin(beta), QString());
+
+        QVERIFY(Backend::showPinUnpinButtonDefault());
+        QVERIFY(!QFile::exists(settingsPath));
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+        QVERIFY(backend.showPinUnpinButton());
+
+        Theme theme(slotConfig->filePath("theme"));
+        FileOps fileOps;
+        Translator translator(slotConfig->filePath("language"), sourceFolder() + "/i18n");
+
+        QmlTestHost host;
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("realPlaces", &realPlaces);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            Window {
+                id: win
+                width: 600; height: 640; visible: true
+                property QtObject places: QtObject {
+                    property string home: realPlaces.home
+                    property var places: realPlaces.places
+                    property var pinned: realPlaces.pinned
+                    property var views: realPlaces.views
+                    property var devices: [
+                        { name: "USB Drive", path: "/run/media/me/USB", icon: "drive", release: "eject", free: 1024, identity: "usb-1" }
+                    ]
+                    property var mounting: ({})
+                    property var ejected: []
+                    signal failed(string message)
+                    signal mounted(string volume, string root, string identity, string volumeKey)
+                    function pin(path) { return realPlaces.pin(path) }
+                    function unpin(path) { realPlaces.unpin(path) }
+                    function isPinned(path) { return realPlaces.isPinned(path) }
+                    function movePin(path, destination) { return realPlaces.movePin(path, destination) }
+                    function hideFromHome(path) { realPlaces.hideFromHome(path) }
+                    function eject(path, identity) { ejected = ejected.concat([path]) }
+                    function mount(volume, identity, volumeKey) {}
+                }
+                property QtObject plugins: QtObject {
+                    property var sections: [
+                        {
+                            title: "Servers",
+                            rows: [
+                                { name: "studio", icon: "folder", path: "plugin:servers/studio", folder: "", root: "",
+                                  forgettable: true, plugin: "servers", id: "studio" }
+                            ],
+                            view: null
+                        }
+                    ]
+                    property var marks: ({})
+                    property var forgotten: []
+                    function forget(plugin, id) { forgotten = forgotten.concat([plugin + ":" + id]) }
+                }
+                Sidebar {
+                    id: sidebar
+                    objectName: "sidebar"
+                    width: 190
+                    height: parent.height
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/SidebarUnpinOptOutTest.qml"), true), qPrintable(host.lastError));
+
+        QQuickWindow *window = host.window;
+        auto *sidebar = window->findChild<QQuickItem *>("sidebar");
+        QVERIFY(window && sidebar);
+
+        auto rowNamed = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text
+                       && it->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        auto hoverRow = [&](QQuickItem *row) {
+            QTest::mouseMove(window, QPoint(500, 500));
+            QTRY_VERIFY(([&] {
+                const QPoint pt = row->mapToScene(QPointF(50, row->height() / 2)).toPoint();
+                QTest::mouseMove(window, pt);
+                return row->property("pointerHovered").toBool();
+            }()));
+        };
+
+        // 1. Default preserved: hovering a pinned folder shows its close button.
+        QQuickItem *alphaRow = nullptr;
+        QTRY_VERIFY((alphaRow = rowNamed("Alpha")) != nullptr);
+        QQuickItem *alphaDismiss = findChildProp(alphaRow, "glyph", QStringLiteral("close"));
+        QVERIFY(alphaDismiss);
+        QCOMPARE(alphaRow->property("dismissText").toString(), QStringLiteral("Unpin"));
+        hoverRow(alphaRow);
+        QTRY_VERIFY(alphaDismiss->isVisible());
+
+        // 2. Opting out hides only bookmark dismissText and keeps clicks navigating.
+        write(settingsPath, "[sidebar]\nshowUnpinButton=false\n");
+        QVERIFY(!Backend::showPinUnpinButtonDefault());
+        backend.keepWorkingDirectory();
+        QVERIFY(!backend.showPinUnpinButton());
+        Backend fresh(home.path());
+        QVERIFY(!fresh.showPinUnpinButton());
+
+        QTRY_COMPARE(alphaRow->property("dismissText").toString(), QString());
+        QTRY_VERIFY(!alphaDismiss->isVisible());
+        const QPoint dismissPt = alphaDismiss->mapToScene(QPointF(alphaDismiss->width() / 2, alphaDismiss->height() / 2)).toPoint();
+        QTest::mouseMove(window, QPoint(500, 500));
+        QTest::mouseMove(window, dismissPt);
+        QTRY_VERIFY(alphaRow->property("pointerHovered").toBool());
+        QVERIFY(!alphaDismiss->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, dismissPt);
+        QTRY_COMPARE(backend.path(), alpha);
+        QVERIFY(realPlaces.isPinned(alpha));
+
+        // Folio's own settings writes must preserve the opt-out key.
+        backend.setFoldersFirst(true);
+        backend.chooseSort(QStringLiteral("size"));
+        QVERIFY(!backend.showPinUnpinButton());
+        QVERIFY(!Backend::showPinUnpinButtonDefault());
+        QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("sidebar/showUnpinButton", true).toBool(), false);
+
+        // 3. Keyboard navigation keeps the close button hidden, while Delete still unpins.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QTRY_VERIFY(sidebar->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_VERIFY(alphaRow->property("keyed").toBool());
+        QVERIFY(!alphaDismiss->isVisible());
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(!realPlaces.isPinned(alpha));
+
+        // 4. PlaceMenu Unpin stays intact.
+        QQuickItem *betaRow = nullptr;
+        QTRY_VERIFY((betaRow = rowNamed("Beta")) != nullptr);
+        hoverRow(betaRow);
+        const QPoint betaPt = betaRow->mapToScene(QPointF(50, betaRow->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, betaPt);
+        QQuickItem *placeLoader = nullptr;
+        for (QQuickItem *child : sidebar->findChildren<QQuickItem *>()) {
+            if (child->property("source").toUrl().toString().endsWith(QLatin1String("PlaceMenu.qml"))) {
+                placeLoader = child;
+                break;
+            }
+        }
+        QVERIFY(placeLoader);
+        QTRY_VERIFY(placeLoader->property("active").toBool());
+        QObject *placeMenu = placeLoader->property("item").value<QObject *>();
+        QVERIFY(placeMenu);
+        QTRY_VERIFY(placeMenu->property("opened").toBool());
+        QQuickItem *unpinItem = menuItemAt(placeMenu, 1);
+        QVERIFY(unpinItem);
+        QCOMPARE(unpinItem->property("text").toString(), QStringLiteral("Unpin"));
+        clickMenuItem(window, placeMenu, 1);
+        QTRY_VERIFY(!realPlaces.isPinned(beta));
+
+        // 5. Plugin forgettable dismiss button stays intact.
+        QQuickItem *studioRow = nullptr;
+        QTRY_VERIFY((studioRow = rowNamed("studio")) != nullptr);
+        QQuickItem *studioDismiss = findChildProp(studioRow, "glyph", QStringLiteral("close"));
+        QVERIFY(studioDismiss);
+        QCOMPARE(studioRow->property("dismissText").toString(), QStringLiteral("Remove from the sidebar"));
+        hoverRow(studioRow);
+        QTRY_VERIFY(studioDismiss->isVisible());
+        clickItem(window, studioDismiss);
+        auto *mockPlugins = host.root->property("plugins").value<QObject *>();
+        QVERIFY(mockPlugins);
+        QTRY_COMPARE(mockPlugins->property("forgotten").toStringList(), QStringList({QStringLiteral("servers:studio")}));
+
+        // 6. Removable-device eject button stays intact.
+        QQuickItem *driveRow = nullptr;
+        QTRY_VERIFY((driveRow = rowNamed("USB Drive")) != nullptr);
+        QQuickItem *ejectBtn = findChildProp(driveRow, "glyph", QStringLiteral("eject"));
+        QVERIFY(ejectBtn);
+        hoverRow(driveRow);
+        QTRY_VERIFY(ejectBtn->isVisible());
+        clickItem(window, ejectBtn);
+        auto *mockPlaces = host.root->property("places").value<QObject *>();
+        QVERIFY(mockPlaces);
+        QTRY_COMPARE(mockPlaces->property("ejected").toStringList(), QStringList({QStringLiteral("/run/media/me/USB")}));
+
+        // 7. Re-enabling the setting restores the bookmark close button.
+        QCOMPARE(realPlaces.pin(alpha), QString());
+        write(settingsPath, "[sidebar]\nshowUnpinButton=true\n");
+        backend.keepWorkingDirectory();
+        QVERIFY(backend.showPinUnpinButton());
+        QQuickItem *restoredRow = nullptr;
+        QTRY_VERIFY((restoredRow = rowNamed("Alpha")) != nullptr);
+        QQuickItem *restoredDismiss = findChildProp(restoredRow, "glyph", QStringLiteral("close"));
+        QVERIFY(restoredDismiss);
+        QCOMPARE(restoredRow->property("dismissText").toString(), QStringLiteral("Unpin"));
+        hoverRow(restoredRow);
+        QTRY_VERIFY(restoredDismiss->isVisible());
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
 };
 
 QTEST_MAIN(UiTests)
