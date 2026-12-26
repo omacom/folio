@@ -238,8 +238,11 @@ ApplicationWindow {
             anchors.leftMargin: sidebar.width + 1
             anchors.topMargin: parent.barHeight
             anchors.bottomMargin: chooserBar.item ? chooserBar.item.barHeight : 0
-            // Observe outside taps without taking the press from a file's drag handler.
+            // Consume outside clicks and let a file's drag handler take over the press.
             TapHandler {
+                acceptedButtons: Qt.AllButtons
+                gesturePolicy: TapHandler.WithinBounds
+                grabPermissions: PointerHandler.ApprovesTakeOverByHandlersOfDifferentType
                 onTapped: sidebar.finish()
             }
         }
