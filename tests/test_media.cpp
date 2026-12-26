@@ -17,6 +17,7 @@
 
 #include <sys/stat.h>
 
+#include "networkmounts.h"
 #include "previewer.h"
 
 class MediaTests : public FolioTestBase {
@@ -302,6 +303,103 @@ private slots:
         given.close();
         QVERIFY(given.open(QIODevice::ReadOnly));
         QCOMPARE(QUrl(QString::fromUtf8(given.readAll()).trimmed()).toLocalFile(), local);
+    }
+
+    // Browsing a network mount makes no thumbnails (#374): an open there
+    // can hang for good (#421). Ones already in the cache show, at any
+    // size, and the preview, opened on purpose, still makes its own.
+    void thumbnailsOnNetworkMountsComeFromTheCacheAlone()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("share");
+        QImage picture(800, 400, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        const QString remote = dir.filePath("share/wide.png"), note = dir.filePath("share/note.txt");
+        QVERIFY(picture.save(remote));
+        write(note, "hello world");
+        write(dir.filePath("mountinfo"), "1 0 0:32 / / rw - ext4 /dev/sda1 rw\n2 1 0:40 / "
+                                             + dir.filePath("share").toUtf8() + " rw - fuse.sshfs host:/ rw\n");
+        NetworkMounts::useTable(dir.filePath("mountinfo"));
+        const auto restore = qScopeGuard([] { NetworkMounts::useTable({}); });
+
+        Thumbnails browsing(dir.filePath("cache"), {dir.filePath("none")});
+        QVERIFY(!browsing.mayRead(remote));
+        QVERIFY(browsing.mayRead(dir.filePath("wide.png")));
+        QVERIFY(browsing.load(remote, "image/png", 256).isNull());
+        bool fresh = true;
+        QDateTime read;
+        QVERIFY(browsing.sharp(remote, "image/png", 1024, &fresh, &read).isNull());
+        QVERIFY(!fresh);
+        // Nothing made, and nothing marked failed, so a later one is still taken.
+        QVERIFY(!QFile::exists(dir.filePath("cache")));
+
+        // Through the provider, the text page isn't read either.
+        {
+            ThumbnailProvider provider(&browsing);
+            auto *page = provider.requestImageResponse(
+                "page/128/1/ffffff/000000/" + QString::fromUtf8(QUrl::toPercentEncoding(note)), {});
+            QSignalSpy done(page, &QQuickImageResponse::finished);
+            QVERIFY(done.wait(2000));
+            QCOMPARE(page->errorString(), QString("No thumbnail"));
+            delete page;
+        }
+
+        Thumbnails previewing(dir.filePath("cache"), {dir.filePath("none")});
+        previewing.setReadsNetworkFiles(true);
+        QVERIFY(previewing.mayRead(remote));
+        QCOMPARE(previewing.load(remote, "image/png", 128).size(), QSize(128, 64));
+        QVERIFY(QFile::exists(dir.filePath("cache/normal/" + Thumbnails::cacheKey(remote))));
+
+        // Browsing now shows that one, though it asked for a larger size.
+        QCOMPARE(browsing.load(remote, "image/png", 256).size(), QSize(128, 64));
+        QCOMPARE(browsing.sharp(remote, "image/png", 1024, &fresh, &read).size(), QSize(128, 64));
+        QVERIFY(!fresh);
+        QVERIFY(!QFile::exists(dir.filePath("cache/large/" + Thumbnails::cacheKey(remote))));
+
+        // A failure marked once doesn't hide one another app made since at
+        // another size: on a share the cache is all there is.
+        const QString normal = dir.filePath("cache/normal/" + Thumbnails::cacheKey(remote));
+        const QImage made(normal);
+        QVERIFY(QFile::remove(normal));
+        const QDateTime modified = QFileInfo(remote).lastModified();
+        browsing.rememberFailure(remote, modified);
+        QImage found;
+        QCOMPARE(browsing.loadCached(remote, 256, &found), Thumbnails::CacheLookup::Miss);
+        QVERIFY(browsing.load(remote, "image/png", 256).isNull());
+        Thumbnails(dir.filePath("cache"), {dir.filePath("none")}).remember(made, remote, 128, modified);
+        QCOMPARE(browsing.loadCached(remote, 256, &found), Thumbnails::CacheLookup::Hit);
+        QCOMPARE(found.size(), QSize(128, 64));
+        QCOMPARE(browsing.load(remote, "image/png", 256).size(), QSize(128, 64));
+        {
+            ThumbnailProvider provider(&browsing);
+            auto *tile = provider.requestImageResponse(
+                "256/1/image%2Fpng/" + QString::fromUtf8(QUrl::toPercentEncoding(remote)), {});
+            QSignalSpy done(tile, &QQuickImageResponse::finished);
+            QVERIFY(done.wait(2000));
+            QVERIFY(tile->errorString().isEmpty());
+            std::unique_ptr<QQuickTextureFactory> texture(tile->textureFactory());
+            QVERIFY(texture);
+            QCOMPARE(texture->textureSize(), QSize(128, 64));
+            delete tile;
+        }
+        previewing.keep(picture, remote, 1024, modified);
+        QCOMPARE(previewing.sharpCached(remote, 1024).size(), picture.size());
+
+        // The cache is taken by name alone: the file on the share isn't even
+        // looked at, so one gone (or a server not answering) changes nothing.
+        QVERIFY(QFile::rename(remote, remote + ".away"));
+        QCOMPARE(browsing.sharpCached(remote, 1024).size(), made.size());
+        QCOMPARE(browsing.loadCached(remote, 256, &found), Thumbnails::CacheLookup::Hit);
+        QCOMPARE(browsing.load(remote, "image/png", 256).size(), QSize(128, 64));
+        QVERIFY(QFile::rename(remote + ".away", remote));
+        // Where Folio may read the file, its own failure still stands.
+        QVERIFY(previewing.load(remote, "image/png", 256).isNull());
+
+        // A local link to a file on the share is on the share too.
+        const QString link = dir.filePath("link.png");
+        QVERIFY(QFile::link("share/wide.png", link));
+        QVERIFY(!browsing.mayRead(link));
+        QVERIFY(previewing.mayRead(link));
     }
 
     void thumbnailsSetTextOnAPage()
@@ -2754,6 +2852,49 @@ private slots:
         QTRY_COMPARE(previewer.index(), 2);
 
         window->close();
+    }
+
+    // The details pane opens nothing on another machine: not to name a
+    // file, measure a picture or show a text's opening lines. An open there
+    // can wait on the network for good (#421).
+    void describeReadsNothingFromFilesOnNetworkMounts()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("share");
+        QImage img(64, 48, QImage::Format_RGB32);
+        img.fill(Qt::green);
+        for (const QString &folder : {dir.path(), dir.filePath("share")}) {
+            QVERIFY(img.save(folder + "/photo", "PNG"));
+            QVERIFY(img.save(folder + "/named.png", "PNG"));
+            write(folder + "/notes.txt", "hello\n");
+        }
+        write(dir.filePath("mountinfo"), "1 0 0:32 / / rw - ext4 /dev/sda1 rw\n2 1 0:40 / "
+                                             + dir.filePath("share").toUtf8() + " rw - fuse.sshfs host:/ rw\n");
+        NetworkMounts::useTable(dir.filePath("mountinfo"));
+        const auto restore = qScopeGuard([] { NetworkMounts::useTable({}); });
+        const QString unnamed = "application/octet-stream";
+
+        Backend backend(dir.path());
+        // Once read: the path is only in what the reading found.
+        const auto describe = [&](const QString &path, const QString &kind, const QString &mime) {
+            backend.describe({{"path", path}, {"kind", kind}, {"mime", mime}});
+            const bool read = QTest::qWaitFor([&] { return backend.details().value("path").toString() == path; }, 5000);
+            return read ? backend.details() : QVariantMap{{"unread", true}};
+        };
+        QCOMPARE(describe(dir.filePath("photo"), "other", unnamed).value("mime").toString(), QString("image/png"));
+        QCOMPARE(describe(dir.filePath("named.png"), "image", "image/png").value("width").toInt(), 64);
+        QCOMPARE(describe(dir.filePath("notes.txt"), "text", "text/plain").value("text").toString(), QString("hello\n"));
+
+        // Read as the name had it: no type of its own, no dimensions, no text.
+        const QVariantMap photo = describe(dir.filePath("share/photo"), "other", unnamed);
+        const QVariantMap named = describe(dir.filePath("share/named.png"), "image", "image/png");
+        const QVariantMap notes = describe(dir.filePath("share/notes.txt"), "text", "text/plain");
+        for (const QVariantMap &read : {photo, named, notes})
+            QVERIFY(!read.contains("unread"));
+        QVERIFY(!photo.contains("mime"));
+        QVERIFY(!photo.contains("kind"));
+        QVERIFY(!named.contains("width"));
+        QVERIFY(!notes.contains("text"));
     }
 
     void describeSniffsExtensionlessMediaAndRepairedSymlinks()

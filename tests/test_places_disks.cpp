@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "mounter.h"
+#include "networkmounts.h"
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
 // keyword.
@@ -3855,6 +3856,120 @@ private slots:
         QCOMPARE(root->property("mountIdentities").toStringList().last(), QString("disk-1"));
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
+    }
+
+    // Shares and other machines' folders are told from the mount table
+    // alone, the deepest mount holding a path deciding.
+    void networkMountsAreToldFromTheMountTable()
+    {
+        const QByteArray table =
+            "1 0 0:32 / / rw,noatime shared:1 - btrfs /dev/nvme0n1p2 rw\n"
+            "40 1 0:50 / /run/user/1000/gvfs rw,nosuid,nodev - fuse.gvfsd-fuse gvfsd-fuse rw,user_id=1000\n"
+            "41 1 0:51 / /run/user/1000/doc rw - fuse.portal portal rw\n"
+            "42 1 0:52 / /mnt/nfs rw shared:5 master:2 - nfs4 server:/export rw\n"
+            "43 1 0:53 / /mnt/smb rw - cifs //server/share rw\n"
+            "44 1 0:54 / /srv/remote\\040box rw - fuse.sshfs user@server:/ rw\n"
+            "45 1 0:55 / /srv/cloud rw - fuse.rclone drive: rw\n"
+            "46 1 8:1 / /run/media/usb rw - exfat /dev/sda1 rw\n"
+            // A local disk mounted inside a share is local again.
+            "47 42 8:17 / /mnt/nfs/disk rw - ext4 /dev/sdb1 rw\n"
+            // A tmpfs mounted over a share hides it.
+            "48 1 0:56 / /mnt/covered rw - nfs server:/old rw\n"
+            "49 48 0:57 / /mnt/covered rw - tmpfs tmpfs rw\n"
+            // Lines that aren't mounts are passed over.
+            "\n"
+            "short line\n"
+            "50 1 0:58 / relative rw - nfs server:/x rw\n";
+        const QList<NetworkMounts::Mount> mounts = NetworkMounts::parse(table);
+        QCOMPARE(mounts.size(), 11);
+        QCOMPARE(mounts.at(5).root, QString("/srv/remote box"));
+        QVERIFY(mounts.at(5).network);
+
+        for (const QString &remote : QStringList{"/run/user/1000/gvfs/sftp:host=far/home/NTUSER.DAT", "/mnt/nfs",
+                                      "/mnt/nfs/a/b.png", "/mnt/smb/report.pdf", "/srv/remote box/x",
+                                      "/srv/cloud/photo.jpg", "/mnt/nfs/./disk/../c"})
+            QVERIFY2(NetworkMounts::contains(mounts, remote), qPrintable(remote));
+        for (const QString &local : QStringList{"/", "/srv/local/photo.jpg", "/run/user/1000/doc/1/a.png", "/run/media/usb/a",
+                                     "/mnt/nfs/disk/a.png", "/mnt/nfsish/a", "/srv/remote", "/mnt/covered/a"})
+            QVERIFY2(!NetworkMounts::contains(mounts, local), qPrintable(local));
+
+        QVERIFY(NetworkMounts::isNetworkType("smb3"));
+        QVERIFY(NetworkMounts::isNetworkType("9p"));
+        QVERIFY(!NetworkMounts::isNetworkType("fuseblk"));
+        QVERIFY(!NetworkMounts::isNetworkType("ext4"));
+
+        // The live check follows a table swapped under it, and goes back
+        // to this process's own.
+        QTemporaryDir dir;
+        const QString file = dir.filePath("mountinfo");
+        write(file, "1 0 0:32 / / rw - ext4 /dev/sda1 rw\n");
+        NetworkMounts::useTable(file);
+        QVERIFY(!NetworkMounts::contains(dir.filePath("share/a.png")));
+        write(file, "1 0 0:32 / / rw - ext4 /dev/sda1 rw\n2 1 0:40 / " + dir.filePath("share").toUtf8()
+                        + " rw - fuse.sshfs host:/ rw\n");
+        QVERIFY(NetworkMounts::contains(dir.filePath("share/a.png")));
+        QVERIFY(!NetworkMounts::contains(dir.filePath("other/a.png")));
+        NetworkMounts::useTable({});
+        QVERIFY(!NetworkMounts::contains(dir.filePath("share/a.png")));
+    }
+
+    // A local link to a file on a share leads to the share, however it gets
+    // there: links are followed through the table without reading the share.
+    void localLinksToNetworkFilesAreOnTheNetwork()
+    {
+        QTemporaryDir temp;
+        // The table names real folders, so the test works in one with no links in its path.
+        const QDir dir(QDir(temp.path()).canonicalPath());
+        QVERIFY(dir.mkpath("share/inner") && dir.mkpath("local/sub") && dir.mkpath("share/disk"));
+        write(dir.filePath("share/a.png"), "x");
+        write(dir.filePath("local/b.png"), "x");
+        write(dir.filePath("share/disk/d.png"), "x");
+        // A local disk mounted inside the share.
+        write(dir.filePath("mountinfo"), "1 0 0:32 / / rw - ext4 /dev/sda1 rw\n2 1 0:40 / "
+                                             + dir.filePath("share").toUtf8() + " rw - nfs4 server:/export rw\n"
+                                             + "3 2 0:50 / " + dir.filePath("share/disk").toUtf8()
+                                             + " rw - ext4 /dev/sdb1 rw\n");
+        NetworkMounts::useTable(dir.filePath("mountinfo"));
+        const auto restore = qScopeGuard([] { NetworkMounts::useTable({}); });
+
+        const auto link = [&](const QString &target, const QString &name) {
+            return QFile::link(target, dir.filePath(name));
+        };
+        // Relative and absolute, to the file and to a link to it.
+        QVERIFY(link("share/a.png", "relative.png"));
+        QVERIFY(link(dir.filePath("share/a.png"), "absolute.png"));
+        QVERIFY(link("relative.png", "chained.png"));
+        QVERIFY(link("../../share/a.png", "local/sub/up.png"));
+        // A folder link in the middle of the path.
+        QVERIFY(link("share", "mounted"));
+        QVERIFY(link("../mounted/inner", "local/inner"));
+        // Up through a link on the share, which isn't read, can't be told.
+        QVERIFY(dir.mkpath("share/deep/inner"));
+        QVERIFY(link("deep/inner", "share/jump"));
+        QVERIFY(link(dir.filePath("share/jump/../../photo.png"), "over.png"));
+        // A path given with `..` after a link, which goes up from where the
+        // link leads, not from the link.
+        QVERIFY(link("share/inner", "toinner"));
+        // Links that never end.
+        QVERIFY(link("loop-b", "loop-a"));
+        QVERIFY(link("loop-a", "loop-b"));
+        for (const QString &remote : QStringList{"relative.png", "absolute.png", "chained.png", "local/sub/up.png",
+                                      "mounted/a.png", "mounted", "local/inner/c.png", "loop-a", "over.png",
+                                      "toinner/../a.png"})
+            QVERIFY2(NetworkMounts::contains(dir.filePath(remote)), qPrintable(remote));
+
+        // Links that stay on local disks stay local, even ones going nowhere.
+        QVERIFY(link("local/b.png", "near.png"));
+        QVERIFY(link("sub/../b.png", "local/back.png"));
+        QVERIFY(link("missing.png", "dangling.png"));
+        QVERIFY(link("local", "folder"));
+        // The disk inside the share is local, reached directly or by a link.
+        QVERIFY(link("share/disk/d.png", "todisk.png"));
+        QVERIFY(dir.mkpath("share/disk/sub"));
+        QVERIFY(link(dir.filePath("share/disk/sub/../d.png"), "updisk.png"));
+        for (const QString &local : QStringList{"near.png", "local/back.png", "dangling.png", "folder/b.png", "local/b.png",
+                                               "share/disk/d.png", "share/disk", "todisk.png", "updisk.png"})
+            QVERIFY2(!NetworkMounts::contains(dir.filePath(local)), qPrintable(local));
     }
 };
 
