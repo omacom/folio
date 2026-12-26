@@ -2241,6 +2241,38 @@ QString FileOps::createFolder(const QString &folder, const QString &name) {
     return {};
 }
 
+QString FileOps::suggestNewFileName(const QString &folder) const {
+    const QString base = tr("Untitled Document");
+    QString name = base + QStringLiteral(".txt");
+    for (int n = 2; taken(QDir(folder).filePath(name)); ++n)
+        name = tr("Untitled Document %1").arg(n) + QStringLiteral(".txt");
+    return name;
+}
+
+QString FileOps::createFile(const QString &folder, const QString &name) {
+    const QString clean = name.trimmed();
+    if (clean.isEmpty())
+        return {};
+    if (clean.contains('/'))
+        return tr("A name can't contain \"/\".");
+    if (!canStart(Lane::Files))
+        return tr("Try again once the work under way is done.");
+    if (!QFileInfo(folder).isDir() || inTrash(folder))
+        return tr("Files can't be made here.");
+    const QString destination = QDir::cleanPath(QDir(folder).filePath(clean));
+    if (taken(destination))
+        return tr("%1 already exists here.").arg(clean);
+    // NewOnly is O_EXCL: it never opens what's there, a dangling link included.
+    QFile file(destination);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return taken(destination) ? tr("%1 already exists here.").arg(clean)
+                                  : tr("Couldn't create a file here.");
+    file.close();
+    remember({MakingFile, clean, 1, {identified({true, destination, {}})}});
+    emit done(folder, clean);
+    return {};
+}
+
 // Undo and redo.
 
 // Adds a change to the undos or redos, letting go of the oldest past the
@@ -2294,6 +2326,7 @@ QString FileOps::undoName() const {
     case Copying: return tr("Undo Copy");
     case Duplicating: return tr("Undo Duplicate");
     case MakingFolder: return tr("Undo New Folder");
+    case MakingFile: return tr("Undo New Text File");
     case Compressing: return tr("Undo Compress");
     case Extracting: return tr("Undo Extract");
     case Trashing: return tr("Undo Delete");
@@ -2315,6 +2348,7 @@ static QString didMessage(const FileOps::Change &change, bool undoing) {
     case FileOps::Duplicating:
         return undoing ? FileOps::tr("Undid duplicating %1.").arg(name) : FileOps::tr("Redid duplicating %1.").arg(name);
     case FileOps::MakingFolder:
+    case FileOps::MakingFile:
         return undoing ? FileOps::tr("Undid making %1.").arg(name) : FileOps::tr("Redid making %1.").arg(name);
     case FileOps::Compressing:
         return undoing ? FileOps::tr("Undid compressing into %1.").arg(name)
