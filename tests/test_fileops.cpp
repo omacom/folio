@@ -1031,6 +1031,66 @@ private slots:
         QVERIFY(failed.first().first().toString().contains("h.txt"));
     }
 
+    // Other apps may name a folder with a trailing slash, as Java's
+    // File.toURI does. It goes in under its own name: not as a clash without
+    // a name, which no dialog asks about and the queue would wait on forever.
+    void takesFoldersNamedWithATrailingSlash()
+    {
+        QTemporaryDir dir;
+        for (const QString &name : {"uris/a", "gnome/b", "dropped/c", "target"})
+            QVERIFY(QDir(dir.path()).mkpath(name));
+        const auto slashed = [&](const QString &name) { return QUrl::fromLocalFile(dir.filePath(name) + '/'); };
+        const QString target = dir.filePath("target");
+
+        FileOps ops;
+        auto *uris = new QMimeData;
+        uris->setUrls({slashed("uris/a")});
+        QGuiApplication::clipboard()->setMimeData(uris);
+        ops.paste(target);
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(target + "/a").isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        auto *gnome = new QMimeData;
+        gnome->setData("x-special/gnome-copied-files", "copy\n" + slashed("gnome/b").toEncoded());
+        QGuiApplication::clipboard()->setMimeData(gnome);
+        ops.paste(target);
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(target + "/b").isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        ops.dropInto({slashed("dropped/c")}, target);
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(target + "/c").isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(ops.queued(), 0);
+    }
+
+    void cutsSlashedFolderFromBeyondASymlink()
+    {
+        QTemporaryDir dir;
+        const QString folder = "report folder";
+        for (const QString &name : {"real/child", "target"})
+            QVERIFY(QDir(dir.path()).mkpath(name));
+        QVERIFY(QDir(dir.path()).mkpath(folder));
+        QVERIFY(QDir(dir.path()).mkpath("real/" + folder));
+        QVERIFY(QFile::link(dir.filePath("real/child"), dir.filePath("link")));
+
+        auto *gnome = new QMimeData;
+        const QUrl source = QUrl::fromLocalFile(dir.filePath("link/../" + folder) + '/');
+        gnome->setData("x-special/gnome-copied-files", "cut\n" + source.toEncoded());
+        QGuiApplication::clipboard()->setMimeData(gnome);
+
+        FileOps ops;
+        ops.paste(dir.filePath("target"));
+        QVERIFY(ops.clash().isEmpty());
+        QTRY_VERIFY(QFileInfo(dir.filePath("target/" + folder)).isDir());
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(!QFileInfo::exists(dir.filePath("real/" + folder)));
+        QVERIFY(QFileInfo(dir.filePath(folder)).isDir());
+        QVERIFY(!ops.canPaste());
+    }
+
     // A paste queues as a drop does, copying or moving as the clipboard
     // says; Cancel stops the work under way only, and what waits behind it
     // still goes ahead; and the queue is said to be empty only once the
@@ -2467,6 +2527,7 @@ private slots:
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("a.txt")));
         QVERIFY(QFile::link(dir.filePath("album/inner"), dir.filePath("shortcut")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("shortcut")));
+        QVERIFY(!ops.canDrop(urls("./shortcut/"), dir.filePath("shortcut")));
         // A link is moved as a link, so it can go into the folder it leads to.
         QVERIFY(ops.canDrop(urls("shortcut"), dir.filePath("album/inner")));
         // Moving something into the folder it's in leaves it alone rather
