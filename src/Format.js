@@ -39,6 +39,25 @@ function size(bytes) {
     return qsTr("%1 TB").arg(formatted)
 }
 
+// An audio sample rate in Hz or kHz, dropping trailing decimal zeros
+// (48000 -> "48 kHz", 44100 -> "44.1 kHz", 22050 -> "22.05 kHz").
+function sampleRate(hz) {
+    if (hz < 1000)
+        return qsTr("%1 Hz").arg(integer(hz))
+    const rem = hz % 1000
+    const decimals = rem === 0 ? 0 : rem % 100 === 0 ? 1 : rem % 10 === 0 ? 2 : 3
+    return qsTr("%1 kHz").arg((hz / 1000).toLocaleString(Qt.locale(), "f", decimals))
+}
+
+// An audio channel count: Mono, Stereo, or the localized integer for more.
+function channels(count) {
+    if (count === 1)
+        return qsTr("Mono")
+    if (count === 2)
+        return qsTr("Stereo")
+    return integer(count)
+}
+
 // How much room is left on a drive, as its row in the sidebar says it.
 function free(bytes) {
     return qsTr("%1 free").arg(size(bytes))

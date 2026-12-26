@@ -45,6 +45,7 @@ Rectangle {
     // A picture's size or a text's opening lines once they've been read off
     // the UI thread.
     readonly property var info: backend.details
+    readonly property bool describedCurrent: hasItem && info.path === item.path
     // The item's type and kind: its name's, or the one read off the UI thread, never one read for another item.
     readonly property string type: (info.path === item.path && info.mime) || item.mime || ""
     readonly property string kind: (info.path === item.path && info.kind) || item.kind || ""
@@ -446,6 +447,25 @@ Rectangle {
                                                             .arg(Format.integer(pane.info.height)) : ""
                 }
             }
+            readonly property var audio: pane.describedCurrent ? pane.info.audio : null
+            readonly property int sampleRate: audio?.sampleRate || 0
+            readonly property int channels: audio?.channels || 0
+            FactLabel { visible: facts.sampleRate > 0; text: qsTr("Sample rate") }
+            FactValue {
+                visible: facts.sampleRate > 0
+                text: {
+                    translator.language
+                    return facts.sampleRate > 0 ? Format.sampleRate(facts.sampleRate) : ""
+                }
+            }
+            FactLabel { visible: facts.channels > 0; text: qsTr("Channels") }
+            FactValue {
+                visible: facts.channels > 0
+                text: {
+                    translator.language
+                    return facts.channels > 0 ? Format.channels(facts.channels) : ""
+                }
+            }
             // Plugins' rows, label and value in turn, after Folio's own: a
             // plugin's item's details, or what plugins say about a file.
             Repeater {
@@ -486,11 +506,10 @@ Rectangle {
             // stat the filesystem or probe mounts on the UI thread.
             readonly property bool archiveCandidate: pane.hasItem && !pane.isDir && !pane.pluginItem && !pane.invalidLink
                 && !pane.trashed && !pane.noting && !pane.inChooser
-            readonly property bool describedCurrent: pane.hasItem && pane.info.path === pane.item.path
-            readonly property bool extractsOnOpen: archiveCandidate && describedCurrent && pane.info.extractable === true
+            readonly property bool extractsOnOpen: archiveCandidate && pane.describedCurrent && pane.info.extractable === true
             // While an uncached archive is still being described off-thread,
             // fall back to neutral "Open" instead of briefly advertising "Open with <app>".
-            readonly property bool archivePending: archiveCandidate && !describedCurrent
+            readonly property bool archivePending: archiveCandidate && !pane.describedCurrent
                 && pane.kind === "archive" && pane.item.path.startsWith("/")
             // Names the app the file opens in: "Open with Plain", read again
             // when Opens with picks another.
