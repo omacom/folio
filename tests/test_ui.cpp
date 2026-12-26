@@ -3035,8 +3035,10 @@ private slots:
                           "    width: 1003; height: 600; visible: true\n"
                           "    Item { anchors.fill: parent\n"
                           "        LayoutMirroring.enabled: mirrored; LayoutMirroring.childrenInherit: true\n"
-                          "        FolderGrid { id: grid; anchors.fill: parent } }\n"
+                          "        Loader { id: gridLoader; objectName: \"gridLoader\"; anchors.fill: parent; sourceComponent: FolderGrid {} }\n"
+                          "    }\n"
                           "    function misplaced() {\n"
+                          "        const grid = gridLoader.item\n"
                           "        grid.forceLayout()\n"
                           "        const band = Array.from(grid.children).concat(Array.from(grid.contentItem.children))\n"
                           "                          .find(child => child.rectOf !== undefined)\n"
@@ -3060,6 +3062,21 @@ private slots:
                 return result.toString();
             };
             QTRY_COMPARE(misplaced(), QString("7"));
+
+            // Queue a zoom update, then destroy its view before the event
+            // loop can run the deferred callback.
+            auto *loader = window->findChild<QObject *>("gridLoader");
+            QVERIFY(loader);
+            QPointer<QObject> grid(loader->property("item").value<QObject *>());
+            QVERIFY(grid);
+            QTest::failOnWarning(QRegularExpression("FolderGrid\\.qml.*(?:ReferenceError|TypeError)"));
+            const double oldZoom = grid->property("tileZoom").toDouble();
+            QVERIFY(grid->setProperty("zoom", 1.25));
+            QVERIFY(grid->property("tileZoom").toDouble() > oldZoom);
+            QVERIFY(loader->setProperty("active", false));
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QVERIFY(grid.isNull());
+            QCoreApplication::processEvents();
         }
     }
 
@@ -8252,6 +8269,8 @@ private slots:
         f.places.pin(pinDir);
         QQuickItem *pinRow = nullptr;
         QTRY_VERIFY((pinRow = sidebarRowNamed("gamma")) != nullptr);
+        // The repeater creates the row before the sidebar layout positions it.
+        pinRow->parentItem()->ensurePolished();
         QQuickItem *dismissBtn = findChildProp(pinRow, "glyph", QStringLiteral("close"));
         QVERIFY(dismissBtn);
         const QPoint dismissPt = dismissBtn->mapToScene(QPointF(dismissBtn->width() / 2, dismissBtn->height() / 2)).toPoint();
