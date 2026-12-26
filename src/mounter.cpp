@@ -119,6 +119,21 @@ QString Mounter::folderFor(const QString &url) {
            + (parsed.userName().isEmpty() ? QString() : ",user=" + parsed.userName());
 }
 
+QString Mounter::homeFor(const QString &folder) {
+    GFile *file = g_file_new_for_path(folder.toUtf8().constData());
+    GMount *mount = g_file_find_enclosing_mount(file, nullptr, nullptr);
+    g_object_unref(file);
+    if (!mount)
+        return {};
+    GFile *location = g_mount_get_default_location(mount);
+    g_object_unref(mount);
+    char *path = g_file_get_path(location);
+    g_object_unref(location);
+    const QString home = QString::fromUtf8(path ? path : "");
+    g_free(path);
+    return home.startsWith(folder + '/') ? home : QString();
+}
+
 QString Mounter::destinationFor(const QString &url) {
     if (known().contains(url))
         return known().value(url);
