@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "fileops.h"
+#include "phones.h"
 #include "previewer.h"
 
 #include <QClipboard>
@@ -83,8 +84,11 @@ QString Backend::mountLabel(const QString &mountFolder) {
 }
 
 QString Backend::mountName(const QString &mount) const {
-    const QString name = m_plugins ? m_plugins->nameForMount(mount) : QString();
-    return name.isEmpty() ? mountLabel(QFileInfo(mount).fileName()) : name;
+    if (const QString name = m_plugins ? m_plugins->nameForMount(mount) : QString(); !name.isEmpty())
+        return name;
+    // A phone's mount goes by the name its row has, not by its serial number.
+    const QString folder = QFileInfo(mount).fileName(), device = driveName(mount);
+    return device == folder ? mountLabel(folder) : device;
 }
 
 // Where the removable or extra drive holding `path` is mounted, when it's one
@@ -118,7 +122,8 @@ QString Backend::title() const {
         return mountName(p);
     if (driveRoot(p) == p)
         return driveName(p);
-    return QFileInfo(p).fileName();
+    const QString app = Phones::appName(p);
+    return app.isEmpty() ? QFileInfo(p).fileName() : app;
 }
 
 QVariantList Backend::crumbs() const {
@@ -152,7 +157,8 @@ QVariantList Backend::crumbs() const {
     QString walk = base;
     for (const QString &part : rest.split('/', Qt::SkipEmptyParts)) {
         walk = walk.endsWith('/') ? walk + part : walk + "/" + part;
-        crumbs << QVariantMap{{"name", part}, {"path", walk}};
+        const QString app = Phones::appName(walk);
+        crumbs << QVariantMap{{"name", app.isEmpty() ? part : app}, {"path", walk}};
     }
     return crumbs;
 }

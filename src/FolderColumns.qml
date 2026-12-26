@@ -134,7 +134,7 @@ FocusScope {
         syncingTrail = true
         const want = []
         for (let i = 0; i + 1 < crumbs.length; ++i)
-            want.push({ path: crumbs[i].path, next: crumbs[i + 1].name })
+            want.push({ path: crumbs[i].path, next: crumbs[i + 1].path })
         let same = 0
         while (same < trail.count && same < want.length && trail.get(same).path === want[same].path)
             ++same
@@ -516,7 +516,7 @@ FocusScope {
                             if (!model || model.count === 0 || height <= 0)
                                 return
                             forceLayout()
-                            positionViewAtIndex(Math.max(0, model.indexOf(ancestor.next)), ListView.Contain)
+                            positionViewAtIndex(Math.max(0, model.indexOfPath(ancestor.next)), ListView.Contain)
                             revealed = true
                         }
                         onHeightChanged: if (!revealed) revealNext()
@@ -537,7 +537,7 @@ FocusScope {
                             width: column.width
                             zoom: view.zoom
                             chevron: true
-                            trail: name === ancestor.next
+                            trail: path === ancestor.next
                             onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                             onActivated: backend.open(path)
                         }

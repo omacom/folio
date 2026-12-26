@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "phones.h"
 
 #include <QCache>
 #include <QCollator>
@@ -1008,6 +1009,12 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
         entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError));
     }
     ::closedir(dir);
+    // An iPhone's folders go by their apps' names.
+    if (Phones::isDocuments(absPath)) {
+        const QHash<QString, QString> names = Phones::readAppNames(absPath);
+        for (Entry &entry : entries)
+            entry.name = names.value(entry.name, entry.name);
+    }
     sortEntries(entries, sort, locale, foldersFirst);
     return entries;
 }
@@ -1138,6 +1145,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
     // more matches than the limit.
     QMimeDatabase mimes;
     const QString rootPrefix = absRoot.endsWith(QLatin1Char('/')) ? absRoot : absRoot + QLatin1Char('/');
+    // An iPhone's folders are found, and shown, by their apps' names too.
+    const QHash<QString, QString> apps = Phones::readAppNames(absRoot);
     std::deque<QString> folders{absRoot};
     while (!folders.empty() && entries.size() < limit) {
         if (stop && stop())
@@ -1192,11 +1201,15 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                     const bool isDir = loadStat() && S_ISDIR(st.st_mode);
                     candidate = wanted.matchesName(name, isDir);
                 }
+                if (!candidate && currentDir == absRoot && apps.contains(name))
+                    candidate = wanted.matchesName(apps.value(name), true);
                 if (candidate) {
                     const QString fullPath = dirPrefix + name;
                     const bool ok = loadStat();
                     Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
                     e.name = fullPath.startsWith(rootPrefix) ? fullPath.mid(rootPrefix.size()) : fullPath;
+                    if (const QString top = e.name.section('/', 0, 0); apps.contains(top))
+                        e.name.replace(0, top.size(), apps.value(top));
                     // Only what fits a file chooser's filter uses up the limit.
                     if (compiledFilter.matches(e))
                         entries.push_back(std::move(e));
@@ -2313,8 +2326,12 @@ QStringList FolderModel::selectedPaths() const {
 
 // Among the folder's own items, not those of a folder opened in place.
 int FolderModel::indexOf(const QString &name) const {
+    // An iPhone's folders are shown by their apps' names, but still known by
+    // their own.
+    const bool byPath = Phones::isDocuments(m_path);
     for (int row = 0; row < m_entries.size(); ++row)
-        if (m_entries[row].depth == 0 && m_entries[row].name == name)
+        if (m_entries[row].depth == 0
+            && (byPath ? QFileInfo(m_entries[row].path).fileName() : m_entries[row].name) == name)
             return row;
     return -1;
 }
