@@ -2872,8 +2872,10 @@ void FileOps::setDefaultApp(const QString &path, const QString &appId) {
         emit failed(tr("Couldn't make %1 the default app for %2: %3")
                         .arg(QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))), QMimeDatabase().mimeTypeForName(mime).comment(),
                              QString::fromUtf8(error ? error->message : "")));
-    else
+    else {
         ++s_appCacheEpoch;
+        emit defaultAppChanged();
+    }
     if (error)
         g_error_free(error);
     g_free(type);
