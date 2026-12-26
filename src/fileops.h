@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QEventLoopLocker>
+#include <QFile>
 #include <QObject>
 #include <QSet>
 #include <QStringList>
@@ -62,6 +63,16 @@ public:
         // Bytes copied so far, and total bytes to copy (-1 while measuring
         // folders before copying starts, 0 when not measured in bytes).
         std::atomic<qint64> bytes = 0, totalBytes = 0;
+        // Bytes of small files copied to another drive and not yet waited
+        // for there, and those files, held open to wait for them alone;
+        // the worker's own.
+        struct PendingCopy {
+            std::unique_ptr<QFile> file;
+            QString name;
+            qint64 bytes;
+        };
+        qint64 unwaited = 0;
+        std::vector<PendingCopy> unwaitedFiles;
         // A single folder counts what's in it as its items, set by the
         // worker once it has listed it.
         QString countIn;
@@ -249,6 +260,12 @@ public:
     // Has every rename go as on a drive that can't rename without
     // replacing (some network ones), for tests.
     static inline bool drivesRefuseNoReplace = false;
+    // Has every copy go as to another drive, waited for as it goes, for
+    // tests.
+    static inline bool everyDriveAnother = false;
+    // Whether a copy from `from` to `to` goes to another drive, one written
+    // to apart: not another btrfs subvolume of the same one.
+    static bool anotherDrive(const QString &from, const QString &to);
     static QMimeData *mimeDataFor(const QStringList &paths, bool cut);
     // The paths on the clipboard and whether they were cut.
     static QStringList pathsFrom(const QMimeData *data, bool *cut);

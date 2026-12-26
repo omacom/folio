@@ -13,6 +13,7 @@
 #include <QLocale>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QMutex>
 #include <QProcess>
 #include <QSet>
 #include <QStorageInfo>
@@ -252,6 +253,64 @@ static bool writeAll(int fd, const char *data, qint64 size) {
     return true;
 }
 
+// Whether a sync call failed only because the drive can't be asked (some
+// FUSE ones), rather than because the write itself failed.
+static bool cantBeAsked(int error) {
+    return error == EINVAL || error == ESPIPE || error == ENOSYS || error == EOPNOTSUPP;
+}
+
+static bool waitForCopy(int fd) {
+    return ::fdatasync(fd) == 0 || cantBeAsked(errno);
+}
+
+static bool waitForSmallCopies(FileOps::Job &job, QString *error) {
+    bool ok = true;
+    for (const auto &copy : job.unwaitedFiles) {
+        if (job.cancelled)
+            break;
+        if (waitForCopy(copy.file->handle())) {
+            job.bytes += copy.bytes;
+        } else {
+            if (error->isEmpty())
+                *error = QObject::tr("Couldn't copy %1.").arg(copy.name);
+            ok = false;
+        }
+    }
+    job.unwaitedFiles.clear();
+    job.unwaited = 0;
+    return ok && !job.cancelled;
+}
+
+// Whether files on these two drive numbers are on drives written to apart.
+// A btrfs subvolume (/home beside / on Omarchy) has a number of its own but
+// is on the same drive, which copy_file_range shares the blocks on; only a
+// drive named by its device (/dev/...) is known to be the same one. Asked
+// for each file, so the answer for a pair is kept.
+static bool anotherDrive(dev_t source, dev_t target, const QString &from, const QString &to) {
+    if (source == target)
+        return false;
+    static QMutex lock;
+    static QHash<QPair<quint64, quint64>, bool> known;
+    const QPair<quint64, quint64> pair(source, target);
+    {
+        const QMutexLocker locked(&lock);
+        if (const auto found = known.constFind(pair); found != known.constEnd())
+            return *found;
+    }
+    const QByteArray device = QStorageInfo(from).device();
+    const bool another = !device.startsWith('/') || device != QStorageInfo(to).device();
+    const QMutexLocker locked(&lock);
+    known.insert(pair, another);
+    return another;
+}
+
+bool FileOps::anotherDrive(const QString &from, const QString &to) {
+    struct stat source, target;
+    return ::stat(QFile::encodeName(from).constData(), &source) == 0
+           && ::stat(QFile::encodeName(to).constData(), &target) == 0
+           && ::anotherDrive(source.st_dev, target.st_dev, from, to);
+}
+
 // Copies a file a piece at a time, so a big one can be stopped partway (and
 // is then removed), counting what's copied. copy_file_range lets the kernel
 // do the copying, which on btrfs shares the blocks rather than copying them;
@@ -259,7 +318,8 @@ static bool writeAll(int fd, const char *data, qint64 size) {
 // QFile::copy, it never overwrites, and the copy gets the file's permissions:
 // it's made with them, so a private file is never open to others while it's
 // copied.
-static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, const timespec *modified = nullptr) {
+static bool copyFile(const QString &from, const QString &to, QString *error, bool move, FileOps::Job *job,
+                     const timespec *modified) {
     QFile in, out(to);
     // An open that waits would hold a pipe nobody writes to, or a file another program holds a lease on, out of Stop's reach; the lease is asked for again until it's given up.
     int source;
@@ -271,6 +331,17 @@ static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, 
         return false;
     bool kernel = true, ok = true;
     QByteArray buffer;
+    // On another drive (a USB stick, say), what's written is pushed out to
+    // it as the copy goes, a piece behind, so the bytes counted are the
+    // drive's and not the page cache's. Otherwise a slow drive shows the
+    // copy done while gigabytes are still on their way, and ejecting it
+    // then waits for them.
+    struct stat sourceStat, targetStat;
+    const bool crossDrive = ::fstat(in.handle(), &sourceStat) == 0 && ::fstat(out.handle(), &targetStat) == 0
+                            && (FileOps::everyDriveAnother || anotherDrive(sourceStat.st_dev, targetStat.st_dev, from, to));
+    bool pushOut = crossDrive;
+    off64_t written = 0, pushed = 0, waited = 0, counted = 0;
+    constexpr off64_t piece = 8 << 20;
     for (;;) {
         if (job && job->cancelled) {
             ok = false;
@@ -303,9 +374,74 @@ static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, 
             ok = n == 0;
             break;
         }
-        if (job)
-            job->bytes += n;
+        written += n;
+        if (pushOut && written - pushed >= piece) {
+            // Start the new piece on its way, then wait for the one before
+            // it, so the drive always has the next to write. The first piece
+            // has none before it: a length of 0 would mean the whole file.
+            // A drive that can't be asked (some FUSE ones) is left to the
+            // cache; one that fails the write fails the copy.
+            const bool pushing = ::sync_file_range(out.handle(), pushed, written - pushed, SYNC_FILE_RANGE_WRITE) == 0
+                                 && (pushed == waited
+                                     || ::sync_file_range(out.handle(), waited, pushed - waited,
+                                                          SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE
+                                                              | SYNC_FILE_RANGE_WAIT_AFTER) == 0);
+            if (pushing) {
+                waited = pushed;
+                pushed = written;
+            } else {
+                if (!cantBeAsked(errno)) {
+                    ok = false;
+                    break;
+                }
+                pushOut = false;
+            }
+        }
+        const off64_t progress = pushOut ? waited : written;
+        if (job && progress != counted) {
+            job->bytes += progress - counted;
+            counted = progress;
+        }
     }
+    // Stop pressed as the file ended stops it before the drive is waited for.
+    ok = ok && !(job && job->cancelled);
+    bool deferred = false;
+    if (ok && crossDrive) {
+        // A move waits before deleting its original. Small copies can start
+        // writeback together while there is still an original to fall back on.
+        if (!move && job && pushOut && pushed == 0) {
+            constexpr size_t mostHeld = 256;
+            if (::sync_file_range(out.handle(), 0, 0, SYNC_FILE_RANGE_WRITE) != 0) {
+                ok = cantBeAsked(errno);
+            } else if (job->unwaited + written >= piece || job->unwaitedFiles.size() + 1 >= mostHeld) {
+                ok = waitForSmallCopies(*job, error);
+            } else {
+                // Keep the descriptor that saw the writes so the wait can
+                // also report any errors from this file's writeback.
+                auto held = std::make_unique<QFile>();
+                const int fd = ::fcntl(out.handle(), F_DUPFD_CLOEXEC, 0);
+                if (fd >= 0 && held->open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+                    job->unwaitedFiles.push_back({std::move(held), QFileInfo(to).fileName(), written});
+                    job->unwaited += written;
+                    deferred = true;
+                } else if (fd >= 0) {
+                    ::close(fd);
+                }
+            }
+        }
+        if (ok && !deferred)
+            ok = waitForCopy(out.handle());
+    }
+    // Stop pressed while the drive caught up still stops a move before its
+    // original goes.
+    ok = ok && !(job && job->cancelled);
+    if (!ok && deferred) {
+        job->unwaitedFiles.pop_back();
+        job->unwaited -= written;
+    }
+    // What a failed copy wrote is removed, so it isn't counted.
+    if (job && crossDrive)
+        job->bytes += (ok && !deferred ? written : 0) - counted;
     // Some drives (FAT, FUSE/GVfs) keep no permissions or reject timestamp
     // updates; the copy is still kept.
     if (ok) {
@@ -392,10 +528,11 @@ bool FileOps::copyRecursively(const QString &from, const QString &to, QString *e
         return true;
     }
     if (!info.isDir()) {
-        if (!copyFile(from, to, job, known && S_ISREG(was.st_mode) ? &was.st_mtim : nullptr)) {
+        QString copyError;
+        if (!copyFile(from, to, &copyError, move, job, known && S_ISREG(was.st_mode) ? &was.st_mtim : nullptr)) {
             // Stopped when asked: that's not a problem to report.
             if (!job || !job->cancelled)
-                *error = QObject::tr("Couldn't copy %1.").arg(info.fileName());
+                *error = copyError.isEmpty() ? QObject::tr("Couldn't copy %1.").arg(info.fileName()) : copyError;
             return false;
         }
         if (made)
@@ -877,6 +1014,8 @@ QStringList FileOps::transfer(const QStringList &paths, const QString &folder, M
         if (job && job->countIn.isEmpty())
             ++job->done;
     }
+    if (job && !job->unwaitedFiles.empty())
+        waitForSmallCopies(*job, error);
     return made;
 }
 
