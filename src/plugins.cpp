@@ -717,13 +717,21 @@ void Plugins::rebuild() {
             QVariantList rows = items;
             if (m.opened) {
                 rows.clear();
+                QSet<QString> present;
+                for (const Item &item : output.items)
+                    present.insert(item.id);
+                // Keep the `limit` most recently opened available items, but
+                // render them in the plugin's own stable order.
+                QSet<QString> shown;
                 for (const QString &id : opened(m.id)) {
-                    for (const QVariant &item : std::as_const(items))
-                        if (item.toMap().value("id") == id)
-                            rows << item;
-                    if (rows.size() == m.limit)
+                    if (shown.size() >= m.limit)
                         break;
+                    if (present.contains(id))
+                        shown.insert(id);
                 }
+                for (qsizetype i = 0; i < output.items.size(); ++i)
+                    if (shown.remove(output.items[i].id))
+                        rows << items[i];
             }
             QVariant view;
             if (m.view)

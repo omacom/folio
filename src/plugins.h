@@ -155,9 +155,10 @@ public:
     QString nameForMount(const QString &folder) const;
     bool hasView(const QString &path) const { return m_views.contains(path); }
 
-    // Opening an item from a section of opened rows (or its view) puts it
-    // at the top of the section; ✕ takes it off. Kept per plugin in
-    // Folio's settings, the 20 most recent, most recent first.
+    // Opening an item from a section of opened rows (or its view) keeps it
+    // in the section (in the plugin's order, up to the section's limit of
+    // the most recently opened); ✕ takes it off. Kept per plugin in Folio's
+    // settings, the 20 most recent, most recent first.
     void remember(const QString &itemPath);
     Q_INVOKABLE void forget(const QString &plugin, const QString &item);
     QStringList opened(const QString &plugin) const;

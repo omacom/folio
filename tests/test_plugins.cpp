@@ -451,21 +451,22 @@ private slots:
         QCOMPARE(plugins.opened("tailscale"), QStringList({"m3", "gone"}));
         QVERIFY(!QSettings(conf, QSettings::IniFormat).contains("opened-machines/size"));
 
-        // Only the opened ones that are among the items show, most recent
-        // first, each with a ✕, then the row for the view.
+        // Only the opened ones that are among the items show, in the plugin's
+        // stable order, each with a ✕, then the row for the view.
         auto rows = [&] { return plugins.sections().value(0).toMap().value("rows").toList(); };
         QTRY_COMPARE(namesOf(rows()), QStringList({"machine3"}));
         QVERIFY(rows()[0].toMap().value("forgettable").toBool());
         QCOMPARE(plugins.sections().value(0).toMap().value("view").toMap().value("count").toInt(), 10);
         plugins.remember("plugin:tailscale/m1");
         plugins.remember("plugin:tailscale/m3");
-        QCOMPARE(namesOf(rows()), QStringList({"machine3", "machine1"}));
-        // A handful at most.
+        QCOMPARE(namesOf(rows()), QStringList({"machine1", "machine3"}));
+        QCOMPARE(plugins.opened("tailscale").mid(0, 2), QStringList({"m3", "m1"}));
+        // A handful at most: the most recently opened stay, in plugin order.
         for (int i = 0; i < 10; ++i)
             plugins.remember(QString("plugin:tailscale/m%1").arg(i));
-        QCOMPARE(namesOf(rows()), QStringList({"machine9", "machine8", "machine7", "machine6", "machine5", "machine4"}));
+        QCOMPARE(namesOf(rows()), QStringList({"machine4", "machine5", "machine6", "machine7", "machine8", "machine9"}));
         plugins.forget("tailscale", "m9");
-        QCOMPARE(namesOf(rows()).first(), QString("machine8"));
+        QCOMPARE(namesOf(rows()), QStringList({"machine3", "machine4", "machine5", "machine6", "machine7", "machine8"}));
         // Kept in the settings, the 20 most recent.
         for (int i = 0; i < 25; ++i)
             plugins.remember(QString("plugin:tailscale/x%1").arg(i));
@@ -479,6 +480,78 @@ private slots:
         plugins.refresh();
         QTRY_COMPARE(plugins.sections().size(), 0);
         QCOMPARE(plugins.opened("tailscale").first(), QString("m2"));
+    }
+
+    void pluginOpenedRowsKeepStableOrderWithMruEviction()
+    {
+        QTemporaryDir folder, home;
+        const QByteArray allItems = R"({"items": [
+            {"id": "a", "name": "alpha"},
+            {"id": "b", "name": "bravo"},
+            {"id": "c", "name": "charlie"},
+            {"id": "d", "name": "delta"},
+            {"id": "e", "name": "echo"}
+        ]})";
+        const QByteArray withoutDelta = R"({"items": [
+            {"id": "a", "name": "alpha"},
+            {"id": "b", "name": "bravo"},
+            {"id": "c", "name": "charlie"},
+            {"id": "e", "name": "echo"}
+        ]})";
+        writePlugin(folder.path(), "tailscale", R"({"folio": 1, "poll": {"command": ["./machines"]},
+            "section": {"title": "Tailnet", "rows": "opened", "limit": 3},
+            "view": {"title": "Tailnet", "label": "Machines"}})",
+                    {{"machines", "#!/bin/sh\ncat state.json\n"}, {"state.json", allItems}});
+
+        const QString conf = home.filePath("folio.conf");
+        Plugins plugins("en", {folder.path()}, conf);
+        auto rows = [&] { return plugins.sections().value(0).toMap().value("rows").toList(); };
+        QTRY_COMPARE(plugins.sections().size(), 1);
+        QCOMPARE(rows().size(), 0);
+
+        // Opened rows stay in plugin output order, not click order.
+        plugins.remember("plugin:tailscale/d");
+        plugins.remember("plugin:tailscale/b");
+        plugins.remember("plugin:tailscale/e");
+        QCOMPARE(namesOf(rows()), QStringList({"bravo", "delta", "echo"}));
+
+        // Clicking an already-visible row refreshes MRU without reordering rows.
+        QSignalSpy changed(&plugins, &Plugins::changed);
+        plugins.remember("plugin:tailscale/d");
+        QCOMPARE(namesOf(rows()), QStringList({"bravo", "delta", "echo"}));
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(plugins.opened("tailscale"), QStringList({"d", "e", "b"}));
+
+        // Exceeding limit evicts the least-recently-used item (b, not d) and
+        // renders the kept items in plugin output order.
+        plugins.remember("plugin:tailscale/a");
+        QCOMPARE(namesOf(rows()), QStringList({"alpha", "delta", "echo"}));
+
+        // An offline item in opened does not consume a limit slot, and returns
+        // to its stable position when it comes back online within the MRU set.
+        write(folder.filePath("tailscale/state.json"), withoutDelta);
+        plugins.refresh();
+        QTRY_COMPARE(namesOf(rows()), QStringList({"alpha", "bravo", "echo"}));
+
+        write(folder.filePath("tailscale/state.json"), allItems);
+        plugins.refresh();
+        QTRY_COMPARE(namesOf(rows()), QStringList({"alpha", "delta", "echo"}));
+
+        // Duplicate ids in stored settings do not duplicate rows or consume slots.
+        const QString dupConf = home.filePath("dup.conf");
+        {
+            QSettings settings(dupConf, QSettings::IniFormat);
+            settings.beginWriteArray("opened/tailscale", 4);
+            const QStringList stored{"e", "e", "b", "a"};
+            for (int i = 0; i < stored.size(); ++i) {
+                settings.setArrayIndex(i);
+                settings.setValue("id", stored[i]);
+            }
+            settings.endArray();
+        }
+        Plugins withDups("en", {folder.path()}, dupConf);
+        QTRY_COMPARE(namesOf(withDups.sections().value(0).toMap().value("rows").toList()),
+                     QStringList({"alpha", "bravo", "echo"}));
     }
 
     void pluginActionsUnderShareFollowTheirConditions()
