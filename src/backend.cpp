@@ -10,6 +10,8 @@
 #include <QThreadPool>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QPointer>
@@ -53,10 +55,25 @@ Backend::Backend(const QString &home, QObject *parent)
         if (!error.isEmpty())
             setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, error));
     });
+    // A plugin view has no file selection to follow. Resume the preview's
+    // previous siblings, even if the folder we left was still loading.
+    connect(&m_folder, &FolderModel::pathChanged, this, [this] {
+        if (!FolderModel::isPluginView(m_folder.path()))
+            return;
+        if (previewing())
+            m_preview.write("pane-preview-resume\n");
+        m_previewState.clear();
+        m_previewPaneFolder.clear();
+        m_previewPaneQuery.clear();
+    });
     // The preview reports each file it steps to, and the grid follows.
     connect(&m_preview, &QProcess::readyReadStandardOutput, this, [this] {
-        while (m_preview.canReadLine())
-            previewSaid(QString::fromUtf8(m_preview.readLine()).trimmed());
+        while (m_preview.canReadLine()) {
+            QByteArray line = m_preview.readLine();
+            if (line.endsWith('\n'))
+                line.chop(1);
+            previewSaid(QString::fromUtf8(line));
+        }
     });
     connect(&m_preview, &QProcess::stateChanged, this, &Backend::previewingChanged);
     connect(&m_preview, &QProcess::finished, this, [this](int, QProcess::ExitStatus status) {
@@ -1014,6 +1031,11 @@ void Backend::togglePreview(const QString &path) {
         args << "--folders-first";
     if (m_folder.showHidden())
         args << "--hidden";
+    const QJsonObject state = panePreviewState(path);
+    m_previewState = QJsonDocument(state).toJson(QJsonDocument::Compact);
+    m_previewPaneFolder = m_folder.path();
+    m_previewPaneQuery = m_folder.query();
+    args << "--pane-preview-state" << QString::fromUtf8(m_previewState);
     args << "--" << path;
     m_previewed = path;
     m_preview.setProcessChannelMode(QProcess::ForwardedErrorChannel);
@@ -1021,11 +1043,38 @@ void Backend::togglePreview(const QString &path) {
     m_preview.start(QCoreApplication::applicationFilePath(), args);
 }
 
-void Backend::followSelection(const QString &path) {
-    if (!previewing() || path.isEmpty() || path == m_previewed)
+QJsonObject Backend::panePreviewState(const QString &path) const {
+    return {{"showHidden", m_folder.showHidden()},
+            {"ignoreHiddenFile", m_folder.path() == FolderModel::recentPath()},
+            {"searchRoot", m_folder.query().isEmpty() || FolderModel::isView(m_folder.path())
+                               ? QString() : m_folder.path()},
+            {"path", path.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(path)}};
+}
+
+void Backend::invalidatePreviewSiblings() {
+    if (previewing() && !FolderModel::isPluginView(m_folder.path())) {
+        m_preview.write("pane-preview-pending\n");
+        // Pending invalidates the last follow even if its selection is unchanged.
+        m_previewState.clear();
+    }
+}
+
+void Backend::followSelection(const QString &path, bool refresh) {
+    if (!previewing() || FolderModel::isPluginView(m_folder.path()))
         return;
-    m_previewed = path;
-    m_preview.write(path.toUtf8() + '\n');
+    QJsonObject object = panePreviewState(path);
+    const QByteArray state = QJsonDocument(object).toJson(QJsonDocument::Compact);
+    const bool contextChanged = m_previewPaneFolder != m_folder.path() || m_previewPaneQuery != m_folder.query();
+    if (!refresh && state == m_previewState && path == m_previewed)
+        return;
+    object.insert("mode", refresh && !contextChanged ? "refresh" : "follow");
+    // A refresh does not follow its path, so it cannot deduplicate a later follow.
+    m_previewState = refresh && !contextChanged ? QByteArray() : state;
+    m_previewPaneFolder = m_folder.path();
+    m_previewPaneQuery = m_folder.query();
+    if (!path.isEmpty() && object.value("mode").toString() == "follow")
+        m_previewed = path;
+    m_preview.write("pane-preview-state " + QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n');
 }
 
 void Backend::showFolder(const QString &path) {
