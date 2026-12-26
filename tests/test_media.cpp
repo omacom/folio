@@ -1866,6 +1866,110 @@ private slots:
                  qPrintable(QString("openButton bottom %1 exceeds pane height %2").arg(bottomRight.y()).arg(pane->height())));
     }
 
+    void previewPaneDoesNotReshowPreviousAfterQuickThumb()
+    {
+        struct GatedThumbnails : QQuickImageProvider {
+            GatedThumbnails() : QQuickImageProvider(QQuickImageProvider::Image) {}
+            std::atomic<bool> largeRequested{false};
+            QSemaphore release;
+
+            QImage requestImage(const QString &id, QSize *size, const QSize &) override
+            {
+                if (id.startsWith("1024/") && id.contains("b.3mf") && !largeRequested.exchange(true))
+                    release.acquire();
+                QImage image(64, 64, QImage::Format_RGB32);
+                image.fill(id.contains("b.3mf") ? Qt::blue : Qt::red);
+                *size = image.size();
+                return image;
+            }
+        };
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString a = dir.filePath("a.3mf"), b = dir.filePath("b.3mf");
+        write(a, "model-a");
+        write(b, "model-b");
+        const auto makeItem = [](const QString &path) {
+            const QFileInfo info(path);
+            return QVariantMap{{"path", path}, {"name", info.fileName()}, {"isDir", false},
+                               {"kind", "file"}, {"mime", "model/3mf"},
+                               {"size", info.size()}, {"modified", info.lastModified()}};
+        };
+
+        Backend backend(dir.path());
+        Theme theme(dir.filePath("theme"));
+        QmlTestHost host(nullptr, false);
+        auto *thumbnails = new GatedThumbnails;
+        host.engine.addImageProvider("thumb", thumbnails);
+        auto unblock = qScopeGuard([&] { thumbnails->release.release(); });
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
+        host.setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 500; height: 700; visible: true
+                property var currentItem: ({})
+                QtObject {
+                    id: mockPane
+                    property var current: win.currentItem
+                    property bool inTrash: false
+                    property int currentIndex: 0
+                    property var paneBackend: backend
+                    property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [] }
+                        function defaultAppName() { return "" }
+                    }
+                }
+                Loader {
+                    objectName: "loader"
+                    anchors.fill: parent
+                    source: "qrc:/FolioUI/PreviewPane.qml"
+                    onLoaded: item.folderPane = mockPane
+                }
+            }
+        )"), qPrintable(host.lastError));
+        auto *loader = host.root->findChild<QQuickItem *>("loader");
+        QVERIFY(loader);
+        auto *pane = loader->property("item").value<QQuickItem *>();
+        QVERIFY(pane);
+        const auto visibleImage = [pane](const QString &size, const QString &name) -> QQuickItem * {
+            for (auto *child : pane->findChildren<QQuickItem *>()) {
+                if (!child->inherits("QQuickImage") || !child->isVisible())
+                    continue;
+                const QString source = child->property("source").toUrl().toString();
+                if (source.contains(size) && source.contains(name))
+                    return child;
+            }
+            return nullptr;
+        };
+
+        host.root->setProperty("currentItem", makeItem(a));
+        QTRY_VERIFY(visibleImage("/1024/", "a.3mf"));
+        auto *oldPreview = visibleImage("/1024/", "a.3mf");
+        host.root->setProperty("currentItem", makeItem(b));
+        QVERIFY(!oldPreview->isVisible());
+
+        // The large request begins after the cursor rests on B. Watch for a
+        // brief flash of A while B's preview is still being loaded.
+        bool oldPreviewReturned = false;
+        QObject watcher;
+        connect(oldPreview, &QQuickItem::visibleChanged, &watcher, [&] {
+            oldPreviewReturned |= oldPreview->isVisible();
+        });
+        QTRY_VERIFY(thumbnails->largeRequested.load());
+        QVERIFY2(!oldPreviewReturned, "The old preview reappeared when the large thumbnail was requested");
+        QTRY_VERIFY(visibleImage("/128/", "b.3mf"));
+        thumbnails->release.release();
+        unblock.dismiss();
+        QTRY_VERIFY(visibleImage("/1024/", "b.3mf"));
+        QVERIFY(!oldPreviewReturned);
+    }
+
     void expandedFileTypeGlyphsAreDistinctAndCrisp()
     {
         QTemporaryDir dir;
