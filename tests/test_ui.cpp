@@ -1,4 +1,5 @@
 #include "test_helpers.h"
+#include "folderorder.h"
 
 #include <QClipboard>
 #include <QImage>
@@ -508,6 +509,153 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(folderPath + "/notes.txt"), 3000);
             QVERIFY(!QFile::exists(notesPath));
         }
+    }
+
+    // In the "custom" order, a drop at an item's edge places it there, in
+    // every view, and it's remembered; the middle of a folder still takes it.
+    void customOrderPlacesDroppedItems_data()
+    {
+        QTest::addColumn<QString>("viewType");
+        QTest::newRow("grid") << "FolderGrid";
+        QTest::newRow("list") << "FolderList";
+        QTest::newRow("columns") << "FolderColumns";
+    }
+
+    void customOrderPlacesDroppedItems()
+    {
+        QFETCH(QString, viewType);
+        QTemporaryDir home;
+        const QString root = home.path() + "/files";
+        QDir().mkpath(root + "/dir");
+        QDir().mkpath(home.path() + "/other");
+        const QDateTime now = QDateTime::currentDateTime();
+        const QStringList made{"a.txt", "b.txt", "c.txt", "d.txt"};
+        for (int i = 0; i < made.size(); ++i) {
+            QFile f(root + "/" + made[i]);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("x");
+            f.flush();
+            QVERIFY(f.setFileTime(now.addSecs(-100 * (i + 1)), QFileDevice::FileModificationTime));
+        }
+        QFile outside(home.path() + "/other/e.txt");
+        QVERIFY(outside.open(QIODevice::WriteOnly));
+        outside.close();
+        FolderOrder::setFile(home.path() + "/order.json");
+        const auto restore = qScopeGuard([] { FolderOrder::setFile({}); });
+
+        Theme theme;
+        Translator translator;
+        Backend backend;
+        FileOps fileOps;
+        Thumbnails thumbnails;
+        backend.navigate(root);
+        backend.folder()->setSortMode("custom");
+        QTRY_VERIFY(!backend.folder()->loading());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent component(&engine);
+        component.setData(QString("import QtQuick\nWindow { width: 900; height: 600; visible: true\n %1 { anchors.fill: parent } }").arg(viewType).toUtf8(),
+                          QUrl::fromLocalFile(sourceFolder() + "/CustomOrderTest.qml"));
+        std::unique_ptr<QObject> made_(component.create());
+        QVERIFY2(made_, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(made_.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        const auto names = [&] {
+            QStringList out;
+            for (int i = 0; i < backend.folder()->count(); ++i)
+                out << backend.folder()->get(i).value("name").toString();
+            return out;
+        };
+        const std::function<QQuickItem *(QQuickItem *, const QString &)> find = [&](QQuickItem *in, const QString &path) {
+            if (in->isVisible() && in->property("path").toString() == path && in->property("isDir").isValid())
+                return in;
+            for (QQuickItem *child : in->childItems())
+                if (QQuickItem *found = find(child, path))
+                    return found;
+            return static_cast<QQuickItem *>(nullptr);
+        };
+        const bool grid = viewType == "FolderGrid";
+        // Enters over the target's middle and moves to `along` it, or below it past 1.
+        const auto drag = [&](const QString &file, const QString &target, double along) {
+            QQuickItem *item = nullptr;
+            const auto ready = [&] { return (item = find(window->contentItem(), root + "/" + target)) != nullptr && item->width() > 0; };
+            if (!QTest::qWaitFor(ready))
+                return false;
+            QTest::qWait(50);
+            item = find(window->contentItem(), root + "/" + target);
+            const QPointF at = item->mapToScene(grid && along <= 1 ? QPointF(item->width() * along, item->height() / 2)
+                                                     : QPointF(item->width() / 2, item->height() * along));
+            QMimeData data;
+            data.setUrls({QUrl::fromLocalFile(file)});
+            const QPointF middle = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+            QDragEnterEvent enter(middle, Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QGuiApplication::sendEvent(window, &enter);
+            QDragMoveEvent move(at, Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QGuiApplication::sendEvent(window, &move);
+            QDropEvent drop(at, Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QGuiApplication::sendEvent(window, &drop);
+            return true;
+        };
+        // Nothing placed yet: newest first.
+        QCOMPARE(names(), (QStringList{"dir", "a.txt", "b.txt", "c.txt", "d.txt"}));
+        // Before a file.
+        QVERIFY(drag(root + "/d.txt", "b.txt", 0.1));
+        QTRY_COMPARE(names(), (QStringList{"dir", "a.txt", "d.txt", "b.txt", "c.txt"}));
+        // After a folder, by its edge.
+        QVERIFY(drag(root + "/c.txt", "dir", 0.9));
+        QTRY_COMPARE(names(), (QStringList{"dir", "c.txt", "a.txt", "d.txt", "b.txt"}));
+        // A folder itself, after the last file.
+        QVERIFY(drag(root + "/dir", "b.txt", 0.9));
+        QTRY_COMPARE(names(), (QStringList{"c.txt", "a.txt", "d.txt", "b.txt", "dir"}));
+        // In the empty space after the last item: last. And back again.
+        QVERIFY(drag(root + "/c.txt", "dir", 1.5));
+        QTRY_COMPARE(names(), (QStringList{"a.txt", "d.txt", "b.txt", "dir", "c.txt"}));
+        QVERIFY(drag(root + "/c.txt", "a.txt", 0.1));
+        QTRY_COMPARE(names(), (QStringList{"c.txt", "a.txt", "d.txt", "b.txt", "dir"}));
+        // From another folder: moved here, and into its place.
+        QVERIFY(drag(home.path() + "/other/e.txt", "a.txt", 0.9));
+        QTRY_VERIFY(QFile::exists(root + "/e.txt"));
+        backend.folder()->reload();
+        QTRY_COMPARE(names(), (QStringList{"c.txt", "a.txt", "e.txt", "d.txt", "b.txt", "dir"}));
+        // Renamed, it keeps its place, undone and redone too; new, it comes first.
+        QCOMPARE(fileOps.rename(root + "/a.txt", "z.txt"), QString());
+        // Undo and redo run off the UI thread; the notice says one is through.
+        QSignalSpy told(&fileOps, &FileOps::notice);
+        fileOps.undo();
+        QTRY_COMPARE(told.size(), 1);
+        QVERIFY(QFile::exists(root + "/a.txt"));
+        backend.folder()->reload();
+        QTRY_COMPARE(names(), (QStringList{"c.txt", "a.txt", "e.txt", "d.txt", "b.txt", "dir"}));
+        fileOps.redo();
+        QTRY_COMPARE(told.size(), 2);
+        QVERIFY(QFile::exists(root + "/z.txt"));
+        backend.folder()->reload();
+        QTRY_COMPARE(names(), (QStringList{"c.txt", "z.txt", "e.txt", "d.txt", "b.txt", "dir"}));
+        QFile fresh(root + "/new.txt");
+        QVERIFY(fresh.open(QIODevice::WriteOnly));
+        fresh.close();
+        backend.folder()->reload();
+        const QStringList placed{"new.txt", "c.txt", "z.txt", "e.txt", "d.txt", "b.txt", "dir"};
+        QTRY_COMPARE(names(), placed);
+        // Another order and back, and another Folio, find it as it was.
+        backend.folder()->setSortMode("name");
+        QTRY_COMPARE(names().first(), QString("b.txt"));
+        backend.folder()->setSortMode("custom");
+        QTRY_COMPARE(names(), placed);
+        FolderModel other;
+        other.setPath(root, "custom", false);
+        QTRY_COMPARE(other.count(), int(placed.size()));
+        QCOMPARE(other.get(2).value("name").toString(), QString("z.txt"));
+        // The middle of a folder still takes files in.
+        QVERIFY(drag(root + "/e.txt", "dir", 0.5));
+        QTRY_VERIFY(QFile::exists(root + "/dir/e.txt"));
+        QVERIFY(!QFile::exists(root + "/e.txt"));
     }
 
     // When column navigation shifts the active column left out from under a
@@ -5978,7 +6126,7 @@ private slots:
         QVERIFY(sortMenu);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
         QVERIFY(sortBtn->property("active").toBool());
-        QCOMPARE(sortMenu->property("count").toInt(), 7);
+        QCOMPARE(sortMenu->property("count").toInt(), 8);
 
         const QStringList expectedLabels{"Name", "Kind", "Newest", "Oldest", "Size"};
         for (int i = 0; i < expectedLabels.size(); ++i) {
@@ -5987,7 +6135,7 @@ private slots:
             QCOMPARE(entry->property("text").toString(), expectedLabels.at(i));
             QCOMPARE(entry->property("checked").toBool(), i == 0);
         }
-        QQuickItem *foldersFirstItem = menuItemAt(sortMenu, 6);
+        QQuickItem *foldersFirstItem = menuItemAt(sortMenu, 7);
         QVERIFY(foldersFirstItem);
         QCOMPARE(foldersFirstItem->property("text").toString(), QStringLiteral("Folders first"));
         QVERIFY(!foldersFirstItem->property("checked").toBool());
@@ -6037,7 +6185,7 @@ private slots:
 
         // Toggling "Folders first" in SortMenu moves zdir to the top in Newest order.
         clickItem(f.window, sortBtn);
-        clickMenuItem(f.window, sortMenu, 6);
+        clickMenuItem(f.window, sortMenu, 7);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_VERIFY(f.backend->foldersFirst());
         QTRY_COMPARE(folderNames(), (QStringList{"zdir", "beta.png", "gamma.txt", "alpha.txt"}));
@@ -6045,8 +6193,8 @@ private slots:
         // Toggling it back off restores mixed chronological ordering.
         clickItem(f.window, sortBtn);
         QTRY_VERIFY(sortMenu->property("visible").toBool());
-        QVERIFY(menuItemAt(sortMenu, 6)->property("checked").toBool());
-        clickMenuItem(f.window, sortMenu, 6);
+        QVERIFY(menuItemAt(sortMenu, 7)->property("checked").toBool());
+        clickMenuItem(f.window, sortMenu, 7);
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
         QTRY_VERIFY(!f.backend->foldersFirst());
         QTRY_COMPARE(folderNames(), (QStringList{"beta.png", "gamma.txt", "zdir", "alpha.txt"}));
@@ -6078,6 +6226,7 @@ private slots:
             {QStringLiteral("modified"), QStringLiteral("sort-newest")},
             {QStringLiteral("oldest"), QStringLiteral("sort-oldest")},
             {QStringLiteral("size"), QStringLiteral("sort-size")},
+            {QStringLiteral("custom"), QStringLiteral("sort-custom")},
             {QStringLiteral("name"), QStringLiteral("sort-name")},
         };
         for (const auto &[mode, glyph] : cycle) {
@@ -6088,6 +6237,7 @@ private slots:
             QCOMPARE(said->property("glyph").toString(), glyph);
             QCOMPARE(said->property("text").toString(), sortBtn->property("text").toString());
         }
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("size"));
         QCOMPARE(sortBtn->property("glyph").toString(), QStringLiteral("sort-size"));
@@ -6101,9 +6251,11 @@ private slots:
         QVERIFY(!said->isVisible());
         // Ctrl+S still steps sort while the filter bar has focus (viewKeys).
         QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier);
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier);
         QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("name"));
         QVERIFY(said->isVisible());
         QCOMPARE(said->property("text").toString(), QStringLiteral("Sorted by name"));
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(f.backend->folder()->sortMode(), QStringLiteral("size"));
         QCOMPARE(said->property("text").toString(), QStringLiteral("Biggest first"));

@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QThreadPool>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QSet>
 #include <QVector>
@@ -46,6 +47,9 @@ class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     // view's): in a folder, not a search, Recents, the trash or a plugin's
     // view.
     Q_PROPERTY(bool expandable READ expandable NOTIFY expandableChanged)
+    // Whether items here can be dragged into an order: the whole of a real
+    // folder is listed, not a search or a filtered part of it.
+    Q_PROPERTY(bool placeable READ placeable NOTIFY placeableChanged)
 
 public:
     enum Role {
@@ -145,6 +149,12 @@ public:
     // file work and the cursor treat them as any other. Going to another
     // folder closes them all.
     bool expandable() const;
+    bool placeable() const { return expandable() && m_filter.isEmpty(); }
+    // Whether every one of `urls` is directly in this folder.
+    Q_INVOKABLE bool holds(const QList<QUrl> &urls) const;
+    // Puts `urls` before or after the item at `anchor` in the "custom" order.
+    // Returns why it couldn't be saved, or nothing.
+    Q_INVOKABLE QString place(const QList<QUrl> &urls, const QString &anchor, bool after);
     Q_INVOKABLE void setExpanded(int row, bool expanded);
     bool isExpanded(int row) const;
     Q_INVOKABLE void collapseAll();
@@ -254,6 +264,7 @@ signals:
     void selectionChanged();
     void loaded();
     void expandableChanged();
+    void placeableChanged();
     // A folder opened in place couldn't be read (or read again), and was
     // closed: `message` says which, and why.
     void expandFailed(const QString &message);
