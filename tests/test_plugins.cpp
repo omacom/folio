@@ -1321,6 +1321,80 @@ private slots:
         QVERIFY(plugin.actions[0].detach);
     }
 
+    void kdeConnectPluginListsReachableDevicesByName()
+    {
+        QTemporaryDir dir;
+        {
+            const auto path = pathAt(dir.filePath("nothing"));
+            QVERIFY(bundledPlugin("kdeconnect").id.isEmpty());
+        }
+        const QString running = dir.filePath("running");
+        const QString asked = dir.filePath("asked");
+        write(running, "1");
+        const QString bin = binWith(dir.filePath("bin"), {
+            {"gdbus", "#!/bin/sh\nif [ -f '" + running.toUtf8() + "' ]; then echo '(true,)'; else echo '(false,)'; fi\n"},
+            {"kdeconnect-cli",
+             "#!/bin/sh\n"
+             "echo \"$*\" > '" + asked.toUtf8() + "'\n"
+             "printf '%s\\n' 'f00d Studio Laptop' '_a1b2 POCO X5 Pro 5G' 'beef ana'\n"
+             "echo '3 devices found' >&2\n"}});
+        const auto path = pathAt(bin);
+        const auto plugin = bundledPlugin("kdeconnect");
+        QCOMPARE(plugin.id, QString("kdeconnect"));
+        QCOMPARE(plugin.actions.size(), 1);
+        QVERIFY(plugin.actions[0].toItems && plugin.actions[0].files && plugin.actions[0].share);
+
+        // Only paired devices it can reach are asked for, and they go by
+        // name, whatever their case; the id is what a share is sent to.
+        const Plugins::Run run = runBundled(plugin, plugin.poll, bin, dir.path());
+        QVERIFY2(run.ok(), qPrintable(run.lastError));
+        QFile question(asked);
+        QVERIFY(question.open(QIODevice::ReadOnly));
+        QCOMPARE(question.readAll().trimmed(), QByteArray("--list-available --id-name-only"));
+        const auto output = Plugins::parseOutput(run.out);
+        QVERIFY(output);
+        QStringList names, ids;
+        for (const auto &item : output->items) {
+            names << item.name;
+            ids << item.id;
+        }
+        QCOMPARE(names, QStringList({"ana", "POCO X5 Pro 5G", "Studio Laptop"}));
+        QCOMPARE(ids, QStringList({"beef", "_a1b2", "f00d"}));
+        QVERIFY(output->items.at(1).open.isEmpty());
+
+        // With KDE Connect not running, nothing is offered, and it isn't
+        // asked, which would start it.
+        QFile::remove(running);
+        QFile::remove(asked);
+        const Plugins::Run stopped = runBundled(plugin, plugin.poll, bin, dir.path());
+        QVERIFY2(stopped.ok(), qPrintable(stopped.lastError));
+        QVERIFY(Plugins::parseOutput(stopped.out)->items.isEmpty());
+        QVERIFY(!QFile::exists(asked));
+    }
+
+    void kdeConnectPluginSendsTheFiles()
+    {
+        QTemporaryDir dir;
+        const QString bin = binWith(dir.filePath("bin"), {{"kdeconnect-cli",
+            "#!/bin/sh\nprintf '%s|' \"$@\" > \"$HOME/sent\"\n"
+            "case \"$*\" in *gone*) echo 'error: No such object path' >&2; exit 1 ;; esac\n"}});
+        const auto path = pathAt(bin);
+        const auto plugin = bundledPlugin("kdeconnect");
+        const Plugins::Run sent = runBundled(plugin, plugin.actions[0].command + QStringList{"/a b.txt", "/c.txt"}, bin,
+                                             dir.path(), {{"FOLIO_TARGET", "_a1b2"}, {"FOLIO_TARGET_NAME", "POCO"}});
+        QVERIFY2(sent.ok(), qPrintable(sent.lastError));
+        QFile file(dir.filePath("sent"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("--device|_a1b2|--share|/a b.txt|--share|/c.txt|"));
+
+        // Its failure says which device, in words Folio can translate.
+        const Plugins::Run failed = runBundled(plugin, plugin.actions[0].command + QStringList{"/c.txt"}, bin,
+                                               dir.path(), {{"FOLIO_TARGET", "gone"}, {"FOLIO_TARGET_NAME", "Old phone"}});
+        QVERIFY(!failed.ok());
+        const QJsonValue error = QJsonDocument::fromJson(failed.out).object().value("error");
+        QCOMPARE(Plugins::text(plugin, error), QString("Couldn't send to Old phone: error: No such object path"));
+    }
+
     void pluginActionsWithStaticTargetsTranslateAndPerform()
     {
         QTemporaryDir folder, files;
