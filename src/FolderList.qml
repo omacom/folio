@@ -4,7 +4,8 @@ import QtQuick.Controls
 // The folder as a list, and a tree, as in the Finder: name, size and date
 // (the date, then the size, step aside in a narrow window), and an arrow on
 // each folder that opens it in place, its items listed under it a level
-// in. No headings: the sort menu and S sort it.
+// in. Its headings (SortHeader, over it in the pane) sort it, as do the sort
+// menu and Ctrl+S.
 FileListView {
     id: list
 
