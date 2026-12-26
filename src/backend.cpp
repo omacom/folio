@@ -461,6 +461,17 @@ void Backend::forward() {
         emit historyChanged();
 }
 
+bool Backend::restoreNavigation(const QStringList &history, int index) {
+    if (history.isEmpty() && index == -1)
+        return true;
+    if (index < 0 || index >= history.size() || !go(history.at(index), false))
+        return false;
+    m_history = history;
+    m_index = index;
+    emit historyChanged();
+    return true;
+}
+
 QString Backend::driveName(const QString &root) const {
     if (!root.isEmpty() && m_places)
         for (const QVariant &device : m_places->devices())

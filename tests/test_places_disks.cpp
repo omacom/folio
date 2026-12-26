@@ -3818,7 +3818,7 @@ private slots:
         QCOMPARE(spinner->isVisible(), false);
         QCOMPARE(mountButton->isVisible(), true);
 
-        // 5. DriveMenu on an unmounted drive hides Eject/Unmount and Format and invokes places.mount(volume, identity).
+        // 5. DriveMenu on an unmounted drive offers only Mount and invokes places.mount(volume, identity).
         QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
         QVariant loaderVar;
         QVERIFY(QMetaObject::invokeMethod(root.get(), "driveMenuLoader", Q_RETURN_ARG(QVariant, loaderVar)));
@@ -3830,23 +3830,17 @@ private slots:
         QTRY_VERIFY(driveMenu->property("visible").toBool());
         QVERIFY(root->property("driveAtCalls").toStringList().isEmpty());
 
-        const int menuCount = driveMenu->property("count").toInt();
-        QCOMPARE(menuCount, 4);
-        auto menuItem = [&](int index) -> QQuickItem * {
-            QQuickItem *item = nullptr;
-            QMetaObject::invokeMethod(driveMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, index));
-            return item;
-        };
-        QQuickItem *mountItem = menuItem(0);
-        QQuickItem *releaseItem = menuItem(1);
-        QQuickItem *sepItem = menuItem(2);
-        QQuickItem *formatItem = menuItem(3);
-        QVERIFY(mountItem && releaseItem && sepItem && formatItem);
-        QCOMPARE(mountItem->property("text").toString(), QString("Mount"));
-        QCOMPARE(mountItem->property("shown").toBool(), true);
-        QCOMPARE(releaseItem->property("shown").toBool(), false);
-        QCOMPARE(sepItem->property("shown").toBool(), false);
-        QCOMPARE(formatItem->property("shown").toBool(), false);
+        QQuickItem *mountItem = nullptr;
+        for (int i = 0; i < driveMenu->property("count").toInt(); ++i) {
+            QQuickItem *item = menuItemAt(driveMenu, i);
+            QVERIFY(item);
+            if (!item->property("shown").toBool())
+                continue;
+            QVERIFY(!mountItem);
+            QCOMPARE(item->property("text").toString(), QString("Mount"));
+            mountItem = item;
+        }
+        QVERIFY(mountItem);
 
         const int mountsBefore = root->property("mountCalls").toStringList().size();
         QVERIFY(QMetaObject::invokeMethod(mountItem, "triggered"));
