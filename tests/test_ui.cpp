@@ -5688,6 +5688,39 @@ private slots:
         QTRY_VERIFY(!f.window->property("helpVisible").toBool());
         QTRY_VERIFY(f.pane->hasActiveFocus());
         QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+
+        // 5. F1 opens and closes it too, even while typing a path.
+        QTest::keyClick(f.window, Qt::Key_F1);
+        QTRY_VERIFY(f.window->property("helpVisible").toBool());
+        QTest::keyClick(f.window, Qt::Key_F1);
+        QTRY_VERIFY(!f.window->property("helpVisible").toBool());
+        QTest::keyClick(f.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(f.pane->property("editingPath").toBool());
+        for (const char c : {'/', 't', 'm'})
+            QTest::keyClick(f.window, c);
+        QTest::keyClick(f.window, Qt::Key_F1);
+        QTRY_VERIFY(f.window->property("helpVisible").toBool());
+        // Closed, it gives the keyboard back to the path, as it was typed.
+        QTest::keyClick(f.window, Qt::Key_F1);
+        QTRY_VERIFY(!f.window->property("helpVisible").toBool());
+        QVERIFY(f.pane->property("editingPath").toBool());
+        auto *typed = qobject_cast<QQuickItem *>(f.window->activeFocusItem());
+        QVERIFY(typed);
+        QCOMPARE(typed->property("text").toString(), QStringLiteral("/tm"));
+
+        // An empty search, just opened with /, is still open when they close.
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("editingPath").toBool());
+        f.pane->forceActiveFocus();
+        QTest::keyClick(f.window, Qt::Key_Slash);
+        QTRY_VERIFY(f.window->activeFocusItem() && f.window->activeFocusItem()->inherits("QQuickTextInput"));
+        QQuickItem *search = f.window->activeFocusItem();
+        QTest::keyClick(f.window, Qt::Key_F1);
+        QTRY_VERIFY(f.window->property("helpVisible").toBool());
+        QTest::keyClick(f.window, Qt::Key_F1);
+        QTRY_VERIFY(!f.window->property("helpVisible").toBool());
+        QTRY_COMPARE(f.window->activeFocusItem(), search);
+        QVERIFY(search->isVisible());
     }
 
     void sortSaidStaysInsideANarrowPane()
