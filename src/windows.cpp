@@ -1,5 +1,6 @@
 #include "windows.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QQmlContext>
@@ -11,6 +12,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "foreignparent.h"
+#include "openfolders.h"
 
 static void initQmlCache() {
     Q_INIT_RESOURCE(qmlcache_folio_core);
@@ -40,6 +42,7 @@ Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *
     engine->rootContext()->setContextProperty("windows", this);
     // Only a file chooser's windows have one.
     engine->rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+    engine->rootContext()->setContextProperty("openElsewhere", static_cast<QObject *>(nullptr));
 }
 
 Windows::~Windows() {
@@ -77,6 +80,12 @@ Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, Q
     if (chooser) {
         pane.context->setContextProperty("chooser", chooser);
         pane.backend->setChoosing(true);
+    } else if (m_bus && &component == &m_component) {
+        // A split's right pane is in the window's context, and its list.
+        auto *elsewhere = new OpenFolders(*m_bus, pane.backend);
+        elsewhere->setProc(m_proc);
+        elsewhere->setOthers([this, backend = pane.backend] { return openFolders(backend); });
+        pane.context->setContextProperty("openElsewhere", elsewhere);
     }
     pane.item = component.create(pane.context);
     if (!pane.item) {
@@ -97,7 +106,12 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     }
     if (!parentWindow.isEmpty())
         ForeignParent::attach(window, parentWindow);
-    m_windows.prepend({main, {}});
+    m_windows.prepend({main, {}, QDateTime::currentMSecsSinceEpoch()});
+    // Used until it's left, as well as from when it's gone to.
+    connect(window, &QWindow::activeChanged, this, [this, window] {
+        if (Window *w = find(window))
+            w->used = QDateTime::currentMSecsSinceEpoch();
+    });
     connect(window, &QQuickWindow::closing, this, [this, window] { close(window); });
 
     if (select.isEmpty()) {
@@ -112,6 +126,28 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
 
 Backend *Windows::latest() const {
     return m_windows.isEmpty() ? nullptr : m_windows.first().main.backend;
+}
+
+void Windows::listOpenFolders(const QDBusConnection &bus, const QString &proc) {
+    m_bus = bus;
+    m_proc = proc;
+}
+
+QList<OpenFolder> Windows::openFolders(const Backend *except) const {
+    QList<OpenFolder> folders;
+    for (const Window &w : m_windows) {
+        if (except && w.main.backend == except)
+            continue;
+        for (const Pane &pane : {w.main, w.split}) {
+            if (!pane.backend || pane.backend->choosing())
+                continue;
+            const QString path = pane.backend->path();
+            if (path.isEmpty() || FolderModel::isView(path) || path == pane.backend->trashPath())
+                continue;
+            folders << OpenFolder{path, pane.backend->title(), w.used};
+        }
+    }
+    return folders;
 }
 
 void Windows::close(QObject *window) {
