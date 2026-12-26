@@ -3984,8 +3984,11 @@ private slots:
         FileOps ops;
         QSignalSpy notice(&ops, &FileOps::notice), failed(&ops, &FileOps::failed);
         ops.copy({from.filePath("a.txt"), from.filePath("b.txt")});
+        QSignalSpy done(&ops, &FileOps::done);
         ops.paste(to.path());
         QTRY_VERIFY(ops.busy().isEmpty());
+        // Every one is named, for all of them to be selected.
+        QCOMPARE(done.takeLast(), QList<QVariant>({to.path(), QStringList({"a.txt", "b.txt"})}));
         QCOMPARE(ops.undoName(), QString("Undo Copy"));
         ops.undo();
         QTRY_VERIFY(ops.busy().isEmpty());
@@ -3995,6 +3998,9 @@ private slots:
         QCOMPARE(notice.last().first().toString(), QString("Undid copying 2 items."));
         ops.redo();
         QTRY_VERIFY(ops.busy().isEmpty());
+        QStringList redone = done.takeLast().at(1).toStringList();
+        redone.sort();
+        QCOMPARE(redone, QStringList({"a.txt", "b.txt"}));
         QCOMPARE(contents(to.filePath("a.txt")), QByteArray("new"));
         QCOMPARE(contents(to.filePath("b.txt")), QByteArray("new"));
         QVERIFY(QDir(data.filePath("Trash/files")).isEmpty());
@@ -4286,7 +4292,7 @@ private slots:
         QSignalSpy done(&ops, &FileOps::done), failed(&ops, &FileOps::failed);
         ops.extract({dir.filePath("photos.tar.gz")});
         QVERIFY(done.wait(5000));
-        QCOMPARE(done.first(), QList<QVariant>({dir.path(), "album"}));
+        QCOMPARE(done.first(), QList<QVariant>({dir.path(), QStringList{"album"}}));
         QCOMPARE(failed.count(), 0);
         QCOMPARE(contents(dir.filePath("album/a.jpg")), QByteArray("a"));
         QCOMPARE(contents(dir.filePath("album/sub/b.jpg")), QByteArray("b"));
@@ -4308,7 +4314,7 @@ private slots:
         QSignalSpy done(&ops, &FileOps::done);
         ops.extract({dir.filePath("notes.tar.xz"), dir.filePath("more.zip")});
         QVERIFY(done.wait(5000));
-        QCOMPARE(done.first(), QList<QVariant>({dir.path(), "notes"}));
+        QCOMPARE(done.first(), QList<QVariant>({dir.path(), QStringList{"notes"}}));
         QCOMPARE(contents(dir.filePath("notes/a.txt")), QByteArray("a"));
         QCOMPARE(contents(dir.filePath("notes/b.txt")), QByteArray("b"));
         QCOMPARE(contents(dir.filePath("more/b.txt")), QByteArray("b"));
@@ -4374,7 +4380,7 @@ private slots:
         QVERIFY(clash.wait(5000));
         ops.answerClash("both", false);
         QVERIFY(done.wait(5000));
-        QCOMPARE(done.first(), QList<QVariant>({dir.path(), "notes (copy)"}));
+        QCOMPARE(done.first(), QList<QVariant>({dir.path(), QStringList{"notes (copy)"}}));
         QCOMPARE(contents(dir.filePath("notes (copy)/a.txt")), QByteArray("new"));
         QCOMPARE(contents(dir.filePath("notes/a.txt")), QByteArray("old"));
 
@@ -5090,7 +5096,7 @@ private slots:
 
         // Going back to a folder that's gone says so and leaves the history
         // on the folder shown, with what it was to select next untouched.
-        backend.expectSelection("pasted.txt");
+        backend.expectSelection({"pasted.txt"});
         backend.back();
         QCOMPARE(backend.path(), home.filePath("New"));
         QVERIFY(!backend.message().isEmpty());

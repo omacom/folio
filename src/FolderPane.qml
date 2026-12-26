@@ -345,10 +345,22 @@ FocusScope {
         }
     }
 
-    // Finished file work selects what it made (the pasted file, the new
-    // folder, the new name): right away when the folder already lists it
-    // (a long move's folder arrived long before the move was done),
-    // otherwise once the folder has re-read.
+    // The rows of `names`, each an item here or, as "folder/name", in a
+    // folder opened in place, leaving out those not listed.
+    function rowsOf(names) {
+        const inside = backend.path.endsWith("/") ? backend.path : backend.path + "/"
+        return names.map(name => {
+            const row = backend.folder.indexOfPath(inside + name)
+            return row >= 0 ? row : backend.folder.indexOf(name)
+        }).filter(row => row >= 0)
+    }
+    // Selects all of `rows`, with the cursor on the topmost.
+    function selectRows(rows) {
+        view.item.select(rows.reduce((top, row) => Math.min(top, row)), false)
+        if (rows.length > 1)
+            backend.folder.selectRows(rows)
+    }
+
     // Names sort by the language's alphabet, so a switch lists the folder
     // again.
     Connections {
@@ -356,33 +368,35 @@ FocusScope {
         function onChanged() { backend.folder.reload() }
     }
 
+    // Finished file work selects what it made (the pasted files, the new
+    // folder, the new name): right away when the folder already lists it all
+    // (a long move's folder arrived long before the move was done),
+    // otherwise once the folder has re-read.
     Connections {
         target: fileOps
         // A pinned folder's pin, or a folder hidden from Home, follows it
         // through a rename, and through undoing and redoing one.
         function onRenamed(from, to) { places.renamed(from, to) }
-        function onDone(folder, name) {
+        function onDone(folder, names) {
             // Done inside a folder opened in place (the list's tree): its
-            // item is found by its whole path, now or once the folder's
-            // been read again.
+            // items are found by their path from here.
             if (folder !== backend.path) {
-                if (!backend.folder.expandable || !folder.startsWith(backend.path + "/"))
+                const here = backend.path.endsWith("/") ? backend.path : backend.path + "/"
+                if (!backend.folder.expandable || !folder.startsWith(here)
+                        || !backend.folder.isExpanded(backend.folder.indexOfPath(folder)))
                     return
-                const path = folder + "/" + name
-                const inside = backend.folder.indexOfPath(path)
-                if (inside >= 0 && view.item) {
-                    view.item.select(inside, false)
-                } else {
-                    pane.lastPath = path
-                    pane.cursorLetGo = false
-                }
+                names = names.map(name => folder.slice(here.length) + "/" + name)
+            }
+            const rows = pane.rowsOf(names)
+            if (rows.length === names.length && view.item) {
+                pane.selectRows(rows)
                 return
             }
-            const row = backend.folder.indexOf(name)
-            if (row >= 0 && view.item)
-                view.item.select(row, false)
-            else
-                backend.expectSelection(name)
+            // Read again now, rather than waiting for the change to be
+            // noticed: a reading begun while files were still arriving would
+            // list, and select, only some of them.
+            backend.expectSelection(names)
+            backend.folder.reload()
         }
         function onFailed(message) { backend.showMessage(message) }
         function onNotice(notice) { backend.showNotice(notice) }
@@ -427,6 +441,7 @@ FocusScope {
                 return
             const leftBehind = backend.leftBehind()
             const leaveUnselected = backend.leaveUnselected()
+            const pendingRows = pane.rowsOf(backend.pendingSelection())
             const pending = backend.takeSelection()
             const same = backend.folder.path === pane.loadedPath
             // A new search starts on its first result; ending one keeps the
@@ -450,8 +465,8 @@ FocusScope {
             if ((answersHere || leaveUnselected) && arrived) {
                 backend.folder.selectOnly(-1)
                 view.item.letGo()
-            } else if (pending)
-                view.item.select(backend.folder.indexOf(pending), false)
+            } else if (pendingRows.length > 0)
+                pane.selectRows(pendingRows)
             else if (!same || newSearch)
                 view.item.select(-1, false)
             else if (answersHere && pane.lastPath.length > 0 && row < 0 && backend.folder.selectedCount === 0) {
