@@ -3387,6 +3387,118 @@ private slots:
         QVERIFY(flick->property("contentY").toReal() <= 1500.0 + 0.5);
     }
 
+    void listHeadsDatesAndBandsAroundTheHeadings()
+    {
+        // Two changed today, two long ago: sorted newest first, the list
+        // heads them "Today" and "A long time ago", and the band, started on
+        // a heading, takes the rows where they are drawn.
+        QTemporaryDir dir;
+        const QDateTime now = QDateTime::currentDateTime();
+        const QDateTime past(QDate(2019, 5, 1), QTime(12, 0));
+        const QList<QPair<QString, QDateTime>> files{
+            {"a.txt", now}, {"b.txt", now.addSecs(-60)}, {"c.txt", past}, {"d.txt", past.addDays(-1)}};
+        for (const auto &[name, when] : files) {
+            write(dir.filePath(name), "x");
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+            QVERIFY(file.setFileTime(when, QFileDevice::FileModificationTime));
+        }
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(900, 500), 4);
+        QVERIFY(f.ready);
+        Backend *backend = f.backend;
+        backend->chooseSort("modified");
+        QTRY_VERIFY(!backend->folder()->loading());
+        QTRY_COMPARE(backend->folder()->dateGroups(),
+                     QStringList({"today", "today", "older", "older"}));
+        QQuickItem *list = nullptr;
+        for (QQuickItem *item : f.pane->findChildren<QQuickItem *>())
+            if (item->inherits("QQuickListView") && item->property("grouped").isValid())
+                list = item;
+        QVERIFY(list);
+        QTRY_VERIFY(list->property("grouped").toBool());
+        // The rows sit where the band reckons them to be.
+        QTRY_COMPARE(list->property("rowTops").toList().size(), 4);
+        const QVariantList tops = list->property("rowTops").toList();
+        const int rowHeight = list->property("rowHeight").toInt(), heading = list->property("headingHeight").toInt();
+        QCOMPARE(tops.at(0).toInt(), heading);
+        QCOMPARE(tops.at(2).toInt(), 2 * heading + 2 * rowHeight);
+        const auto row = [list](int i) {
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i));
+            return item;
+        };
+        QTRY_VERIFY(row(3));
+        for (int i = 0; i < 4; ++i)
+            QCOMPARE(qRound(row(i)->y()), tops.at(i).toInt());
+        // From the first heading down into c.txt: a, b and c, not d.
+        const QPoint start = list->mapToScene(QPointF(list->width() / 2, heading / 2)).toPoint();
+        const QPoint end = list->mapToScene(QPointF(list->width() / 2, tops.at(2).toInt() + rowHeight / 2)).toPoint();
+        QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(f.window, start + QPoint(0, 10));
+        QTest::mouseMove(f.window, end);
+        QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, end);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend->folder()->selectedCount(), 3);
+        QVERIFY(!backend->folder()->isSelected(3));
+        closeAndFlush(f.window);
+    }
+
+    void columnsHeadTheirFolderByDate()
+    {
+        // The columns head a folder sorted by date as the list does, each by
+        // its own folder's sort, and the band takes the rows where they are drawn.
+        QTemporaryDir dir;
+        const QDateTime now = QDateTime::currentDateTime();
+        const QDateTime past(QDate(2019, 5, 1), QTime(12, 0));
+        const QList<QPair<QString, QDateTime>> files{
+            {"a.txt", now}, {"b.txt", now.addSecs(-60)}, {"c.txt", past}, {"d.txt", past.addDays(-1)}};
+        for (const auto &[name, when] : files) {
+            write(dir.filePath(name), "x");
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+            QVERIFY(file.setFileTime(when, QFileDevice::FileModificationTime));
+        }
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(900, 500), 4);
+        QVERIFY(f.ready);
+        Backend *backend = f.backend;
+        QQuickItem *here = nullptr;
+        QTRY_VERIFY([&] {
+            for (QQuickItem *item : f.pane->findChildren<QQuickItem *>())
+                if (item->inherits("QQuickListView") && item->property("model").value<QObject *>() == backend->folder())
+                    here = item;
+            return here != nullptr;
+        }());
+        QVERIFY(!here->property("grouped").toBool());
+        backend->chooseSort("modified");
+        QTRY_VERIFY(!backend->folder()->loading());
+        QTRY_VERIFY(here->property("grouped").toBool());
+        QTRY_COMPARE(here->property("rowTops").toList().size(), 4);
+        const QVariantList tops = here->property("rowTops").toList();
+        const int rowHeight = here->property("rowHeight").toInt(), heading = here->property("headingHeight").toInt();
+        QVERIFY(rowHeight > 0);
+        QCOMPARE(tops.at(0).toInt(), heading);
+        QCOMPARE(tops.at(2).toInt(), 2 * heading + 2 * rowHeight);
+        const auto row = [here](int i) {
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(here, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i));
+            return item;
+        };
+        QTRY_VERIFY(row(3));
+        for (int i = 0; i < 4; ++i)
+            QCOMPARE(qRound(row(i)->y()), tops.at(i).toInt());
+        // From the first heading down into c.txt: a, b and c, not d.
+        const QPoint start = here->mapToScene(QPointF(here->width() / 2, heading / 2)).toPoint();
+        const QPoint end = here->mapToScene(QPointF(here->width() / 2, tops.at(2).toInt() + rowHeight / 2)).toPoint();
+        QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(f.window, start + QPoint(0, 10));
+        QTest::mouseMove(f.window, end);
+        QTest::mouseRelease(f.window, Qt::LeftButton, Qt::NoModifier, end);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend->folder()->selectedCount(), 3);
+        QVERIFY(!backend->folder()->isSelected(3));
+        closeAndFlush(f.window);
+    }
+
     void columnsBandSelectsFromEmptySpaceWithoutNegativeScroll()
     {
         QTemporaryDir dir;

@@ -3103,6 +3103,38 @@ private slots:
         QVERIFY(FolderModel::listTrash(dirs, {}, false, "name", [&] { return ++checks > 2; }).isEmpty());
     }
 
+    void datesGroupAsWindowsHeadsThem()
+    {
+        // Thursday 17 December 2026; weeks from Monday (English, UK), then
+        // from Sunday (English, US).
+        const QDate today(2026, 12, 17);
+        const QLocale monday(QLocale::English, QLocale::UnitedKingdom), sunday(QLocale::English, QLocale::UnitedStates);
+        auto group = [&](const QDate &day, const QLocale &locale) {
+            return FolderModel::dateGroup(QDateTime(day, QTime(12, 0)), today, locale);
+        };
+        QCOMPARE(group(QDate(2026, 12, 18), monday), QString("later"));
+        QCOMPARE(group(today, monday), QString("today"));
+        QCOMPARE(group(QDate(2026, 12, 16), monday), QString("yesterday"));
+        QCOMPARE(group(QDate(2026, 12, 14), monday), QString("week"));
+        QCOMPARE(group(QDate(2026, 12, 13), monday), QString("lastWeek"));
+        QCOMPARE(group(QDate(2026, 12, 13), sunday), QString("week"));
+        QCOMPARE(group(QDate(2026, 12, 7), monday), QString("lastWeek"));
+        QCOMPARE(group(QDate(2026, 12, 6), monday), QString("month"));
+        QCOMPARE(group(QDate(2026, 12, 1), monday), QString("month"));
+        QCOMPARE(group(QDate(2026, 11, 30), monday), QString("lastMonth"));
+        QCOMPARE(group(QDate(2026, 11, 1), monday), QString("lastMonth"));
+        QCOMPARE(group(QDate(2026, 10, 31), monday), QString("year"));
+        QCOMPARE(group(QDate(2026, 1, 1), monday), QString("year"));
+        QCOMPARE(group(QDate(2025, 12, 31), monday), QString("older"));
+        QCOMPARE(FolderModel::dateGroup(QDateTime(), today, monday), QString());
+        // On a Monday, yesterday (Sunday) is yesterday, not last week; early
+        // in the month, last week reaches into the month before.
+        const QDate monday1(2026, 12, 7);
+        QCOMPARE(FolderModel::dateGroup(QDateTime(QDate(2026, 12, 6), QTime(9, 0)), monday1, monday), QString("yesterday"));
+        QCOMPARE(FolderModel::dateGroup(QDateTime(QDate(2026, 11, 30), QTime(9, 0)), monday1, monday), QString("lastWeek"));
+        QCOMPARE(FolderModel::dateGroup(QDateTime(QDate(2026, 11, 29), QTime(9, 0)), monday1, monday), QString("lastMonth"));
+    }
+
     void folderSortsFiveWays()
     {
         QVector<FolderModel::Entry> e(5);

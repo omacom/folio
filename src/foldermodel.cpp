@@ -196,8 +196,54 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const {
     case IconRole: return e.icon;
     case DepthRole: return e.depth;
     case ExpandedRole: return m_expanded.contains(e.path);
+    case DateGroupRole: return dateGroupAt(index.row(), QDate::currentDate());
     }
     return {};
+}
+
+QString FolderModel::dateGroupAt(int row, const QDate &today) const {
+    // An item in a folder opened in place goes with the folder it's in.
+    while (row > 0 && m_entries.at(row).depth > 0)
+        --row;
+    const Entry &e = m_entries.at(row);
+    if (m_foldersFirst && e.isDir)
+        return QStringLiteral("folders");
+    return dateGroup(e.modified, today);
+}
+
+QStringList FolderModel::dateGroups() const {
+    QStringList out;
+    out.reserve(m_entries.size());
+    const QDate today = QDate::currentDate();
+    for (int row = 0; row < m_entries.size(); ++row)
+        out << dateGroupAt(row, today);
+    return out;
+}
+
+QString FolderModel::dateGroup(const QDateTime &when, const QDate &today, const QLocale &locale) {
+    if (!when.isValid() || !today.isValid())
+        return {};
+    const QDate day = when.toLocalTime().date();
+    if (day > today)
+        return QStringLiteral("later");
+    if (day == today)
+        return QStringLiteral("today");
+    if (day == today.addDays(-1))
+        return QStringLiteral("yesterday");
+    const int back = (today.dayOfWeek() - int(locale.firstDayOfWeek()) + 7) % 7;
+    const QDate weekStart = today.addDays(-back);
+    if (day >= weekStart)
+        return QStringLiteral("week");
+    if (day >= weekStart.addDays(-7))
+        return QStringLiteral("lastWeek");
+    const QDate monthStart(today.year(), today.month(), 1);
+    if (day >= monthStart)
+        return QStringLiteral("month");
+    if (day >= monthStart.addMonths(-1))
+        return QStringLiteral("lastMonth");
+    if (day.year() == today.year())
+        return QStringLiteral("year");
+    return QStringLiteral("older");
 }
 
 QHash<int, QByteArray> FolderModel::roleNames() const {
@@ -206,6 +252,7 @@ QHash<int, QByteArray> FolderModel::roleNames() const {
         {ModifiedRole, "modified"}, {KindRole, "kind"}, {MimeRole, "mime"},
         {ExtensionRole, "extension"}, {ItemCountRole, "itemCount"}, {SelectedRole, "selected"},
         {IconRole, "icon"}, {DepthRole, "depth"}, {ExpandedRole, "expanded"},
+        {DateGroupRole, "dateGroup"},
     };
 }
 
@@ -242,6 +289,9 @@ void FolderModel::setFoldersFirst(bool foldersFirst) {
         return;
     m_foldersFirst = foldersFirst;
     emit foldersFirstChanged();
+    // The folders' heading comes and goes, even where the order stays.
+    if (!m_entries.isEmpty())
+        emit dataChanged(index(0), index(int(m_entries.size()) - 1), {DateGroupRole});
     if (!m_parsing)
         reload();
 }

@@ -5,7 +5,8 @@ import Folio
 // Columns, as in the macOS Finder: the folders on the way here from the
 // root (~, another machine, or /), the current folder, and what's inside
 // the selected subfolder. → goes into the selected folder, ← back out;
-// clicking anywhere to the left jumps there.
+// clicking anywhere to the left jumps there. Each column sorted by date is
+// headed in groups, as the list is (FileListView).
 // FocusScope keeps view.activeFocus while focus is in detailsColumn, so
 // unloading detailsColumn on resize can restore focus to `here`.
 FocusScope {
@@ -487,6 +488,7 @@ FocusScope {
                         id: column
                         width: view.columnWidth
                         height: parent.height
+                        rowHeight: view.rowHeight
                         model: folderLoader.item
                         property bool revealed: false
                         Loader {
@@ -552,6 +554,7 @@ FocusScope {
                 function letGo() { view.letGo() }
                 width: view.columnWidth
                 height: row.height
+                rowHeight: view.rowHeight
                 focus: true
                 // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by ListView.
                 keyNavigationEnabled: false
@@ -567,7 +570,7 @@ FocusScope {
                     acceptedButtons: Qt.RightButton
                     onTapped: (point) => view.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
                 }
-                Band { view: here; rowHeight: view.rowHeight }
+                Band { view: here; rectOf: here.bandRect; rangeFor: here.bandRange }
                 ColumnDrop { items: here; folder: backend.path }
 
                 Keys.onPressed: (event) => selecting.handleKey(event)
@@ -614,6 +617,7 @@ FocusScope {
                 id: inside
                 width: view.columnWidth
                 height: row.height
+                rowHeight: view.rowHeight
                 visible: view.selected.isDir === true
                 onVisibleChanged: Qt.callLater(row.forceLayout)
                 TapHandler {
@@ -638,7 +642,8 @@ FocusScope {
                 Band {
                     view: inside
                     folder: insideFolder
-                    rowHeight: view.rowHeight
+                    rectOf: inside.bandRect
+                    rangeFor: inside.bandRange
                     onClickedEmpty: (modifiers, scenePos) => view.focusFolder(insideFolder.path, modifiers, scenePos)
                     onFinished: (paths) => view.pickItems(insideFolder.path, paths)
                 }
