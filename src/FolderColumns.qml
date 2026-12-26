@@ -133,8 +133,13 @@ FocusScope {
     function syncTrail() {
         syncingTrail = true
         const want = []
-        for (let i = 0; i + 1 < crumbs.length; ++i)
+        for (let i = 0; i + 1 < crumbs.length; ++i) {
+            // A server that hasn't said what it shares has nothing to put
+            // in a column: its share is the first, until it has.
+            if (crumbs[i].path.startsWith("network:") && !(crumbs[i].path.slice(8) in backend.network.shares))
+                continue
             want.push({ path: crumbs[i].path, next: crumbs[i + 1].name })
+        }
         let same = 0
         while (same < trail.count && same < want.length && trail.get(same).path === want[same].path)
             ++same
@@ -170,6 +175,10 @@ FocusScope {
     }
     onCrumbsChanged: syncTrail()
     Component.onCompleted: syncTrail()
+    Connections {
+        target: backend.network
+        function onSharesChanged() { view.syncTrail() }
+    }
     // Held steady while Backend::go() updates folder and breadcrumbs so
     // insideFolder and PreviewPane never flash on a transient row 0.
     property var selected: ({})
@@ -496,6 +505,10 @@ FocusScope {
                             onLoaded: column.revealNext()
                             sourceComponent: FolderModel {
                                 path: ancestor.path
+                                // A share's first column is its server's
+                                // view: the folders the server shares.
+                                items: ancestor.path.startsWith("network:")
+                                       ? backend.network.shares[ancestor.path.slice(8)] || [] : []
                                 showHidden: backend.folder.showHidden
                                 sortMode: { backend.sortsRevision; return backend.sortOf(ancestor.path) }
                                 foldersFirst: backend.folder.foldersFirst
@@ -604,6 +617,9 @@ FocusScope {
                     visible: here.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
                     text: searching ? qsTr("Searching…")
                         : backend.folder.query || backend.folder.narrow ? qsTr("No matches")
+                        : backend.path === "network:"
+                          ? (backend.network.scanning ? qsTr("Looking for servers…") : qsTr("No servers found on this network"))
+                        : backend.path.startsWith("network:") ? qsTr("No shared folders")
                         : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("Empty")
                 }
             }

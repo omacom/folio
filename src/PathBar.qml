@@ -182,8 +182,9 @@ Rectangle {
                 width: Math.min(implicitWidth, maxRoom)
                 visible: width >= 40
                 elide: Text.ElideRight
-                // Narrowing, like a plugin's view, looks no deeper than here.
-                text: bar.narrowing || backend.path.startsWith("plugin:") ? qsTr("Search %1").arg(here) : qsTr("Search %1 and below").arg(here)
+                // Narrowing, like a plugin's view or the network's, looks no deeper than here.
+                text: bar.narrowing || backend.path.startsWith("plugin:") || backend.path.startsWith("network:")
+                      ? qsTr("Search %1").arg(here) : qsTr("Search %1 and below").arg(here)
                 color: theme.secondaryForeground
                 size: 12
             }
