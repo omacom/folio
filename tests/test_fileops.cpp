@@ -36,6 +36,65 @@ class FileOpsTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    void templateListingIncludesReadableFilesAndFoldersButNotSymlinks()
+    {
+        QTemporaryDir templates;
+        QVERIFY(templates.isValid());
+        QVERIFY(QDir(templates.path()).mkdir("Letter"));
+        write(templates.filePath("Notes.txt"), "starter text");
+        write(templates.filePath(".hidden"), "not a template");
+        QVERIFY(QFile::link(templates.filePath("Notes.txt"), templates.filePath("Alias.txt")));
+
+        const QVariantList entries = FileOps::templatesIn(templates.path());
+        QCOMPARE(entries.size(), 2);
+        QCOMPARE(entries.at(0).toMap().value("name").toString(), QString("Letter"));
+        QCOMPARE(entries.at(1).toMap().value("name").toString(), QString("Notes.txt"));
+        QVERIFY(FileOps::templatesIn({}).isEmpty());
+    }
+
+    void creatingFromATemplateCopiesWithoutChangingClipboardAndCanBeUndone()
+    {
+        QTemporaryDir data, home, target;
+        const auto restoreData = dataHomeAt(data.path());
+        QVERIFY(home.isValid());
+        QVERIFY(target.isValid());
+        const QString templates = home.filePath("Templates");
+        QVERIFY(QDir().mkpath(templates));
+        QVERIFY(QDir().mkpath(home.filePath(".config")));
+        write(home.filePath(".config/user-dirs.dirs"), "XDG_TEMPLATES_DIR=\"$HOME/Templates\"\n");
+        const auto restoreHome = envGuard("HOME", home.path());
+        const auto restoreConfig = envGuard("XDG_CONFIG_HOME", home.filePath(".config"));
+        const QString source = home.filePath("Templates/Report.txt");
+        write(source, "starter report");
+
+        FileOps::forgetHistory();
+        FileOps ops;
+        const auto entries = ops.templates();
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.first().toMap().value("path").toString(), source);
+        QGuiApplication::clipboard()->setText("leave the clipboard alone");
+
+        QSignalSpy done(&ops, &FileOps::done);
+        ops.createFromTemplate(source, target.path());
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        QFile copied(target.filePath("Report.txt"));
+        QVERIFY(copied.open(QIODevice::ReadOnly));
+        QCOMPARE(copied.readAll(), QByteArray("starter report"));
+        copied.close();
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("leave the clipboard alone"));
+        QCOMPARE(ops.undoName(), QString("Undo Copy"));
+
+        ops.undo();
+        QTRY_VERIFY_WITH_TIMEOUT(ops.busy().isEmpty(), 5000);
+        QVERIFY(!QFileInfo::exists(target.filePath("Report.txt")));
+        ops.redo();
+        QTRY_COMPARE_WITH_TIMEOUT(ops.undoName(), QString("Undo Copy"), 5000);
+        QVERIFY(QFileInfo::exists(target.filePath("Report.txt")));
+        QVERIFY(copied.open(QIODevice::ReadOnly));
+        QCOMPARE(copied.readAll(), QByteArray("starter report"));
+        FileOps::forgetHistory();
+    }
+
     void foldersRememberTheirOrderAndPassItDown()
     {
         QTemporaryDir home;
