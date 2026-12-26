@@ -55,6 +55,7 @@ struct Disk {
         QStringList mounts;
         bool hintIgnore = false;
         QString cryptoBacking = {};
+        qint64 size = 0;
     };
     QList<Volume> volumes;
     // Where anything on it is mounted, and the filesystems mounted there,
@@ -99,6 +100,8 @@ public:
     // mkfs.fat…), as udisks says.
     virtual bool canFormat(const QString &type) = 0;
     virtual QString mount(const QString &filesystem, QString *mountPoint = nullptr) = 0;
+    // Unlocks an encrypted volume; on success `cleartext` is its cleartext block object path.
+    virtual QString unlock(const QString &encrypted, const QString &passphrase, QString *cleartext = nullptr) = 0;
     // A file descriptor writing to the whole disk, which only udisks may
     // hand out. The caller closes it.
     virtual QString open(const Disk &disk, int *fd) = 0;
