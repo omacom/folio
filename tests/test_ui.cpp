@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
+#include <QStyleHints>
 
 #include <algorithm>
 #include <cmath>
@@ -8284,6 +8285,412 @@ private slots:
         QTRY_VERIFY(backBtn->property("pointerHovered").toBool());
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
+    }
+
+    // Opt-in `singleClickFolders=true` in folio.conf opens folders on plain
+    // left-click in list, grid, and columns views while preserving default
+    // double-click, file selection, modifier multi-selection, list disclosure,
+    // and protection against accidental double navigation.
+    void singleClickFoldersOptInViewsAndAccidentalDoubleClick()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString dirA = home.filePath("a");
+        const QString dirB = home.filePath("a/b");
+        const QString dirC = home.filePath("a/b/c");
+        const QString dirSibling = home.filePath("a/sibling");
+        const QString dirOther = home.filePath("other");
+        const QString fileNote = home.filePath("note.txt");
+        const QString fileInB = home.filePath("a/b/in-b.txt");
+        QVERIFY(QDir().mkpath(dirC));
+        QVERIFY(QDir().mkpath(dirSibling));
+        QVERIFY(QDir().mkpath(dirOther));
+        write(fileNote, "n");
+        write(home.filePath("a/in-a.txt"), "a");
+        write(fileInB, "b");
+        write(home.filePath("a/b/c/leaf.txt"), "c");
+        write(home.filePath("a/sibling/sib.txt"), "s");
+        write(home.filePath("other/deep.txt"), "d");
+
+        QVERIFY(!Backend::singleClickFoldersDefault());
+        // 1280 px matches Folio's default width (sidebar 190 + divider 1 + 1089 px pane)
+        // so columns view fits 3 whole columns (a, b, c) alongside the 300 px details slot.
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(1280, 640), 3);
+        QVERIFY(f.ready);
+        QVERIFY(!f.backend->singleClickFolders());
+
+        const auto findColumn = [&](const QString &folderPath) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (found || !item || !item->isVisible())
+                    return;
+                if (item->inherits("QQuickListView")) {
+                    auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                    if (model && model->path() == folderPath) {
+                        found = item;
+                        return;
+                    }
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(f.pane);
+            return found;
+        };
+        const auto findEntry = [&](QQuickItem *root, const QString &path) -> QQuickItem * {
+            return findVisibleItem(root, [&](QQuickItem *it) {
+                return it->property("path").toString() == path
+                       && it->property("isDir").isValid()
+                       && it->width() > 0 && it->height() > 0;
+            });
+        };
+        const auto centerOf = [&](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+        };
+        const int dblWait = QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50;
+
+        // 1. Disabled by default: plain click only selects, double-click opens in every view.
+        for (const QString &mode : {QStringLiteral("list"), QStringLiteral("grid"), QStringLiteral("columns")}) {
+            f.backend->navigate(home.path());
+            QTRY_COMPARE(f.backend->path(), home.path());
+            QTRY_COMPARE(f.backend->folder()->count(), 3);
+            f.window->setProperty("viewMode", mode);
+            QQuickItem *scope = f.pane;
+            if (mode == QLatin1String("columns"))
+                QTRY_VERIFY((scope = findColumn(home.path())) != nullptr);
+            QQuickItem *entryA = nullptr;
+            QQuickItem *entryNote = nullptr;
+            QTRY_VERIFY((entryA = findEntry(scope, dirA)) != nullptr
+                        && (entryNote = findEntry(scope, fileNote)) != nullptr);
+            clickItem(f.window, entryNote);
+            QCOMPARE(f.backend->folder()->selectedPaths(), QStringList({fileNote}));
+
+            const QPoint pt = centerOf(entryA);
+            QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, pt);
+            QCoreApplication::processEvents();
+            QCOMPARE(f.backend->path(), home.path());
+            QCOMPARE(f.backend->folder()->selectedPaths(), QStringList({dirA}));
+
+            QTest::qWait(dblWait);
+            QTest::mouseDClick(f.window, Qt::LeftButton, Qt::NoModifier, pt);
+            QTRY_COMPARE(f.backend->path(), dirA);
+            QTRY_VERIFY(!f.backend->folder()->loading());
+        }
+
+        // 2. Opt-in folio.conf parsing, invalid-value rejection, live sync, and preservation across other writes.
+        const QString confPath = slotConfig->filePath("folio.conf");
+        write(confPath, "[General]\nsingleClickFolders=maybe\n");
+        f.backend->keepWorkingDirectory();
+        QVERIFY(!Backend::singleClickFoldersDefault());
+        QVERIFY(!f.backend->singleClickFolders());
+
+        write(confPath, "[General]\nsingleClickFolders=true\n");
+        f.backend->keepWorkingDirectory();
+        QVERIFY(Backend::singleClickFoldersDefault());
+        QVERIFY(f.backend->singleClickFolders());
+        f.backend->setFoldersFirst(true);
+        QVERIFY(Backend::singleClickFoldersDefault());
+        f.backend->setFoldersFirst(false);
+        QVERIFY(Backend::singleClickFoldersDefault());
+
+        // 3. List view: disclosure arrow, file selection, modifiers, plain folder click,
+        //    and accidental double-click protection.
+        f.window->setProperty("viewMode", QStringLiteral("list"));
+        f.backend->navigate(home.path());
+        QTRY_COMPARE(f.backend->path(), home.path());
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+
+        QQuickItem *rowA = nullptr;
+        QQuickItem *rowNote = nullptr;
+        QQuickItem *rowOther = nullptr;
+        QTRY_VERIFY((rowA = findEntry(f.pane, dirA)) != nullptr
+                    && (rowNote = findEntry(f.pane, fileNote)) != nullptr
+                    && (rowOther = findEntry(f.pane, dirOther)) != nullptr);
+
+        // Disclosure arrow expands and collapses in place without navigating.
+        QQuickItem *arrow = findVisibleItem(rowA, [](QQuickItem *it) {
+            return it->property("name").toString() == QLatin1String("forward");
+        });
+        QVERIFY(arrow);
+        clickItem(f.window, arrow);
+        QTRY_COMPARE(f.backend->folder()->count(), 6);
+        QCOMPARE(f.backend->path(), home.path());
+        clickItem(f.window, arrow);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QCOMPARE(f.backend->path(), home.path());
+
+        // Plain click on a file selects it without navigating.
+        QTRY_VERIFY((rowNote = findEntry(f.pane, fileNote)) != nullptr);
+        clickItem(f.window, rowNote);
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList({fileNote}));
+
+        // Ctrl/Shift/Alt clicks on folders preserve multi-selection without opening.
+        QTRY_VERIFY((rowA = findEntry(f.pane, dirA)) != nullptr
+                    && (rowOther = findEntry(f.pane, dirOther)) != nullptr);
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::ControlModifier, centerOf(rowA));
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedCount(), 2);
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::ShiftModifier, centerOf(rowOther));
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedCount(), 3);
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::AltModifier, centerOf(rowOther));
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedCount(), 2);
+
+        // Plain left-click on folder `a` opens it.
+        const QPoint listRow0Pt = centerOf(rowA);
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, listRow0Pt);
+        QTRY_COMPARE(f.backend->path(), dirA);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QTRY_VERIFY(!f.backend->folder()->loading());
+
+        // Second plain click at the same spot within mouseDoubleClickInterval does NOT
+        // double-navigate into `a/b` (now sitting at row 0 under the pointer).
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, listRow0Pt);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.backend->path(), dirA);
+
+        // After the double-click interval passes, clicking row 0 (`a/b`) opens it.
+        QTest::qWait(dblWait);
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, listRow0Pt);
+        QTRY_COMPARE(f.backend->path(), dirB);
+        QTRY_VERIFY(!f.backend->folder()->loading());
+
+        // 4. Grid view: file selection, modifier multi-select, single-click folder open,
+        //    and accidental double-click protection.
+        f.window->setProperty("viewMode", QStringLiteral("grid"));
+        f.backend->navigate(home.path());
+        QTRY_COMPARE(f.backend->path(), home.path());
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+
+        QQuickItem *tileA = nullptr;
+        QQuickItem *tileNote = nullptr;
+        QTRY_VERIFY((tileA = findEntry(f.pane, dirA)) != nullptr
+                    && (tileNote = findEntry(f.pane, fileNote)) != nullptr);
+        clickItem(f.window, tileNote);
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList({fileNote}));
+
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::ControlModifier, centerOf(tileA));
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedCount(), 2);
+
+        const QPoint gridTile0Pt = centerOf(tileA);
+        QTest::mouseDClick(f.window, Qt::LeftButton, Qt::NoModifier, gridTile0Pt);
+        QTRY_COMPARE(f.backend->path(), dirA);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QTRY_VERIFY(!f.backend->folder()->loading());
+        // Still in `dirA`, not double-navigated into `dirB` (tile 0 of `dirA`).
+        QCoreApplication::processEvents();
+        QCOMPARE(f.backend->path(), dirA);
+
+        // 5. Columns view: file behavior, modifier multi-select, plain clicks in `here`,
+        //    `ancestors`, and `inside`, plus accidental double-click protection when columns shift.
+        f.window->setProperty("viewMode", QStringLiteral("columns"));
+        f.backend->navigate(home.path());
+        QTRY_COMPARE(f.backend->path(), home.path());
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+
+        QQuickItem *colHome = nullptr;
+        QTRY_VERIFY((colHome = findColumn(home.path())) != nullptr);
+        QQuickItem *colRowA = nullptr;
+        QQuickItem *colRowNote = nullptr;
+        QTRY_VERIFY((colRowA = findEntry(colHome, dirA)) != nullptr
+                    && (colRowNote = findEntry(colHome, fileNote)) != nullptr);
+
+        clickItem(f.window, colRowNote);
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList({fileNote}));
+
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::ControlModifier, centerOf(colRowA));
+        QCOMPARE(f.backend->path(), home.path());
+        QCOMPARE(f.backend->folder()->selectedCount(), 2);
+
+        // Plain click folder in `here` -> opens `dirA`.
+        clickItem(f.window, colRowA);
+        QTRY_COMPARE(f.backend->path(), dirA);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+
+        // Plain click folder `c` in `inside` column (preview of selected `b`) -> opens `dirC`.
+        QQuickItem *colBInside = nullptr;
+        QTRY_VERIFY((colBInside = findColumn(dirB)) != nullptr);
+        QQuickItem *colRowC = nullptr;
+        QTRY_VERIFY((colRowC = findEntry(colBInside, dirC)) != nullptr);
+        clickItem(f.window, colRowC);
+        QTRY_COMPARE(f.backend->path(), dirC);
+        QTRY_COMPARE(f.backend->folder()->count(), 1);
+
+        // Plain click file `in-b.txt` in visible ancestor column `b` -> selects file in `dirB`, does not open it.
+        QQuickItem *colAncB = nullptr;
+        QTRY_VERIFY((colAncB = findColumn(dirB)) != nullptr);
+        QQuickItem *colFileInB = nullptr;
+        QTRY_VERIFY((colFileInB = findEntry(colAncB, fileInB)) != nullptr);
+        f.clickInPane(f.pane, colFileInB);
+        QTRY_COMPARE(f.backend->path(), dirB);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList({fileInB}));
+
+        // Plain click folder `sibling` in visible ancestor column `a` -> opens `dirSibling`,
+        // then plain click `b` in ancestor column `a` -> opens `dirB`.
+        QQuickItem *colAncA = nullptr;
+        QTRY_VERIFY((colAncA = findColumn(dirA)) != nullptr);
+        QQuickItem *colAncSibling = nullptr;
+        QTRY_VERIFY((colAncSibling = findEntry(colAncA, dirSibling)) != nullptr);
+        f.clickInPane(f.pane, colAncSibling);
+        QTRY_COMPARE(f.backend->path(), dirSibling);
+        QTRY_VERIFY((colAncA = findColumn(dirA)) != nullptr);
+        QQuickItem *colAncRowB = nullptr;
+        QTRY_VERIFY((colAncRowB = findEntry(colAncA, dirB)) != nullptr);
+        f.clickInPane(f.pane, colAncRowB);
+        QTRY_COMPARE(f.backend->path(), dirB);
+
+        // Accidental double-click in a narrow columns viewport where opening `dirB`
+        // scrolls `dirB`'s row 0 (`dirC`) under the pointer must stay in `dirB`.
+        f.window->resize(760, 640);
+        f.backend->navigate(dirA);
+        QTRY_COMPARE(f.backend->path(), dirA);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QQuickItem *narrowHereA = nullptr;
+        QTRY_VERIFY((narrowHereA = findColumn(dirA)) != nullptr);
+        QQuickItem *narrowRowB = nullptr;
+        QTRY_VERIFY((narrowRowB = findEntry(narrowHereA, dirB)) != nullptr);
+        QTest::qWait(dblWait);
+        const QPoint narrowBPt = centerOf(narrowRowB);
+        QTest::mouseDClick(f.window, Qt::LeftButton, Qt::NoModifier, narrowBPt);
+        QTRY_COMPARE(f.backend->path(), dirB);
+        QTRY_VERIFY(!f.backend->folder()->loading());
+        QCoreApplication::processEvents();
+        QCOMPARE(f.backend->path(), dirB);
+
+        // Turning the option back off in folio.conf restores default double-click behavior.
+        write(confPath, "[General]\nsingleClickFolders=false\n");
+        f.backend->keepWorkingDirectory();
+        QVERIFY(!f.backend->singleClickFolders());
+    }
+
+    // With singleClickFolders=true: dragging a folder starts a drag without opening it,
+    // double-clicking a folder whose reused row becomes a file never opens that file,
+    // and a stale folder row replaced on disk by a file cannot open it or answer a chooser.
+    void singleClickFoldersDragReusedDelegateAndStaleRowSafety()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString dirFolder = home.filePath("folder");
+        const QString dirMorph = home.filePath("morph");
+        const QString docInFolder = home.filePath("folder/doc.txt");
+        QVERIFY(QDir().mkpath(dirFolder));
+        QVERIFY(QDir().mkpath(dirMorph));
+        write(docInFolder, "hello");
+
+        write(slotConfig->filePath("folio.conf"), "[General]\nsingleClickFolders=true\n");
+        const int dblWait = QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50;
+
+        for (const QString &viewType : {QStringLiteral("FolderList"), QStringLiteral("FolderGrid")}) {
+            Backend backend(home.path());
+            backend.setChoosing(true);
+            QVERIFY(backend.singleClickFolders());
+            backend.navigate(home.path());
+            QTRY_COMPARE(backend.folder()->count(), 2);
+
+            Theme theme(home.filePath("theme"));
+            FileOps fileOps;
+            Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+            Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty("backend", &backend);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("fileOps", &fileOps);
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+            engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+            QQmlComponent component(&engine);
+            component.setData(QString(R"(
+                import QtQuick
+                Window {
+                    id: win
+                    width: 640; height: 360; visible: true
+                    property int dragStarts: 0
+                    property var drags: QtObject {
+                        function startItem(path, selected, picture, hotSpot, folder) {
+                            win.dragStarts += 1
+                        }
+                    }
+                    %1 { id: view; anchors.fill: parent }
+                }
+            )").arg(viewType).toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/SingleClickSafetyTest.qml"));
+            std::unique_ptr<QObject> root(component.create());
+            QVERIFY2(root, qPrintable(component.errorString()));
+            auto *window = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            const auto findEntry = [&](const QString &path) -> QQuickItem * {
+                return findVisibleItem(window->contentItem(), [&](QQuickItem *it) {
+                    return it->property("path").toString() == path
+                           && it->property("isDir").isValid()
+                           && it->width() > 0 && it->height() > 0;
+                });
+            };
+            const auto centerOf = [&](QQuickItem *item) {
+                return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+            };
+
+            // 1. Dragging a folder starts a drag and does NOT open the folder.
+            QQuickItem *folderItem = nullptr;
+            QTRY_VERIFY((folderItem = findEntry(dirFolder)) != nullptr);
+            const QPoint folderPt = centerOf(folderItem);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, folderPt);
+            QTest::mouseMove(window, folderPt + QPoint(25, 0));
+            QTest::mouseMove(window, folderPt + QPoint(50, 0));
+            QTRY_VERIFY(root->property("dragStarts").toInt() >= 1);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, folderPt + QPoint(50, 0));
+            QCoreApplication::processEvents();
+            QCOMPARE(backend.path(), home.path());
+
+            // 2. Double-clicking a folder whose row 0 becomes a file (often reusing the
+            //    same delegate) opens the folder and must NOT activate/choose that file.
+            QSignalSpy chosen(&backend, &Backend::chosen);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, folderPt);
+            QTRY_COMPARE(backend.path(), dirFolder);
+            QTRY_COMPARE(backend.folder()->count(), 1);
+            QTRY_VERIFY(!backend.folder()->loading());
+            QTRY_VERIFY(findEntry(docInFolder) != nullptr);
+            // Tap 2 at the same spot within mouseDoubleClickInterval hits the reused delegate for doc.txt.
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, folderPt);
+            QCoreApplication::processEvents();
+            QCOMPARE(backend.path(), dirFolder);
+            QCOMPARE(chosen.count(), 0);
+
+            // After the double-click interval passes, double-clicking the file still chooses it.
+            QTest::qWait(dblWait);
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, folderPt);
+            QTRY_COMPARE(chosen.count(), 1);
+            QCOMPARE(chosen.at(0).at(0).toString(), docInFolder);
+
+            // 3. Stale folder row replaced on disk by a regular file before reload:
+            //    single-click uses folder-only navigate() so it refuses the file and
+            //    never emits chosen().
+            if (viewType == QLatin1String("FolderList")) {
+                chosen.clear();
+                backend.navigate(home.path());
+                QTRY_COMPARE(backend.path(), home.path());
+                QTRY_COMPARE(backend.folder()->count(), 2);
+                QQuickItem *morphItem = nullptr;
+                QTRY_VERIFY((morphItem = findEntry(dirMorph)) != nullptr);
+                QVERIFY(morphItem->property("isDir").toBool());
+                const QPoint morphPt = centerOf(morphItem);
+                QVERIFY(QDir(home.path()).rmdir("morph"));
+                write(dirMorph, "replaced by file");
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, morphPt);
+                QCoreApplication::processEvents();
+                QCOMPARE(backend.path(), home.path());
+                QCOMPARE(chosen.count(), 0);
+                QVERIFY(backend.message().contains(QStringLiteral("isn't a folder")));
+                // Restore `morph` as a directory for any subsequent iteration.
+                QVERIFY(QFile::remove(dirMorph));
+                QVERIFY(QDir().mkpath(dirMorph));
+            }
+        }
     }
 };
 

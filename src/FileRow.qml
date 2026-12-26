@@ -115,7 +115,9 @@ Item {
             HoverHandler { id: arrowHover; enabled: row.isDir }
             TapHandler {
                 enabled: row.isDir
-                // Before the row's own tap, which would select it instead.
+                // Exclusive grab so tapping the arrow doesn't fall through to
+                // the row's own tap (which would select or open the folder).
+                gesturePolicy: TapHandler.ReleaseWithinBounds
                 grabPermissions: PointerHandler.CanTakeOverFromAnything
                 onTapped: row.toggled()
             }

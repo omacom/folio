@@ -80,6 +80,59 @@ QtObject {
         moveTo(index)
     }
 
+    // Opt-in single-click folder opening (`singleClickFolders=true` in folio.conf):
+    // plain left-click on a folder opens it, except in a directory chooser where
+    // plain-clicking a folder selects it as the answer.
+    function shouldSingleOpen(isDir, modifiers) {
+        if (!backend.singleClickFolders || !isDir || modifiers !== Qt.NoModifier)
+            return false
+        return !(typeof chooser !== "undefined" && !!chooser && chooser.mode === "directory")
+    }
+
+    // Remembers a folder just opened by single-click so the second tap of a
+    // habit double-click at the same spot doesn't open whatever lands under
+    // the pointer next or trigger double-tap on a reused delegate.
+    property double singleOpenAt: 0
+    property point singleOpenPos: Qt.point(0, 0)
+    function ignoreRecentSingleOpen(scenePos, modifiers) {
+        if (singleOpenAt <= 0)
+            return false
+        if (modifiers !== undefined && modifiers !== Qt.NoModifier) {
+            singleOpenAt = 0
+            return false
+        }
+        const withinTime = Date.now() - singleOpenAt <= Qt.styleHints.mouseDoubleClickInterval
+        const near = Math.hypot(scenePos.x - singleOpenPos.x, scenePos.y - singleOpenPos.y)
+            <= Math.max(Qt.styleHints.mouseDoubleClickDistance, 1)
+        if (withinTime && near)
+            return true
+        singleOpenAt = 0
+        return false
+    }
+    function singleOpenFolder(path, scenePos) {
+        singleOpenAt = Date.now()
+        singleOpenPos = scenePos
+        view.forceActiveFocus()
+        // Folder-only navigation: if a stale folder row was replaced by a file
+        // on disk before the listing refreshed, never launch it or answer a chooser.
+        backend.navigate(path)
+    }
+    function clickItem(index, path, isDir, modifiers, scenePos) {
+        if (ignoreRecentSingleOpen(scenePos, modifiers))
+            return
+        if (shouldSingleOpen(isDir, modifiers)) {
+            singleOpenFolder(path, scenePos)
+            return
+        }
+        click(index, modifiers)
+        view.forceActiveFocus()
+    }
+    function activate(path, scenePos) {
+        if (ignoreRecentSingleOpen(scenePos, Qt.NoModifier))
+            return
+        backend.open(path)
+    }
+
     // How many items Page Up and Page Down move by: a screenful, less one
     // row so the one paged from stays in sight.
     property int pageStep: 1

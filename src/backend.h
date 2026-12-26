@@ -49,6 +49,7 @@ class Backend : public QObject {
     // bar's buttons.
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
+    Q_PROPERTY(bool singleClickFolders READ singleClickFolders NOTIFY singleClickFoldersChanged)
 
 public:
     explicit Backend(const QString &home = {}, QObject *parent = nullptr);
@@ -69,6 +70,7 @@ public:
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
+    static bool singleClickFoldersDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
@@ -76,6 +78,7 @@ public:
     Q_INVOKABLE void chooseSort(const QString &sort);
     bool foldersFirst() const { return m_folder.foldersFirst(); }
     Q_INVOKABLE void setFoldersFirst(bool foldersFirst);
+    bool singleClickFolders() const { return m_singleClickFolders; }
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
@@ -177,6 +180,7 @@ public:
 
 signals:
     void sortsChanged();
+    void singleClickFoldersChanged();
     void pathChanged();
     void placeChanged();
     void messageChanged();
@@ -274,4 +278,6 @@ private:
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
     static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
+    bool m_singleClickFolders = false;
+    static void syncSingleClickFolders(bool singleClickFolders);
 };

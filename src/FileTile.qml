@@ -209,6 +209,8 @@ Item {
             dragPicture.capture(artBox)
     }
 
+    readonly property point tapScenePosition: tap.point.scenePosition
+
     // Dragging hands the file to whatever it lands on as a URI list: the
     // sidebar pins a folder, other apps get the file. The window carries
     // the drag (see FileDrag).

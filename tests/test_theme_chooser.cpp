@@ -3318,6 +3318,180 @@ private slots:
         singleWin->close();
         QTRY_VERIFY(!closingSingle);
     }
+
+    // With singleClickFolders=true in folio.conf, directory choosers still select
+    // folders on single plain left-click (and enter them on double-click), while
+    // open-file choosers keep single-click file selection and allow single-click
+    // folder navigation.
+    void singleClickFoldersRetainsChooserSelection()
+    {
+        QTemporaryDir home, plugins;
+        QVERIFY(home.isValid() && plugins.isValid());
+        const QString pickDir = home.filePath("pick");
+        const QString innerDir = home.filePath("pick/inner");
+        const QString deepDir = home.filePath("pick/inner/deep");
+        const QString siblingDir = home.filePath("pick/sibling");
+        const QString photoFile = home.filePath("pick/photo.png");
+        QVERIFY(QDir().mkpath(deepDir));
+        QVERIFY(QDir().mkpath(siblingDir));
+        write(photoFile, "x");
+
+        write(slotConfig->filePath("folio.conf"), "[General]\nsingleClickFolders=true\n");
+        QVERIFY(Backend::singleClickFoldersDefault());
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        QList<std::pair<uint, QStringList>> replies;
+        Windows windows(&engine, &plugged);
+
+        const auto openChooser = [&](const ChooserRequest &request, const QString &viewMode) -> QQuickWindow * {
+            auto *dialog = new ChooserDialog(request, ":1.1", [&](uint response, const QVariantMap &results) {
+                replies.append({response, results.value("uris").toStringList()});
+            });
+            Backend *backend = windows.open(request.folder, {}, dialog);
+            if (!backend)
+                return nullptr;
+            dialog->setParent(backend);
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->title() == request.title)
+                    window = qobject_cast<QQuickWindow *>(each);
+            if (window) {
+                window->setProperty("viewMode", viewMode);
+                window->requestActivate();
+                if (!QTest::qWaitForWindowFocused(window)
+                    || !QTest::qWaitFor([&] { return window->property("settled").toBool(); }))
+                    return nullptr;
+            }
+            return window;
+        };
+        const auto paneOf = [](QQuickWindow *window) {
+            return window->property("activePane").value<QQuickItem *>();
+        };
+        const auto backendOf = [](QQuickWindow *window) {
+            return qmlContext(window)->contextProperty("backend").value<Backend *>();
+        };
+        const auto findEntry = [](QQuickItem *root, const QString &path) -> QQuickItem * {
+            return findVisibleItem(root, [&](QQuickItem *it) {
+                return it->property("path").toString() == path
+                       && it->property("isDir").isValid()
+                       && it->width() > 0 && it->height() > 0;
+            });
+        };
+        const auto uri = [](const QString &path) { return QUrl::fromLocalFile(path).toString(); };
+
+        // 1. Directory chooser: single-clicking a folder selects it in list, grid, and columns.
+        for (const QString &mode : {QStringLiteral("list"), QStringLiteral("grid"), QStringLiteral("columns")}) {
+            replies.clear();
+            ChooserRequest dirReq;
+            dirReq.mode = ChooserRequest::Open;
+            dirReq.directory = true;
+            dirReq.title = QStringLiteral("Pick folder ") + mode;
+            dirReq.folder = pickDir;
+
+            QQuickWindow *win = openChooser(dirReq, mode);
+            QVERIFY(win);
+            Backend *backend = backendOf(win);
+            QVERIFY(backend && backend->singleClickFolders());
+            QTRY_COMPARE(backend->folder()->count(), 2);
+
+            QQuickItem *pane = paneOf(win);
+            QVERIFY(pane);
+            QQuickItem *innerItem = nullptr;
+            QTRY_VERIFY((innerItem = findEntry(pane, innerDir)) != nullptr);
+            clickItem(win, innerItem);
+            QCoreApplication::processEvents();
+            QCOMPARE(backend->path(), pickDir);
+            QCOMPARE(backend->folder()->selectedPaths(), QStringList({innerDir}));
+
+            QPointer<QQuickWindow> closing(win);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri(innerDir)}}}));
+            QTRY_VERIFY(!closing);
+        }
+
+        // 2. Directory chooser still enters a folder on double-click and selects a subfolder inside.
+        {
+            replies.clear();
+            ChooserRequest dirReq;
+            dirReq.mode = ChooserRequest::Open;
+            dirReq.directory = true;
+            dirReq.title = QStringLiteral("Enter folder in chooser");
+            dirReq.folder = pickDir;
+
+            QQuickWindow *win = openChooser(dirReq, QStringLiteral("list"));
+            QVERIFY(win);
+            Backend *backend = backendOf(win);
+            QTRY_COMPARE(backend->folder()->count(), 2);
+            QQuickItem *pane = paneOf(win);
+            QQuickItem *innerItem = nullptr;
+            QTRY_VERIFY((innerItem = findEntry(pane, innerDir)) != nullptr);
+            const QPoint innerPt = innerItem->mapToScene(QPointF(innerItem->width() / 2, innerItem->height() / 2)).toPoint();
+            QTest::mouseDClick(win, Qt::LeftButton, Qt::NoModifier, innerPt);
+            QTRY_COMPARE(backend->path(), innerDir);
+            QTRY_COMPARE(backend->folder()->count(), 1);
+            QQuickItem *deepItem = nullptr;
+            QTRY_VERIFY((deepItem = findEntry(pane, deepDir)) != nullptr);
+            clickItem(win, deepItem);
+            QCoreApplication::processEvents();
+            QCOMPARE(backend->path(), innerDir);
+            QCOMPARE(backend->folder()->selectedPaths(), QStringList({deepDir}));
+            QPointer<QQuickWindow> closing(win);
+            QTest::keyClick(win, Qt::Key_Return, Qt::ControlModifier);
+            QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri(deepDir)}}}));
+            QTRY_VERIFY(!closing);
+        }
+
+        // 3. Open-file chooser keeps single-click file selection and allows single-click folder navigation.
+        {
+            replies.clear();
+            ChooserRequest openReq;
+            openReq.mode = ChooserRequest::Open;
+            openReq.title = QStringLiteral("Open file single-click");
+            openReq.folder = pickDir;
+
+            QQuickWindow *win = openChooser(openReq, QStringLiteral("list"));
+            QVERIFY(win);
+            Backend *backend = backendOf(win);
+            QTRY_COMPARE(backend->folder()->count(), 3);
+            QQuickItem *pane = paneOf(win);
+
+            QQuickItem *photoItem = nullptr;
+            QTRY_VERIFY((photoItem = findEntry(pane, photoFile)) != nullptr);
+            clickItem(win, photoItem);
+            QCoreApplication::processEvents();
+            QVERIFY(replies.isEmpty());
+            QCOMPARE(backend->path(), pickDir);
+            QCOMPARE(backend->folder()->selectedPaths(), QStringList({photoFile}));
+
+            QQuickItem *innerItem = nullptr;
+            QTRY_VERIFY((innerItem = findEntry(pane, innerDir)) != nullptr);
+            clickItem(win, innerItem);
+            QTRY_COMPARE(backend->path(), innerDir);
+            QVERIFY(replies.isEmpty());
+
+            backend->navigate(pickDir);
+            QTRY_COMPARE(backend->path(), pickDir);
+            QTRY_COMPARE(backend->folder()->count(), 3);
+            QTRY_VERIFY((photoItem = findEntry(pane, photoFile)) != nullptr);
+            const QPoint photoPt = photoItem->mapToScene(QPointF(photoItem->width() / 2, photoItem->height() / 2)).toPoint();
+            QPointer<QQuickWindow> closing(win);
+            QTest::mouseDClick(win, Qt::LeftButton, Qt::NoModifier, photoPt);
+            QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{0, {uri(photoFile)}}}));
+            QTRY_VERIFY(!closing);
+        }
+    }
 };
 
 QTEST_MAIN(ThemeChooserTests)
