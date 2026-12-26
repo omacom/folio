@@ -42,6 +42,8 @@ FocusScope {
     // How far this pane's path bar reaches left, over the sidebar, so the
     // first pane's path starts at the window's edge.
     property int barLeft: 0
+    property bool sidebarToggle: false
+    readonly property int barHeight: pathBar.implicitHeight
     // The columns' details column, while it shows a file, for Tab to reach.
     readonly property var details: view.item && view.item.details ? view.item.details : null
 
@@ -54,10 +56,14 @@ FocusScope {
     // Ctrl+scroll), shared and remembered the same way as the view.
     property real zoom: host ? host.zoom : 1
     onZoomChanged: if (host && !closable) host.zoom = zoom
-    readonly property var zoomSteps: [0.75, 1, 1.25, 1.5, 2]
+    // The smallest steps fit grid artwork, but would clip text in rows.
+    readonly property var zoomSteps: viewMode === "grid"
+        ? [0.375, 0.5, 0.625, 0.75, 1, 1.25, 1.5, 2]
+        : [0.75, 1, 1.25, 1.5, 2]
+    readonly property real viewZoom: Math.max(zoomSteps[0], zoom)
     function zoomBy(step) {
-        const at = zoomSteps.indexOf(zoom)
-        zoom = zoomSteps[Math.max(0, Math.min(zoomSteps.length - 1, (at < 0 ? 1 : at) + step))]
+        const at = zoomSteps.indexOf(viewZoom)
+        zoom = zoomSteps[Math.max(0, Math.min(zoomSteps.length - 1, (at < 0 ? zoomSteps.indexOf(1) : at) + step))]
     }
     function cycleView() {
         viewMode = viewMode === "columns" ? "list" : viewMode === "list" ? "grid" : "columns"
@@ -775,7 +781,7 @@ FocusScope {
             onLoaded: {
                 if (pane.viewMode === "columns")
                     item.detailsPane = pane
-                item.zoom = Qt.binding(() => pane.zoom)
+                item.zoom = Qt.binding(() => pane.viewZoom)
                 if (pane.cursorLetGo)
                     item.letGo()
                 else
@@ -926,6 +932,9 @@ FocusScope {
         width: pane.barLeft + pane.width
         onEditDone: pane.focusView()
         closable: pane.closable
+        sidebarToggle: pane.sidebarToggle
+        sidebarOpen: pane.sidebarToggle && pane.host.sidebarOpen
+        onToggleSidebar: pane.host.toggleSidebar()
         onCloseRequested: pane.closeRequested()
     }
 

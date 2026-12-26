@@ -68,7 +68,7 @@ GridView {
     // Tiles grow with the zoom; the name and details under them don't. A
     // narrow pane (one side of a split) caps it at a tile its width holds.
     property real zoom: 1
-    readonly property real tileZoom: Math.max(0.5, Math.min(zoom * theme.textScale, (width - 40) / 128))
+    readonly property real tileZoom: Math.max(0.375, Math.min(zoom * theme.textScale, (width - 40) / 128))
     // The rows reflow, so bring the cursor's tile back into view.
     onTileZoomChanged: Qt.callLater(() => {
         if (!grid || grid.currentIndex < 0)
@@ -76,9 +76,10 @@ GridView {
         grid.forceLayout()
         grid.positionViewAtIndex(grid.currentIndex, GridView.Contain)
     })
-    readonly property int columns: Math.max(1, Math.floor(width / (40 + 128 * tileZoom)))
+    // Keep space for two lines of text even when the art is smaller.
+    readonly property int columns: Math.max(1, Math.floor(width / Math.max(88 * theme.textScale, 40 + 128 * tileZoom)))
     cellWidth: Math.floor(width / columns)
-    cellHeight: Math.round(48 + 52 * theme.textScale) + Math.round(92 * tileZoom)
+    cellHeight: Math.round(Math.max(36, 48 * Math.min(1, tileZoom / 0.75)) + 52 * theme.textScale + 92 * tileZoom)
     highlightFollowsCurrentItem: false
     ScrollBar.vertical: FolioScrollBar { }
 

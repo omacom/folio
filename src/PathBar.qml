@@ -13,6 +13,9 @@ Rectangle {
     property bool editing: false
     // The right pane of a split has a close button (Ctrl+W).
     property bool closable: false
+    property bool sidebarToggle: false
+    property bool sidebarOpen: false
+    signal toggleSidebar()
     // Hide back/forward when a narrow pane at large text scale needs the room
     // for the path and close button; Alt+← / Alt+→ still work.
     readonly property bool showNav: width >= Math.round((closable ? 180 : 120) * theme.textScale)
@@ -117,13 +120,23 @@ Rectangle {
     // Transparent: the window draws one bar across the whole top, so the
     // path bars of one or two panes read as part of it.
     color: "transparent"
-    implicitHeight: Math.round(60 * theme.textScale)
+    implicitHeight: Math.max(Math.round(42 * theme.textScale), Math.ceil(row.implicitHeight) + 6)
 
     RowLayout {
+        id: row
         anchors.fill: parent
-        anchors.leftMargin: 26
+        anchors.leftMargin: bar.sidebarToggle ? 10 : 26
         anchors.rightMargin: 14
         spacing: 4
+
+        IconButton {
+            objectName: "sidebarButton"
+            visible: bar.sidebarToggle
+            glyph: "sidebar"
+            active: bar.sidebarOpen
+            text: active ? qsTr("Hide sidebar") : qsTr("Show sidebar")
+            onClicked: bar.toggleSidebar()
+        }
 
         PlainField {
             id: pathField
