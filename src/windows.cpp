@@ -103,7 +103,7 @@ Backend *Windows::open(const QString &folder, const QString &select, QObject *ch
     if (select.isEmpty()) {
         main.backend->navigate(folder);
     } else {
-        if (select.startsWith('.'))
+        if (FolderModel::isHiddenName(select, Backend::hiddenPatternsDefault()))
             main.backend->folder()->setShowHidden(true);
         main.backend->showItem(folder + "/" + select);
     }

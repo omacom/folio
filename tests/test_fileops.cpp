@@ -6142,6 +6142,380 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void hiddenPatternsConfigParsingAndSync()
+    {
+        QTemporaryDir home, config;
+        QVERIFY(home.isValid() && config.isValid());
+        QVERIFY(QDir(home.path()).mkpath("sub"));
+        QVERIFY(QDir(home.path()).mkpath("books"));
+        QVERIFY(QDir(home.path()).mkpath("build"));
+        write(home.filePath("paper.tex"), "tex");
+        write(home.filePath("paper.aux"), "aux");
+        write(home.filePath("paper.log"), "log");
+        write(home.filePath("paper.synctex.gz"), "gz");
+        write(home.filePath("sub/note.tex"), "tex");
+        write(home.filePath("sub/note.fls"), "fls");
+
+        const QString previousSettings = slotConfig->filePath("folio.conf");
+        const auto restore = qScopeGuard([previousSettings] {
+            Backend::setSettingsFile(previousSettings);
+        });
+
+        // Missing folio.conf yields no hidden patterns.
+        const QString missingConf = config.filePath("missing.conf");
+        Backend::setSettingsFile(missingConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList());
+
+        // Semicolon-separated INI string (under [General] and top-level without a section header).
+        const QString semiConf = config.filePath("semi.conf");
+        write(semiConf, "[General]\nhiddenPatterns=*.aux;*.log;*.synctex.gz\n");
+        Backend::setSettingsFile(semiConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log", "*.synctex.gz"}));
+
+        const QString topLevelConf = config.filePath("toplevel.conf");
+        write(topLevelConf, "; comment\nhiddenPatterns=*.aux;*.log\n[Other]\nhiddenPatterns=*.tmp\n");
+        Backend::setSettingsFile(topLevelConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log"}));
+
+        // Double-quoted semicolon-separated INI string.
+        const QString quotedConf = config.filePath("quoted.conf");
+        write(quotedConf, "[General]\nhiddenPatterns=\"*.aux;*.log;*.synctex.gz\"\n");
+        Backend::setSettingsFile(quotedConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log", "*.synctex.gz"}));
+
+        // Comma-separated INI value (read as QStringList by QSettings).
+        const QString commaConf = config.filePath("comma.conf");
+        write(commaConf, "[General]\nhiddenPatterns=*.aux, *.log, *.synctex.gz\n");
+        Backend::setSettingsFile(commaConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log", "*.synctex.gz"}));
+
+        // Whitespace trimming, empty entries, and deduplication preserving order.
+        const QString messyConf = config.filePath("messy.conf");
+        write(messyConf, "[General]\nhiddenPatterns=  *.aux ; ; *.log ; *.aux ; Thumbs.db ;  \n");
+        Backend::setSettingsFile(messyConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log", "Thumbs.db"}));
+
+        // QSettings QStringList containing mixed semicolon-separated items.
+        const QString listConf = config.filePath("list.conf");
+        {
+            QSettings s(listConf, QSettings::IniFormat);
+            s.setValue("hiddenPatterns", QStringList{" *.aux ", " *.log; ;*.fls ", "", "*.aux"});
+            s.sync();
+        }
+        Backend::setSettingsFile(listConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log", "*.fls"}));
+
+        // Live Backend constructor, updateSettings preservation, keepWorkingDirectory sync,
+        // go() sync, showItem revealing hidden files, and path completion.
+        const QString liveConf = config.filePath("live.conf");
+        write(liveConf, "[General]\nhiddenPatterns=*.aux;*.log;build\n");
+        Backend::setSettingsFile(liveConf);
+
+        Backend a(home.path()), b(home.path());
+        QCOMPARE(a.folder()->hiddenPatterns(), QStringList({"*.aux", "*.log", "build"}));
+        QCOMPARE(b.folder()->hiddenPatterns(), QStringList({"*.aux", "*.log", "build"}));
+
+        a.navigate(home.path());
+        b.navigate(home.path());
+        // Visible: books, paper.synctex.gz, paper.tex, sub (build, paper.aux, paper.log hidden).
+        QTRY_COMPARE(a.folder()->count(), 4);
+        QTRY_COMPARE(b.folder()->count(), 4);
+
+        // Path completion hides pattern-matched directories when showHidden is false,
+        // and includes them when showHidden is true.
+        QCOMPARE(a.completePath("~/b"), QString("~/books/"));
+        QCOMPARE(Backend::complete("~/b", home.path(), home.path(), false, {"build"}), QString("~/books/"));
+        QCOMPARE(Backend::complete("~/bu", home.path(), home.path(), true, {"build"}), QString("~/build/"));
+
+        // Writing other settings (sorts / foldersFirst) preserves unquoted
+        // semicolon-separated hiddenPatterns in cache and after rewriting liveConf on disk.
+        a.chooseSort("modified");
+        a.setFoldersFirst(true);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log", "build"}));
+        // Flush the in-memory settings cache and reload liveConf from disk.
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::hiddenPatternsDefault();
+        Backend::setSettingsFile(liveConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log", "build"}));
+
+        // Editing folio.conf on disk and activating a pane syncs all live backends.
+        write(liveConf, "[General]\nfoldersFirst=true\nhiddenPatterns=*.aux;*.log;*.synctex.gz;build\n");
+        a.keepWorkingDirectory();
+        QCOMPARE(a.folder()->hiddenPatterns(), QStringList({"*.aux", "*.log", "*.synctex.gz", "build"}));
+        QCOMPARE(b.folder()->hiddenPatterns(), QStringList({"*.aux", "*.log", "*.synctex.gz", "build"}));
+        QTRY_COMPARE(a.folder()->count(), 3);
+        QTRY_COMPARE(b.folder()->count(), 3);
+
+        // Navigating in one pane picks up an external folio.conf edit and syncs peers.
+        write(liveConf, "[General]\nfoldersFirst=true\nhiddenPatterns=*.fls\n");
+        a.navigate(home.filePath("sub"));
+        QCOMPARE(a.folder()->hiddenPatterns(), QStringList({"*.fls"}));
+        QCOMPARE(b.folder()->hiddenPatterns(), QStringList({"*.fls"}));
+        QTRY_COMPARE(a.folder()->count(), 1);
+        QTRY_COMPARE(b.folder()->count(), 7);
+
+        // Explicitly targeting a pattern-hidden file via showItem enables showHidden and selects it.
+        QVERIFY(!a.folder()->showHidden());
+        a.showItem(home.filePath("sub/note.fls"));
+        QVERIFY(a.folder()->showHidden());
+        QTRY_COMPARE(a.folder()->count(), 2);
+        QCOMPARE(a.takeSelection(), QString("note.fls"));
+
+        // Same when navigating to another folder containing a pattern-hidden target.
+        Backend c(home.path());
+        c.navigate(home.path());
+        QTRY_VERIFY(!c.folder()->loading());
+        QVERIFY(!c.folder()->showHidden());
+        c.showItem(home.filePath("sub/note.fls"));
+        QVERIFY(c.folder()->showHidden());
+        QCOMPARE(c.path(), home.filePath("sub"));
+        QTRY_COMPARE(c.folder()->count(), 2);
+        QCOMPARE(c.takeSelection(), QString("note.fls"));
+
+        // Pure reads never rewrite folio.conf or strip comments; prepareSettingsWrite()
+        // quotes hiddenPatterns in place while preserving comments verbatim, and even
+        // an already-open QSettings instance preserves all patterns on sync().
+        const QString qmlSettingsConf = config.filePath("qml-settings.conf");
+        const QByteArray commentedConf = "# user note\n[General]\nhiddenPatterns=*.aux;*.log\n";
+        write(qmlSettingsConf, commentedConf);
+        Backend::setSettingsFile(qmlSettingsConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log"}));
+        QCOMPARE(contents(qmlSettingsConf), commentedConf);
+        {
+            QSettings qmlSettings(qmlSettingsConf, QSettings::IniFormat);
+            a.prepareSettingsWrite();
+            const QByteArray afterPrepare = contents(qmlSettingsConf);
+            QVERIFY2(afterPrepare.startsWith("# user note\n"), afterPrepare.constData());
+            QVERIFY2(afterPrepare.contains("hiddenPatterns=\"*.aux;*.log\""), afterPrepare.constData());
+            qmlSettings.setValue("viewMode", "list");
+            qmlSettings.setValue("zoom", 1.25);
+            qmlSettings.sync();
+        }
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::hiddenPatternsDefault();
+        Backend::setSettingsFile(qmlSettingsConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log"}));
+
+        // Leading `@` glob (not a QSettings @Variant/@Invalid marker) parses cleanly
+        // on read without modifying the file, and survives prepareSettingsWrite() +
+        // QSettings::sync() as well as Plugins::remember().
+        const QString atConf = config.filePath("at.conf");
+        const QByteArray rawAtConf = "# keep comment\n[General]\nhiddenPatterns=@*;*.aux\n";
+        write(atConf, rawAtConf);
+        Backend::setSettingsFile(atConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
+        QCOMPARE(contents(atConf), rawAtConf);
+        {
+            QSettings viewSettings(atConf, QSettings::IniFormat);
+            a.prepareSettingsWrite();
+            QVERIFY(contents(atConf).startsWith("# keep comment\n"));
+            viewSettings.setValue("viewMode", "list");
+            viewSettings.sync();
+        }
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::hiddenPatternsDefault();
+        Backend::setSettingsFile(atConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
+
+        // Mid-session unquoted hiddenPatterns edits (including leading `@` globs)
+        // survive Plugins::remember() (which writes opened/<plugin> via QSettings).
+        QTemporaryDir pluginDir;
+        QVERIFY(pluginDir.isValid());
+        writePlugin(pluginDir.path(), "tailscale",
+                    R"({"folio": 1, "poll": {"command": ["./machines"]},
+                        "section": {"title": "Tailnet", "rows": "opened"},
+                        "view": {"title": "Tailnet", "label": "Machines"}})",
+                    {{"machines", "#!/bin/sh\necho '{\"items\":[{\"id\":\"m1\",\"name\":\"machine1\"}]}'\n"}});
+        const QString pluginConf = config.filePath("plugin.conf");
+        Plugins plugins("en", {pluginDir.path()}, pluginConf);
+        QTRY_VERIFY(!plugins.sections().isEmpty());
+        write(pluginConf, "[General]\nhiddenPatterns=*.aux;*.log\n");
+        plugins.remember("plugin:tailscale/m1");
+        QCOMPARE(plugins.opened("tailscale"), QStringList({"m1"}));
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::hiddenPatternsDefault();
+        Backend::setSettingsFile(pluginConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"*.aux", "*.log"}));
+
+        write(pluginConf, "[General]\nhiddenPatterns=@*;*.aux\n");
+        plugins.remember("plugin:tailscale/m1");
+        Backend::setSettingsFile(previousSettings);
+        (void)Backend::hiddenPatternsDefault();
+        Backend::setSettingsFile(pluginConf);
+        QCOMPARE(Backend::hiddenPatternsDefault(), QStringList({"@*", "*.aux"}));
+    }
+
+    void hiddenNameMatchingAndFiltering()
+    {
+        // isHiddenName: dotfiles, glob patterns, exact names, case sensitivity, anchoring, and non-matches.
+        const QStringList patterns{"*.aux", "*.synctex.gz", "Thumbs.db", ""};
+        QVERIFY(FolderModel::isHiddenName(".gitignore"));
+        QVERIFY(FolderModel::isHiddenName(".env", patterns));
+        QVERIFY(FolderModel::isHiddenName("."));
+        QVERIFY(FolderModel::isHiddenName(".."));
+        QVERIFY(FolderModel::isHiddenName("paper.aux", patterns));
+        QVERIFY(FolderModel::isHiddenName("paper.synctex.gz", patterns));
+        QVERIFY(FolderModel::isHiddenName("Thumbs.db", patterns));
+        QVERIFY(!FolderModel::isHiddenName("paper.AUX", patterns));
+        QVERIFY(!FolderModel::isHiddenName("paper.aux.bak", patterns));
+        QVERIFY(!FolderModel::isHiddenName("thumbs.db", patterns));
+        QVERIFY(!FolderModel::isHiddenName("paper.tex", patterns));
+        QVERIFY(!FolderModel::isHiddenName("paper.aux"));
+        QVERIFY(!FolderModel::isHiddenName("", patterns));
+
+        // FolderModel::list hides pattern matches alongside dotfiles when showHidden is false.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("sub"));
+        QVERIFY(QDir(dir.path()).mkpath("_minted-paper"));
+        write(dir.filePath("paper.tex"), "tex");
+        write(dir.filePath("paper.aux"), "aux");
+        write(dir.filePath("paper.log"), "log");
+        write(dir.filePath("paper.synctex.gz"), "gz");
+        write(dir.filePath("Thumbs.db"), "db");
+        write(dir.filePath(".secret"), "s");
+        write(dir.filePath("sub/paper.tex"), "tex");
+        write(dir.filePath("sub/paper.aux"), "aux");
+        write(dir.filePath("_minted-paper/cache.tex"), "cache");
+
+        const QStringList latexPatterns{"*.aux", "*.log", "*.synctex.gz", "Thumbs.db", "_minted-*"};
+        auto namesOf = [](const QVector<FolderModel::Entry> &entries) {
+            QStringList out;
+            for (const auto &e : entries)
+                out << e.name;
+            return out;
+        };
+
+        QCOMPARE(namesOf(FolderModel::list(dir.path(), false, "name", nullptr, {}, QLocale(), false, latexPatterns)),
+                 QStringList({"paper.tex", "sub"}));
+        QCOMPARE(FolderModel::list(dir.path(), true, "name", nullptr, {}, QLocale(), false, latexPatterns).size(), 8);
+        // Default empty hiddenPatterns only hides dotfiles.
+        QCOMPARE(FolderModel::list(dir.path(), false, "name", nullptr).size(), 7);
+
+        // FolderModel::search hides matching files and skips matching directories when showHidden is false.
+        QCOMPARE(namesOf(FolderModel::search(dir.path(), "paper", false, "name", {}, 1000, QLocale(), {}, {}, false, latexPatterns)),
+                 QStringList({"paper.tex", "sub/paper.tex"}));
+        const QStringList allFound = namesOf(
+            FolderModel::search(dir.path(), "paper", true, "name", {}, 1000, QLocale(), {}, {}, false, latexPatterns));
+        QVERIFY(allFound.contains("paper.tex"));
+        QVERIFY(allFound.contains("paper.aux"));
+        QVERIFY(allFound.contains("paper.log"));
+        QVERIFY(allFound.contains("paper.synctex.gz"));
+        QVERIFY(allFound.contains("sub/paper.aux"));
+        QVERIFY(allFound.contains("_minted-paper"));
+        // Also ensure files inside a pattern-hidden directory are only found when showHidden is true.
+        QVERIFY(FolderModel::search(dir.path(), "cache", false, "name", {}, 1000, QLocale(), {}, {}, false, latexPatterns).isEmpty());
+        QCOMPARE(namesOf(FolderModel::search(dir.path(), "cache", true, "name", {}, 1000, QLocale(), {}, {}, false, latexPatterns)),
+                 QStringList({"_minted-paper/cache.tex"}));
+
+        // FolderModel::itemCount and FolderModel::summarize respect hiddenPatterns.
+        QTemporaryDir pics;
+        QVERIFY(pics.isValid());
+        write(pics.filePath("a.jpg"), "x");
+        write(pics.filePath("b.png"), "x");
+        write(pics.filePath("skip.png"), "x");
+        write(pics.filePath("paper.aux"), "x");
+        write(pics.filePath(".dot"), "x");
+        const QStringList picPatterns{"*.aux", "skip.png"};
+        QCOMPARE(FolderModel::itemCount(pics.path(), false, {}, picPatterns), 2);
+        QCOMPARE(FolderModel::itemCount(pics.path(), true, {}, picPatterns), 5);
+        FolderModel::Entry summary;
+        summary.path = pics.path();
+        FolderModel::summarize(summary, false, picPatterns);
+        QCOMPARE(summary.itemCount, 2);
+        QCOMPARE(summary.peek, QStringList({pics.filePath("a.jpg"), pics.filePath("b.png")}));
+        FolderModel::summarize(summary, true, picPatterns);
+        QCOMPARE(summary.itemCount, 5);
+
+        // FolderModel::listRecent respects hiddenPatterns.
+        const QByteArray url = QUrl::fromLocalFile(dir.path()).toEncoded();
+        const QString xbel = dir.filePath("recent.xbel");
+        write(xbel, "<?xml version=\"1.0\"?>\n<xbel version=\"1.0\">\n"
+                    "<bookmark href=\"" + url + "/paper.tex\" modified=\"2026-03-01T10:00:00Z\"/>\n"
+                    "<bookmark href=\"" + url + "/paper.aux\" modified=\"2026-03-02T10:00:00Z\"/>\n"
+                    "<bookmark href=\"" + url + "/.secret\" modified=\"2026-03-03T10:00:00Z\"/>\n"
+                    "</xbel>\n");
+        QCOMPARE(namesOf(FolderModel::listRecent(xbel, false, 200, {}, {"*.aux"})), QStringList({"paper.tex"}));
+        QCOMPARE(namesOf(FolderModel::listRecent(xbel, true, 200, {}, {"*.aux"})),
+                 QStringList({".secret", "paper.aux", "paper.tex"}));
+
+        // FolderModel::listTrash respects hiddenPatterns in both listing and search modes.
+        QTemporaryDir trash;
+        QVERIFY(trash.isValid());
+        QVERIFY(QDir(trash.path()).mkpath("files"));
+        write(trash.filePath("files/paper.tex"), "tex");
+        write(trash.filePath("files/paper.aux"), "aux");
+        write(trash.filePath("files/.secret"), "s");
+        QCOMPARE(namesOf(FolderModel::listTrash({trash.path()}, {}, false, "name", {}, 1000, QLocale(), {}, false, {"*.aux"})),
+                 QStringList({"paper.tex"}));
+        QCOMPARE(namesOf(FolderModel::listTrash({trash.path()}, "paper", false, "name", {}, 1000, QLocale(), {}, false, {"*.aux"})),
+                 QStringList({"paper.tex"}));
+        QCOMPARE(FolderModel::listTrash({trash.path()}, {}, true, "name", {}, 1000, QLocale(), {}, false, {"*.aux"}).size(), 3);
+    }
+
+    void folderModelReloadsAndSeparatesCacheWhenHiddenPatternsChange()
+    {
+        QTemporaryDir dir, other;
+        QVERIFY(dir.isValid() && other.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("sub"));
+        write(dir.filePath("paper.tex"), "tex");
+        write(dir.filePath("paper.aux"), "aux");
+        write(dir.filePath("paper.log"), "log");
+        write(dir.filePath("sub/notes.tex"), "tex");
+        write(dir.filePath("sub/notes.aux"), "aux");
+        write(other.filePath("alone.txt"), "x");
+
+        FolderModel model;
+        model.setPath(dir.path());
+        QTRY_VERIFY(!model.loading());
+        QCOMPARE(model.count(), 4);
+        const auto subCount = [&] {
+            const int row = model.indexOf("sub");
+            return row >= 0 ? model.get(row).value("itemCount").toInt() : -1;
+        };
+        QTRY_COMPARE(subCount(), 2);
+
+        // Changing hiddenPatterns live reloads entries and recounts subfolders.
+        QSignalSpy patternsChanged(&model, &FolderModel::hiddenPatternsChanged);
+        model.setHiddenPatterns({"*.aux"});
+        QCOMPARE(patternsChanged.count(), 1);
+        QTRY_VERIFY(!model.loading() && model.count() == 3);
+        QCOMPARE(model.indexOf("paper.aux"), -1);
+        QVERIFY(model.indexOf("paper.log") >= 0);
+        QTRY_COMPARE(subCount(), 1);
+
+        // Cache key separates listings with different hiddenPatterns.
+        model.setPath(other.path());
+        QTRY_VERIFY(!model.loading() && model.count() == 1);
+
+        // Returning with a new pattern set must not hit the {"*.aux"} cache entry.
+        model.setPath(dir.path(), "name", false, {"*.aux", "*.log"});
+        QCOMPARE(model.count(), 1);
+        QTRY_VERIFY(!model.loading() && model.count() == 2);
+        QCOMPARE(model.indexOf("paper.aux"), -1);
+        QCOMPARE(model.indexOf("paper.log"), -1);
+        QVERIFY(model.indexOf("paper.tex") >= 0);
+
+        // Returning with {"*.aux"} hits its own cached 3-item listing immediately.
+        model.setPath(other.path());
+        QTRY_VERIFY(!model.loading() && model.count() == 1);
+        model.setPath(dir.path(), "name", false, {"*.aux"});
+        QCOMPARE(model.count(), 3);
+        QTRY_VERIFY(!model.loading());
+
+        // Returning with {"*.aux", "*.log"} hits its own cached 2-item listing immediately.
+        model.setPath(other.path());
+        QTRY_VERIFY(!model.loading() && model.count() == 1);
+        model.setPath(dir.path(), "name", false, {"*.aux", "*.log"});
+        QCOMPARE(model.count(), 2);
+        QTRY_VERIFY(!model.loading());
+
+        // Enabling showHidden reveals pattern-matched files and recounts subfolders.
+        model.setShowHidden(true);
+        QTRY_VERIFY(!model.loading() && model.count() == 4);
+        QTRY_COMPARE(subCount(), 2);
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

@@ -48,7 +48,8 @@ public:
 
     // Shows the file right away, then lists its folder in the background so
     // the arrow keys can step to its neighbours.
-    void start(const QString &path, bool showHidden, const QString &sort, bool foldersFirst = false);
+    void start(const QString &path, bool showHidden, const QString &sort,
+               bool foldersFirst = false, const QStringList &hiddenPatterns = {});
     // Reads paths from stdin and reports steps on stdout; the tests leave
     // stdin and stdout alone and talk through receive() and reported().
     void connectToFolio(bool overStdio = true);
@@ -134,6 +135,7 @@ private:
     QString m_linkTarget;
     bool m_readingText = false;
     bool m_showHidden = false;
+    QStringList m_hiddenPatterns;
     QString m_sort = "name";
     bool m_foldersFirst = false;
     quint64 m_generation = 0;

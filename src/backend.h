@@ -14,6 +14,7 @@
 #include "previewer.h"
 
 class FileOps;
+class QSettings;
 
 // Where the window is and how it got there: the current folder, its
 // breadcrumbs, back/forward history, and the actions that leave the folder
@@ -69,6 +70,8 @@ public:
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
+    static QStringList hiddenPatternsDefault();
+    static void preserveHiddenPatterns(QSettings &settings);
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
@@ -160,6 +163,9 @@ public:
     // now on as it moves, until another pane asks for it. Views and servers
     // aren't local folders and leave it where it was.
     Q_INVOKABLE void keepWorkingDirectory();
+    // Quotes any hand-written unquoted `hiddenPatterns=a;b` line in place
+    // before QML Settings writes folio.conf, preserving comments verbatim.
+    Q_INVOKABLE void prepareSettingsWrite();
 
     // Called for org.freedesktop.FileManager1: open a folder, or open the
     // folder holding a file and select it.
@@ -167,7 +173,8 @@ public:
     Q_INVOKABLE void showItem(const QString &path);
 
     static QString expandTyped(const QString &text, const QString &home, const QString &current);
-    static QString complete(const QString &text, const QString &home, const QString &current);
+    static QString complete(const QString &text, const QString &home, const QString &current,
+                            bool showHidden = false, const QStringList &hiddenPatterns = {});
     static QString mountLabel(const QString &mountFolder);
     // A server address (sftp://, smb://, nfs://, ftp://, ftps://, dav://,
     // davs://, or \\server\share) as GIO mounts it, or empty when the text
@@ -274,4 +281,5 @@ private:
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
     static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
+    static void syncHiddenPatterns(const QStringList &patterns, Backend *skip = nullptr);
 };

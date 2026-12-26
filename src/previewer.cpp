@@ -239,8 +239,10 @@ QString Previewer::markdownOpening(const QString &text, int cells) {
     return text;
 }
 
-void Previewer::start(const QString &path, bool showHidden, const QString &sort, bool foldersFirst) {
+void Previewer::start(const QString &path, bool showHidden, const QString &sort,
+                      bool foldersFirst, const QStringList &hiddenPatterns) {
     m_showHidden = showHidden;
+    m_hiddenPatterns = hiddenPatterns;
     m_sort = sort;
     m_foldersFirst = foldersFirst;
     show(path);
@@ -268,6 +270,7 @@ void Previewer::relist() {
     *m_listing = generation;
     const QString folder = QFileInfo(m_entries.at(m_index).path).absolutePath();
     const bool showHidden = m_showHidden;
+    const QStringList hiddenPatterns = m_hiddenPatterns;
     const QString sort = m_sort;
     const bool foldersFirst = m_foldersFirst;
     const QLocale locale;
@@ -297,8 +300,8 @@ void Previewer::relist() {
             emit listed();
         }
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, locale, latest, generation] {
-        return FolderModel::list(folder, showHidden, sort, nullptr, [&] { return *latest != generation; }, locale, foldersFirst);
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, hiddenPatterns, sort, foldersFirst, locale, latest, generation] {
+        return FolderModel::list(folder, showHidden, sort, nullptr, [&] { return *latest != generation; }, locale, foldersFirst, hiddenPatterns);
     }));
 }
 
@@ -396,6 +399,22 @@ void Previewer::receive(const QString &line) {
         const bool foldersFirst = line.endsWith('1');
         if (foldersFirst != m_foldersFirst) {
             m_foldersFirst = foldersFirst;
+            relist();
+        }
+    } else if (line == "hidden-patterns" || line.startsWith("hidden-patterns ")) {
+        const QString payload = line.size() > 16 ? line.mid(16) : QString();
+        QStringList patterns;
+        for (const QString &part : payload.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+            const QString trimmed = part.trimmed();
+            if (!trimmed.isEmpty() && !patterns.contains(trimmed))
+                patterns.push_back(trimmed);
+        }
+        if (patterns != m_hiddenPatterns) {
+            m_hiddenPatterns = patterns;
+            if (m_index >= 0 && m_index < m_entries.size() && m_entries.at(m_index).isDir) {
+                m_entries[m_index].itemCount = -1;
+                setIndex(m_index, false);
+            }
             relist();
         }
     } else if (!line.isEmpty()) {
@@ -501,13 +520,14 @@ void Previewer::setIndex(int index, bool report) {
             emit changed();
         });
         const bool showHidden = m_showHidden;
-        watcher->setFuture(QtConcurrent::run([entry = e, showHidden, count,
+        const QStringList hiddenPatterns = m_hiddenPatterns;
+        watcher->setFuture(QtConcurrent::run([entry = e, showHidden, hiddenPatterns, count,
                                               latest = m_reading, generation]() mutable {
             const auto cancelled = [&] { return *latest != generation; };
             if (cancelled())
                 return qMakePair(entry, QString());
             if (count)
-                FolderModel::summarize(entry, showHidden);
+                FolderModel::summarize(entry, showHidden, hiddenPatterns);
             if (cancelled())
                 return qMakePair(entry, QString());
             entry.mime = FolderModel::typeByContent(entry.path, entry.mime);
