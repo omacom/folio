@@ -46,9 +46,14 @@ MouseArea {
         }
     }
 
+    // GridView and ListView default-parent children to the view itself rather
+    // than contentItem, so parent explicitly to keep Band in content space.
+    parent: view.contentItem
     z: -1
+    x: view.contentX
+    y: view.originY
     width: view.width
-    height: Math.max(view.height, view.contentHeight)
+    height: Math.max(view.height, view.contentHeight + view.bottomMargin)
     acceptedButtons: Qt.LeftButton
 
     function hit(a, b) {
@@ -58,7 +63,7 @@ MouseArea {
     onPressed: (mouse) => {
         // Presses on an item belong to the item (select, drag it away);
         // the padding around a tile is empty space.
-        const i = view.indexAt(mouse.x, mouse.y)
+        const i = view.indexAt(band.x + mouse.x, band.y + mouse.y)
         if (i >= 0 && hit(rectOf(i), Qt.rect(mouse.x, mouse.y, 0, 0))) {
             mouse.accepted = false
             return
@@ -96,12 +101,13 @@ MouseArea {
                 rows.push(i)
         folder.selectRows(rows)
         // Dragging past the top or bottom edge scrolls.
-        const onScreen = mouse.y - view.contentY
-        const maxScroll = Math.max(0, view.contentHeight - view.height)
+        const onScreen = band.y + mouse.y - view.contentY
+        const minScroll = view.originY - view.topMargin
+        const maxScroll = Math.max(minScroll, view.originY + view.contentHeight + view.bottomMargin - view.height)
         if (onScreen > view.height - 24)
             view.contentY = Math.min(maxScroll, view.contentY + 16)
         else if (onScreen < 24)
-            view.contentY = Math.max(0, view.contentY - 16)
+            view.contentY = Math.max(minScroll, view.contentY - 16)
     }
     onReleased: (mouse) => {
         if (!active)

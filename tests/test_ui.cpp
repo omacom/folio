@@ -3142,6 +3142,196 @@ private slots:
                                   home.filePath("g"), home.filePath("zdir")}));
     }
 
+    void gridBandKeepsItsPositionWhenScrolled_data()
+    {
+        QTest::addColumn<bool>("rtl");
+        QTest::newRow("left-to-right") << false;
+        QTest::newRow("right-to-left") << true;
+    }
+
+    void gridBandKeepsItsPositionWhenScrolled()
+    {
+        QFETCH(bool, rtl);
+        // The last of seven rows has two tiles and space to start the drag.
+        QTemporaryDir home;
+        for (int i = 0; i < 32; ++i)
+            write(home.filePath(QStringLiteral("f%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->rowCount(), 32);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", QVariantMap{{"language", "en"}});
+        const QString qml = QStringLiteral("import QtQuick\n"
+            "Window { width: 1003; height: 600; visible: true\n"
+            "    Item { anchors.fill: parent; LayoutMirroring.childrenInherit: true; "
+            "        LayoutMirroring.enabled: %1; FolderGrid { objectName: 'grid'; anchors.fill: parent } } }")
+            .arg(rtl ? QStringLiteral("true") : QStringLiteral("false"));
+        QVERIFY2(host.loadData(qml.toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/GridBandScrolledTest.qml")),
+                 qPrintable(host.lastError));
+        auto *grid = host.root->findChild<QQuickItem *>("grid");
+        QVERIFY(grid);
+        auto *window = host.window.data();
+
+        // Scroll to the bottom of the grid.
+        const qreal cellHeight = grid->property("cellHeight").toReal();
+        const qreal contentHeight = grid->property("contentHeight").toReal();
+        const qreal originY = grid->property("originY").toReal();
+        const qreal maxScroll = originY + qMax<qreal>(0.0, contentHeight - grid->height());
+        QVERIFY(maxScroll > 400.0);
+        grid->setProperty("contentY", maxScroll);
+        QTRY_COMPARE(grid->property("contentY").toReal(), maxScroll);
+
+        // Find the Band and its drawn selection rectangle.
+        QQuickItem *band = nullptr;
+        for (QQuickItem *child : grid->findChildren<QQuickItem *>()) {
+            if (child->property("rectOf").isValid()) {
+                band = child;
+                break;
+            }
+        }
+        QVERIFY(band);
+        // Exercise the horizontal offset caused by spare space in a mirrored row.
+        if (rtl)
+            QVERIFY(grid->property("contentX").toReal() < 0.0);
+
+        // Drag from the empty side of the last row across its two visible tiles.
+        const qreal lastRowCenterY = (6.5 * cellHeight) - (maxScroll - originY);
+        QVERIFY(lastRowCenterY > 40.0 && lastRowCenterY < grid->height() - 40.0);
+        const QPoint startPt(rtl ? 200 : 700, qRound(lastRowCenterY));
+        const QPoint endPt(rtl ? 903 : 100, qRound(lastRowCenterY));
+        QTest::mousePress(window, Qt::LeftButton, {}, startPt);
+        for (int step = 1; step <= 10; ++step) {
+            const QPoint pt(startPt.x() + (endPt.x() - startPt.x()) * step / 10,
+                            startPt.y());
+            QTest::mouseMove(window, pt);
+        }
+        // Verify no spurious scroll while dragging inside the scrolled viewport.
+        QCOMPARE(grid->property("contentY").toReal(), maxScroll);
+        // The drawn rectangle follows the pointer in the viewport.
+        QQuickItem *bandRect = band->childItems().isEmpty() ? nullptr : band->childItems().first();
+        QVERIFY(bandRect);
+        QVERIFY(bandRect->isVisible());
+        const QPointF rectSceneTopLeft = bandRect->mapToScene(QPointF(0, 0));
+        QVERIFY(qAbs(rectSceneTopLeft.x() - qMin(startPt.x(), endPt.x())) <= 2.0);
+        QVERIFY(qAbs(rectSceneTopLeft.y() - lastRowCenterY) <= 2.0);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, endPt);
+        QCOMPARE(grid->property("contentY").toReal(), maxScroll);
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("f30.txt"), home.filePath("f31.txt")}));
+
+        // Presses on visible tiles still reach their delegates.
+        const qreal row5CenterY = (5.5 * cellHeight) - (maxScroll - originY);
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(rtl ? 903 : 100, qRound(row5CenterY)));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("f25.txt")}));
+        QCOMPARE(grid->property("contentY").toReal(), maxScroll);
+    }
+
+    void listBandScrolledSelectionAndEdges()
+    {
+        // Scrolled FolderList: clicking a visible row when top rows are recycled must
+        // keep it selected, and a rubber-band drag in a scrolled ListView (including
+        // non-zero originY after collapsing a folder above the viewport) must select
+        // visible rows without spurious scrolling and honor north/south edge clamping.
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkdir("a_dir"));
+        for (int i = 0; i < 20; ++i)
+            write(home.filePath(QStringLiteral("a_dir/a%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+        for (int i = 0; i < 30; ++i)
+            write(home.filePath(QStringLiteral("f%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->rowCount(), 31);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", QVariantMap{{"language", "en"}});
+        QVERIFY2(host.loadData("import QtQuick\n"
+                              "Window { width: 600; height: 400; visible: true\n"
+                              "    FolderList { objectName: 'list'; anchors.fill: parent } }\n",
+                              QUrl::fromLocalFile(sourceFolder() + "/ListBandScrolledTest.qml")),
+                 qPrintable(host.lastError));
+        auto *list = host.root->findChild<QQuickItem *>("list");
+        QVERIFY(list);
+        auto *window = host.window.data();
+
+        const qreal rowH = list->property("rowHeight").toReal();
+        const qreal contentHeight = list->property("contentHeight").toReal();
+        const qreal originY = list->property("originY").toReal();
+        const qreal maxScroll = originY + qMax<qreal>(0.0, contentHeight - list->height());
+        QVERIFY(maxScroll > 400.0);
+
+        // Scroll down past the first page so top rows are recycled (cacheBuffer: 0).
+        //    Clicking a visible row must select it without Band clearing it.
+        list->setProperty("contentY", maxScroll);
+        QTRY_COMPARE(list->property("contentY").toReal(), maxScroll);
+        const int targetRow = 24; // f23.txt (row 0 is a_dir)
+        const qreal targetViewportY = (targetRow + 0.5) * rowH - (maxScroll - originY);
+        QVERIFY(targetViewportY > 40.0 && targetViewportY < list->height() - 40.0);
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(120, qRound(targetViewportY)));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("f23.txt")}));
+        QCOMPARE(list->property("contentY").toReal(), maxScroll);
+
+        // Collapsing a folder above the viewport shifts the list's origin.
+        list->setProperty("contentY", originY);
+        backend.folder()->setExpanded(0, true);
+        QTRY_COMPARE(backend.folder()->rowCount(), 51);
+        const qreal expandedMax = list->property("originY").toReal()
+            + qMax<qreal>(0.0, list->property("contentHeight").toReal() - list->height());
+        list->setProperty("contentY", expandedMax);
+        QTRY_COMPARE(list->property("contentY").toReal(), expandedMax);
+        backend.folder()->setExpanded(0, false);
+        QTRY_COMPARE(backend.folder()->rowCount(), 31);
+        QTRY_VERIFY(list->property("originY").toReal() > 0.0);
+        const qreal shiftedOrigin = list->property("originY").toReal();
+        list->setProperty("bottomMargin", 120.0);
+        const qreal shiftedMax = shiftedOrigin + list->property("contentHeight").toReal() - list->height() + 120.0;
+        list->setProperty("contentY", shiftedMax);
+        QTRY_COMPARE(list->property("contentY").toReal(), shiftedMax);
+        // Start in the bottom margin and drag across the final two rows.
+        const qreal belowLastY = list->height() - 50.0;
+        const qreal shiftedOverRow29Y = (29.5 * rowH) - (shiftedMax - shiftedOrigin);
+        QVERIFY(shiftedOverRow29Y > 40.0 && shiftedOverRow29Y < belowLastY);
+        QTest::mousePress(window, Qt::LeftButton, {}, QPoint(200, qRound(belowLastY)));
+        for (int step = 1; step <= 6; ++step) {
+            const qreal y = belowLastY + (shiftedOverRow29Y - belowLastY) * step / 6.0;
+            QTest::mouseMove(window, QPoint(200, qRound(y)));
+        }
+        QCOMPARE(list->property("contentY").toReal(), shiftedMax);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, QPoint(200, qRound(shiftedOverRow29Y)));
+        QCOMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("f28.txt"), home.filePath("f29.txt")}));
+
+        // South edge at shiftedMax must stay clamped to shiftedMax (must not jump back
+        // toward 0 when originY > 0).
+        QTest::mousePress(window, Qt::LeftButton, {}, QPoint(200, qRound(belowLastY)));
+        QTest::mouseMove(window, QPoint(200, list->height() - 10));
+        QCOMPARE(list->property("contentY").toReal(), shiftedMax);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, QPoint(200, list->height() - 10));
+
+        // North edge scrolling from empty space must clamp at shiftedOrigin (never drop
+        // below originY toward 0).
+        QTest::mousePress(window, Qt::LeftButton, {}, QPoint(200, qRound(belowLastY)));
+        const int movesToTop = qCeil((shiftedMax - shiftedOrigin) / 16.0) + 2;
+        for (int step = 0; step < movesToTop; ++step)
+            QTest::mouseMove(window, QPoint(200, 10 + (step % 2)));
+        QCOMPARE(list->property("contentY").toReal(), shiftedOrigin);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, QPoint(200, 10));
+
+        // Clicking a visible row near shiftedOrigin selects it cleanly.
+        const qreal row1Y = 1.5 * rowH;
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(120, qRound(row1Y)));
+        QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("f00.txt")}));
+        QCOMPARE(list->property("contentY").toReal(), shiftedOrigin);
+    }
+
     void folderViewsKeepNoCacheBuffer_data()
     {
         QTest::addColumn<QString>("pane");
