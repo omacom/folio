@@ -2253,7 +2253,9 @@ QString FileOps::rename(const QString &path, const QString &name) {
 // shortcut: says no when no item's name has a letter to turn, and the drive
 // then refuses the second of such names partway; ask the drive itself once
 // there's a way to.
-static bool caseBlind(const QStringList &paths) {
+// A drive that drops the dots a name ends in, as FAT does, is asked the same
+// way, with a dot more.
+static bool takesForOne(const QStringList &paths, bool dots) {
     const auto turned = [](QString name, bool all) {
         for (QChar &c : name)
             if (all || c.unicode() < 128)
@@ -2263,7 +2265,7 @@ static bool caseBlind(const QStringList &paths) {
     QStringList linked;
     for (const QString &path : paths) {
         const QString name = QFileInfo(path).fileName();
-        QString other = turned(name, false);
+        QString other = dots ? name + '.' : turned(name, false);
         if (other == name)
             other = turned(name, true);
         struct stat item, there;
@@ -2310,14 +2312,21 @@ QList<std::pair<QString, QString>> FileOps::planRenames(const QStringList &paths
                           .arg(pattern.errorString(), QString::number(pattern.patternErrorOffset())));
     // The pattern only ever makes a name; the item stays in its folder.
     QList<std::pair<QString, QString>> renames;
-    QSet<QString> names, folded;
-    // Which two names differ only in case doesn't change the drive's answer,
-    // so it's asked once, at the first two.
-    std::optional<bool> blind;
-    const auto oneName = [&] {
-        if (!blind)
-            blind = caseBlind(paths);
-        return *blind;
+    // Each set holds the names by one more thing a drive may not tell
+    // them apart by: case, the dots they end in, both.
+    QSet<QString> names, folded, dotless, neither;
+    const auto undotted = [](QString name) {
+        while (name.endsWith('.'))
+            name.chop(1);
+        return name;
+    };
+    // Which two names differ so doesn't change the drive's answer, so it's
+    // asked once, at the first two.
+    std::optional<bool> blind[2];
+    const auto oneName = [&](bool dots) {
+        if (!blind[dots])
+            blind[dots] = takesForOne(paths, dots);
+        return *blind[dots];
     };
     for (const QString &path : paths) {
         const QString old = QFileInfo(path).fileName();
@@ -2359,11 +2368,17 @@ QList<std::pair<QString, QString>> FileOps::planRenames(const QStringList &paths
             return refuse(tr("A name can't be \".\" or \"..\"."));
         if (QFile::encodeName(name).size() > NAME_MAX)
             return refuse(tr("%1 is too long for a name.").arg(name));
-        // Two that differ only in case are one name where the drive says so.
-        if (names.contains(name) || (folded.contains(name.toCaseFolded()) && oneName()))
+        // Two that differ only in case, or in the dots they end in, are one
+        // name where the drive says so.
+        const QString bare = undotted(name);
+        if (names.contains(name) || (folded.contains(name.toCaseFolded()) && oneName(false))
+            || (dotless.contains(bare) && oneName(true))
+            || (neither.contains(bare.toCaseFolded()) && oneName(false) && oneName(true)))
             return refuse(tr("Two items would be named %1.").arg(name));
         names.insert(name);
         folded.insert(name.toCaseFolded());
+        dotless.insert(bare);
+        neither.insert(bare.toCaseFolded());
         renames.append({path, name});
     }
     return renames;

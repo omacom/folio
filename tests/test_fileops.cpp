@@ -4485,6 +4485,25 @@ private slots:
         QCOMPARE(QDir(dir.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name), QStringList({"D", "d"}));
     }
 
+    void renameAllKeepsANameAndOneEndingInADotApartWhereTheDriveDoes()
+    {
+        // FAT drops the dots a name ends in; here "b" and "b." are two names,
+        // also with a hard link named as the first item with a dot more.
+        QTemporaryDir dir;
+        FileOps::forgetHistory();
+        write(dir.filePath("b1"), "1");
+        write(dir.filePath("b.2"), "2");
+        const QStringList paths{dir.filePath("b1"), dir.filePath("b.2")};
+        FileOps ops;
+        QCOMPARE(ops.renamePreview(paths, "[12]", "", true, true).value("problem").toString(), QString());
+        QCOMPARE(::link(QFile::encodeName(paths.first()).constData(), QFile::encodeName(dir.filePath("b1.")).constData()),
+                 0);
+        QCOMPARE(ops.renameAll(paths, "[12]", "", true, true), QString());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files, QDir::Name), QStringList({"b", "b.", "b1."}));
+        QCOMPARE(contents(dir.filePath("b")), QByteArray("1"));
+        QCOMPARE(contents(dir.filePath("b.")), QByteArray("2"));
+    }
+
     void renameAllRefusesNamesTheDriveTakesForOne()
     {
         // On a drive that takes names differing only in case for one (exFAT),
