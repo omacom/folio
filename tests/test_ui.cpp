@@ -1580,6 +1580,113 @@ private slots:
         QCOMPARE(around("notes.txt", "text/plain"), QStringList({"Make Executable", "Copy Git Link", "Copy To"}));
     }
 
+    void fileMenuFiltersPluginSubmenusAndHidesEmptyOnes()
+    {
+        QTemporaryDir home, folder;
+        QVERIFY(home.isValid() && folder.isValid());
+        const auto homeGuard = envGuard("HOME", home.path());
+        QCOMPARE(QDir::homePath(), QDir::cleanPath(home.path()));
+
+        write(home.filePath("taxes.pdf"), "x");
+        write(home.filePath("notes.txt"), "x");
+        writePlugin(folder.path(), "vault", R"json({"folio": 1, "poll": {"command": ["./poll"], "every": 86400},
+            "actions": [
+                {"id": "manage", "label": "Manage", "to": "items", "command": ["true"]},
+                {"id": "send", "label": "Send To", "menu": "share", "to": "items", "command": ["true"]}
+            ]})json",
+                    {{"poll", "#!/bin/sh\ncat <<'EOF'\n"
+                              "{\"items\": ["
+                              "{\"id\": \"a\", \"name\": \"Taxes Only\", \"only\": [\"~/taxes.pdf\"]},"
+                              "{\"id\": \"b\", \"name\": \"Nowhere\", \"only\": []}"
+                              "]}\nEOF\n"}});
+
+        Plugins plugins("en", {folder.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({home.filePath("taxes.pdf")}).size(), 2);
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 600; visible: true
+                FileMenu { id: menu }
+                function findSubMenu(parentMenu, title) {
+                    for (let i = 0; i < parentMenu.count; ++i) {
+                        const entry = parentMenu.itemAt(i)
+                        if (entry && entry.shown && entry.subMenu && entry.subMenu.title === title)
+                            return entry.subMenu
+                    }
+                    return null
+                }
+                function labelsOf(targetMenu) {
+                    if (!targetMenu) return []
+                    const out = []
+                    for (let i = 0; i < targetMenu.count; ++i) {
+                        const entry = targetMenu.itemAt(i)
+                        if (entry && entry.shown && entry.text) out.push(entry.text)
+                    }
+                    return out
+                }
+                function inspect(path, mime) {
+                    menu.show({ path: path, name: path.split('/').pop(), isDir: false, mime: mime },
+                              path.replace(/\/[^\/]*$/, ''))
+                    const manage = findSubMenu(menu, "Manage")
+                    const share = findSubMenu(menu, "Share")
+                    const send = share ? findSubMenu(share, "Send To") : null
+                    const result = {
+                        hasManage: !!manage,
+                        manageItems: labelsOf(manage),
+                        hasShare: !!share,
+                        hasSend: !!send,
+                        sendItems: labelsOf(send)
+                    }
+                    menu.close()
+                    return result
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuFilterTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        auto inspect = [&](const QString &name, const QString &mime) {
+            QVariant out;
+            QMetaObject::invokeMethod(window.get(), "inspect", Q_RETURN_ARG(QVariant, out),
+                                      Q_ARG(QVariant, home.filePath(name)), Q_ARG(QVariant, mime));
+            return out.toMap();
+        };
+
+        // Matching file: both Manage and Share -> Send To appear with only the matching item.
+        const QVariantMap matching = inspect("taxes.pdf", "application/pdf");
+        QVERIFY(matching.value("hasManage").toBool());
+        QCOMPARE(matching.value("manageItems").toStringList(), QStringList({"Taxes Only"}));
+        QVERIFY(matching.value("hasShare").toBool());
+        QVERIFY(matching.value("hasSend").toBool());
+        QCOMPARE(matching.value("sendItems").toStringList(), QStringList({"Taxes Only"}));
+
+        // Non-matching file: every item is filtered out, so Manage, Send To, and Share all hide cleanly.
+        const QVariantMap filtered = inspect("notes.txt", "text/plain");
+        QVERIFY(!filtered.value("hasManage").toBool());
+        QVERIFY(!filtered.value("hasShare").toBool());
+        QVERIFY(!filtered.value("hasSend").toBool());
+
+        // Reopening on the matching file restores both submenus and their filtered item.
+        const QVariantMap again = inspect("taxes.pdf", "application/pdf");
+        QVERIFY(again.value("hasManage").toBool());
+        QCOMPARE(again.value("manageItems").toStringList(), QStringList({"Taxes Only"}));
+        QVERIFY(again.value("hasShare").toBool());
+        QVERIFY(again.value("hasSend").toBool());
+        QCOMPARE(again.value("sendItems").toStringList(), QStringList({"Taxes Only"}));
+    }
+
     void openWithDialogPicksAnyAppAndNarrowsByTyping()
     {
         // Other Application… offers every app that takes a file, not only

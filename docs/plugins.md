@@ -334,6 +334,8 @@ listed. They fill its section, its view and its submenus.
 | `subtitle` | One short line: under the name on a tile, in the size column of the list, and in the details. Translated. |
 | `details` | Rows for the details column, each `[label, value]`; the label is translated, the value isn't. |
 | `open` | What opening it does (see [Opening an item](#opening-an-item)). An item without one is only a target in its plugin's submenus. |
+| `only` | Paths the item is offered for in its plugin's submenus (`"to": "items"`). Every selected path must match (exact paths, `~` works). An empty list matches nothing; leave it out to offer the item everywhere. Has no effect on the sidebar section or the view. |
+| `except` | Paths the item isn't offered for in its plugin's submenus (exact paths, `~` works). Combined with `only`, a path must match `only` and not `except`. Has no effect on the sidebar section or the view. |
 
 **`places`** puts a status, or another icon, on sidebar rows Folio already
 has: Home's folders, pinned folders and drives. `path` may start with `~`.
@@ -432,7 +434,7 @@ and `FOLIO_TARGET_NAME`.
 | `label` | Required. The entry, or the submenu's title, in Title Case as Folio's own entries are. Translated. |
 | `command` | Required. |
 | `menu` | `"main"` (the default) for an entry in the menu itself, `"share"` for one under Share. |
-| `to` | `"items"` for a submenu of the plugin's items. It only shows while there are items. |
+| `to` | `"items"` for a submenu of the plugin's items (filtered by each item's `only` and `except`, if set). It only shows while at least one item applies. |
 | `targets` | A non-empty list of `{"id", "name"}` objects for a fixed submenu (mutually exclusive with `"to": "items"`). Each `id` is unique in the action; each `name` is translated. |
 | `under` | Folders the selection must be inside, every item of it. `~` works. |
 | `types` | Types the selection must be of, every item of it, as MIME types: `application/pdf`, or `image/*` for every kind of picture. A type takes the types that are kinds of it, so `text/plain` takes source code too, and a folder is `inode/directory`. Folio tells a file's type by its name. |
