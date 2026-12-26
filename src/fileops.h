@@ -307,7 +307,7 @@ public:
     static QStringList trashedFrom(const QString &original);
     static QString trashedSince(const QString &original, const QStringList &before);
     static bool deleteTrashed(const QString &trashedPath);
-    static int emptyTrashDir(const QString &trashDir, Job *job = nullptr);
+    static int emptyTrashDir(const QString &trashDir, Job *job = nullptr, int *failed = nullptr);
     // How transfer() takes the paths: copied, moved, or as a drop takes
     // them, each moved from the folder's drive and copied from any other.
     enum Mode { Copy, Move, Drop };
