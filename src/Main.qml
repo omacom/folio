@@ -13,7 +13,7 @@ ApplicationWindow {
     // A file chooser's window is a dialog, the size of GTK's.
     width: chooser ? 875 : 1280
     height: chooser ? 600 : 800
-    minimumWidth: 720
+    minimumWidth: chooser ? 720 : 480
     minimumHeight: 460
     visible: true
     // The backend's title (Home, Trash) is translated in C++, which
@@ -76,6 +76,30 @@ ApplicationWindow {
     // The right pane while the window is split.
     property var rightPane: null
     readonly property bool split: rightPane !== null
+    // Below this width the same sidebar opens over the files. Its width
+    // still follows the text size, but opening it doesn't reflow the panes.
+    readonly property bool compact: !chooser && width < 840
+    property bool sidebarOpen: false
+    onCompactChanged: {
+        if (compact && sidebar && sidebar.activeFocus)
+            sidebar.finish()
+        sidebarOpen = false
+    }
+
+    function toggleSidebar() {
+        if (sidebarOpen)
+            sidebar.finish()
+        else
+            sidebar.focusSidebar()
+    }
+
+    Connections {
+        target: win.activePane
+        function onActiveFocusChanged() {
+            if (win.activePane.activeFocus)
+                win.sidebarOpen = false
+        }
+    }
     // Exposed separately from `typing` so FolderPane can read chooser state
     // without a circular binding back through `activePane.typing`.
     readonly property bool chooserTyping: !!chooserBar.item && chooserBar.item.typing
@@ -148,6 +172,7 @@ ApplicationWindow {
         const here = sidebar.activeFocus ? sidebar : details.find(d => d.hasKeyboard)
                      ?? (bar && bar.hasKeyboard ? bar : activePane)
         const next = stops[(stops.indexOf(here) + step + stops.length) % stops.length]
+        sidebarOpen = false
         if (next === sidebar)
             sidebar.focusSidebar()
         else if (details.includes(next))
@@ -168,7 +193,7 @@ ApplicationWindow {
         Keys.onEscapePressed: chooser.cancel()
 
         // The bar across the top; the panes' path bars draw over it.
-        readonly property int barHeight: Math.round(60 * theme.textScale)
+        readonly property int barHeight: leftPane.barHeight
         Rectangle {
             width: parent.width
             height: parent.barHeight
@@ -181,18 +206,15 @@ ApplicationWindow {
             anchors.bottomMargin: chooserBar.item ? chooserBar.item.barHeight : 0
             spacing: 0
 
-            Sidebar {
-                id: sidebar
-                pane: win.activePane
-                Layout.topMargin: parent.parent.barHeight
-                Layout.preferredWidth: Math.round(190 * theme.textScale)
-                Layout.fillHeight: true
+            Item {
+                visible: !win.compact
+                Layout.preferredWidth: sidebar.width + 1
             }
-            Rectangle { Layout.topMargin: parent.parent.barHeight; Layout.fillHeight: true; implicitWidth: 1; color: Qt.alpha(theme.foreground, 0.12) }
 
             FolderPane {
                 id: leftPane
-                barLeft: sidebar.width + 1
+                barLeft: win.compact ? 0 : sidebar.width + 1
+                sidebarToggle: win.compact
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 focus: true
@@ -208,6 +230,38 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
             }
+        }
+
+        MouseArea {
+            visible: win.sidebarOpen
+            anchors.fill: parent
+            anchors.leftMargin: sidebar.width + 1
+            anchors.topMargin: parent.barHeight
+            anchors.bottomMargin: chooserBar.item ? chooserBar.item.barHeight : 0
+            onClicked: sidebar.finish()
+        }
+        Sidebar {
+            id: sidebar
+            objectName: "sidebar"
+            pane: win.activePane
+            visible: !win.compact || win.sidebarOpen
+            overlay: win.sidebarOpen
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.topMargin: parent.barHeight
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: chooserBar.item ? chooserBar.item.barHeight : 0
+            width: Math.round(190 * theme.textScale)
+            onFocusRequested: if (win.compact) win.sidebarOpen = true
+            onCloseRequested: win.sidebarOpen = false
+        }
+        Rectangle {
+            visible: sidebar.visible
+            anchors.left: sidebar.right
+            anchors.top: sidebar.top
+            height: sidebar.height
+            width: 1
+            color: Qt.alpha(theme.foreground, 0.12)
         }
 
         Loader {
