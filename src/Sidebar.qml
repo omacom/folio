@@ -60,6 +60,17 @@ Rectangle {
                 m.target.pathChanged.disconnect(m.onLeft)
         pendingMounts = []
     }
+    // A server kept: its folder when it's mounted, or connected to first.
+    function openServer(server) {
+        if (server.path)
+            go(server.path)
+        else
+            target.connectTo(server.address)
+    }
+    function openConnect(server) {
+        if (pane)
+            pane.openConnect(server)
+    }
     function openDrive(drive) {
         if (drive.volume) {
             cancelPending(target)
@@ -83,9 +94,13 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
+    // The servers kept, then the row to connect to another.
+    readonly property var network: places.network || []
+    readonly property var networkRows: network.concat([{ connect: true }])
+    readonly property var rows: [].concat(places.places, places.pinned, networkRows, places.views, places.devices, pluginRows)
     readonly property int pinnedAt: places.places.length
-    readonly property int viewsAt: pinnedAt + places.pinned.length
+    readonly property int networkAt: pinnedAt + places.pinned.length
+    readonly property int viewsAt: networkAt + networkRows.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
     // Where a plugin section's rows start in `rows`.
@@ -106,7 +121,9 @@ Rectangle {
         // in what it opens), or the top.
         let at = 0
         for (let i = 0; i < rows.length; ++i)
-            if (rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
+            if (rows[i].root !== undefined ? inside(rows[i].root)
+                : rows[i].mount !== undefined ? inside(rows[i].mount)
+                : !!rows[i].path && rows[i].path === activePath)
                 at = i
         cursor = at
         forceActiveFocus()
@@ -115,7 +132,13 @@ Rectangle {
         const row = rows[i]
         if (!row)
             return
-        if (row.root !== undefined)
+        if (row.connect) {
+            openConnect()
+            return
+        }
+        if (row.address !== undefined)
+            openServer(row)
+        else if (row.root !== undefined)
             sidebar.target.open(row.path)
         else
             openDrive(row)
@@ -155,7 +178,9 @@ Rectangle {
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
                                     : cursor < pinnedAt ? homeRows.itemAt(cursor)
-                                    : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
+                                    : cursor < networkAt ? pinRows.itemAt(cursor - pinnedAt) : null
+    readonly property var keyedServer: activeFocus && cursor >= networkAt && cursor < networkAt + network.length
+                                       ? serverRows.itemAt(cursor - networkAt) : null
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
@@ -164,7 +189,7 @@ Rectangle {
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
-        (keyedDrive !== null || keyedPlace !== null ||
+        (keyedDrive !== null || keyedPlace !== null || keyedServer !== null ||
          (keyedView !== null && keyedView.modelData.icon === "recent"))
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
@@ -181,6 +206,8 @@ Rectangle {
             return false
         if (keyedDrive)
             showDriveMenu(keyedDrive.modelData, keyedDrive)
+        else if (keyedServer)
+            showServerMenu(keyedServer.modelData, keyedServer)
         else if (keyedPlace)
             showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
@@ -189,6 +216,10 @@ Rectangle {
         else
             return false
         return true
+    }
+    function showServerMenu(row, near, at) {
+        serverMenuLoader.active = true
+        serverMenuLoader.item.show(row, near, at)
     }
     function showRecentMenu(near, at) {
         recentMenuLoader.active = true
@@ -231,6 +262,18 @@ Rectangle {
         const at = places.pinned.findIndex(pin => pin.path === path)
         if (at >= 0)
             cursor = pinnedAt + at
+    }
+
+    Loader {
+        id: serverMenuLoader
+        active: false
+        visible: false
+        source: "ServerMenu.qml"
+    }
+    Connections {
+        target: serverMenuLoader.item
+        function onOpenRequested(server) { sidebar.openServer(server); sidebar.finish() }
+        function onEditRequested(server) { sidebar.openConnect(server) }
     }
 
     Loader {
@@ -601,6 +644,53 @@ Rectangle {
                         drop.accept(drop.supportedActions & Qt.LinkAction ? Qt.LinkAction : drop.proposedAction)
                     }
                 }
+            }
+
+            // Network: other machines' folders kept here, mounted through
+            // GVfs on a click and lit while they are; while hovered or with
+            // the keyboard, a mounted one's icon becomes the button that
+            // disconnects it. Then the row to connect to another.
+            SectionLabel { text: qsTr("Network") }
+            Repeater {
+                id: serverRows
+                model: sidebar.network
+                PlaceRow {
+                    id: serverRow
+                    required property var modelData
+                    required property int index
+                    readonly property bool connected: !!modelData.mount
+                    rowIndex: sidebar.networkAt + index
+                    dropPath: modelData.path
+                    text: modelData.name
+                    glyph: disconnect.visible ? "" : modelData.icon
+                    detail: modelData.kind + " · " + modelData.host
+                    active: sidebar.inside(modelData.mount)
+                    onClicked: sidebar.openServer(modelData)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => sidebar.showServerMenu(serverRow.modelData, null, point.scenePosition)
+                    }
+                    IconButton {
+                        id: disconnect
+                        objectName: "disconnect"
+                        anchors.left: parent.left
+                        anchors.leftMargin: serverRow.leftPadding + Math.round(9 * theme.textScale) - width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: Math.round(28 * theme.textScale)
+                        implicitHeight: Math.round(28 * theme.textScale)
+                        visible: serverRow.connected && (serverRow.hovered || hovered || serverRow.keyed)
+                        glyph: "eject"
+                        text: qsTr("Disconnect")
+                        onClicked: places.disconnectServer(serverRow.modelData.address)
+                    }
+                }
+            }
+            PlaceRow {
+                objectName: "connectRow"
+                rowIndex: sidebar.networkAt + sidebar.network.length
+                text: qsTr("Add Server…")
+                glyph: "add"
+                onClicked: sidebar.openConnect()
             }
 
             // Views: lists that aren't a folder of their own.
