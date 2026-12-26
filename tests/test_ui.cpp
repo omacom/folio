@@ -7282,6 +7282,8 @@ private slots:
         QCOMPARE(menu->property("currentIndex").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
         QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Up);
         QCOMPARE(menu->property("currentIndex").toInt(), 3);
         QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
@@ -8284,6 +8286,806 @@ private slots:
         QTRY_VERIFY(backBtn->property("pointerHovered").toBool());
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
+    }
+
+    void fileMenuFiltersPluginActionModifiersLive()
+    {
+        QTemporaryDir home, pluginsDir;
+        const QString file = home.filePath("notes.txt");
+        write(file, "x");
+        writePlugin(pluginsDir.path(), "alpha", R"({
+            "folio": 1,
+            "actions": [
+                {"id": "always", "label": "Always Main", "command": ["true"]},
+                {"id": "shift-main", "label": "Shift Main", "modifiers": ["shift"], "command": ["true"]},
+                {"id": "cs-main", "label": "CtrlShift Main", "modifiers": ["ctrl", "shift"], "command": ["true"]},
+                {"id": "shift-sub", "label": "Shift Sub", "modifiers": ["shift"],
+                 "targets": [{"id": "one", "name": "One"}], "command": ["true"]},
+                {"id": "cs-sub", "label": "CtrlShift Sub", "modifiers": ["ctrl", "shift"],
+                 "targets": [{"id": "two", "name": "Two"}], "command": ["true"]},
+                {"id": "shift-share", "label": "Shift Share", "menu": "share", "modifiers": ["shift"], "command": ["true"]},
+                {"id": "cs-share-sub", "label": "CtrlShift Share Sub", "menu": "share", "modifiers": ["ctrl", "shift"],
+                 "targets": [{"id": "peer", "name": "Peer"}], "command": ["true"]}
+            ]})");
+        Plugins realPlugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(realPlugins.actionsFor({file}).size(), 7);
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Translator translator(home.filePath("language"), home.path());
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("realPlugins", &realPlugins);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 640; height: 480; visible: true
+                property int mods: Qt.NoModifier
+                property int actionsForCalls: 0
+                property var performed: []
+                property QtObject backend: QtObject {
+                    property string path: ""
+                    property var details: ({})
+                    property var folder: ({ selectedCount: 0 })
+                    function perform(plugin, id, paths, target) {
+                        win.performed = win.performed.concat([[plugin, id, paths, target || ""]])
+                    }
+                }
+                property QtObject fileOps: QtObject {
+                    property string undoName: ""
+                    property bool canPaste: false
+                    function inTrash(p) { return false }
+                    function appsFor(p, m) { return [] }
+                    function canExtract(ps) { return false }
+                    function canBurn(p) { return false }
+                    function burnTargets(p) { return [] }
+                    function canSetExecutable(ps) { return false }
+                    function executable(ps) { return false }
+                    function defaultAppName(m) { return "" }
+                    function shiftHeld() { return (win.mods & Qt.ShiftModifier) !== 0 }
+                    function heldModifiers() { return win.mods }
+                }
+                property QtObject plugins: QtObject {
+                    function actionsFor(ps) {
+                        win.actionsForCalls += 1
+                        return realPlugins.actionsFor(ps)
+                    }
+                }
+                property var trackedShare: null
+                property var trackedSub: null
+                FileMenu { id: menu; objectName: "fileMenu" }
+                function openMenu(path, folder) {
+                    menu.show({ path: path, name: "notes.txt", isDir: false, mime: "text/plain" }, folder, null, Qt.point(20, 20))
+                }
+                function visibleTitles(m) {
+                    const out = []
+                    for (let i = 0; i < m.count; ++i) {
+                        const entry = m.itemAt(i)
+                        if (entry && entry.visible) {
+                            const label = entry.subMenu ? entry.subMenu.title : entry.text
+                            if (label) out.push(label)
+                        }
+                    }
+                    return out
+                }
+                function mainTitles() { return visibleTitles(menu) }
+                function findSubEntry(parentMenu, title) {
+                    for (let i = 0; i < parentMenu.count; ++i) {
+                        const entry = parentMenu.itemAt(i)
+                        if (entry && entry.visible && entry.subMenu && entry.subMenu.title === title)
+                            return entry
+                    }
+                    return null
+                }
+                function openShare() {
+                    const entry = findSubEntry(menu, "Share")
+                    trackedShare = entry ? entry.subMenu : null
+                    if (entry)
+                        entry.subMenu.popup(entry, entry.width, 0)
+                    return !!trackedShare && trackedShare.visible
+                }
+                function shareOpen() {
+                    return !!trackedShare && trackedShare.visible
+                }
+                function shareTitles() {
+                    return trackedShare && trackedShare.visible ? visibleTitles(trackedShare) : []
+                }
+                function openSub(parentTitle, subTitle) {
+                    let parent = menu
+                    if (parentTitle) {
+                        if (parentTitle === "Share") {
+                            parent = trackedShare
+                        } else {
+                            const pe = findSubEntry(menu, parentTitle)
+                            parent = pe ? pe.subMenu : null
+                        }
+                    }
+                    const entry = parent && parent.visible ? findSubEntry(parent, subTitle) : null
+                    trackedSub = entry ? entry.subMenu : null
+                    if (entry)
+                        entry.subMenu.popup(entry, entry.width, 0)
+                    return !!trackedSub && trackedSub.visible
+                }
+                function subOpen() {
+                    return !!trackedSub && trackedSub.visible
+                }
+                function subTitles() {
+                    return trackedSub && trackedSub.visible ? visibleTitles(trackedSub) : []
+                }
+                function triggerOpenSubFirst() {
+                    if (!trackedSub || !trackedSub.visible || trackedSub.count === 0)
+                        return false
+                    const item = trackedSub.itemAt(0)
+                    if (!item || !item.visible)
+                        return false
+                    item.triggered()
+                    return true
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuActionModifiersTest.qml")),
+                 qPrintable(host.lastError));
+
+        auto invokeBool = [&](const char *method) {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), method, Q_RETURN_ARG(QVariant, v));
+            return v.toBool();
+        };
+        auto invokeList = [&](const char *method) {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), method, Q_RETURN_ARG(QVariant, v));
+            return v.toStringList();
+        };
+        auto openSub = [&](const QString &parentTitle, const QString &subTitle) {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), "openSub", Q_RETURN_ARG(QVariant, v),
+                                      Q_ARG(QVariant, parentTitle), Q_ARG(QVariant, subTitle));
+            return v.toBool();
+        };
+        auto around = [&]() {
+            const QStringList all = invokeList("mainTitles");
+            const qsizetype from = all.indexOf("Compress"), to = all.indexOf("Trash");
+            const qsizetype end = to >= 0 ? to : all.indexOf("Delete…");
+            return from < 0 || end < from ? all : all.mid(from + 1, end - from - 1);
+        };
+
+        QObject *menu = host.root->findChild<QObject *>("fileMenu");
+        QVERIFY(menu);
+
+        // 1. No modifiers: only absent-key action shows; Share is hidden.
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "openMenu", Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTRY_COMPARE(around(), QStringList({"Always Main"}));
+        QVERIFY(!invokeBool("openShare"));
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 1);
+
+        // 2. Holding Shift reveals ["shift"] plain, submenu, and Share entries live (no re-query).
+        host.root->setProperty("mods", int(Qt::ShiftModifier));
+        QTRY_COMPARE(around(), QStringList({"Always Main", "Shift Main", "Shift Sub", "Share"}));
+        QVERIFY(invokeBool("openShare"));
+        QTRY_VERIFY(invokeBool("shareOpen"));
+        QTRY_COMPARE(invokeList("shareTitles"), QStringList({"Shift Share"}));
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 1);
+
+        // Switching Shift -> Ctrl+Shift while Share is open updates Share live (exact match):
+        // Shift Share disappears and CtrlShift Share Sub appears; open and trigger its nested target.
+        host.root->setProperty("mods", int(Qt::ControlModifier | Qt::ShiftModifier));
+        QTRY_COMPARE(around(), QStringList({"Always Main", "CtrlShift Main", "CtrlShift Sub", "Share"}));
+        QVERIFY(invokeBool("shareOpen"));
+        QTRY_COMPARE(invokeList("shareTitles"), QStringList({"CtrlShift Share Sub"}));
+        QVERIFY(openSub("Share", "CtrlShift Share Sub"));
+        QTRY_VERIFY(invokeBool("subOpen"));
+        QTRY_COMPARE(invokeList("subTitles"), QStringList({"Peer"}));
+        QVERIFY(invokeBool("triggerOpenSubFirst"));
+        QCOMPARE(host.root->property("performed").toList().size(), 1);
+        QCOMPARE(host.root->property("performed").toList().at(0).toList(),
+                 QVariantList({"alpha", "cs-share-sub", QVariantList({file}), "peer"}));
+        QTRY_VERIFY(!invokeBool("subOpen"));
+        QTRY_VERIFY(!invokeBool("shareOpen"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 1);
+
+        // 3. Reopen with Shift, open main Shift Sub, then switch to Ctrl+Shift: Shift Sub closes
+        // automatically, and CtrlShift Sub opens and triggers its target.
+        host.root->setProperty("mods", int(Qt::ShiftModifier));
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "openMenu", Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTRY_COMPARE(around(), QStringList({"Always Main", "Shift Main", "Shift Sub", "Share"}));
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 2);
+        QVERIFY(openSub("", "Shift Sub"));
+        QTRY_VERIFY(invokeBool("subOpen"));
+        QTRY_COMPARE(invokeList("subTitles"), QStringList({"One"}));
+        host.root->setProperty("mods", int(Qt::ControlModifier | Qt::ShiftModifier));
+        QTRY_COMPARE(around(), QStringList({"Always Main", "CtrlShift Main", "CtrlShift Sub", "Share"}));
+        QTRY_VERIFY(!invokeBool("subOpen"));
+        QVERIFY(menu->property("visible").toBool());
+        QVERIFY(openSub("", "CtrlShift Sub"));
+        QTRY_VERIFY(invokeBool("subOpen"));
+        QTRY_COMPARE(invokeList("subTitles"), QStringList({"Two"}));
+        QVERIFY(invokeBool("triggerOpenSubFirst"));
+        const QVariantList performed = host.root->property("performed").toList();
+        QCOMPARE(performed.size(), 2);
+        QCOMPARE(performed.at(1).toList(), QVariantList({"alpha", "cs-sub", QVariantList({file}), "two"}));
+        QTRY_VERIFY(!invokeBool("subOpen"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 2);
+
+        // 4. Reopen with Ctrl+Shift, open Share and its nested submenu, then add Alt
+        // (exact match fails) -> both nested submenu and Share close and Share hides.
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "openMenu", Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTRY_COMPARE(around(), QStringList({"Always Main", "CtrlShift Main", "CtrlShift Sub", "Share"}));
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 3);
+        QVERIFY(invokeBool("openShare"));
+        QTRY_VERIFY(invokeBool("shareOpen"));
+        QVERIFY(openSub("Share", "CtrlShift Share Sub"));
+        QTRY_VERIFY(invokeBool("subOpen"));
+        QTRY_COMPARE(invokeList("subTitles"), QStringList({"Peer"}));
+        host.root->setProperty("mods", int(Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier));
+        QTRY_COMPARE(around(), QStringList({"Always Main"}));
+        QTRY_VERIFY(!invokeBool("subOpen"));
+        QTRY_VERIFY(!invokeBool("shareOpen"));
+        QVERIFY(menu->property("visible").toBool());
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 3);
+
+        // Ctrl alone, Alt+Shift, or Meta+Shift never match ["shift"] or ["ctrl", "shift"].
+        host.root->setProperty("mods", int(Qt::ControlModifier));
+        QTest::qWait(100);
+        QCOMPARE(around(), QStringList({"Always Main"}));
+        host.root->setProperty("mods", int(Qt::AltModifier | Qt::ShiftModifier));
+        QTest::qWait(100);
+        QCOMPARE(around(), QStringList({"Always Main"}));
+        host.root->setProperty("mods", int(Qt::MetaModifier | Qt::ShiftModifier));
+        QTest::qWait(100);
+        QCOMPARE(around(), QStringList({"Always Main"}));
+        QCOMPARE(host.root->property("actionsForCalls").toInt(), 3);
+
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+    }
+
+    void fileMenuShareOrderPreservedAcrossLiveModifierChanges()
+    {
+        QTemporaryDir home, pluginsDir;
+        const QString file = home.filePath("notes.txt");
+        write(file, "x");
+        writePlugin(pluginsDir.path(), "sharetest", R"({
+            "folio": 1,
+            "actions": [
+                {"id": "always-sub", "label": "Always Sub", "menu": "share",
+                 "targets": [{"id": "a", "name": "A"}], "command": ["true"]},
+                {"id": "shift-plain", "label": "Shift Plain", "menu": "share", "modifiers": ["shift"], "command": ["true"]}
+            ]})");
+        Plugins plugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({file}).size(), 2);
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Translator translator(home.filePath("language"), home.path());
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 360; visible: true
+                property int mods: Qt.NoModifier
+                property var trackedShare: null
+                property var trackedSub: null
+                property QtObject backend: QtObject {
+                    property string path: ""
+                    property var details: ({})
+                    property var folder: ({ selectedCount: 0 })
+                }
+                property QtObject fileOps: QtObject {
+                    property string undoName: ""
+                    property bool canPaste: false
+                    function inTrash(p) { return false }
+                    function appsFor(p, m) { return [] }
+                    function canExtract(ps) { return false }
+                    function canBurn(p) { return false }
+                    function burnTargets(p) { return [] }
+                    function canSetExecutable(ps) { return false }
+                    function executable(ps) { return false }
+                    function defaultAppName(m) { return "" }
+                    function shiftHeld() { return (win.mods & Qt.ShiftModifier) !== 0 }
+                    function heldModifiers() { return win.mods }
+                }
+                FileMenu { id: menu; objectName: "fileMenu" }
+                function openMenu(path, folder) {
+                    menu.show({ path: path, name: "notes.txt", isDir: false, mime: "text/plain" }, folder, null, Qt.point(20, 20))
+                }
+                function findSubEntry(parentMenu, title) {
+                    for (let i = 0; i < parentMenu.count; ++i) {
+                        const entry = parentMenu.itemAt(i)
+                        if (entry && entry.visible && entry.subMenu && entry.subMenu.title === title)
+                            return entry
+                    }
+                    return null
+                }
+                function visibleTitles(m) {
+                    const out = []
+                    for (let i = 0; i < m.count; ++i) {
+                        const entry = m.itemAt(i)
+                        if (entry && entry.visible)
+                            out.push(entry.subMenu ? entry.subMenu.title : entry.text)
+                    }
+                    return out
+                }
+                function openShare() {
+                    const entry = findSubEntry(menu, "Share")
+                    trackedShare = entry ? entry.subMenu : null
+                    if (entry)
+                        entry.subMenu.popup(entry, entry.width, 0)
+                    return !!trackedShare && trackedShare.visible
+                }
+                function closeShare() {
+                    if (trackedShare && trackedShare.visible)
+                        trackedShare.close()
+                }
+                function shareOpen() {
+                    return !!trackedShare && trackedShare.visible
+                }
+                function shareEntries() {
+                    return trackedShare && trackedShare.visible ? visibleTitles(trackedShare) : []
+                }
+                function openNestedSub(title) {
+                    const entry = trackedShare && trackedShare.visible ? findSubEntry(trackedShare, title) : null
+                    trackedSub = entry ? entry.subMenu : null
+                    if (entry)
+                        entry.subMenu.popup(entry, entry.width, 0)
+                    return !!trackedSub && trackedSub.visible
+                }
+                function closeNestedSub() {
+                    if (trackedSub && trackedSub.visible)
+                        trackedSub.close()
+                }
+                function nestedOpen() {
+                    return !!trackedSub && trackedSub.visible
+                }
+                function nestedTitles() {
+                    return trackedSub && trackedSub.visible ? visibleTitles(trackedSub) : []
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuShareOrderTest.qml")),
+                 qPrintable(host.lastError));
+
+        auto invokeBool = [&](const char *method) {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), method, Q_RETURN_ARG(QVariant, v));
+            return v.toBool();
+        };
+        auto invokeList = [&](const char *method) {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), method, Q_RETURN_ARG(QVariant, v));
+            return v.toStringList();
+        };
+
+        QObject *menu = host.root->findChild<QObject *>("fileMenu");
+        QVERIFY(menu);
+
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "openMenu", Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QVERIFY(invokeBool("openShare"));
+        QTRY_VERIFY(invokeBool("shareOpen"));
+        QTRY_COMPARE(invokeList("shareEntries"), QStringList({"Always Sub"}));
+
+        // Open nested target submenu, verify its target, and close it before toggling modifiers.
+        QVariant opened;
+        QMetaObject::invokeMethod(host.root.get(), "openNestedSub", Q_RETURN_ARG(QVariant, opened), Q_ARG(QVariant, QString("Always Sub")));
+        QVERIFY(opened.toBool());
+        QTRY_VERIFY(invokeBool("nestedOpen"));
+        QTRY_COMPARE(invokeList("nestedTitles"), QStringList({"A"}));
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "closeNestedSub"));
+        QTRY_VERIFY(!invokeBool("nestedOpen"));
+
+        // Plain Share entry added live must precede existing Share submenus in the open Share menu.
+        host.root->setProperty("mods", int(Qt::ShiftModifier));
+        QTRY_COMPARE(invokeList("shareEntries"), QStringList({"Shift Plain", "Always Sub"}));
+
+        host.root->setProperty("mods", int(Qt::NoModifier));
+        QTRY_COMPARE(invokeList("shareEntries"), QStringList({"Always Sub"}));
+
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "closeShare"));
+        QTRY_VERIFY(!invokeBool("shareOpen"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+    }
+
+    void fileMenuShiftF10ReleaseGateAppliesToModifierPluginActions()
+    {
+        QTemporaryDir home, pluginsDir;
+        QVERIFY(QDir(home.path()).mkdir("files"));
+        const QString alpha = home.filePath("files/alpha.txt");
+        write(alpha, "a");
+        writePlugin(pluginsDir.path(), "gated", R"({
+            "folio": 1,
+            "actions": [
+                {"id": "always", "label": "Always Main", "command": ["true"]},
+                {"id": "shift-main", "label": "Shift Main", "modifiers": ["shift"], "command": ["true"]},
+                {"id": "cs-main", "label": "CtrlShift Main", "modifiers": ["ctrl", "shift"], "command": ["true"]},
+                {"id": "shift-share", "label": "Shift Share", "menu": "share", "modifiers": ["shift"], "command": ["true"]}
+            ]})");
+        Plugins plugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({alpha}).size(), 4);
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps realFileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("realFileOps", &realFileOps);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("places", &places);
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                id: win
+                width: 900; height: 620; visible: true
+                property int mods: Qt.NoModifier
+                property string viewMode: "list"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                property QtObject fileOps: QtObject {
+                    signal renamed(string from, string to)
+                    signal done(string folder, string name)
+                    signal failed(string message)
+                    signal asked()
+                    signal notice(string notice)
+                    signal activateRequested()
+                    signal releasing(string root)
+                    signal drivesChanged()
+                    property string busy: ""
+                    property var clash: ({})
+                    property bool canPaste: false
+                    property string undoName: ""
+                    function shiftHeld() { return (win.mods & Qt.ShiftModifier) !== 0 }
+                    function heldModifiers() { return win.mods }
+                    function inTrash(p) { return realFileOps.inTrash(p) }
+                    function appsFor(p, m) { return realFileOps.appsFor(p, m) }
+                    function canExtract(ps) { return realFileOps.canExtract(ps) }
+                    function canBurn(p) { return realFileOps.canBurn(p) }
+                    function burnTargets(p) { return realFileOps.burnTargets(p) }
+                    function canSetExecutable(ps) { return realFileOps.canSetExecutable(ps) }
+                    function executable(ps) { return realFileOps.executable(ps) }
+                    function defaultAppName(m) { return realFileOps.defaultAppName(m) }
+                }
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+                function menuTitles(menu) {
+                    const out = []
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry && entry.visible) {
+                            const label = entry.subMenu ? entry.subMenu.title : entry.text
+                            if (label) out.push(label)
+                        }
+                    }
+                    return out
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuShiftF10PluginModsTest.qml"), true),
+                 qPrintable(host.lastError));
+
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *pane = host.root->property("paneItem").value<QObject *>();
+        QVERIFY(pane);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+
+        backend.navigate(home.filePath("files"));
+        QTRY_COMPARE(backend.folder()->count(), 1);
+        QTRY_COMPARE(pane->property("current").toMap().value("path").toString(), alpha);
+
+        const auto findMenu = [&]() -> QObject * {
+            for (QObject *child : pane->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("forSelection") >= 0)
+                    return child;
+            return nullptr;
+        };
+        const auto titles = [&](QObject *menu) {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), "menuTitles", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, QVariant::fromValue(menu)));
+            return v.toStringList();
+        };
+
+        // 1. Shift+F10 while Shift is held hides ["shift"] and ["ctrl", "shift"] actions and keeps Trash.
+        window->setProperty("mods", int(Qt::ShiftModifier));
+        QTest::keyClick(window, Qt::Key_F10, Qt::ShiftModifier);
+        QObject *menu = nullptr;
+        QTRY_VERIFY((menu = findMenu()) && menu->property("visible").toBool());
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), true);
+        QVERIFY(titles(menu).contains("Always Main"));
+        QVERIFY(!titles(menu).contains("Shift Main"));
+        QVERIFY(!titles(menu).contains("CtrlShift Main"));
+        QVERIFY(!titles(menu).contains("Share"));
+        QVERIFY(titles(menu).contains("Trash"));
+
+        // Adding Ctrl while initial Shift is still held must stay gated.
+        window->setProperty("mods", int(Qt::ControlModifier | Qt::ShiftModifier));
+        QTest::qWait(120);
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), true);
+        QVERIFY(!titles(menu).contains("Shift Main"));
+        QVERIFY(!titles(menu).contains("CtrlShift Main"));
+        QVERIFY(!titles(menu).contains("Share"));
+        QVERIFY(titles(menu).contains("Trash"));
+
+        // 2. Releasing Shift clears the gate; pressing Shift reveals Shift actions + Share + Delete….
+        window->setProperty("mods", int(Qt::NoModifier));
+        QTRY_COMPARE(menu->property("waitingForShiftRelease").toBool(), false);
+        QVERIFY(!titles(menu).contains("Shift Main"));
+        QVERIFY(titles(menu).contains("Trash"));
+
+        window->setProperty("mods", int(Qt::ShiftModifier));
+        QTRY_VERIFY(titles(menu).contains("Shift Main"));
+        QVERIFY(titles(menu).contains("Share"));
+        QVERIFY(!titles(menu).contains("CtrlShift Main"));
+        QVERIFY(titles(menu).contains("Delete…"));
+
+        // 3. Switching to Ctrl+Shift swaps to CtrlShift Main and hides Shift-only actions and Share.
+        window->setProperty("mods", int(Qt::ControlModifier | Qt::ShiftModifier));
+        QTRY_VERIFY(titles(menu).contains("CtrlShift Main"));
+        QVERIFY(!titles(menu).contains("Shift Main"));
+        QVERIFY(!titles(menu).contains("Share"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // 4. Direct right-click with Ctrl+Shift held reveals CtrlShift Main immediately.
+        const QVariantMap itemMap{{"path", alpha}, {"name", "alpha.txt"}, {"isDir", false}};
+        QVERIFY(QMetaObject::invokeMethod(pane, "showFileMenu",
+                                          Q_ARG(QVariant, itemMap),
+                                          Q_ARG(QVariant, home.filePath("files")),
+                                          Q_ARG(QVariant, QVariant::fromValue<QObject *>(nullptr)),
+                                          Q_ARG(QVariant, QPointF(20, 20)),
+                                          Q_ARG(QVariant, false)));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("waitingForShiftRelease").toBool(), false);
+        QVERIFY(titles(menu).contains("CtrlShift Main"));
+        QVERIFY(!titles(menu).contains("Shift Main"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+    }
+
+    void fileMenuNavigatesAndTriggersCtrlShiftActionsByKeyboard()
+    {
+        QTemporaryDir home, pluginsDir;
+        const QString file = home.filePath("notes.txt");
+        write(file, "x");
+        writePlugin(pluginsDir.path(), "alpha", R"({
+            "folio": 1,
+            "actions": [
+                {"id": "always", "label": "Always Main", "command": ["true"]},
+                {"id": "cs-main", "label": "CtrlShift Main", "modifiers": ["ctrl", "shift"], "command": ["true"]},
+                {"id": "cs-share-plain", "label": "CtrlShift Share Plain", "menu": "share",
+                 "modifiers": ["ctrl", "shift"], "command": ["true"]},
+                {"id": "cs-share-sub", "label": "CtrlShift Share Sub", "menu": "share",
+                 "modifiers": ["ctrl", "shift"],
+                 "targets": [{"id": "peer1", "name": "Peer 1"}, {"id": "peer2", "name": "Peer 2"}],
+                 "command": ["true"]}
+            ]})");
+        Plugins plugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({file}).size(), 4);
+
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Translator translator(home.filePath("language"), home.path());
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 640; height: 640; visible: true
+                property int mods: Qt.NoModifier
+                property var performed: []
+                property QtObject backend: QtObject {
+                    property string path: ""
+                    property var details: ({})
+                    property var folder: ({ selectedCount: 0 })
+                    function perform(plugin, id, paths, target) {
+                        win.performed = win.performed.concat([[plugin, id, paths, target || ""]])
+                    }
+                }
+                property QtObject fileOps: QtObject {
+                    property string undoName: ""
+                    property bool canPaste: false
+                    function inTrash(p) { return false }
+                    function appsFor(p, m) { return [] }
+                    function canExtract(ps) { return false }
+                    function canBurn(p) { return false }
+                    function burnTargets(p) { return [] }
+                    function canSetExecutable(ps) { return false }
+                    function executable(ps) { return false }
+                    function defaultAppName(m) { return "" }
+                    function shiftHeld() { return (win.mods & Qt.ShiftModifier) !== 0 }
+                    function heldModifiers() { return win.mods }
+                }
+                FileMenu { id: menu; objectName: "fileMenu" }
+                function openMenu(path, folder) {
+                    menu.show({ path: path, name: "notes.txt", isDir: false, mime: "text/plain" }, folder, null, Qt.point(20, 20))
+                }
+                function currentLabel(m) {
+                    if (!m || m.currentIndex < 0)
+                        return ""
+                    const entry = m.itemAt(m.currentIndex)
+                    if (!entry)
+                        return ""
+                    return entry.subMenu ? entry.subMenu.title : entry.text
+                }
+                function findSubMenu(parentMenu, title) {
+                    if (!parentMenu)
+                        return null
+                    for (let i = 0; i < parentMenu.count; ++i) {
+                        const entry = parentMenu.itemAt(i)
+                        if (entry && entry.subMenu && entry.subMenu.title === title)
+                            return entry.subMenu
+                    }
+                    return null
+                }
+                function shareMenu() { return findSubMenu(menu, "Share") }
+                function shareTargetMenu() { return findSubMenu(shareMenu(), "CtrlShift Share Sub") }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuCtrlShiftKeyboardTest.qml"), true),
+                 qPrintable(host.lastError));
+
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        QObject *menu = host.root->findChild<QObject *>("fileMenu");
+        QVERIFY(menu);
+
+        auto currentLabel = [&](QObject *m) {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), "currentLabel", Q_RETURN_ARG(QVariant, v),
+                                      Q_ARG(QVariant, QVariant::fromValue(m)));
+            return v.toString();
+        };
+        auto getSub = [&](const char *method) -> QObject * {
+            QVariant v;
+            QMetaObject::invokeMethod(host.root.get(), method, Q_RETURN_ARG(QVariant, v));
+            return v.value<QObject *>();
+        };
+        const Qt::KeyboardModifiers ctrlShift = Qt::ControlModifier | Qt::ShiftModifier;
+        // Send Key_Down with Alt directly: QTest::keyClick(..., AltModifier) first sends a
+        // standalone Key_Alt press, which QQuickMenu treats as a menu-dismiss key on Linux.
+        auto sendKey = [&](Qt::Key key, Qt::KeyboardModifiers mods) {
+            QKeyEvent press(QEvent::KeyPress, key, mods);
+            QGuiApplication::sendEvent(window, &press);
+            QKeyEvent release(QEvent::KeyRelease, key, mods);
+            QGuiApplication::sendEvent(window, &release);
+        };
+
+        // 1. Hold Ctrl+Shift: plain Ctrl, Alt, Meta, Ctrl+Shift+Alt, and Ctrl+Shift+Meta arrows
+        // stay blocked, while exact Ctrl+Shift Up/Down navigates to CtrlShift Main and
+        // Ctrl+Shift+Return triggers it.
+        host.root->setProperty("mods", int(ctrlShift));
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "openMenu", Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QVERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        sendKey(Qt::Key_Down, Qt::AltModifier);
+        QVERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Down, Qt::MetaModifier);
+        QVERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        sendKey(Qt::Key_Down, ctrlShift | Qt::AltModifier);
+        QVERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Down, ctrlShift | Qt::MetaModifier);
+        QVERIFY(menu->property("visible").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+
+        QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        const int firstIdx = menu->property("currentIndex").toInt();
+        QVERIFY(firstIdx >= 0);
+        // Plain Ctrl arrows stay blocked after an item has focus.
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(menu->property("currentIndex").toInt(), firstIdx);
+        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QCOMPARE(menu->property("currentIndex").toInt(), firstIdx);
+
+        const int count = menu->property("count").toInt();
+        for (int i = 0; i < count && currentLabel(menu) != QStringLiteral("CtrlShift Main"); ++i)
+            QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        QCOMPARE(currentLabel(menu), QStringLiteral("CtrlShift Main"));
+
+        // Verify Ctrl+Shift+Up steps back and Ctrl+Shift+Down returns to CtrlShift Main.
+        QTest::keyClick(window, Qt::Key_Up, ctrlShift);
+        QVERIFY(currentLabel(menu) != QStringLiteral("CtrlShift Main"));
+        QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        QCOMPARE(currentLabel(menu), QStringLiteral("CtrlShift Main"));
+
+        QTest::keyClick(window, Qt::Key_Return, ctrlShift);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(host.root->property("performed").toList().size(), 1);
+        QCOMPARE(host.root->property("performed").toList().at(0).toList(),
+                 QVariantList({"alpha", "cs-main", QVariantList({file}), ""}));
+
+        // 2. Reopen with Ctrl+Shift, navigate to Share -> CtrlShift Share Sub -> Peer 2 using
+        // real Ctrl+Shift arrow/Right/Left/Return events and trigger it.
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "openMenu", Q_ARG(QVariant, file), Q_ARG(QVariant, home.path())));
+        QTRY_VERIFY(menu->property("visible").toBool());
+        for (int i = 0; i < menu->property("count").toInt() && currentLabel(menu) != QStringLiteral("Share"); ++i)
+            QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        QCOMPARE(currentLabel(menu), QStringLiteral("Share"));
+
+        QTest::keyClick(window, Qt::Key_Right, ctrlShift);
+        QObject *share = getSub("shareMenu");
+        QVERIFY(share);
+        QTRY_VERIFY(share->property("visible").toBool());
+        QCOMPARE(currentLabel(share), QStringLiteral("CtrlShift Share Plain"));
+
+        // Plain Ctrl+Down stays blocked in Share; exact Ctrl+Shift+Down/Up steps through Share entries.
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(currentLabel(share), QStringLiteral("CtrlShift Share Plain"));
+        QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        QCOMPARE(currentLabel(share), QStringLiteral("CtrlShift Share Sub"));
+        QTest::keyClick(window, Qt::Key_Up, ctrlShift);
+        QCOMPARE(currentLabel(share), QStringLiteral("CtrlShift Share Plain"));
+        QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        QCOMPARE(currentLabel(share), QStringLiteral("CtrlShift Share Sub"));
+
+        QTest::keyClick(window, Qt::Key_Right, ctrlShift);
+        QObject *targets = getSub("shareTargetMenu");
+        QVERIFY(targets);
+        QTRY_VERIFY(targets->property("visible").toBool());
+        QCOMPARE(currentLabel(targets), QStringLiteral("Peer 1"));
+
+        // Plain Ctrl+Down stays blocked in ActionSubMenu; Ctrl+Shift+Down moves to Peer 2,
+        // Ctrl+Shift+Left closes back to Share, and reopening + Ctrl+Shift+Return triggers Peer 2.
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(currentLabel(targets), QStringLiteral("Peer 1"));
+        QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        QCOMPARE(currentLabel(targets), QStringLiteral("Peer 2"));
+
+        QTest::keyClick(window, Qt::Key_Left, ctrlShift);
+        QTRY_VERIFY(!targets->property("visible").toBool());
+        QVERIFY(share->property("visible").toBool());
+
+        QTest::keyClick(window, Qt::Key_Right, ctrlShift);
+        QTRY_VERIFY(targets->property("visible").toBool());
+        QCOMPARE(currentLabel(targets), QStringLiteral("Peer 1"));
+        QTest::keyClick(window, Qt::Key_Down, ctrlShift);
+        QCOMPARE(currentLabel(targets), QStringLiteral("Peer 2"));
+        QTest::keyClick(window, Qt::Key_Return, ctrlShift);
+        QTRY_VERIFY(!targets->property("visible").toBool());
+        QTRY_VERIFY(!share->property("visible").toBool());
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        const QVariantList performed = host.root->property("performed").toList();
+        QCOMPARE(performed.size(), 2);
+        QCOMPARE(performed.at(1).toList(), QVariantList({"alpha", "cs-share-sub", QVariantList({file}), "peer2"}));
     }
 };
 

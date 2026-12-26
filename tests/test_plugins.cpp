@@ -1815,6 +1815,64 @@ private slots:
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
     }
+
+    void pluginActionModifiersParseAndExposeSnapshot()
+    {
+        QString error;
+        const auto manifest = Plugins::parseManifest(R"({
+            "folio": 1,
+            "actions": [
+                {"id": "plain", "label": "Plain", "command": ["true"]},
+                {"id": "shift", "label": "Shift", "modifiers": ["shift"], "command": ["true"]},
+                {"id": "ctrl-shift", "label": "Ctrl Shift", "modifiers": ["ctrl", "shift"], "command": ["true"]},
+                {"id": "rev", "label": "Reversed", "modifiers": ["shift", "ctrl"], "menu": "share",
+                 "targets": [{"id": "t1", "name": "Target 1"}], "command": ["true"]}
+            ]})", &error);
+        QVERIFY2(manifest, qPrintable(error));
+        QCOMPARE(manifest->actions.size(), 4);
+        QVERIFY(manifest->actions[0].modifiers.isEmpty());
+        QCOMPARE(manifest->actions[1].modifiers, QStringList({"shift"}));
+        QCOMPARE(manifest->actions[2].modifiers, QStringList({"ctrl", "shift"}));
+        QCOMPARE(manifest->actions[3].modifiers, QStringList({"ctrl", "shift"}));
+
+        for (const char *broken : {
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": [], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": ["ctrl"], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": ["alt"], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": ["meta"], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": ["Shift"], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": ["shift", "shift"], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": ["ctrl", "shift", "ctrl"], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": ["ctrl", "alt", "shift"], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": "shift", "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": null, "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": [1], "command": ["true"]}]})",
+                 R"({"folio": 1, "actions": [{"id": "a", "label": "A", "modifiers": [""], "command": ["true"]}]})"}) {
+            error.clear();
+            QVERIFY2(!Plugins::parseManifest(broken, &error), broken);
+            QVERIFY2(!error.isEmpty(), broken);
+        }
+
+        // actionsFor() returns the full path-matching snapshot with optional modifiers on plain and submenu entries.
+        QTemporaryDir folder, files;
+        const QString note = files.filePath("note.txt");
+        write(note, "x");
+        writePlugin(folder.path(), "mods", R"({
+            "folio": 1,
+            "actions": [
+                {"id": "plain", "label": "Plain", "command": ["true"]},
+                {"id": "shift", "label": "Shift", "modifiers": ["shift"], "command": ["true"]},
+                {"id": "sub", "label": "Sub", "menu": "share", "modifiers": ["ctrl", "shift"],
+                 "targets": [{"id": "t1", "name": "Target 1"}], "command": ["true"]}
+            ]})");
+        Plugins plugins("en", {folder.path()}, files.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.actionsFor({note}).size(), 3);
+        const QVariantList list = plugins.actionsFor({note});
+        QVERIFY(!list[0].toMap().contains("modifiers"));
+        QCOMPARE(list[1].toMap().value("modifiers").toStringList(), QStringList({"shift"}));
+        QCOMPARE(list[2].toMap().value("modifiers").toStringList(), QStringList({"ctrl", "shift"}));
+        QCOMPARE(list[2].toMap().value("menu").toString(), QStringLiteral("share"));
+    }
 };
 
 QTEST_MAIN(PluginsTests)

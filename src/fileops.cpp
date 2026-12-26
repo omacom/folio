@@ -183,7 +183,12 @@ bool FileOps::isCut(const QString &path) const {
 }
 
 bool FileOps::shiftHeld() {
-    return QGuiApplication::queryKeyboardModifiers() & Qt::ShiftModifier;
+    return heldModifiers() & Qt::ShiftModifier;
+}
+
+int FileOps::heldModifiers() {
+    return int(QGuiApplication::queryKeyboardModifiers()
+               & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
 }
 
 void FileOps::copy(const QStringList &paths) {

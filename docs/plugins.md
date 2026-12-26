@@ -438,6 +438,7 @@ and `FOLIO_TARGET_NAME`.
 | `types` | Types the selection must be of, every item of it, as MIME types: `application/pdf`, or `image/*` for every kind of picture. A type takes the types that are kinds of it, so `text/plain` takes source code too, and a folder is `inode/directory`. Folio tells a file's type by its name. |
 | `files` | `true` when the entry can't take folders: it doesn't show while a folder is selected. |
 | `single` | `true` when the entry takes one item: it doesn't show for several. |
+| `modifiers` | Optional modifier keys that must be held for the entry to show: `["shift"]` or `["ctrl", "shift"]` (exact match). Leave it out to always show the entry. Pressing or releasing modifiers updates an open menu live, including Share and submenus; opening the menu with Shift+F10 ignores that Shift until it is released and pressed again. |
 | `busy` | What the status bar says while it runs; `%1` is the chosen target's name in a submenu, or the first file's name. Translated. |
 | `detach` | `true` to start it and not wait (see [Running commands](#running-commands)). |
 
