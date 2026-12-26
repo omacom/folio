@@ -144,6 +144,7 @@ Row {
         onLoaded: {
             item.orders = Qt.binding(() => buttons.pane.sortOrders)
             item.target = Qt.binding(() => buttons.pane.paneBackend)
+            item.listView = Qt.binding(() => buttons.pane.viewMode === "list")
             // A press on the button it opens under is left to the button's
             // click, which closes it.
             item.closePolicy = Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
