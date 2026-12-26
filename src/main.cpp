@@ -249,6 +249,8 @@ static int preview(QGuiApplication &app) {
     // The system's fixed-width font (Omarchy's pick) and its size, followed
     // live: Folio's own font.
     theme.followSystemFont();
+    // Scroll bars stay up where the desktop turns overlay scrolling off.
+    theme.followSystemScrolling();
     Thumbnails thumbnails;
     Previewer previewer;
     previewer.start(path, showHidden, sort, foldersFirst);
@@ -284,6 +286,8 @@ struct Session {
         // re-evaluated when the Omarchy language changes.
         QCoreApplication::installTranslator(&translator);
         theme.followSystemFont();
+        // Scroll bars stay up where the desktop turns overlay scrolling off.
+        theme.followSystemScrolling();
         // Plugins' text follows the language too.
         QObject::connect(&translator, &Translator::changed, &plugins, [this] { plugins.setLanguage(translator.language()); });
         QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
