@@ -8252,6 +8252,18 @@ private slots:
         pinRow->parentItem()->ensurePolished();
         QQuickItem *dismissBtn = findChildProp(pinRow, "glyph", QStringLiteral("close"));
         QVERIFY(dismissBtn);
+        // The new pin row's geometry is assigned on a later layout pass; wait
+        // for it to stop moving before using its position for the pointer,
+        // or the click below lands where the row used to be.
+        QPointF dismissOrigin;
+        bool haveOrigin = false;
+        QTRY_VERIFY(([&] {
+            const QPointF origin = dismissBtn->mapToScene(QPointF(0, 0));
+            const bool stable = haveOrigin && origin == dismissOrigin;
+            dismissOrigin = origin;
+            haveOrigin = true;
+            return stable;
+        }()));
         const QPoint dismissPt = dismissBtn->mapToScene(QPointF(dismissBtn->width() / 2, dismissBtn->height() / 2)).toPoint();
         QTest::mouseMove(f.window, dismissPt);
         QTRY_VERIFY(dismissBtn->isVisible());
