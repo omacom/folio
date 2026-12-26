@@ -2766,6 +2766,129 @@ private slots:
         QTRY_COMPARE(columns->property("columnWidth").toInt(), 280);
     }
 
+    void pastedFilesAreAllSelected_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("grid") << QString("grid");
+        QTest::newRow("list") << QString("list");
+        QTest::newRow("columns") << QString("columns");
+    }
+
+    // Pasting several files selects every one of them, not only the first.
+    void pastedFilesAreAllSelected()
+    {
+        QFETCH(QString, viewMode);
+        QTemporaryDir home, plugins, from;
+        QDir(home.path()).mkpath("files/alpha");
+        for (const char *name : {"a.txt", "m.txt", "z.txt"})
+            write(home.filePath(QString("files/") + name), "x");
+        for (const char *name : {"b.txt", "n.txt", "y.txt"})
+            write(from.filePath(name), "x");
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        Plugins bundled("en", {plugins.path()}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &bundled);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", &places);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 900; height: 620; visible: true
+                property string viewMode: "grid"
+                property real zoom: 1
+                property bool split: false
+                property bool helpVisible: false
+                property var activePane: null
+                function raise() {}
+                function requestActivate() {}
+                FolderPane { id: pane; anchors.fill: parent; focus: true }
+                Component.onCompleted: activePane = pane
+                readonly property var paneItem: pane
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PasteSelectionTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        root->setProperty("viewMode", viewMode);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *pane = root->property("paneItem").value<QObject *>();
+        QVERIFY(pane);
+        QVERIFY(QMetaObject::invokeMethod(pane, "focusView"));
+        FolderModel *folder = backend.folder();
+        const QString files = home.filePath("files");
+        backend.navigate(files);
+        QTRY_COMPARE(folder->count(), 4);
+        const auto cursor = [&] { return pane->property("current").toMap().value("path").toString(); };
+        const auto in = [](const QString &dir, const QStringList &names) {
+            QStringList paths;
+            for (const QString &name : names)
+                paths << dir + "/" + name;
+            return paths;
+        };
+
+        // Not listed yet: selected once the folder has been read again, with
+        // the cursor on the topmost, whatever order they were copied in.
+        fileOps.copy(in(from.path(), {"y.txt", "b.txt", "n.txt"}));
+        fileOps.paste(files);
+        QTRY_COMPARE(folder->selectedPaths(), in(files, {"b.txt", "n.txt", "y.txt"}));
+        QCOMPARE(cursor(), files + "/b.txt");
+
+        // The re-read the paste itself sets off leaves them selected.
+        QTest::qWait(400);
+        QTRY_VERIFY(!folder->loading());
+        QCOMPARE(folder->selectedPaths(), in(files, {"b.txt", "n.txt", "y.txt"}));
+
+        // All listed already: selected at once.
+        emit fileOps.done(files, {"z.txt", "a.txt"});
+        QCOMPARE(folder->selectedPaths(), in(files, {"a.txt", "z.txt"}));
+        QCOMPARE(cursor(), files + "/a.txt");
+
+        // Only some of them listed so far: all are selected, and a name
+        // that's never listed (a hidden file) doesn't get in the way, or
+        // take the selection back at a later reading.
+        write(files + "/late.txt", "x");
+        write(files + "/.hidden", "x");
+        emit fileOps.done(files, {"m.txt", "late.txt", ".hidden"});
+        QTRY_COMPARE(folder->selectedPaths(), in(files, {"late.txt", "m.txt"}));
+        folder->selectOnly(folder->indexOf("z.txt"));
+        QSignalSpy loaded(folder, &FolderModel::loaded);
+        folder->reload();
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(folder->selectedPaths(), in(files, {"z.txt"}));
+
+        // Into a folder that isn't opened in place: the selection stays.
+        QSignalSpy done(&fileOps, &FileOps::done);
+        fileOps.paste(files + "/alpha");
+        QTRY_COMPARE(done.count(), 1);
+        QTest::qWait(400);
+        QTRY_VERIFY(!folder->loading());
+        QCOMPARE(folder->selectedPaths(), in(files, {"z.txt"}));
+
+        // Into one that is, in the list's tree: selected there.
+        if (viewMode != "list")
+            return;
+        QVERIFY(QDir(files + "/alpha").removeRecursively());
+        QVERIFY(QDir(files).mkdir("alpha"));
+        QTRY_VERIFY(folder->indexOf("alpha") >= 0);
+        folder->setExpanded(folder->indexOf("alpha"), true);
+        QTRY_VERIFY(folder->isExpanded(folder->indexOf("alpha")));
+        fileOps.paste(files + "/alpha");
+        QTRY_COMPARE(folder->selectedPaths(), in(files + "/alpha", {"b.txt", "n.txt", "y.txt"}));
+        QCOMPARE(cursor(), files + "/alpha/b.txt");
+    }
+
     void listKeepsARenamedNestedItemSelected()
     {
         QTemporaryDir home, plugins;
@@ -7995,7 +8118,7 @@ private slots:
         QTRY_COMPARE(root->property("cursor").toInt(), 0);
 
         // 14. Same-folder showFolder() clears any queued pending item selection.
-        backend.expectSelection(QStringLiteral("leaf.txt"));
+        backend.expectSelection({QStringLiteral("leaf.txt")});
         backend.showFolder(dirC);
         QCOMPARE(backend.takeSelection(), QString());
 
