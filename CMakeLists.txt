@@ -111,6 +111,7 @@ if(BUILD_TESTING)
   endfunction()
 
   folio_add_test(NAME test_fileops SOURCES tests/test_fileops.cpp)
+  add_dependencies(test_fileops folio)
   folio_add_test(NAME test_ui SOURCES tests/test_ui.cpp)
   folio_add_test(NAME test_media SOURCES tests/test_media.cpp)
   folio_add_test(NAME test_places_disks SOURCES tests/test_places_disks.cpp)

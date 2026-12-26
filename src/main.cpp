@@ -1,5 +1,6 @@
 // folio — Omarchy's file manager: airy, keyboard-first, and following the theme.
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
@@ -26,6 +27,7 @@
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
+#include "restorecli.h"
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"
@@ -42,11 +44,12 @@ static void printUsage(FILE *out) {
     fprintf(out,
             "usage: folio [PATH|URI]\n"
             "       %s\n"
+            "       %s\n"
             "       folio chooser\n"
             "\n"
             "Options:\n"
             "  -h, --help    Show this help and exit\n",
-            kPreviewSynopsis);
+            kPreviewSynopsis, RestoreCli::synopsis);
 }
 
 static bool isOption(const QString &arg) {
@@ -78,19 +81,21 @@ static bool isQtPass2Valued(const char *name) {
 struct PreQtArgs {
     int helpExit = -1;
     bool chooser = false;
+    int restoreArgIndex = -1;
     std::vector<char *> chooserArgv;
 };
 
 // Single pre-Qt scan mirroring Qt's Pass 1 (`createPlatformIntegration`) and
-// Pass 2 (`processCommandLine`): handles `-h`/`--help` before constructing
-// QGuiApplication (so help works without a display server) and detects
-// `folio chooser` while stripping explicit `-platformtheme` flags for it.
+// Pass 2 (`processCommandLine`): handles `-h`/`--help` and headless
+// `folio restore` before constructing QGuiApplication (so both work without a
+// display server), and detects `folio chooser` while stripping explicit
+// `-platformtheme` flags for it.
 static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
     PreQtArgs result;
-    std::vector<char *> pass2;
+    std::vector<int> pass2;
     pass2.reserve(size_t(argc));
     result.chooserArgv.reserve(size_t(argc) + 1);
-    pass2.push_back(argv[0]);
+    pass2.push_back(0);
     result.chooserArgv.push_back(argv[0]);
 
     // Pass 1 runs over all of argv, even after `--`. Strip all Pass-1 flags
@@ -111,7 +116,7 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
                 continue;
             }
         }
-        pass2.push_back(argv[i]);
+        pass2.push_back(i);
         result.chooserArgv.push_back(argv[i]);
     }
 
@@ -119,9 +124,10 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
     bool hasSubcommand = false;
     bool isPreview = false;
     for (size_t i = 1; i < pass2.size(); ++i) {
-        if (qstrcmp(pass2[i], "--") == 0)
+        const char *arg = argv[pass2[i]];
+        if (qstrcmp(arg, "--") == 0)
             break;
-        if (const char *name = flagName(pass2[i])) {
+        if (const char *name = flagName(arg)) {
             if (isQtPass2Valued(name)) {
                 ++i;
                 continue;
@@ -133,18 +139,22 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
         if (!hasSubcommand) {
             hasSubcommand = true;
-            isPreview = qstrcmp(pass2[i], "preview") == 0;
-            result.chooser = qstrcmp(pass2[i], "chooser") == 0;
+            if (qstrcmp(arg, "restore") == 0) {
+                result.restoreArgIndex = pass2[i] + 1;
+                return result;
+            }
+            isPreview = qstrcmp(arg, "preview") == 0;
+            result.chooser = qstrcmp(arg, "chooser") == 0;
             if (isPreview || result.chooser)
                 continue;
         }
-        if (qstrcmp(pass2[i], "-h") == 0 || qstrcmp(pass2[i], "--help") == 0) {
+        if (qstrcmp(arg, "-h") == 0 || qstrcmp(arg, "--help") == 0) {
             isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
             result.helpExit = 0;
             return result;
         }
-        if (isPreview && qstrcmp(pass2[i], "--sort") == 0) {
-            if (i + 1 < pass2.size() && qstrcmp(pass2[i + 1], "--") != 0)
+        if (isPreview && qstrcmp(arg, "--sort") == 0) {
+            if (i + 1 < pass2.size() && qstrcmp(argv[pass2[i + 1]], "--") != 0)
                 ++i;
         }
     }
@@ -305,6 +315,18 @@ int main(int argc, char *argv[]) {
     PreQtArgs preQt = parsePreQtArgs(argc, argv);
     if (preQt.helpExit >= 0)
         return preQt.helpExit;
+    if (preQt.restoreArgIndex >= 0) {
+        int coreArgc = 1;
+        char *coreArgv[] = {argv[0], nullptr};
+        QCoreApplication app(coreArgc, coreArgv);
+        app.setApplicationName("folio");
+        app.setOrganizationName("folio");
+        QStringList restoreArgs;
+        restoreArgs.reserve(argc - preQt.restoreArgIndex);
+        for (int i = preQt.restoreArgIndex; i < argc; ++i)
+            restoreArgs << QString::fromLocal8Bit(argv[i]);
+        return RestoreCli::run(restoreArgs);
+    }
 
     // Folio sets its own style, fonts and colors; the session's platform theme
     // (qtengine on Omarchy) would only add KF6 libraries and a portal read.
