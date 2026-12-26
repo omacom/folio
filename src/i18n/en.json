@@ -134,6 +134,7 @@
   "Couldn't extract %1: %2": "Couldn't extract %1: %2",
   "Couldn't extract %1: it would put files outside its folder.": "Couldn't extract %1: it would put files outside its folder.",
   "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.": "Couldn't extract %1: it's damaged, or isn't an archive Folio can read.",
+  "Couldn't extract %1: it's protected by a password, which needs 7z, from the 7zip package.": "Couldn't extract %1: it's protected by a password, which needs 7z, from the 7zip package.",
   "Couldn't extract %1: it's protected by a password.": "Couldn't extract %1: it's protected by a password.",
   "Couldn't format %1. %2": "Couldn't format %1. %2",
   "Couldn't import pins to %1.": "Couldn't import pins to %1.",
@@ -456,6 +457,7 @@
   "Take out of the queue": "Take out of the queue",
   "Target": "Target",
   "That drive is gone.": "That drive is gone.",
+  "That password is wrong, or the archive is damaged.": "That password is wrong, or the archive is damaged.",
   "The drive couldn't be opened.": "The drive couldn't be opened.",
   "The drive is gone.": "The drive is gone.",
   "The drive stopped taking data (%1).": "The drive stopped taking data (%1).",
@@ -535,5 +537,6 @@
   "type a name": "type a name",
   "unknown error": "unknown error",
   "unsupported security scheme": "unsupported security scheme",
-  "“%1” already exists in %2.": "“%1” already exists in %2."
+  "“%1” already exists in %2.": "“%1” already exists in %2.",
+  "“%1” is protected by a password.": "“%1” is protected by a password."
 }

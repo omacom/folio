@@ -32,6 +32,15 @@ static int lastWindowClosed()
     return QCoreApplication::exec();
 }
 
+// An encrypted .rar of two empty files, file1.txt and file2.txt, whose
+// password is "password": nothing that may be shipped can make one.
+static const QByteArray lockedRar =
+    "UmFyIRoHAM+QcwAADQAAAAAAAADSmXoAgCMAFgAAAAsAAAADvFDsdQAAAAAdMwMAAAAAAENNVAwAi+zL9lbBSCmPAOW/5v/w"
+    "0Gtqdnpt1nQklDMAEAAAAAAAAAADAAAAAGxQYj0dMwkApIEAAGZpbGUxLnR4dLMOLwEQH2W9AMDh8N4nMZ14bG1Nam0XgByn"
+    "QZl6EIAjABYAAAALAAAAA0g/bxAAAAAAHTMDAAAAAIBDTVQMAIvsy/Y2kFYseA8mb83/7NSLl8K9FLx0JJQzABAAAAAAAAAA"
+    "AwAAAABsUGI9HTMJAKSBAABmaWxlMi50eHSzDi8BEB9lvQDA4fDeJzGdeGxtTWptF4Acp3ygehCAIwAWAAAACwAAAAOmkNoC"
+    "AAAAAB0zAwAAAACAQ01UEBDL7Inkc0FIsM/ZJxfi/uuBj1cq9MQ9ewBABwA=";
+
 class FileOpsTests : public FolioTestBase {
     Q_OBJECT
 
@@ -4492,7 +4501,8 @@ private slots:
 
     void extractSaysWhenItCant()
     {
-        // A password, or a damaged archive, is said as such.
+        // A damaged archive is said as such, and so is a password with no
+        // pane left to ask for it.
         if (QStandardPaths::findExecutable("bsdtar").isEmpty())
             QSKIP("Extracting needs bsdtar.");
         QTemporaryDir dir;
@@ -4508,13 +4518,88 @@ private slots:
         write(dir.filePath("broken.zip"), QByteArray(300, 'x'));
         FileOps ops;
         QSignalSpy failed(&ops, &FileOps::failed);
-        ops.extract({dir.filePath("locked.zip"), dir.filePath("broken.zip")});
-        QVERIFY(failed.wait(5000));
-        QCOMPARE(failed.first().first().toString(),
-                 QString("Couldn't extract locked.zip: it's protected by a password. "
-                         "Couldn't extract broken.zip: it's damaged, or isn't an archive Folio can read."));
-        QTRY_VERIFY(ops.busy().isEmpty());
+        QPointer<FileOps> closed = new FileOps;
+        QSignalSpy closedFailed(closed.data(), &FileOps::failed);
+        closed->extract({dir.filePath("locked.zip"), dir.filePath("broken.zip")});
+        closed->deleteWhenDone();
+        QVERIFY(closedFailed.wait(5000));
+        QCOMPARE(closedFailed.first().first().toString(),
+                 QString(QStandardPaths::findExecutable("7z").isEmpty()
+                             ? "Couldn't extract locked.zip: it's protected by a password, which needs 7z, from the 7zip package. "
+                             : "Couldn't extract locked.zip: it's protected by a password. ")
+                     + "Couldn't extract broken.zip: it's damaged, or isn't an archive Folio can read.");
+        QTRY_VERIFY(!closed);
         QCOMPARE(everything(dir.path()), QStringList({"broken.zip", "locked.zip"}));
+    }
+
+    void extractAsksForThePassword_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<QStringList>("options");
+        QTest::newRow("zip") << "zip" << QStringList{"-mem=AES256"};
+        QTest::newRow("7z") << "7z" << QStringList{};
+        QTest::newRow("7z, names hidden") << "7z" << QStringList{"-mhe=on"};
+        QTest::newRow("rar") << "rar" << QStringList{};
+    }
+
+    void extractAsksForThePassword()
+    {
+        // The password is asked for, again after a wrong one, and tried on
+        // the next archive without asking; cancelling leaves nothing.
+        QFETCH(QString, kind);
+        QFETCH(QStringList, options);
+        if (QStandardPaths::findExecutable("7z").isEmpty() || QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Archives with a password need 7z and bsdtar.");
+        QTemporaryDir dir;
+        const QString one = "one." + kind, two = "two." + kind;
+        const QStringList inside = kind == "rar" ? QStringList{"file1.txt", "file2.txt"} : QStringList{"a.txt", "b.txt"};
+        if (kind == "rar") {
+            write(dir.filePath(one), QByteArray::fromBase64(lockedRar));
+            write(dir.filePath(two), QByteArray::fromBase64(lockedRar));
+        } else {
+            QTemporaryDir source;
+            write(source.filePath("a.txt"), "first");
+            write(source.filePath("b.txt"), "second");
+            for (const QString &name : {one, two})
+                QCOMPARE(QProcess::execute("7z", QStringList{"a", "-bso0", "-ppassword"} + options
+                                                     + QStringList{dir.filePath(name), source.filePath("a.txt"),
+                                                                   source.filePath("b.txt")}), 0);
+        }
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed), asked(&ops, &FileOps::lockedArchiveChanged);
+        ops.extract({dir.filePath(one)});
+        QTRY_COMPARE(ops.lockedArchive(), QVariantMap({{"name", one}, {"wrong", false}}));
+        ops.cancel();
+        QVERIFY(ops.lockedArchive().isEmpty());
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(everything(dir.path()), QStringList({one, two}));
+
+        ops.extract({dir.filePath(one), dir.filePath(two)});
+        QTRY_COMPARE(ops.lockedArchive().value("name").toString(), one);
+        ops.answerPassword("wrong");
+        QTRY_COMPARE(ops.lockedArchive(), QVariantMap({{"name", one}, {"wrong", true}}));
+        asked.clear();
+        ops.answerPassword("password");
+        QTRY_VERIFY(ops.busy().isEmpty() && QFileInfo::exists(dir.filePath("two")));
+        QCOMPARE(asked.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        for (const QString &folder : {"one", "two"})
+            QCOMPARE(QDir(dir.filePath(folder)).entryList(QDir::Files, QDir::Name), inside);
+        if (kind != "rar")
+            QCOMPARE(contents(dir.filePath("two/b.txt")), QByteArray("second"));
+    }
+
+    void extractReadsPartsFromTheFirst()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a.part01.rar"), "x");
+        write(dir.filePath("a.part02.rar"), "x");
+        write(dir.filePath("b.part2.rar"), "x");
+        QCOMPARE(FileOps::firstPart(dir.filePath("a.part02.rar")), dir.filePath("a.part01.rar"));
+        QCOMPARE(FileOps::firstPart(dir.filePath("a.part01.rar")), dir.filePath("a.part01.rar"));
+        // Its first part isn't there, or it has none.
+        QCOMPARE(FileOps::firstPart(dir.filePath("b.part2.rar")), dir.filePath("b.part2.rar"));
+        QCOMPARE(FileOps::firstPart(dir.filePath("c.rar")), dir.filePath("c.rar"));
     }
 
     void extractCancelLeavesNothing()
