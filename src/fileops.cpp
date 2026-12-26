@@ -10,9 +10,11 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
+#include <QHash>
 #include <QLocale>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QMutex>
 #include <QProcess>
 #include <QSet>
 #include <QStorageInfo>
@@ -1841,15 +1843,66 @@ void FileOps::trash(const QStringList &paths) {
         std::move(work), std::move(done), Lane::Files, paths);
 }
 
-QStringList FileOps::trashedFrom(const QString &original) {
-    const QString name = QFileInfo(original).fileName();
-    QStringList found;
-    for (const QString &dir : trashDirs())
-        for (const QString &note : QDir(dir + "/info").entryList(QDir::Files | QDir::Hidden))
-            if (note.startsWith(name) && note.endsWith(".trashinfo")
-                && originalPath(dir + "/files/" + note.chopped(10)) == original)
-                found << dir + "/files/" + note.chopped(10);
-    return found;
+namespace {
+
+QString originalPathInTrashDir(const QString &trashDir, const QString &itemName, const QString &homeTrashClean) {
+    QFile info(trashDir + QStringLiteral("/info/") + itemName + QStringLiteral(".trashinfo"));
+    if (!info.open(QIODevice::ReadOnly))
+        return {};
+    for (QByteArray line : info.readAll().split('\n')) {
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (!line.startsWith("Path="))
+            continue;
+        const QString path = QUrl::fromPercentEncoding(line.mid(5));
+        if (path.isEmpty())
+            return {};
+        if (path.startsWith('/'))
+            return QDir::cleanPath(path);
+        // A drive's own trash records paths from the top of that drive;
+        // relative paths in the home trash resolve against home.
+        if (trashDir == homeTrashClean)
+            return QDir::cleanPath(QDir::home().filePath(path));
+        const QString up = QFileInfo(trashDir).absolutePath();
+        const QString top = QFileInfo(up).fileName() == QLatin1String(".Trash") ? QFileInfo(up).absolutePath() : up;
+        return QDir::cleanPath(QDir(top).filePath(path));
+    }
+    return {};
+}
+
+} // namespace
+
+bool FileOps::matchesTrashedBaseName(const QString &noteBase, const QString &originalName) {
+    if (noteBase == originalName)
+        return true;
+    if (originalName.isEmpty() || noteBase.size() <= originalName.size() + 1)
+        return false;
+    // Match `originalName` with a single `.<digits>` segment inserted either
+    // at the end (Folio / extensionless GIO: `foo.2`, `foo.md.2`) or right
+    // before any `.` in `originalName` (GIO: `CAMBIOS-v2.2.md`,
+    // `ia-cortex-v2.2.0.0.zip`).
+    const auto hasDigitsSegmentAt = [&](qsizetype pos) {
+        if (!noteBase.startsWith(QStringView(originalName).left(pos)))
+            return false;
+        const QStringView tail = QStringView(originalName).mid(pos);
+        if (!noteBase.endsWith(tail))
+            return false;
+        const qsizetype insertedLen = noteBase.size() - originalName.size();
+        if (insertedLen < 2 || noteBase.at(pos) != QLatin1Char('.'))
+            return false;
+        for (qsizetype i = pos + 1; i < pos + insertedLen; ++i)
+            if (noteBase.at(i) < QLatin1Char('0') || noteBase.at(i) > QLatin1Char('9'))
+                return false;
+        return true;
+    };
+    if (hasDigitsSegmentAt(originalName.size()))
+        return true;
+    for (qsizetype dot = originalName.indexOf(QLatin1Char('.'), 1); dot >= 0;
+         dot = originalName.indexOf(QLatin1Char('.'), dot + 1)) {
+        if (hasDigitsSegmentAt(dot))
+            return true;
+    }
+    return false;
 }
 
 // Deletion times count only seconds, so two trashed in one can tie: what
@@ -1931,17 +1984,338 @@ QString FileOps::homeTrash() {
     return (real.isEmpty() ? data : real) + "/Trash";
 }
 
-QStringList FileOps::trashDirs() {
-    QStringList dirs{homeTrash()};
-    // Drives keep their own trash at the top, so deleting never copies
-    // across disks: .Trash-<uid> (or .Trash/<uid>).
-    const QString uid = QString::number(getuid());
-    for (const QStorageInfo &volume : QStorageInfo::mountedVolumes()) {
-        for (const QString &dir : {volume.rootPath() + "/.Trash-" + uid, volume.rootPath() + "/.Trash/" + uid})
-            if (QFileInfo(dir + "/files").isDir() && !dirs.contains(dir))
-                dirs << dir;
+namespace {
+
+QMutex s_testTrashMountsMutex;
+std::optional<QStringList> s_testTrashMounts;
+
+struct MountInfoEntry {
+    int mountId = -1;
+    int parentId = -1;
+    QByteArray device;
+    QString fsRoot;
+    QString mountPoint;
+    QByteArray fsType;
+};
+
+// Single-pass octal unescaping for /proc/self/mountinfo path fields (\040,
+// \011, \012, \134) so a literal \040 written as \134040 isn't double-decoded.
+QByteArray unescapeMountInfoField(QByteArrayView raw) {
+    QByteArray out;
+    out.reserve(raw.size());
+    for (qsizetype i = 0; i < raw.size();) {
+        if (raw[i] == '\\' && i + 3 < raw.size()
+            && raw[i + 1] >= '0' && raw[i + 1] <= '3'
+            && raw[i + 2] >= '0' && raw[i + 2] <= '7'
+            && raw[i + 3] >= '0' && raw[i + 3] <= '7') {
+            const char c = char(((raw[i + 1] - '0') << 6)
+                                | ((raw[i + 2] - '0') << 3)
+                                | (raw[i + 3] - '0'));
+            out.append(c);
+            i += 4;
+        } else {
+            out.append(raw[i++]);
+        }
+    }
+    return out;
+}
+
+bool isStrictAncestorPath(const QString &ancestor, const QString &path) {
+    if (ancestor == QLatin1Char('/'))
+        return path.size() > 1 && path.startsWith(QLatin1Char('/'));
+    return path.size() > ancestor.size() && path.startsWith(ancestor) && path.at(ancestor.size()) == QLatin1Char('/');
+}
+
+QVector<MountInfoEntry> parseReachableMountInfo(const QByteArray &mountInfo) {
+    QVector<MountInfoEntry> entries;
+    for (QByteArray line : mountInfo.split('\n')) {
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (line.isEmpty())
+            continue;
+        const QList<QByteArray> fields = line.split(' ');
+        if (fields.size() < 9)
+            continue;
+        bool okId = false, okParent = false;
+        const int mountId = fields[0].toInt(&okId);
+        const int parentId = fields[1].toInt(&okParent);
+        if (!okId || !okParent || fields[2].isEmpty() || fields[3].isEmpty() || fields[4].isEmpty())
+            continue;
+        qsizetype sep = -1;
+        for (qsizetype i = 6; i < fields.size(); ++i) {
+            if (fields[i] == "-") {
+                sep = i;
+                break;
+            }
+        }
+        if (sep < 0 || sep + 2 >= fields.size() || fields[sep + 1].isEmpty() || fields[sep + 2].isEmpty())
+            continue;
+        const QString mountPoint = QDir::cleanPath(QFile::decodeName(unescapeMountInfoField(fields[4])));
+        if (mountPoint.isEmpty() || !mountPoint.startsWith(QLatin1Char('/')))
+            continue;
+        entries.push_back({mountId, parentId, fields[2], QFile::decodeName(unescapeMountInfoField(fields[3])),
+                           mountPoint, fields[sep + 1]});
+    }
+
+    QHash<int, int> indexById;
+    indexById.reserve(entries.size());
+    for (int i = 0; i < entries.size(); ++i)
+        indexById.insert(entries[i].mountId, i);
+
+    QHash<int, QVector<int>> children;
+    QVector<int> roots;
+    for (int i = 0; i < entries.size(); ++i) {
+        if (indexById.value(entries[i].mountId) != i)
+            continue;
+        if (entries[i].parentId != entries[i].mountId && indexById.contains(entries[i].parentId))
+            children[entries[i].parentId].push_back(i);
+        else
+            roots.push_back(i);
+    }
+
+    QVector<MountInfoEntry> reachable;
+    QSet<int> visited;
+    const std::function<void(int)> visit = [&](int idx) {
+        if (visited.contains(idx))
+            return;
+        visited.insert(idx);
+        const MountInfoEntry &m = entries[idx];
+        const QVector<int> kids = children.value(m.mountId);
+        int coverIdx = -1;
+        for (int cIdx : kids)
+            if (entries[cIdx].mountPoint == m.mountPoint)
+                coverIdx = cIdx;
+        if (coverIdx >= 0) {
+            // Covered by a mount stacked on the exact same path; anything
+            // mounted on `m` underneath it is unreachable too.
+            visit(coverIdx);
+            return;
+        }
+        reachable.push_back(m);
+        for (int j = 0; j < kids.size(); ++j) {
+            const int cIdx = kids[j];
+            bool hidden = false;
+            for (int k = 0; k < kids.size(); ++k) {
+                if (k == j)
+                    continue;
+                const int sIdx = kids[k];
+                if (isStrictAncestorPath(entries[sIdx].mountPoint, entries[cIdx].mountPoint)
+                    || (k > j && entries[sIdx].mountPoint == entries[cIdx].mountPoint)) {
+                    hidden = true;
+                    break;
+                }
+            }
+            if (!hidden)
+                visit(cIdx);
+        }
+    };
+
+    for (int j = 0; j < roots.size(); ++j) {
+        const int rIdx = roots[j];
+        bool hidden = false;
+        for (int k = j + 1; k < roots.size(); ++k) {
+            if (entries[roots[k]].mountPoint == entries[rIdx].mountPoint) {
+                hidden = true;
+                break;
+            }
+        }
+        if (!hidden)
+            visit(rIdx);
+    }
+    return reachable;
+}
+
+std::optional<std::pair<QByteArray, QString>> pathOnMount(const QString &path, const QVector<MountInfoEntry> &mounts) {
+    const MountInfoEntry *mount = nullptr;
+    for (const MountInfoEntry &entry : mounts) {
+        if ((!mount || entry.mountPoint.size() > mount->mountPoint.size())
+            && (entry.mountPoint == path || isStrictAncestorPath(entry.mountPoint, path)))
+            mount = &entry;
+    }
+    if (!mount)
+        return std::nullopt;
+    const QString relative = QDir(mount->mountPoint).relativeFilePath(path);
+    return std::pair{mount->device, QDir::cleanPath(QDir(mount->fsRoot).filePath(relative))};
+}
+
+bool isSkippedTrashMount(const QString &mountPoint, const QByteArray &fsType) {
+    static const QStringList systemPrefixes{
+        QStringLiteral("/proc"),
+        QStringLiteral("/sys"),
+        QStringLiteral("/dev"),
+        QStringLiteral("/run/credentials"),
+    };
+    for (const QString &prefix : systemPrefixes)
+        if (mountPoint == prefix || isStrictAncestorPath(prefix, mountPoint))
+            return true;
+    // Container/sandbox overlay layers under subpaths aren't user volumes,
+    // while a live-ISO root mounted on overlay may still carry /.Trash-<uid>.
+    if (fsType == "overlay" && mountPoint != QLatin1Char('/'))
+        return true;
+    // Block-backed FUSE (ntfs-3g, exfat-fuse) reports "fuseblk"; "fuse.*"
+    // mounts (gvfs, portal, sshfs, rclone, AppImage) are virtual or remote
+    // and must not be probed here. Unmounted autofs entries must never be
+    // touched either, or probing wakes idle x-systemd.automount units.
+    if (fsType.startsWith("fuse."))
+        return true;
+    static const QSet<QByteArray> skipped{
+        "autofs", "proc", "sysfs", "devtmpfs", "devpts",
+        "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs",
+        "pstore", "efivarfs", "configfs", "fusectl", "mqueue",
+        "hugetlbfs", "ramfs", "squashfs", "nsfs", "bpf",
+        "binfmt_misc", "rpc_pipefs", "rootfs", "selinuxfs", "sockfs",
+        "pipefs", "anon_inodefs", "erofs", "fuse",
+    };
+    return skipped.contains(fsType);
+}
+
+bool isMountPoint(const QString &top) {
+    if (top == QLatin1Char('/'))
+        return true;
+    {
+        QMutexLocker lock(&s_testTrashMountsMutex);
+        if (s_testTrashMounts)
+            return s_testTrashMounts->contains(top);
+    }
+    QFile file(QStringLiteral("/proc/self/mountinfo"));
+    if (file.open(QIODevice::ReadOnly)) {
+        for (const MountInfoEntry &entry : parseReachableMountInfo(file.readAll()))
+            if (entry.mountPoint == top)
+                return true;
+        return false;
+    }
+    return QStorageInfo(top).rootPath() == top;
+}
+
+} // namespace
+
+QStringList FileOps::trashMountsFromMountInfo(const QByteArray &mountInfo) {
+    QStringList mounts;
+    // Check aliases too. The first path to a mount may be inaccessible.
+    for (const MountInfoEntry &entry : parseReachableMountInfo(mountInfo))
+        if (!isSkippedTrashMount(entry.mountPoint, entry.fsType))
+            mounts << entry.mountPoint;
+    return mounts;
+}
+
+QStringList FileOps::trashDirsForMounts(const QString &homeTrashPath, const QStringList &mounts, uint uid) {
+    const QString home = QDir::cleanPath(homeTrashPath);
+    QStringList dirs{home};
+    QSet<std::pair<quint64, quint64>> seenInodes;
+    const auto isRealDir = [](const QString &path, struct stat *out) {
+        struct stat st{};
+        if (::lstat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISDIR(st.st_mode))
+            return false;
+        if (out)
+            *out = st;
+        return true;
+    };
+    if (struct stat homeSt{}; ::stat(QFile::encodeName(home).constData(), &homeSt) == 0 && S_ISDIR(homeSt.st_mode))
+        seenInodes.insert({quint64(homeSt.st_dev), quint64(homeSt.st_ino)});
+
+    const QString uidStr = QString::number(uid);
+    const auto addIfValid = [&](const QString &dir) {
+        struct stat st{};
+        if (!isRealDir(dir, &st) || st.st_uid != uid)
+            return;
+        if (!isRealDir(dir + QStringLiteral("/files"), nullptr))
+            return;
+        const std::pair<quint64, quint64> key{quint64(st.st_dev), quint64(st.st_ino)};
+        if (seenInodes.contains(key))
+            return;
+        seenInodes.insert(key);
+        if (!dirs.contains(dir))
+            dirs << dir;
+    };
+
+    // Check every mount, including `/` and the volume holding `homeTrash`:
+    // a disk may legitimately hold both `$XDG_DATA_HOME/Trash` and a top-level
+    // `.Trash-<uid>` (or `.Trash/<uid>`). `seenInodes` prevents duplicates if
+    // both paths resolve to the same directory.
+    QSet<QString> seenMounts;
+    for (const QString &rawMount : mounts) {
+        const QString mount = QDir::cleanPath(rawMount);
+        if (mount.isEmpty() || seenMounts.contains(mount))
+            continue;
+        seenMounts.insert(mount);
+
+        const QString prefix = mount == QLatin1Char('/') ? QString() : mount;
+        // Method 1 (freedesktop Trash spec): <topdir>/.Trash/<uid>, only when
+        // <topdir>/.Trash is a real directory with the sticky bit set.
+        const QString shared = prefix + QStringLiteral("/.Trash");
+        struct stat sharedSt{};
+        if (isRealDir(shared, &sharedSt) && (sharedSt.st_mode & S_ISVTX))
+            addIfValid(shared + QLatin1Char('/') + uidStr);
+
+        // Method 2 (freedesktop Trash spec): <topdir>/.Trash-<uid>.
+        addIfValid(prefix + QStringLiteral("/.Trash-") + uidStr);
     }
     return dirs;
+}
+
+void FileOps::setTrashMountsForTesting(std::optional<QStringList> mounts) {
+    QMutexLocker lock(&s_testTrashMountsMutex);
+    if (mounts) {
+        QStringList cleaned;
+        cleaned.reserve(mounts->size());
+        for (const QString &m : *mounts)
+            cleaned << QDir::cleanPath(m);
+        s_testTrashMounts = std::move(cleaned);
+    } else {
+        s_testTrashMounts.reset();
+    }
+}
+
+QStringList FileOps::trashDirs() {
+    {
+        QMutexLocker lock(&s_testTrashMountsMutex);
+        if (s_testTrashMounts)
+            return trashDirsForMounts(homeTrash(), *s_testTrashMounts, geteuid());
+    }
+    // Read /proc/self/mountinfo directly instead of QStorageInfo::mountedVolumes(),
+    // which opens and stats every mount entry (waking idle autofs units and
+    // stalling on slow virtual FUSE mounts).
+    QFile file(QStringLiteral("/proc/self/mountinfo"));
+    if (file.open(QIODevice::ReadOnly))
+        return trashDirsForMounts(homeTrash(), trashMountsFromMountInfo(file.readAll()), geteuid());
+    QStringList mounts;
+    for (const QStorageInfo &volume : QStorageInfo::mountedVolumes())
+        mounts << volume.rootPath();
+    return trashDirsForMounts(homeTrash(), mounts, geteuid());
+}
+
+QStringList FileOps::trashedFrom(const QString &original) {
+    const QString name = QFileInfo(original).fileName();
+    const QString homeClean = QDir::cleanPath(homeTrash());
+    std::optional<QVector<MountInfoEntry>> mounts;
+    std::optional<std::pair<QByteArray, QString>> source;
+    QStringList found;
+    for (const QString &rawDir : trashDirs()) {
+        const QString dir = QDir::cleanPath(rawDir);
+        for (const QString &note : QDir(dir + "/info").entryList(QDir::Files | QDir::Hidden)) {
+            if (!note.endsWith(QLatin1String(".trashinfo")))
+                continue;
+            const QString base = note.chopped(10);
+            if (!matchesTrashedBaseName(base, name))
+                continue;
+            const QString recorded = originalPathInTrashDir(dir, base, homeClean);
+            if (recorded != original) {
+                if (recorded.isEmpty() || QFileInfo(recorded).fileName() != name)
+                    continue;
+                if (!mounts) {
+                    // Match bind aliases without probing paths from old trash notes.
+                    QFile file(QStringLiteral("/proc/self/mountinfo"));
+                    mounts = file.open(QIODevice::ReadOnly) ? parseReachableMountInfo(file.readAll())
+                                                            : QVector<MountInfoEntry>{};
+                    source = pathOnMount(original, *mounts);
+                }
+                if (!source || pathOnMount(recorded, *mounts) != source)
+                    continue;
+            }
+            found << dir + "/files/" + base;
+        }
+    }
+    return found;
 }
 
 // The trash folder whose files `path` is among, read from the path: asking
@@ -1952,13 +2326,13 @@ static QString trashFor(const QString &path) {
     if (const QString home = QDir::cleanPath(FileOps::homeTrash()); under(home))
         return home;
     // A drive's own, at its top; the innermost, as a drive can be mounted in
-    // another's trash. The only drive asked is the one named there.
-    const QString uid = QString::number(getuid());
+    // another's trash.
+    const QString uid = QString::number(geteuid());
     QString found;
     for (const QString &marker : {"/.Trash-" + uid, "/.Trash/" + uid}) {
         for (qsizetype at = clean.indexOf(marker + "/files"); at >= 0; at = clean.indexOf(marker + "/files", at + 1)) {
             const QString dir = clean.left(at + marker.size()), top = at == 0 ? QStringLiteral("/") : clean.left(at);
-            if (dir.size() > found.size() && under(dir) && QStorageInfo(top).rootPath() == top)
+            if (dir.size() > found.size() && under(dir) && isMountPoint(top))
                 found = dir;
         }
     }
@@ -1981,21 +2355,12 @@ QString FileOps::infoFileFor(const QString &trashedPath) {
 }
 
 QString FileOps::originalPath(const QString &trashedPath) {
-    QFile info(infoFileFor(trashedPath));
-    if (info.fileName().isEmpty() || !info.open(QIODevice::ReadOnly))
+    const QFileInfo item(trashedPath);
+    const QString folder = QDir::cleanPath(item.absolutePath());
+    const QString dir = trashFor(folder);
+    if (dir.isEmpty() || folder != dir + QLatin1String("/files"))
         return {};
-    for (const QByteArray &line : info.readAll().split('\n')) {
-        if (!line.startsWith("Path="))
-            continue;
-        const QString path = QUrl::fromPercentEncoding(line.mid(5).trimmed());
-        if (path.startsWith('/'))
-            return path;
-        // A drive's own trash records paths from the top of that drive.
-        const QString up = QFileInfo(QFileInfo(QFileInfo(trashedPath).absolutePath()).absolutePath()).absolutePath();
-        const QString top = QFileInfo(up).fileName() == ".Trash" ? QFileInfo(up).absolutePath() : up;
-        return QDir(top).filePath(path);
-    }
-    return {};
+    return originalPathInTrashDir(dir, item.fileName(), QDir::cleanPath(homeTrash()));
 }
 
 QDateTime FileOps::deletedAt(const QString &trashedPath) {
