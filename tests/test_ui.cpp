@@ -5,6 +5,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QQmlPropertyMap>
+#include <QRegularExpression>
 #include <QSignalSpy>
 
 #include <algorithm>
@@ -8284,6 +8285,138 @@ private slots:
         QTRY_VERIFY(backBtn->property("pointerHovered").toBool());
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
+    }
+
+    void columnsDelayedRevealSafeOnDestruction()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString dirA = home.filePath("a");
+        const QString dirB = home.filePath("a/b");
+        const QString dirC = home.filePath("a/b/c");
+        const QString dirSub = home.filePath("a/b/c/sub");
+        QVERIFY(QDir().mkpath(dirSub));
+        write(home.filePath("root.txt"), "r");
+        write(dirA + "/a.txt", "a");
+        write(dirB + "/b.txt", "b");
+        write(dirC + "/leaf.txt", "c");
+        write(dirSub + "/deep.txt", "d");
+
+        QTest::failOnWarning(QRegularExpression(
+            QStringLiteral("QQmlVMEMetaObject|TypeError|ReferenceError|delayed function evaluation")));
+
+        Translator translator(home.filePath("language"), home.path());
+        FileOps fileOps;
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        Backend backend(home.path());
+        backend.setFileOps(&fileOps);
+        backend.navigate(dirC);
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+
+        const std::unique_ptr<QQmlPropertyMap> theme(QQmlPropertyMap::create());
+        theme->insert("background", QColor("#1e1e1e"));
+        theme->insert("foreground", QColor("#ffffff"));
+        theme->insert("secondaryForeground", QColor("#aaaaaa"));
+        theme->insert("accent", QColor("#3584e4"));
+        theme->insert("surface", QColor("#2a2a2a"));
+        theme->insert("radius", 6);
+        theme->insert("textScale", 1.0);
+        theme->insert("fontFamily", QString());
+        theme->insert("fontSize", 13);
+        theme->insert("light", false);
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", theme.get());
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 600
+                height: 500
+                visible: true
+                property bool switchOnStartup: false
+                property bool mirrored: false
+                property string viewMode: "columns"
+                property alias folderView: view.item
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: win.mirrored
+                    LayoutMirroring.childrenInherit: true
+                    Loader {
+                        id: view
+                        anchors.fill: parent
+                        source: win.viewMode === "list" ? "FolderList.qml" : "FolderColumns.qml"
+                    }
+                }
+                Component.onCompleted: if (switchOnStartup) win.viewMode = "list"
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsDelayedRevealTest.qml"));
+
+        // Restoring a saved list view replaces the columns before their queued reveal runs.
+        {
+            std::unique_ptr<QObject> startup(component.createWithInitialProperties({{"switchOnStartup", true}}));
+            QVERIFY2(startup, qPrintable(component.errorString()));
+            QCOMPARE(startup->property("viewMode").toString(), QStringLiteral("list"));
+            QTest::qWait(20);
+        }
+
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *columns = root->property("folderView").value<QQuickItem *>();
+        QVERIFY(columns);
+
+        const auto findList = [&](const QString &path) {
+            return findVisibleItem(columns, [&](QQuickItem *item) {
+                if (!item->inherits("QQuickListView"))
+                    return false;
+                auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                return model && model->path() == path;
+            });
+        };
+        const auto inView = [&](QQuickItem *item) {
+            const qreal x = item->mapToItem(columns, QPointF(0, 0)).x();
+            return x >= -0.5 && x + item->width() <= columns->width() + 0.5;
+        };
+
+        QQuickItem *here = nullptr;
+        QTRY_VERIFY((here = findList(dirC)) != nullptr);
+        QTRY_VERIFY(inView(here));
+
+        QQuickItem *ancestor = nullptr;
+        QTRY_VERIFY((ancestor = findList(dirB)) != nullptr);
+        auto *ancestorModel = qobject_cast<FolderModel *>(ancestor->property("model").value<QObject *>());
+        QVERIFY(ancestorModel);
+        QTRY_VERIFY(ancestorModel->rowCount() > 0);
+
+        // A live view still reveals the active folder after scaling and mirroring.
+        theme->insert("textScale", 1.4);
+        QTRY_COMPARE(columns->property("columnWidth").toInt(), qRound(260 * 1.4));
+        QTRY_VERIFY(inView(here));
+        QVERIFY(root->setProperty("mirrored", true));
+        QTRY_VERIFY(inView(here));
+
+        // Queue both reveals before unloading the live view with a selection.
+        QVERIFY(QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 0), Q_ARG(QVariant, false)));
+        QCoreApplication::processEvents();
+
+        theme->insert("textScale", 1.25);
+        QVERIFY(columns->setProperty("zoom", 1.5));
+        QVERIFY(root->setProperty("mirrored", false));
+        QVERIFY(QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, 1), Q_ARG(QVariant, false)));
+        QVERIFY(root->setProperty("viewMode", QStringLiteral("list")));
+        QTest::qWait(20);
     }
 };
 
