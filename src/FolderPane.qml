@@ -95,6 +95,11 @@ FocusScope {
         dialogLoader.source = qml
         init(dialogLoader.item)
     }
+    // Ctrl+K, and Ctrl+Shift+P for actions: the command palette.
+    function openPalette(startWith) { openDialog("CommandPalette.qml", d => d.open(pane, startWith)) }
+    // For the palette: the path bar's own.
+    function editPath() { pathBar.editPath() }
+    function searchBelow() { pathBar.search() }
     function openRename(target) { openDialog("RenameDialog.qml", d => d.open(target)) }
     function openNewFolder(folder) {
         if (!folder.startsWith("/")) {
@@ -259,6 +264,8 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
+    Shortcut { sequence: "Ctrl+K"; enabled: pane.viewKeys; onActivated: pane.openPalette("") }
+    Shortcut { sequence: "Ctrl+Shift+P"; enabled: pane.viewKeys; onActivated: pane.openPalette(">") }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
@@ -313,6 +320,10 @@ FocusScope {
         function onPathChanged() {
             if (dialogLoader.item && dialogLoader.item.creating)
                 dialogLoader.item.close()
+            // A visit, for Ctrl+K to offer the folders gone to most. (Some
+            // hosts hand panes a plain map of places, without it.)
+            if (typeof places.visited === "function")
+                places.visited(backend.path)
         }
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
