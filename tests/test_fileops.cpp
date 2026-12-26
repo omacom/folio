@@ -5160,6 +5160,16 @@ private slots:
         QVERIFY(!backend.message().isEmpty());
         QVERIFY(backend.goTyped(home.filePath("Work/note.txt")));
         QVERIFY(backend.message().isEmpty());
+
+        // Typed from another folder (a chooser's folder picked to save in):
+        // a relative path starts there, and the rest reads as it always does.
+        backend.navigate(home.filePath("Other"));
+        QVERIFY(backend.goTyped("Deep", home.filePath("Work")));
+        QCOMPARE(backend.path(), home.filePath("Work/Deep"));
+        QVERIFY(backend.goTyped("  " + QUrl::fromLocalFile(home.filePath("Other")).toString(), home.filePath("Work")));
+        QCOMPARE(backend.path(), home.filePath("Other"));
+        QVERIFY(!backend.goTyped("Deep", home.filePath("Other")));
+        QCOMPARE(backend.path(), home.filePath("Other"));
     }
 
     void backendCompletesTypedPaths()

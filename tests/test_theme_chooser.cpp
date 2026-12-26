@@ -617,10 +617,22 @@ private slots:
         QCOMPARE(request.answer(here, {}, "  "), QStringList());
         QCOMPARE(request.answer("recent:", {}, "x.txt"), QStringList());
 
-        // SaveFiles: each name, in order, in the folder shown.
+        // One folder picked is where to save, as if gone into; a typed path
+        // starts from it. Several picked, or a file, leave the folder shown.
+        QCOMPARE(request.answer(here, {sub}, "new.txt"), QStringList({sub + "/new.txt"}));
+        QCOMPARE(request.answer(here, {sub}, "deeper/x.txt"), QStringList({dir.filePath("sub/deeper/x.txt")}));
+        QCOMPARE(request.answer(here, {sub}, "deeper"), QStringList());
+        QCOMPARE(request.answer(here, {sub, a}, "new.txt"), QStringList({dir.filePath("new.txt")}));
+        QCOMPARE(request.answer(here, {sub, dir.filePath("sub/deeper")}, "new.txt"), QStringList({dir.filePath("new.txt")}));
+        QCOMPARE(request.answer(here, {"plugin:hosts/nas"}, "new.txt"), QStringList({dir.filePath("new.txt")}));
+        QCOMPARE(request.answer("recent:", {sub}, "x.txt"), QStringList());
+
+        // SaveFiles: each name, in order, in the folder shown, or the one
+        // folder picked there.
         request.mode = ChooserRequest::SaveFiles;
         request.files = {"z.txt", "a.txt"};
         QCOMPARE(request.answer(sub, {a}, "typed"), QStringList({sub + "/z.txt", sub + "/a.txt"}));
+        QCOMPARE(request.answer(here, {sub}, {}), QStringList({sub + "/z.txt", sub + "/a.txt"}));
         QCOMPARE(request.answer("plugin:hosts", {}, {}), QStringList());
 
         QCOMPARE(ChooserDialog::existing({a, sub + "/z.txt", sub}), QStringList({a, sub}));

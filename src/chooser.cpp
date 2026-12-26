@@ -202,6 +202,12 @@ QStringList ChooserRequest::answer(const QString &folder, const QStringList &pic
     // aren't.
     if (!QFileInfo(folder).isDir())
         return {};
+    // Or into the one folder picked there: the columns show its contents
+    // beside it, so it looks gone into, and saving above it would surprise.
+    // The bar passes only a folder selected in the columns, never the
+    // cursor's item or a row in the list or grid.
+    if (picked.size() == 1 && QFileInfo(picked.first()).isDir())
+        return answer(picked.first(), {}, typed);
     if (mode == SaveFiles) {
         for (const QString &name : files)
             paths << QDir(folder).filePath(name);
