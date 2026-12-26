@@ -28,7 +28,8 @@ class QTimer;
 // What the sidebar, the views and the right-click menu show comes from the
 // latest output kept here, translated with the plugin's own catalog, so
 // drawing them never runs a command. The details column's rows about a file
-// come from a command run for that file, kept here once it has answered.
+// come from a command run for that file, kept here once it has answered, and
+// the path bar's short status comes from commands run for the folder shown.
 class Plugins : public QObject {
     Q_OBJECT
     // Each plugin's sidebar section, in plugin id order, while it has
@@ -68,6 +69,9 @@ public:
         // The command giving rows for the details column, and the files and
         // folders it's run for.
         QStringList details, detailsUnder, detailsTypes;
+        // The command giving a short status for the path bar, and the folders
+        // it's run for.
+        QStringList location, locationUnder;
         // The plugin's catalog for the language Folio shows.
         QHash<QString, QPair<QString, QJsonValue>> strings;
     };
@@ -145,6 +149,17 @@ public:
     // so details() already says all there is.
     bool describe(const QString &path, const QString &mime, const QDateTime &modified,
                   const std::function<bool()> &wanted, const std::function<void()> &done);
+    // Translates the raw per-plugin location answers (plugin id -> string or
+    // [template, values...]) in plugin id order, joining non-empty ones with " · ".
+    QString formatLocation(const QHash<QString, QJsonValue> &answers) const;
+    // Runs every plugin's location command that applies to `path` (or only
+    // `onlyPlugin` when non-empty), calling `done` with each plugin's id and
+    // parsed value as it answers. Returns the ids of the plugins asked. One
+    // whose turn comes (or while it runs) once `wanted` (asked off the UI
+    // thread) says the folder has moved on is skipped or ended.
+    QStringList locate(const QString &path, const std::function<bool()> &wanted,
+                       const std::function<void(const QString &plugin, const QJsonValue &value)> &done,
+                       const QString &onlyPlugin = {});
     // Runs an item's run command, the same way.
     void run(const QString &itemPath, const Done &done);
 
@@ -169,6 +184,9 @@ public:
     // `language`. What's skipped is said on standard error.
     static QList<Manifest> read(const QStringList &folders, const QString &language);
     static std::optional<Output> parseOutput(const QByteArray &json);
+    // Parses a location command's output: plain text (first line) or JSON
+    // string / [template, values...]. Undefined when empty.
+    static QJsonValue parseLocation(const QByteArray &out);
     // Runs a command of the plugin's, with `timeout` milliseconds (or none
     // when negative), stopping early once `stop` is set.
     static Run execute(const Manifest &plugin, const QStringList &command, const QProcessEnvironment &environment,
@@ -180,10 +198,11 @@ public:
     // A plugin:<id>/<item> path, split into the plugin and the item.
     static std::pair<QString, QString> split(const QString &itemPath);
 
-    // Longest a poll may take, and a details command, which the details
-    // pane waits on; and most a command may print.
+    // Longest a poll may take, and a details or location command, which the UI
+    // waits on; and most a command may print.
     static constexpr int pollTimeout = 10000;
     static constexpr int detailsTimeout = 2000;
+    static constexpr int locationTimeout = 2000;
     static constexpr int maxOutput = 1 << 20;
     // Longest line of standard error kept.
     static constexpr int maxErrorLine = 1000;
@@ -198,6 +217,11 @@ signals:
     // or a plugin's poll saying something new), so the details column asks
     // again.
     void detailsChanged();
+    // What plugins say about the folder shown may have changed (`reload` true
+    // on F5, a changed manifest, or a poll/action change; false when only the
+    // language changed and kept answers just need re-translating). When `plugin`
+    // is non-empty, only that plugin needs re-asking.
+    void locationsChanged(bool reload, const QString &plugin);
 
 private:
     void reload(bool pollAll);
@@ -213,6 +237,7 @@ private:
     void ask(const Manifest &plugin, const QString &path, const QString &key);
     // Returns the per-plugin atomic generation token checked by queued workers.
     std::shared_ptr<std::atomic<quint64>> detailsGeneration(const QString &plugin);
+    std::shared_ptr<std::atomic<quint64>> locationGeneration(const QString &plugin);
     // Forgets what one plugin's details commands said, or every plugin's.
     void forgetDetails(const QString &plugin);
     // Runs an action, one at a time per `key`; later ones wait their turn.
@@ -232,7 +257,7 @@ private:
     // The latest output of each plugin whose poll works.
     QHash<QString, Output> m_outputs;
     QSet<QString> m_polling;
-    QSet<QString> m_failing, m_failingDetails;
+    QSet<QString> m_failing, m_failingDetails, m_failingLocation;
     // What details commands printed, by plugin, path and modification time;
     // who waits for those still running, the first deciding whether its
     // command runs; and how often each plugin's have been forgotten, so
@@ -244,6 +269,7 @@ private:
     QHash<QString, QJsonArray> m_details;
     QHash<QString, QList<Asker>> m_asking;
     QHash<QString, std::shared_ptr<std::atomic<quint64>>> m_detailsGeneration;
+    QHash<QString, std::shared_ptr<std::atomic<quint64>>> m_locationGeneration;
     QHash<QString, QTimer *> m_timers;
     QHash<QString, QList<std::function<void()>>> m_queue;
     QVariantList m_sections;

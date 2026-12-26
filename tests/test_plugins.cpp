@@ -59,7 +59,8 @@ private slots:
                          "command": ["./send"], "busy": "Sending to %1…"},
                         {"id": "link", "label": "Link", "command": ["./link"], "under": ["~/Dropbox/"],
                          "types": ["image/png", "application/pdf"], "single": true, "detach": true}],
-            "details": {"command": ["./status"], "under": ["~/Dropbox/"], "types": ["text/plain"]}})", &error);
+            "details": {"command": ["./status"], "under": ["~/Dropbox/"], "types": ["text/plain"]},
+            "location": {"command": ["./here", "--short"], "under": ["~/Projects/"]}})", &error);
         QVERIFY2(manifest, qPrintable(error));
         QCOMPARE(manifest->required, QStringList({"tailscale"}));
         QCOMPARE(manifest->poll, QStringList({"./machines", "--all"}));
@@ -83,6 +84,8 @@ private slots:
         QCOMPARE(manifest->details, QStringList({"./status"}));
         QCOMPARE(manifest->detailsUnder, QStringList({"~/Dropbox/"}));
         QCOMPARE(manifest->detailsTypes, QStringList({"text/plain"}));
+        QCOMPARE(manifest->location, QStringList({"./here", "--short"}));
+        QCOMPARE(manifest->locationUnder, QStringList({"~/Projects/"}));
 
         // Nor less often than once a day, which a timer can still count.
         QCOMPARE(Plugins::parseManifest(R"({"folio": 1, "poll": {"command": ["./x"], "every": 5000000}})", &error)->every,
@@ -116,7 +119,11 @@ private slots:
                                    R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": [{"id": "t", "name": "T"}, {"id": "t", "name": "U"}]}]})",
                                    R"({"folio": 1, "actions": {"id": "a", "label": "A", "command": ["x"]}})",
                                    R"({"folio": 1, "details": {"under": ["~/Dropbox/"]}})",
-                                   R"({"folio": 1, "details": {"command": ["./x"], "types": [""]}})"}) {
+                                   R"({"folio": 1, "details": {"command": ["./x"], "types": [""]}})",
+                                   R"({"folio": 1, "location": {"under": ["~/Projects/"]}})",
+                                   R"({"folio": 1, "location": {"command": []}})",
+                                   R"({"folio": 1, "location": {"command": ["./here"], "under": "~/Projects/"}})",
+                                   R"({"folio": 1, "location": {"command": ["./here"], "under": [""]}})"}) {
             error.clear();
             QVERIFY2(!Plugins::parseManifest(broken, &error), broken);
             QVERIFY2(!error.isEmpty(), broken);
@@ -1814,6 +1821,276 @@ private slots:
         backend.navigate(emptyDir);
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
+    }
+
+    void pluginLocationParsesPlainTextAndJson()
+    {
+        QVERIFY(Plugins::parseLocation("").isUndefined());
+        QVERIFY(Plugins::parseLocation("   \n\t \n").isUndefined());
+        QCOMPARE(Plugins::parseLocation("main\n"), QJsonValue(QStringLiteral("main")));
+        QCOMPARE(Plugins::parseLocation("  main · 2 changed\nsecond line\n"),
+                 QJsonValue(QStringLiteral("main · 2 changed")));
+        // Non-JSON text starting with '[' or containing quotes stays plain text.
+        QCOMPARE(Plugins::parseLocation("[detached]\n"), QJsonValue(QStringLiteral("[detached]")));
+        QCOMPARE(Plugins::parseLocation("\"a\" and \"b\"\n"), QJsonValue(QStringLiteral("\"a\" and \"b\"")));
+        // JSON strings and [template, values...] arrays are parsed for translation.
+        QCOMPARE(Plugins::parseLocation("\"Up to date\"\n"), QJsonValue(QStringLiteral("Up to date")));
+        QVERIFY(Plugins::parseLocation("\"\"\n").isUndefined());
+        QCOMPARE(Plugins::parseLocation(R"(["%1 · %2 changed", "main", 2])"),
+                 QJsonValue(QJsonArray{"%1 · %2 changed", "main", 2}));
+        QVERIFY(Plugins::parseLocation("[]").isUndefined());
+        QVERIFY(Plugins::parseLocation("[1, 2]").isUndefined());
+    }
+
+    void pluginLocationFiltersTranslatesAndHandlesFailures()
+    {
+        QTemporaryDir folder, root;
+        QVERIFY(folder.isValid() && root.isValid());
+        const QString projects = root.filePath("projects");
+        const QString projects2 = root.filePath("projects2");
+        const QString other = root.filePath("other");
+        for (const QString &sub : {projects, projects + "/plain", projects + "/template", projects + "/both-template",
+                                   projects + "/empty", projects + "/fail", projects + "/slow", projects + "/late",
+                                   projects2, other})
+            QVERIFY(QDir().mkpath(sub));
+
+        const QString latePid = folder.filePath("late.pid");
+        writePlugin(folder.path(), "git",
+                    "{\"folio\": 1, \"location\": {\"command\": [\"./here\"], \"under\": [\"" + projects.toUtf8() + "/\"]}}",
+                    {{"here", "#!/bin/sh\necho \"$1\" >> asked\n"
+                              "case \"$1\" in\n"
+                              "  *plain*) printf 'Clean\\nignored line\\n' ;;\n"
+                              "  *template*) echo '[\"%1 · %2 changed\", \"main\", 2]' ;;\n"
+                              "  *empty*) ;;\n"
+                              "  *fail*) echo 'not a repo' >&2; exit 1 ;;\n"
+                              "  *slow*) exec sleep 5 ;;\n"
+                              "  *late*) echo $$ > '" + latePid.toUtf8() + "'; sleep 10; echo 'stale-branch' ;;\n"
+                              "  *) echo 'projects-root' ;;\n"
+                              "esac\n"},
+                     {"i18n/da.json", R"({"Clean": "Ren", "%1 · %2 changed": "%1 · %2 ændret"})"}});
+        // Second plugin sorted ahead of `git` by id, with an intentional short
+        // delay so `git` finishes first and ordering still follows plugin id.
+        writePlugin(folder.path(), "alpha", R"({"folio": 1, "location": {"command": ["./here"]}})",
+                    {{"here", "#!/bin/sh\ncase \"$1\" in *both*) sleep 0.1; echo 'alpha-ok' ;; esac\n"}});
+
+        Plugins plugins("da", {folder.path()}, root.filePath("folio.conf"));
+        QSignalSpy loaded(&plugins, &Plugins::locationsChanged);
+        QVERIFY(loaded.wait(5000));
+
+        auto asked = [&] {
+            QFile file(folder.filePath("git/asked"));
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts)
+                                                  : QStringList();
+        };
+
+        // `under` matches the listed folder and subfolders, never siblings or virtual paths.
+        QCOMPARE(plugins.locate("recent:", [] { return true; }, [](const QString &, const QJsonValue &) {}), QStringList());
+        QCOMPARE(plugins.locate("plugin:git", [] { return true; }, [](const QString &, const QJsonValue &) {}), QStringList());
+        QCOMPARE(plugins.locate(projects2, [] { return true; }, [](const QString &, const QJsonValue &) {}), QStringList({"alpha"}));
+        QCOMPARE(plugins.locate(other, [] { return true; }, [](const QString &, const QJsonValue &) {}), QStringList({"alpha"}));
+        // An unwanted request before its turn does not run the command at all.
+        int unwantedReplies = 0;
+        plugins.locate(projects + "/plain", [] { return false; },
+                       [&](const QString &, const QJsonValue &) { ++unwantedReplies; });
+        QTest::qWait(250);
+        QCOMPARE(unwantedReplies, 0);
+        QVERIFY(asked().isEmpty());
+
+        Backend backend(root.path());
+        backend.setPlugins(&plugins);
+
+        // Matching root folder itself.
+        backend.navigate(projects);
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("projects-root"));
+
+        // Plain text takes only the first line and translates through the catalog.
+        backend.navigate(projects + "/plain");
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("Ren"));
+
+        // Template array translates, and switching language updates without re-running.
+        backend.navigate(projects + "/template");
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("main · 2 ændret"));
+        const int runsBeforeSwitch = asked().size();
+        plugins.setLanguage("en");
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("main · 2 changed"));
+        QCOMPARE(asked().size(), runsBeforeSwitch);
+
+        // Multiple plugins answering for the same folder are joined in plugin id order
+        // regardless of which command finishes first.
+        backend.navigate(projects + "/both-template");
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("alpha-ok · main · 2 changed"));
+
+        // Empty output and error exit finish cleanly and show nothing.
+        backend.navigate(projects + "/empty");
+        QTRY_VERIFY(asked().contains(projects + "/empty"));
+        QVERIFY(backend.locationStatus().isEmpty());
+        backend.navigate(projects + "/template");
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("main · 2 changed"));
+        int failReplies = 0;
+        QHash<QString, QJsonValue> failAnswers;
+        QCOMPARE(plugins.locate(projects + "/fail", [] { return true; },
+                                [&](const QString &id, const QJsonValue &val) {
+                                    failAnswers.insert(id, val);
+                                    ++failReplies;
+                                }),
+                 QStringList({"alpha", "git"}));
+        QTRY_COMPARE(failReplies, 2);
+        QVERIFY(plugins.formatLocation(failAnswers).isEmpty());
+        backend.navigate(projects + "/fail");
+        QVERIFY(backend.locationStatus().isEmpty());
+
+        // Timeout (> 2 s) ends the command promptly and shows nothing.
+        QElapsedTimer clock;
+        clock.start();
+        QHash<QString, QJsonValue> timedOutAnswers;
+        int timedOutCount = 0;
+        const QStringList slowAsked = plugins.locate(
+            projects + "/slow", [] { return true; },
+            [&](const QString &id, const QJsonValue &val) {
+                timedOutAnswers.insert(id, val);
+                ++timedOutCount;
+            });
+        QCOMPARE(slowAsked, QStringList({"alpha", "git"}));
+        QTRY_COMPARE_WITH_TIMEOUT(timedOutCount, 2, 4500);
+        QVERIFY(clock.elapsed() < 4500);
+        QVERIFY(plugins.formatLocation(timedOutAnswers).isEmpty());
+
+        // Navigating away while a slow location command runs cancels the process
+        // and prevents any stale status from overwriting the new folder's status.
+        backend.navigate(projects + "/late");
+        QTRY_VERIFY(contents(latePid).trimmed().toInt() > 0);
+        const pid_t pid = contents(latePid).trimmed().toInt();
+        backend.navigate(projects + "/plain");
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("Clean"));
+        QTRY_VERIFY_WITH_TIMEOUT(ended(pid), 2000);
+        QCOMPARE(backend.locationStatus(), QStringLiteral("Clean"));
+    }
+
+    void backendLocationHandlesMultiPaneVirtualPathsAndRefresh()
+    {
+        QTemporaryDir folder, root, dataHome;
+        QVERIFY(folder.isValid() && root.isValid() && dataHome.isValid());
+        const auto dataGuard = dataHomeAt(dataHome.path());
+        const QString projects = root.filePath("projects");
+        const QString repoA = projects + "/repo-a";
+        const QString repoB = projects + "/repo-b";
+        const QString outside = root.filePath("outside");
+        for (const QString &dir : {repoA, repoB, outside})
+            QVERIFY(QDir().mkpath(dir));
+        write(repoA + "/branch", "main\n");
+        write(repoB + "/branch", "dev\n");
+
+        writePlugin(folder.path(), "git",
+                    "{\"folio\": 1, \"poll\": {\"command\": [\"cat\", \"state\"], \"every\": 86400},"
+                    " \"actions\": [{\"id\": \"bump\", \"label\": \"Bump\", \"command\": [\"./bump\"]}],"
+                    " \"location\": {\"command\": [\"./here\"], \"under\": [\"" + projects.toUtf8() + "/\"]}}",
+                    {{"state", "{}"},
+                     {"bump", "#!/bin/sh\necho '{\"places\": []}' > state\n"},
+                     {"here", "#!/bin/sh\n[ -f \"$1/branch\" ] && cat \"$1/branch\"\n"}});
+        writePlugin(folder.path(), "views",
+                    R"({"folio": 1, "poll": {"command": ["./poll"], "every": 86400}, "view": {"title": "Views"}})",
+                    {{"poll", "#!/bin/sh\necho '{\"items\": []}'\n"}});
+
+        Plugins plugins("en", {folder.path()}, root.filePath("folio.conf"));
+        QTRY_VERIFY(plugins.hasView("plugin:views"));
+
+        Backend left(root.path()), right(root.path());
+        left.setPlugins(&plugins);
+        right.setPlugins(&plugins);
+
+        // Two panes track their own folders independently.
+        left.navigate(repoA);
+        right.navigate(repoB);
+        QTRY_COMPARE(left.locationStatus(), QStringLiteral("main"));
+        QTRY_COMPARE(right.locationStatus(), QStringLiteral("dev"));
+
+        // Non-matching folder, Trash, Recents, and plugin views clear only that pane.
+        left.navigate(outside);
+        QCOMPARE(left.locationStatus(), QString());
+        QCOMPARE(right.locationStatus(), QStringLiteral("dev"));
+
+        left.navigate(repoA);
+        QTRY_COMPARE(left.locationStatus(), QStringLiteral("main"));
+        left.navigate(QDir::cleanPath(FileOps::homeTrash() + "/files"));
+        QCOMPARE(left.locationStatus(), QString());
+        QCOMPARE(right.locationStatus(), QStringLiteral("dev"));
+
+        left.navigate(repoA);
+        QTRY_COMPARE(left.locationStatus(), QStringLiteral("main"));
+        left.navigate(FolderModel::recentPath());
+        QCOMPARE(left.locationStatus(), QString());
+        QCOMPARE(right.locationStatus(), QStringLiteral("dev"));
+
+        left.navigate(repoA);
+        QTRY_COMPARE(left.locationStatus(), QStringLiteral("main"));
+        left.navigate("plugin:views");
+        QCOMPARE(left.locationStatus(), QString());
+        QCOMPARE(right.locationStatus(), QStringLiteral("dev"));
+
+        // Poll output change refreshes location status.
+        left.navigate(repoA);
+        QTRY_COMPARE(left.locationStatus(), QStringLiteral("main"));
+        write(repoA + "/branch", "synced\n");
+        left.perform("git", "bump", {repoA});
+        QTRY_COMPARE(left.locationStatus(), QStringLiteral("synced"));
+
+        // F5 refreshes and clears when a folder now outputs nothing.
+        write(repoA + "/branch", "");
+        plugins.refresh();
+        QTRY_COMPARE(left.locationStatus(), QString());
+        QCOMPARE(right.locationStatus(), QStringLiteral("dev"));
+
+        // Removing the location hook drops the status on refresh.
+        writePlugin(folder.path(), "git", R"({"folio": 1})");
+        plugins.refresh();
+        QTRY_COMPARE(right.locationStatus(), QString());
+    }
+
+    void pluginLocationsOfOthersSurviveAPollChange()
+    {
+        // A plugin whose poll says something new refreshes only its own
+        // location status; another plugin's in-flight location command finishes
+        // uninterrupted without being cancelled or run twice.
+        QTemporaryDir folder, root;
+        QVERIFY(folder.isValid() && root.isValid());
+        const QString repo = root.filePath("repo");
+        QVERIFY(QDir().mkpath(repo));
+
+        writePlugin(folder.path(), "notes", R"({"folio": 1, "location": {"command": ["./here"]}})",
+                    {{"here", "#!/bin/sh\necho \"$1\" >> asked\ntouch started\nsleep 0.8\necho 'notes-ready'\n"}});
+        writePlugin(folder.path(), "pulse",
+                    R"({"folio": 1, "poll": {"command": ["cat", "state"], "every": 86400},
+                        "actions": [{"id": "bump", "label": "Bump", "command": ["./bump"]}],
+                        "location": {"command": ["./here"]}})",
+                    {{"state", "{\"actions\": [\"bump\"]}"},
+                     {"bump", "#!/bin/sh\necho synced > word\necho '{\"actions\": [\"bump\"], \"places\": []}' > state\n"},
+                     {"here", "#!/bin/sh\ncat word 2>/dev/null || echo waiting\n"}});
+
+        Plugins plugins("en", {folder.path()}, root.filePath("folio.conf"));
+        // Wait until `pulse`'s initial poll has finished so `bump` triggers a fresh poll.
+        QTRY_COMPARE(plugins.actionsFor({repo}).size(), 1);
+        QSignalSpy changed(&plugins, &Plugins::locationsChanged);
+
+        Backend backend(root.path());
+        backend.setPlugins(&plugins);
+        backend.navigate(repo);
+
+        // Wait until `pulse` has answered and `notes` is confirmed in-flight.
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("waiting"));
+        QTRY_VERIFY(QFileInfo::exists(folder.filePath("notes/started")));
+
+        // A poll change in `pulse` emits only `pulse` and updates its status
+        // without canceling or restarting `notes`.
+        changed.clear();
+        backend.perform("pulse", "bump", {repo});
+        QVERIFY(changed.wait(3000));
+        QCOMPARE(changed.last().at(0).toBool(), true);
+        QCOMPARE(changed.last().at(1).toString(), QStringLiteral("pulse"));
+        QTRY_COMPARE(backend.locationStatus(), QStringLiteral("notes-ready · synced"));
+
+        QFile asked(folder.filePath("notes/asked"));
+        QVERIFY(asked.open(QIODevice::ReadOnly));
+        QCOMPARE(asked.readAll().count('\n'), 1);
     }
 };
 

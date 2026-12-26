@@ -8285,6 +8285,208 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    // Plugin `location` commands show a quiet status in each pane's path bar
+    // across columns, list and grid views, hide while editing/searching, elide
+    // in narrow panes without overflowing, respect RTL, and stay independent
+    // across split panes.
+    void pathBarShowsPluginLocationAcrossViewsAndElides()
+    {
+        QTemporaryDir home, state, pluginDir;
+        QVERIFY(home.isValid() && state.isValid() && pluginDir.isValid());
+        const QString projects = home.filePath("projects");
+        const QString repoA = projects + "/repo-a";
+        const QString repoB = projects + "/repo-b";
+        const QString longRepo = projects + "/long-repo";
+        const QString emptyRepo = projects + "/empty-repo";
+        const QString outside = home.filePath("outside");
+        for (const QString &dir : {repoA, repoB, longRepo, emptyRepo, outside})
+            QVERIFY(QDir().mkpath(dir));
+        write(repoA + "/a.txt", "a");
+        write(repoB + "/b.txt", "b");
+
+        writePlugin(pluginDir.path(), "git",
+                    "{\"folio\": 1, \"location\": {\"command\": [\"./here\"], \"under\": [\"" + projects.toUtf8() + "/\"]}}",
+                    {{"here", "#!/bin/sh\ncase \"$1\" in\n"
+                              "  *repo-a*) echo '[\"%1 · %2 changed\", \"main\", 2]' ;;\n"
+                              "  *repo-b*) echo 'feature/split' ;;\n"
+                              "  *long-repo*) echo 'feature/very-long-branch-name-that-must-elide-cleanly · 42 changed files' ;;\n"
+                              "  *empty-repo*) ;;\n"
+                              "esac\n"}});
+
+        Translator translator(state.filePath("language"), sourceFolder() + "/i18n");
+        Theme theme(state.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {pluginDir.path()}, state.filePath("folio.conf"));
+        Thumbnails thumbnails(state.filePath("cache"), {state.filePath("none")});
+
+        QQmlEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &list) {
+            for (const QQmlError &w : list) {
+                const QString text = w.toString();
+                // Pre-existing FolderColumns delayed reveal warning when switching viewMode away from columns.
+                if (text.contains(QStringLiteral("FolderColumns.qml")) && text.contains(QStringLiteral("'reveal'")))
+                    continue;
+                warnings << text;
+            }
+        });
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+
+        Windows windows(&engine, &plugins, &places);
+        Backend *leftBackend = windows.open(repoA);
+        QVERIFY(leftBackend);
+        auto *window = qobject_cast<QQuickWindow *>(QGuiApplication::topLevelWindows().last());
+        QVERIFY(window);
+        const auto close = qScopeGuard([&] { closeAndFlush(window); });
+        window->setProperty("settled", true);
+        window->resize(1100, 560);
+        window->show();
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(window) && QTest::qWaitForWindowFocused(window));
+
+        auto *leftPane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(leftPane);
+        auto *leftStatus = leftPane->findChild<QQuickItem *>("locationStatus");
+        auto *leftBack = leftPane->findChild<QQuickItem *>("backButton");
+        QVERIFY(leftStatus && leftBack);
+        auto *leftBarRow = leftStatus->parentItem();
+        QVERIFY(leftBarRow);
+        QQuickItem *leftCrumbs = findVisibleItem(leftBarRow, [](QQuickItem *it) {
+            return it->inherits("QQuickFlickable");
+        });
+        QVERIFY(leftCrumbs);
+
+        // Shows status across columns, list, and grid views between breadcrumbs and Back.
+        for (const QString &mode : {QStringLiteral("columns"), QStringLiteral("list"), QStringLiteral("grid")}) {
+            window->setProperty("viewMode", mode);
+            QTRY_VERIFY(leftStatus->isVisible());
+            QTRY_COMPARE(leftStatus->property("text").toString(), QStringLiteral("main · 2 changed"));
+            QCOMPARE(leftStatus->property("textFormat").toInt(), int(Qt::PlainText));
+            const qreal crumbsRight = leftCrumbs->mapToItem(leftBarRow, QPointF(leftCrumbs->width(), 0)).x();
+            const qreal statusLeft = leftStatus->mapToItem(leftBarRow, QPointF(0, 0)).x();
+            const qreal statusRight = leftStatus->mapToItem(leftBarRow, QPointF(leftStatus->width(), 0)).x();
+            const qreal backLeft = leftBack->mapToItem(leftBarRow, QPointF(0, 0)).x();
+            QVERIFY2(statusLeft > crumbsRight, qPrintable(QString("mode=%1 statusLeft=%2 crumbsRight=%3").arg(mode).arg(statusLeft).arg(crumbsRight)));
+            QVERIFY2(statusRight < backLeft, qPrintable(QString("mode=%1 statusRight=%2 backLeft=%3").arg(mode).arg(statusRight).arg(backLeft)));
+        }
+
+        // Editing the path hides the status; stopping editing restores it.
+        QQuickItem *leftPathBar = leftBarRow->parentItem();
+        QVERIFY(leftPathBar);
+        QVERIFY(QMetaObject::invokeMethod(leftPathBar, "editPath"));
+        QTRY_VERIFY(!leftStatus->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(leftPathBar, "stopEditing"));
+        QTRY_VERIFY(leftStatus->isVisible());
+
+        // Non-matching folder and empty plugin output both clear and hide the status.
+        leftBackend->navigate(outside);
+        QTRY_VERIFY(!leftStatus->isVisible());
+        QCOMPARE(leftStatus->property("text").toString(), QString());
+
+        leftBackend->navigate(repoA);
+        QTRY_VERIFY(leftStatus->isVisible());
+        QTRY_COMPARE(leftStatus->property("text").toString(), QStringLiteral("main · 2 changed"));
+
+        leftBackend->navigate(emptyRepo);
+        QTRY_COMPARE(leftBackend->path(), emptyRepo);
+        QTRY_VERIFY(!leftStatus->isVisible());
+        QCOMPARE(leftStatus->property("text").toString(), QString());
+
+        // Split view: each pane shows its own folder's status independently,
+        // and long statuses elide cleanly in a narrow pane without overflow.
+        QVERIFY(QMetaObject::invokeMethod(window, "openSplit"));
+        auto *rightPane = window->property("rightPane").value<QQuickItem *>();
+        QVERIFY(rightPane);
+        auto *rightBackend = rightPane->property("paneBackend").value<Backend *>();
+        auto *rightStatus = rightPane->findChild<QQuickItem *>("locationStatus");
+        auto *rightBack = rightPane->findChild<QQuickItem *>("backButton");
+        QVERIFY(rightBackend && rightStatus && rightBack);
+
+        leftBackend->navigate(repoA);
+        rightBackend->navigate(repoB);
+        QTRY_VERIFY(leftStatus->isVisible() && rightStatus->isVisible());
+        QTRY_COMPARE(leftStatus->property("text").toString(), QStringLiteral("main · 2 changed"));
+        QTRY_COMPARE(rightStatus->property("text").toString(), QStringLiteral("feature/split"));
+
+        leftBackend->navigate(outside);
+        QTRY_VERIFY(!leftStatus->isVisible());
+        QVERIFY(rightStatus->isVisible());
+        QCOMPARE(rightStatus->property("text").toString(), QStringLiteral("feature/split"));
+
+        // Narrow split pane with a long status elides without overflowing or crowding crumbs.
+        window->resize(920, 560);
+        rightBackend->navigate(longRepo);
+        QTRY_VERIFY(rightStatus->isVisible());
+        QTRY_VERIFY(rightStatus->property("truncated").toBool());
+        auto *rightBarRow = rightStatus->parentItem();
+        QVERIFY(rightBarRow);
+        QQuickItem *rightCrumbs = findVisibleItem(rightBarRow, [](QQuickItem *it) {
+            return it->inherits("QQuickFlickable");
+        });
+        QVERIFY(rightCrumbs);
+        QVERIFY(rightStatus->property("paintedWidth").toReal() <= rightStatus->width() + 1.0);
+        QVERIFY(rightStatus->mapToItem(rightBarRow, QPointF(rightStatus->width(), 0)).x()
+                < rightBack->mapToItem(rightBarRow, QPointF(0, 0)).x());
+        QVERIFY(rightCrumbs->width() >= 80.0);
+
+        // Even narrower split pane hides the status rather than squeezing breadcrumbs.
+        window->resize(720, 560);
+        QTRY_VERIFY(!rightStatus->isVisible());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+
+        // RTL mirroring places the status to the left of breadcrumbs and right
+        // of Back/Forward, and hides cleanly when the bar is extremely narrow.
+        {
+            Backend rtlBackend(home.path());
+            rtlBackend.setPlugins(&plugins);
+            rtlBackend.navigate(repoA);
+            QTRY_COMPARE(rtlBackend.locationStatus(), QStringLiteral("main · 2 changed"));
+            FileOps rtlFileOps;
+            QmlTestHost host;
+            host.setContextProperty("backend", &rtlBackend);
+            host.setContextProperty("theme", &theme);
+            host.setContextProperty("fileOps", &rtlFileOps);
+            host.setContextProperty("translator", &translator);
+            QVERIFY2(host.loadData(R"qml(
+                import QtQuick
+                Window {
+                    width: 600; height: 120; visible: true
+                    Item {
+                        anchors.fill: parent
+                        LayoutMirroring.enabled: true
+                        LayoutMirroring.childrenInherit: true
+                        PathBar { id: bar; objectName: "rtlBar"; width: 520 }
+                    }
+                }
+            )qml", QUrl("qrc:/FolioUI/PathBarLocationRtlTest.qml")), qPrintable(host.lastError));
+            auto *bar = host.window->findChild<QQuickItem *>("rtlBar");
+            auto *status = bar ? bar->findChild<QQuickItem *>("locationStatus") : nullptr;
+            auto *back = bar ? bar->findChild<QQuickItem *>("backButton") : nullptr;
+            QVERIFY(bar && status && back);
+            QTRY_VERIFY(status->isVisible());
+            QQuickItem *crumbs = findVisibleItem(status->parentItem(), [](QQuickItem *it) {
+                return it->inherits("QQuickFlickable");
+            });
+            QVERIFY(crumbs);
+            // Mirrored: Back/Forward on the left, status in the middle, crumbs on the right.
+            QVERIFY(back->mapToItem(bar, QPointF(back->width(), 0)).x()
+                    < status->mapToItem(bar, QPointF(0, 0)).x());
+            QVERIFY(status->mapToItem(bar, QPointF(status->width(), 0)).x()
+                    < crumbs->mapToItem(bar, QPointF(0, 0)).x());
+
+            // Very narrow bar hides the status instead of squeezing breadcrumbs.
+            bar->setWidth(140);
+            QTRY_VERIFY(!status->isVisible());
+            QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+        }
+    }
 };
 
 QTEST_MAIN(UiTests)

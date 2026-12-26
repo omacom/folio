@@ -28,6 +28,8 @@ class Backend : public QObject {
     // labels (a poll, a language switch) while its view is shown.
     Q_PROPERTY(QString title READ title NOTIFY placeChanged)
     Q_PROPERTY(QVariantList crumbs READ crumbs NOTIFY placeChanged)
+    // Short status for the folder shown, from plugins' location commands.
+    Q_PROPERTY(QString locationStatus READ locationStatus NOTIFY locationStatusChanged)
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
@@ -82,6 +84,7 @@ public:
     QString path() const { return m_folder.path(); }
     QString title() const;
     QVariantList crumbs() const;
+    QString locationStatus() const { return m_locationStatus; }
     int sortsRevision() const { return m_sortsRevision; }
     bool canBack() const { return m_index > 0; }
     bool canForward() const { return m_index + 1 < m_history.size(); }
@@ -179,6 +182,7 @@ signals:
     void sortsChanged();
     void pathChanged();
     void placeChanged();
+    void locationStatusChanged();
     void messageChanged();
     void noticeChanged();
     void busyChanged();
@@ -225,6 +229,12 @@ private:
     void showPluginRows(bool keep);
     // Asks plugins about the item described; false when nothing's coming.
     bool askPlugins();
+    // Asks plugins for the current folder's path-bar status (or only
+    // `onlyPlugin` when non-empty, leaving other plugins' in-flight lookups
+    // untouched). While `keep`, matching plugins keep what they showed until
+    // their new answer arrives.
+    void askLocation(bool keep, const QString &onlyPlugin = {});
+    void showLocation();
     // A GVfs mount's name on screen: its plugin item's name, or its host.
     QString mountName(const QString &mount) const;
     QString driveName(const QString &root) const;
@@ -270,6 +280,9 @@ private:
     QVariantMap m_pluginItem;
     QVariantList m_pluginRows;
     std::shared_ptr<std::atomic<quint64>> m_describing = std::make_shared<std::atomic<quint64>>(0);
+    QString m_locationStatus;
+    QHash<QString, QJsonValue> m_locationValues;
+    std::shared_ptr<std::atomic<quint64>> m_locating = std::make_shared<std::atomic<quint64>>(0);
     // The pane the working directory follows: the one used last.
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
