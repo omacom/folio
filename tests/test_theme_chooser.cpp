@@ -1128,6 +1128,127 @@ private slots:
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
     }
 
+    void chooserBarMakesNewFolders()
+    {
+        QTemporaryDir home, pluginsDir;
+        QVERIFY(home.isValid());
+        write(home.filePath("a.txt"), "alpha");
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugins("en", {pluginsDir.path()}, home.filePath("folio.conf"));
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        write(home.filePath("language"), "en\n");
+        Translator translator(home.filePath("language"));
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Windows windows(&engine, &plugins, &places);
+
+        QPointer<ChooserDialog> dialog;
+        const auto open = [&](ChooserRequest::Mode mode, bool directory, const QString &title) -> QQuickWindow * {
+            ChooserRequest request;
+            request.mode = mode;
+            request.directory = directory;
+            request.title = title;
+            request.folder = home.path();
+            request.name = "draft.txt";
+            dialog = new ChooserDialog(request, ":1.1", [](uint, const QVariantMap &) {});
+            Backend *backend = windows.open(request.folder, {}, dialog);
+            if (!backend)
+                return nullptr;
+            dialog->setParent(backend);
+            QQuickWindow *window = nullptr;
+            for (QWindow *each : QGuiApplication::topLevelWindows())
+                if (each->isVisible() && each->title() == title)
+                    window = qobject_cast<QQuickWindow *>(each);
+            if (window) {
+                window->requestActivate();
+                if (!QTest::qWaitForWindowFocused(window) || !QTest::qWaitFor([&] { return window->property("settled").toBool(); }))
+                    return nullptr;
+            }
+            return window;
+        };
+        const auto newFolderButton = [](QQuickWindow *window) {
+            return findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+                return item->inherits("QQuickAbstractButton") && item->property("text").toString() == "New Folder";
+            });
+        };
+        const auto close = [&](QQuickWindow *window) {
+            QPointer<QQuickWindow> closing(window);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "cancel"));
+            QTRY_VERIFY(!closing);
+        };
+        const auto naming = [](QQuickWindow *window, const QString &name) {
+            return window->activeFocusItem() && window->activeFocusItem()->property("text").toString() == name;
+        };
+
+        // Saving: the bar offers New Folder, and Ctrl+Shift+N works while the
+        // name is typed, without the name losing what was typed.
+        QQuickWindow *window = open(ChooserRequest::Save, false, "Save with a new folder");
+        QVERIFY(window);
+        QTRY_VERIFY(window->activeFocusItem()
+                    && window->activeFocusItem()->property("placeholderText").toString() == "Name");
+        QQuickItem *nameField = window->activeFocusItem();
+        QVERIFY(newFolderButton(window));
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(naming(window, "Untitled Folder"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(QFileInfo(home.filePath("Untitled Folder")).isDir());
+        QCOMPARE(nameField->property("text").toString(), QString("draft.txt"));
+
+        // A click opens the same New Folder, named after what's there now.
+        QQuickItem *button = newFolderButton(window);
+        QVERIFY(button);
+        QTest::mouseClick(window, Qt::LeftButton, {}, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        QTRY_VERIFY(naming(window, "Untitled Folder 2"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!naming(window, "Untitled Folder 2"));
+        QVERIFY(!QFileInfo::exists(home.filePath("Untitled Folder 2")));
+
+        // The keyboard reaches it too: Shift+Tab from the name, and Tab back.
+        nameField->forceActiveFocus();
+        QTRY_VERIFY(nameField->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_COMPARE(window->activeFocusItem(), newFolderButton(window));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(nameField->hasActiveFocus());
+        close(window);
+
+        // Picking a folder offers it too.
+        window = open(ChooserRequest::Open, true, "Pick a folder");
+        QVERIFY(window);
+        QTRY_VERIFY(newFolderButton(window));
+        // There Tab lands on the answer, and Shift+Tab from it on New Folder.
+        QVERIFY(QMetaObject::invokeMethod(window, "moveKeyboard", Q_ARG(QVariant, QVariant(1))));
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->property("text").toString() == "Choose");
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_COMPARE(window->activeFocusItem(), newFolderButton(window));
+        // Ctrl+Shift+N works from the buttons too, with no name field here.
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(naming(window, "Untitled Folder 2"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!naming(window, "Untitled Folder 2"));
+        // Shift+Tab as Wayland sends it, Backtab with no Shift, leaves the bar.
+        newFolderButton(window)->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Backtab);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem() != newFolderButton(window)
+                    && window->activeFocusItem()->property("text").toString() != "Choose");
+        // Not in Recents, where no folder can be made.
+        qmlContext(window)->contextProperty("backend").value<Backend *>()->navigate("recent:");
+        QTRY_VERIFY(!newFolderButton(window)->isEnabled());
+        close(window);
+
+        // Opening files doesn't: there, nothing is made.
+        window = open(ChooserRequest::Open, false, "Open a file");
+        QVERIFY(window);
+        QVERIFY(!newFolderButton(window));
+        close(window);
+    }
+
     void foreignParentParsesWaylandAndX11Handles()
     {
         const auto wl = ForeignParent::parse("wayland:abc-123_handle");

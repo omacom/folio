@@ -145,6 +145,8 @@ ApplicationWindow {
         }
         if (bar)
             stops.push(bar)
+        if (bar && bar.hasKeyboard && bar.moveWithin(step))
+            return
         const here = sidebar.activeFocus ? sidebar : details.find(d => d.hasKeyboard)
                      ?? (bar && bar.hasKeyboard ? bar : activePane)
         const next = stops[(stops.indexOf(here) + step + stops.length) % stops.length]
