@@ -85,6 +85,8 @@ FocusScope {
         selecting.select(row, keep)
         selectingPicked = false
     }
+    function scrollY() { return selecting.scrollY() }
+    function restoreScroll(y) { selecting.restoreScroll(y) }
     signal cursorLetGo()
     function letGo() { lastPickedPath = ""; pendingBand = null; selecting.letGo(); cursorLetGo() }
 
