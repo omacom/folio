@@ -389,6 +389,88 @@ private slots:
         QCOMPARE(names(), QString("beta.txt, nested"));
     }
 
+    void clearingSearchWithoutCachedListingCannotNarrowDescendants()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("sub"));
+        write(dir.filePath("match.txt"), "x");
+        write(dir.filePath("sub/match.txt"), "x");
+        write(dir.filePath(".hidden"), "x");
+
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(dir.path());
+        QVERIFY(loaded.wait(3000));
+        model.setQuery("match");
+        QTRY_VERIFY(!model.loading());
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.get(model.indexOfPath(dir.filePath("sub/match.txt"))).value("path").toString(),
+                 dir.filePath("sub/match.txt"));
+
+        // This cache key has never listed the folder: changing the hidden
+        // setting while searching only reruns the recursive search.
+        model.setShowHidden(true);
+        QTRY_VERIFY(!model.loading());
+        QCOMPARE(model.count(), 2);
+        model.selectAll();
+        QCOMPARE(model.selectedCount(), 2);
+
+        // Hold the listing pool so the folder cannot reload between clearing
+        // the query, narrowing, and an action on the shown rows.
+        auto &pool = FolderModel::listingPool();
+        QVERIFY(pool.waitForDone(3000));
+        const int threads = pool.maxThreadCount();
+        QSemaphore started, release;
+        bool released = false;
+        const auto unblock = qScopeGuard([&] {
+            if (!released)
+                release.release(threads);
+            pool.waitForDone(3000);
+        });
+        for (int i = 0; i < threads; ++i)
+            pool.start([&] { started.release(); release.acquire(); });
+        QVERIFY(started.tryAcquire(threads, 3000));
+
+        int countOnQueryChanged = -1;
+        connect(&model, &FolderModel::queryChanged, &model, [&] {
+            if (model.query().isEmpty())
+                countOnQueryChanged = model.count();
+        });
+        // An older search reload is queued too and must not replace the folder.
+        model.reload();
+        model.setQuery("");
+        QCOMPARE(countOnQueryChanged, 0);
+        QCOMPARE(model.count(), 0);
+        QCOMPARE(model.selectedCount(), 0);
+        QVERIFY(model.loading());
+        model.setNarrow("match");
+        QCOMPARE(model.count(), 0);
+        model.selectAll();
+        QVERIFY(model.selectedPaths().isEmpty());
+        model.setNarrow("");
+        QCOMPARE(model.count(), 0);
+        model.setNarrow("match");
+
+        released = true;
+        release.release(threads);
+        QTRY_VERIFY(!model.loading());
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.get(0).value("path").toString(), dir.filePath("match.txt"));
+        QVERIFY(model.selectedPaths().isEmpty());
+        model.setNarrow("");
+        QCOMPARE(model.count(), 3);
+        QVERIFY(model.indexOfPath(dir.filePath("sub/match.txt")) < 0);
+
+        // Once remembered, the folder is still restored synchronously.
+        model.setQuery("match");
+        QTRY_VERIFY(!model.loading());
+        QCOMPARE(model.count(), 2);
+        model.setQuery("");
+        QCOMPARE(model.count(), 3);
+        QVERIFY(model.indexOfPath(dir.filePath("match.txt")) >= 0);
+        QVERIFY(model.indexOfPath(dir.filePath("sub/match.txt")) < 0);
+    }
+
     void narrowingStartsOnALetterOrADigit()
     {
         for (const QString &text : {QStringLiteral("a"), QStringLiteral("Z"), QStringLiteral("7"), QStringLiteral("ç"),
