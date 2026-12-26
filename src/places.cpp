@@ -28,7 +28,7 @@ bool inHome(const QString &path, const QString &home) {
 }
 
 // Home's own folders, all but the dot-hidden ones and those hidden from
-// Home (as refreshPlaces lists them), are already under Home.
+// Home (as refreshPlaces lists them), are listed under Home.
 bool listedUnderHome(const QString &path, const QString &home, const QStringList &hidden) {
     const QString clean = QDir::cleanPath(home);
     const QFileInfo info(path);
@@ -72,9 +72,9 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
     for (const FolioBookmark &entry : bookmarks) {
         if (entry.localPath.isEmpty())
             continue;
-        // Home's visible folders are already under Home; Omarchy also seeds
-        // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
+        // Home's folders show as pins only when the user pinned them; Omarchy's
+        // seeded bookmarks stay out.
+        if ((listedUnderHome(entry.localPath, home, hidden) && !entry.pinned) || seen.contains(entry.localPath)
             || !QFileInfo(entry.localPath).isDir())
             continue;
         seen << entry.localPath;
@@ -395,7 +395,8 @@ QList<FolioBookmark> Places::readBookmarks(bool *ok, bool *fromLegacy) const {
                 *ok = false;
             return {};
         }
-        const FolioBookmark entry = makeBookmark(object.value(QStringLiteral("uri")).toString(), labelValue.toString());
+        FolioBookmark entry = makeBookmark(object.value(QStringLiteral("uri")).toString(), labelValue.toString());
+        entry.pinned = object.value(QStringLiteral("pinned")).toBool();
         if (entry.uri.isEmpty()) {
             if (ok)
                 *ok = false;
@@ -412,8 +413,12 @@ bool Places::writeBookmarks(const QList<FolioBookmark> &bookmarks) {
     if (!file.open(QIODevice::WriteOnly))
         return false;
     QJsonArray array;
-    for (const FolioBookmark &bookmark : bookmarks)
-        array << QJsonObject{{QStringLiteral("uri"), bookmark.uri}, {QStringLiteral("label"), bookmark.label}};
+    for (const FolioBookmark &bookmark : bookmarks) {
+        QJsonObject object{{QStringLiteral("uri"), bookmark.uri}, {QStringLiteral("label"), bookmark.label}};
+        if (bookmark.pinned)
+            object.insert(QStringLiteral("pinned"), true);
+        array << object;
+    }
     file.write(QJsonDocument(array).toJson(QJsonDocument::Indented));
     return file.commit();
 }
@@ -459,15 +464,21 @@ QString Places::pin(const QString &path) {
     const QFileInfo info(clean);
     if (!info.isDir())
         return tr("Only folders can be pinned.");
-    if (listedUnderHome(clean, m_home, m_hidden))
-        return tr("%1 is already under Home.").arg(displayName(info.fileName()));
     if (isPinned(clean))
         return {};
     bool readable = false;
     QList<FolioBookmark> bookmarks = readBookmarks(&readable);
     if (!readable)
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
-    bookmarks << FolioBookmark{QString::fromUtf8(QUrl::fromLocalFile(clean).toEncoded()), clean, {}};
+    // A seeded Home folder already has a bookmark: mark it, so movePin() and
+    // parseBookmarks() see the same entry instead of a hidden twin.
+    auto existing = std::find_if(bookmarks.begin(), bookmarks.end(), [&](const FolioBookmark &entry) {
+        return entry.localPath == clean;
+    });
+    if (existing != bookmarks.end())
+        existing->pinned = true;
+    else
+        bookmarks << FolioBookmark{QString::fromUtf8(QUrl::fromLocalFile(clean).toEncoded()), clean, {}, true};
     if (!writeBookmarks(bookmarks))
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
     refreshPinned();
@@ -500,19 +511,23 @@ void Places::unpin(const QString &path) {
 bool Places::movePin(const QString &path, const QString &destination) {
     const QString fromPath = QDir::cleanPath(path);
     const QString toPath = QDir::cleanPath(destination);
-    auto isPin = [&](const QString &candidate) {
-        return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
-    };
-    if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
-        return false;
-
     bool readable = false;
     const QList<FolioBookmark> bookmarks = readBookmarks(&readable);
     if (!readable) {
         emit failed(tr("Couldn't save the pin order to %1.").arg(bookmarksPath()));
         return false;
     }
+    // A folder in home counts as a pin only when the user pinned it.
+    auto isPin = [&](const QString &candidate) {
+        if (candidate.isEmpty() || !QFileInfo(candidate).isDir())
+            return false;
+        if (!listedUnderHome(candidate, m_home, m_hidden))
+            return true;
+        return std::any_of(bookmarks.cbegin(), bookmarks.cend(),
+                           [&](const FolioBookmark &entry) { return entry.localPath == candidate && entry.pinned; });
+    };
+    if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
+        return false;
     QList<FolioBookmark> moved, kept;
     qsizetype fromFirst = -1, toFirst = -1, toInKept = -1;
     for (qsizetype i = 0; i < bookmarks.size(); ++i) {

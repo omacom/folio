@@ -340,6 +340,34 @@ private slots:
         QCOMPARE(changed.count(), 1);
     }
 
+    void placesPinSeededHomeFolderOnce()
+    {
+        QTemporaryDir home;
+        for (const char *dir : {"Work/folio", "Downloads"})
+            QDir(home.path()).mkpath(dir);
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QDir().mkpath(QFileInfo(bookmarks).absolutePath());
+        // Downloads is an Omarchy seeded folder: listed under Home, not pinned.
+        write(bookmarks, QUrl::fromLocalFile(home.filePath("Downloads")).toEncoded() + " Downloads\n");
+
+        Places places(home.path());
+        QCOMPARE(places.pin(home.filePath("Work/folio")), QString());
+        QCOMPARE(places.pin(home.filePath("Downloads")), QString());
+        QCOMPARE(places.pinned().size(), 2);
+        // Pinning the seeded folder marks its one bookmark, not a second copy.
+        QFile file(home.filePath(".config/folio/bookmarks.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(file.readAll()).array().size(), 2);
+        file.close();
+
+        // Downloads sits first in the saved order, so it shows first; moving
+        // folio up above it must change what the sidebar shows.
+        QCOMPARE(places.pinned().at(0).toMap().value("path").toString(), home.filePath("Downloads"));
+        QVERIFY(places.movePin(home.filePath("Work/folio"), home.filePath("Downloads")));
+        QCOMPARE(places.pinned().at(0).toMap().value("path").toString(), home.filePath("Work/folio"));
+        QCOMPARE(places.pinned().at(1).toMap().value("path").toString(), home.filePath("Downloads"));
+    }
+
     void placesPinFoldersAsFolioBookmarks()
     {
         QTemporaryDir home;
@@ -360,7 +388,11 @@ private slots:
         QCOMPARE(places.pin(home.filePath("Work/folio")), QString());
         QVERIFY(places.isPinned(home.filePath("Work/folio")));
         QCOMPARE(places.pinned().size(), 2);
-        QVERIFY(!places.pin(home.filePath("Downloads")).isEmpty()); // already under Home
+        // Home's folders can be pinned too: the pin shows, and Home keeps it.
+        QCOMPARE(places.pin(home.filePath("Downloads")), QString());
+        QVERIFY(places.isPinned(home.filePath("Downloads")));
+        places.unpin(home.filePath("Downloads"));
+        QVERIFY(!places.isPinned(home.filePath("Downloads")));
         // Hidden folders in home aren't listed under Home, so they can be
         // pinned.
         QCOMPARE(places.pin(home.filePath(".config")), QString());
@@ -373,7 +405,7 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QByteArray saved = file.readAll();
         QVERIFY(saved.contains("sftp://studio/srv"));
-        QVERIFY(saved.contains("Downloads"));
+        QVERIFY(!saved.contains("Downloads"));
         QVERIFY(saved.contains("Work/folio"));
         QVERIFY(!saved.contains("Work/hype"));
         QFile legacyFile(bookmarks);
@@ -598,7 +630,8 @@ private slots:
         places.showInHome(home.filePath("golang"));
         QCOMPARE(names(places), QStringList({"Dropbox", "Elsewhere", "Golang", "Work"}));
         QVERIFY(!places.hiddenFromHome(home.filePath("golang")));
-        QCOMPARE(places.pinned().size(), 0);
+        // The pin stays too: the folder is in Home and in Pinned.
+        QCOMPARE(places.pinned().size(), 1);
 
 
         // A name is kept whole, whatever it has in it: hiding one with a
