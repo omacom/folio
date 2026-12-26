@@ -29,6 +29,12 @@ ApplicationWindow {
     // Rows and tiles start their drags through this.
     readonly property alias drags: drags
     FileDrag { id: drags }
+    // When the mouse last came onto a name cut short, and when the
+    // keyboard's cursor last did, in turns: the later shows it whole, so
+    // never two at once (NameTip).
+    property int tipTurn: 0
+    property int pointedTipTurn: 0
+    property int keyedTipTurn: 0
 
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
