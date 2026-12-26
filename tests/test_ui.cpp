@@ -3343,20 +3343,37 @@ private slots:
         // 1) Touchpad swipe followed by ScrollEnd triggers kinetic coasting (#170).
         flick->setProperty("contentY", 500);
         sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollBegin, Qt::NoModifier, 100);
+        QTest::qWait(16);
         sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, Qt::NoModifier, 116);
+        QTest::qWait(16);
         sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, Qt::NoModifier, 132);
         const qreal beforeLift = flick->property("contentY").toReal();
+        QTest::qWait(16);
         sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, Qt::NoModifier, 140);
         QTRY_VERIFY(flick->property("contentY").toReal() > beforeLift + 80);
 
-        // 2) ScrollMomentum clears the velocity buffer so OS momentum never double-coasts.
+        // 2) ScrollMomentum clears the velocity buffer so OS momentum never double-coasts,
+        // and leaves momentum events unaccepted for Qt to move the view.
         QMetaObject::invokeMethod(flick, "cancelFlick");
         flick->setProperty("contentY", 500);
         sendWheel(QPoint(0, -25), QPoint(0, -25), Qt::ScrollBegin, Qt::NoModifier, 300);
+        QTest::qWait(16);
         sendWheel(QPoint(0, -25), QPoint(0, -25), Qt::ScrollUpdate, Qt::NoModifier, 316);
+        QTest::qWait(16);
+        const qreal beforeMomentum = flick->property("contentY").toReal();
         sendWheel(QPoint(0, -10), QPoint(0, -10), Qt::ScrollMomentum, Qt::NoModifier, 332);
-        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, Qt::NoModifier, 348);
-        QVERIFY(!flick->property("flicking").toBool());
+        QTest::qWait(16);
+        sendWheel(QPoint(0, -10), QPoint(0, -10), Qt::ScrollMomentum, Qt::NoModifier, 348);
+        QTest::qWait(16);
+        const qreal afterMomentum = flick->property("contentY").toReal();
+        QVERIFY2(afterMomentum > beforeMomentum,
+                 qPrintable(QString("expected ScrollMomentum to move view: %1 -> %2").arg(beforeMomentum).arg(afterMomentum)));
+        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, Qt::NoModifier, 364);
+        QTest::qWait(20);
+        const qreal afterEnd = flick->property("contentY").toReal();
+        // Wait past coast startup/ticks to confirm Folio did not launch its own coast.
+        QTest::qWait(150);
+        QCOMPARE(flick->property("contentY").toReal(), afterEnd);
 
         // 3) Discrete mouse wheel scrolls smoothly via animation and leaves Ctrl+wheel to WheelHandler.
         flick->setProperty("contentY", 0);
@@ -5451,7 +5468,7 @@ private slots:
         QVERIFY(QFileInfo::exists(home.filePath("target/notes.txt")));
     }
 
-    void kineticScrollNestedScrollEndReachesOuterFlickable()
+    void kineticLocksWheelAxisAndMatchesStepsAcrossAxes()
     {
         QQmlEngine engine;
         QQmlComponent component(&engine);
@@ -5459,7 +5476,9 @@ private slots:
             import QtQuick
             import Folio 1.0
             Window {
+                id: win
                 width: 300; height: 200; visible: true
+                property int ctrlWheels: 0
                 Flickable {
                     id: outer
                     objectName: "outer"
@@ -5467,23 +5486,24 @@ private slots:
                     contentWidth: 2000
                     contentHeight: height
                     boundsBehavior: Flickable.StopAtBounds
-                    flickDeceleration: 1800
-                    maximumFlickVelocity: 5000
                     KineticScroll { target: outer; horizontal: true }
                     Flickable {
                         id: inner
                         objectName: "inner"
-                        width: 2000; height: parent.height
+                        width: 600; height: parent.height
                         contentWidth: width
                         contentHeight: 2000
                         boundsBehavior: Flickable.StopAtBounds
-                        flickDeceleration: 1800
-                        maximumFlickVelocity: 5000
                         KineticScroll { target: inner }
+                        WheelHandler {
+                            acceptedModifiers: Qt.ControlModifier
+                            onWheel: win.ctrlWheels += 1
+                        }
+                        Rectangle { objectName: "child"; width: 600; height: 2000 }
                     }
                 }
             }
-        )", QUrl("file:///NestedKineticScrollTest.qml"));
+        )", QUrl("file:///KineticAxisLockTest.qml"));
         QVERIFY2(component.isReady(), qPrintable(component.errorString()));
         std::unique_ptr<QObject> root(component.create());
         QVERIFY(root);
@@ -5492,102 +5512,379 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         auto *outer = window->findChild<QQuickItem *>("outer");
         auto *inner = window->findChild<QQuickItem *>("inner");
-        QVERIFY(outer && inner);
+        auto *child = window->findChild<QQuickItem *>("child");
+        QVERIFY(outer && inner && child);
 
+        // Deliver to the innermost item, as Qt Quick's hit test does while the
+        // viewport is over it, independent of the columns' horizontal offset.
         const QPointF center(150, 100);
+        const QPointF global = window->mapToGlobal(child->mapToScene(center));
         const QPointingDevice *pad = QPointingDevice::primaryPointingDevice();
-        const auto sendWheel = [&](QPoint pixelDelta, QPoint angleDelta, Qt::ScrollPhase phase, quint64 ts) {
-            QWheelEvent ev(center, window->mapToGlobal(center), pixelDelta, angleDelta,
-                           Qt::NoButton, Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, pad);
-            ev.setTimestamp(ts);
-            QCoreApplication::sendEvent(window, &ev);
+        const auto send = [&](QPoint pixel, QPoint angle, Qt::ScrollPhase phase, Qt::KeyboardModifiers mods) {
+            QWheelEvent ev(center, global, pixel, angle,
+                           Qt::NoButton, mods, phase, false, Qt::MouseEventNotSynthesized, pad);
+            QCoreApplication::sendEvent(child, &ev);
+        };
+        // Moving content externally cancels any coast in progress, so each
+        // case starts from zero on both axes.
+        const auto reset = [&]() {
+            outer->setProperty("contentX", 0.0);
+            inner->setProperty("contentY", 0.0);
+            QTest::qWait(50);
+        };
+        const auto swipe = [&](QPoint delta) {
+            send(delta, delta, Qt::ScrollBegin, Qt::NoModifier);
+            QTest::qWait(16);
+            send(delta, delta, Qt::ScrollUpdate, Qt::NoModifier);
+            QTest::qWait(16);
+            send(delta, delta, Qt::ScrollUpdate, Qt::NoModifier);
+            QTest::qWait(16);
+            send(QPoint(), QPoint(), Qt::ScrollEnd, Qt::NoModifier);
         };
 
-        // 1) Interleaved/diagonal gesture where both inner (vertical) and outer (horizontal)
-        // collect velocity: inner flicking on ScrollEnd must not swallow ScrollEnd from outer.
-        outer->setProperty("contentX", 500);
-        inner->setProperty("contentY", 500);
-        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollBegin, 100);
-        sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, 110);
-        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 120);
-        sendWheel(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate, 130);
-        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 140);
-        const qreal beforeOuterX = outer->property("contentX").toReal();
-        const qreal beforeInnerY = inner->property("contentY").toReal();
-        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, 148);
-        QTRY_VERIFY(inner->property("contentY").toReal() > beforeInnerY + 50);
-        QTRY_VERIFY(outer->property("contentX").toReal() > beforeOuterX + 50);
+        // A horizontal swipe over a vertical kinetic view scrolls only the
+        // enclosing horizontal Flickable (columns scroll from any column).
+        reset();
+        swipe(QPoint(-60, 0));
+        QTRY_VERIFY(outer->property("contentX").toReal() > 1.0);
+        QCOMPARE(inner->property("contentY").toReal(), 0.0);
 
-        // 2) Slow vertical jitter on inner (below flick threshold) + fast horizontal swipe on outer:
-        // ScrollEnd must still reach outer so outer coasts.
-        QMetaObject::invokeMethod(outer, "cancelFlick");
-        QMetaObject::invokeMethod(inner, "cancelFlick");
-        outer->setProperty("contentX", 500);
-        inner->setProperty("contentY", 500);
-        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollBegin, 300);
-        sendWheel(QPoint(0, -1), QPoint(0, -1), Qt::ScrollUpdate, 310);
-        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 320);
-        sendWheel(QPoint(-30, 0), QPoint(-30, 0), Qt::ScrollUpdate, 336);
-        const qreal beforeOuterX2 = outer->property("contentX").toReal();
-        sendWheel(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd, 344);
-        QTRY_VERIFY(outer->property("contentX").toReal() > beforeOuterX2 + 50);
+        // A vertical swipe scrolls only the inner vertical Flickable.
+        reset();
+        swipe(QPoint(0, -60));
+        QTRY_VERIFY(inner->property("contentY").toReal() > 20.0);
+        QCOMPARE(outer->property("contentX").toReal(), 0.0);
 
-        // 3) Nested vertical-in-vertical when inner is already at its bottom edge:
-        // ScrollEnd must not trigger a no-op flick on inner or swallow ScrollEnd from outer.
-        QQmlComponent nestedVertical(&engine);
-        nestedVertical.setData(R"(
+        // Diagonal gestures are locked to the dominant axis for the whole
+        // gesture: never both axes at once.
+        reset();
+        swipe(QPoint(-90, -30));
+        QTRY_VERIFY(outer->property("contentX").toReal() > 1.0);
+        QCOMPARE(inner->property("contentY").toReal(), 0.0);
+
+        reset();
+        swipe(QPoint(-30, -90));
+        QTRY_VERIFY(inner->property("contentY").toReal() > 20.0);
+        QCOMPARE(outer->property("contentX").toReal(), 0.0);
+
+        // Both axes share the same settings: one wheel notch is 96 px on either.
+        reset();
+        send(QPoint(), QPoint(-120, 0), Qt::NoScrollPhase, Qt::NoModifier);
+        QTest::qWait(150);
+        const qreal horizontalStep = outer->property("contentX").toReal();
+        QVERIFY(horizontalStep > 90.0 && horizontalStep < 102.0);
+        QCOMPARE(inner->property("contentY").toReal(), 0.0);
+
+        reset();
+        send(QPoint(), QPoint(0, -120), Qt::NoScrollPhase, Qt::NoModifier);
+        QTest::qWait(150);
+        const qreal verticalStep = inner->property("contentY").toReal();
+        QVERIFY(verticalStep > 90.0 && verticalStep < 102.0);
+        QCOMPARE(outer->property("contentX").toReal(), 0.0);
+
+        // Ctrl+wheel belongs to zoom handlers, not either axis. Deliver it
+        // through the window so Qt Quick's WheelHandler sees it.
+        reset();
+        const QPointF sceneCenter(150, 100);
+        QWheelEvent ctrlWheel(sceneCenter, window->mapToGlobal(sceneCenter), QPoint(), QPoint(0, -120),
+                              Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false,
+                              Qt::MouseEventNotSynthesized, pad);
+        QCoreApplication::sendEvent(window, &ctrlWheel);
+        QTest::qWait(150);
+        QCOMPARE(root->property("ctrlWheels").toInt(), 1);
+        QCOMPARE(outer->property("contentX").toReal(), 0.0);
+        QCOMPARE(inner->property("contentY").toReal(), 0.0);
+    }
+
+    void kineticScrollKeepsScrollBarVisible()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
             import QtQuick
+            import QtQuick.Controls
             import Folio 1.0
+            import FolioUI 1.0
             Window {
                 width: 300; height: 200; visible: true
+                QtObject {
+                    id: theme
+                    property real radius: 2
+                    property color foreground: "white"
+                }
                 Flickable {
-                    id: outerV
-                    objectName: "outerV"
+                    id: flick
+                    objectName: "flick"
                     anchors.fill: parent
                     contentWidth: width
                     contentHeight: 2000
                     boundsBehavior: Flickable.StopAtBounds
-                    flickDeceleration: 1800
-                    maximumFlickVelocity: 5000
-                    KineticScroll { target: outerV }
-                    Flickable {
-                        id: innerV
-                        objectName: "innerV"
-                        y: 500
-                        width: parent.width; height: 200
-                        contentWidth: width
-                        contentHeight: 600
-                        boundsBehavior: Flickable.StopAtBounds
-                        flickDeceleration: 1800
-                        maximumFlickVelocity: 5000
-                        KineticScroll { target: innerV }
-                    }
+                    KineticScroll { target: flick }
+                    ScrollBar.vertical: FolioScrollBar { objectName: "bar" }
                 }
             }
-        )", QUrl("file:///NestedVerticalKineticScrollTest.qml"));
-        QVERIFY2(nestedVertical.isReady(), qPrintable(nestedVertical.errorString()));
-        std::unique_ptr<QObject> vRoot(nestedVertical.create());
-        QVERIFY(vRoot);
-        auto *vWindow = qobject_cast<QQuickWindow *>(vRoot.get());
-        QVERIFY(vWindow);
-        QVERIFY(QTest::qWaitForWindowExposed(vWindow));
-        auto *outerV = vWindow->findChild<QQuickItem *>("outerV");
-        auto *innerV = vWindow->findChild<QQuickItem *>("innerV");
-        QVERIFY(outerV && innerV);
-        outerV->setProperty("contentY", 500);
-        innerV->setProperty("contentY", 400); // at bottom edge (600 - 200)
-        const auto sendVWheel = [&](QPoint pixelDelta, Qt::ScrollPhase phase, quint64 ts) {
-            QWheelEvent ev(center, vWindow->mapToGlobal(center), pixelDelta, pixelDelta,
-                           Qt::NoButton, Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, pad);
-            ev.setTimestamp(ts);
-            QCoreApplication::sendEvent(vWindow, &ev);
-        };
-        sendVWheel(QPoint(0, -30), Qt::ScrollBegin, 500);
-        sendVWheel(QPoint(0, -30), Qt::ScrollUpdate, 516);
-        sendVWheel(QPoint(0, -30), Qt::ScrollUpdate, 532);
-        const qreal beforeOuterV = outerV->property("contentY").toReal();
-        sendVWheel(QPoint(0, 0), Qt::ScrollEnd, 540);
-        QTRY_VERIFY(outerV->property("contentY").toReal() > beforeOuterV + 50);
+        )", QUrl("file:///KineticScrollBarTest.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *bar = window->findChild<QQuickItem *>("bar");
+        QVERIFY(bar);
+        auto *indicator = bar->property("contentItem").value<QQuickItem *>();
+        QVERIFY(indicator);
+        QVERIFY(!indicator->property("visible").toBool());
+
+        const QPointF center(150, 100);
+        QWheelEvent wheel(center, window->mapToGlobal(center), QPoint(), QPoint(0, -120), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QGuiApplication::sendEvent(window, &wheel);
+        QTRY_VERIFY(indicator->property("visible").toBool());
+
+        QTest::qWait(800);
+        QVERIFY(!indicator->property("visible").toBool());
+    }
+
+    void kineticScrollTargetsCorrectPaneAndWindowAndEdge()
+    {
+        QQmlEngine engine;
+        const QPointingDevice *pad = QPointingDevice::primaryPointingDevice();
+
+        // 1) Discrete wheel notches <120 ms apart follow the pointer to the new pane.
+        {
+            QQmlComponent component(&engine);
+            component.setData(R"(
+                import QtQuick
+                import Folio 1.0
+                Window {
+                    width: 400; height: 200; visible: true
+                    Flickable {
+                        id: leftPane
+                        objectName: "leftPane"
+                        x: 0; width: 200; height: 200
+                        contentWidth: width; contentHeight: 2000
+                        boundsBehavior: Flickable.StopAtBounds
+                        KineticScroll { target: leftPane }
+                    }
+                    Flickable {
+                        id: rightPane
+                        objectName: "rightPane"
+                        x: 200; width: 200; height: 200
+                        contentWidth: width; contentHeight: 2000
+                        boundsBehavior: Flickable.StopAtBounds
+                        KineticScroll { target: rightPane }
+                    }
+                }
+            )", QUrl("file:///KineticTwoPaneTest.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            std::unique_ptr<QObject> root(component.create());
+            auto *win = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(win && QTest::qWaitForWindowExposed(win));
+            auto *left = win->findChild<QQuickItem *>("leftPane");
+            auto *right = win->findChild<QQuickItem *>("rightPane");
+            QVERIFY(left && right);
+
+            const auto sendDiscrete = [&](const QPointF &pos, int angleY) {
+                QWheelEvent ev(pos, win->mapToGlobal(pos), QPoint(), QPoint(0, angleY),
+                               Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false,
+                               Qt::MouseEventNotSynthesized, pad);
+                QCoreApplication::sendEvent(win, &ev);
+            };
+            sendDiscrete(QPointF(100, 100), -120);
+            QTest::qWait(20);
+            sendDiscrete(QPointF(300, 100), -120);
+            QTest::qWait(150);
+            QVERIFY(left->property("contentY").toReal() > 90.0);
+            QVERIFY(right->property("contentY").toReal() > 90.0);
+        }
+
+        // 2) Clicking in a second window at matching coordinates neither stops the first
+        // window's coast nor gets swallowed.
+        {
+            QQmlComponent compA(&engine);
+            compA.setData(R"(
+                import QtQuick
+                import Folio 1.0
+                Window {
+                    width: 300; height: 200; visible: true
+                    Flickable {
+                        id: flickA
+                        objectName: "flickA"
+                        anchors.fill: parent
+                        contentWidth: width; contentHeight: 2000
+                        boundsBehavior: Flickable.StopAtBounds
+                        KineticScroll { target: flickA }
+                    }
+                }
+            )", QUrl("file:///KineticTwoWindowATest.qml"));
+            QQmlComponent compB(&engine);
+            compB.setData(R"(
+                import QtQuick
+                Window {
+                    id: winB
+                    width: 300; height: 200; visible: true
+                    property int clicks: 0
+                    MouseArea {
+                        anchors.fill: parent
+                        onPressed: winB.clicks += 1
+                    }
+                }
+            )", QUrl("file:///KineticTwoWindowBTest.qml"));
+            QVERIFY2(compA.isReady(), qPrintable(compA.errorString()));
+            QVERIFY2(compB.isReady(), qPrintable(compB.errorString()));
+            std::unique_ptr<QObject> rootA(compA.create());
+            std::unique_ptr<QObject> rootB(compB.create());
+            auto *winA = qobject_cast<QQuickWindow *>(rootA.get());
+            auto *winB = qobject_cast<QQuickWindow *>(rootB.get());
+            auto *flickA = winA ? winA->findChild<QQuickItem *>("flickA") : nullptr;
+            QVERIFY(winA && winB && flickA);
+            QVERIFY(QTest::qWaitForWindowExposed(winA));
+            QVERIFY(QTest::qWaitForWindowExposed(winB));
+
+            const QPointF center(150, 100);
+            flickA->setProperty("contentY", 200);
+            const auto sendA = [&](QPoint delta, Qt::ScrollPhase phase) {
+                QWheelEvent ev(center, winA->mapToGlobal(center), delta, delta,
+                               Qt::NoButton, Qt::NoModifier, phase, false,
+                               Qt::MouseEventNotSynthesized, pad);
+                QCoreApplication::sendEvent(winA, &ev);
+            };
+            sendA(QPoint(0, -30), Qt::ScrollBegin);
+            QTest::qWait(16);
+            sendA(QPoint(0, -30), Qt::ScrollUpdate);
+            QTest::qWait(16);
+            sendA(QPoint(0, -30), Qt::ScrollUpdate);
+            QTest::qWait(16);
+            const qreal beforeLift = flickA->property("contentY").toReal();
+            sendA(QPoint(0, 0), Qt::ScrollEnd);
+
+            QTest::mousePress(winB, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+            QTest::mouseRelease(winB, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+            QCOMPARE(winB->property("clicks").toInt(), 1);
+            QTRY_VERIFY(flickA->property("contentY").toReal() > beforeLift + 80.0);
+        }
+
+        // 3) Nested vertical-in-vertical at the inner list's bottom edge chains to outer.
+        {
+            QQmlComponent component(&engine);
+            component.setData(R"(
+                import QtQuick
+                import Folio 1.0
+                Window {
+                    width: 300; height: 200; visible: true
+                    Flickable {
+                        id: outerV
+                        objectName: "outerV"
+                        anchors.fill: parent
+                        contentWidth: width; contentHeight: 2000
+                        boundsBehavior: Flickable.StopAtBounds
+                        KineticScroll { target: outerV }
+                        Flickable {
+                            id: innerV
+                            objectName: "innerV"
+                            y: 200
+                            width: parent.width; height: 200
+                            contentWidth: width; contentHeight: 600
+                            boundsBehavior: Flickable.StopAtBounds
+                            KineticScroll { target: innerV }
+                            Rectangle { objectName: "innerChild"; anchors.fill: parent }
+                        }
+                    }
+                }
+            )", QUrl("file:///KineticNestedEdgeTest.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            std::unique_ptr<QObject> root(component.create());
+            auto *win = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(win && QTest::qWaitForWindowExposed(win));
+            auto *outerV = win->findChild<QQuickItem *>("outerV");
+            auto *innerV = win->findChild<QQuickItem *>("innerV");
+            auto *innerChild = win->findChild<QQuickItem *>("innerChild");
+            QVERIFY(outerV && innerV && innerChild);
+
+            outerV->setProperty("contentY", 200);
+            innerV->setProperty("contentY", 400); // bottom edge (600 - 200)
+            const QPointF center(150, 100);
+            const auto send = [&](QPoint pixel, QPoint angle, Qt::ScrollPhase phase) {
+                QWheelEvent ev(center, win->mapToGlobal(innerChild->mapToScene(center)), pixel, angle,
+                               Qt::NoButton, Qt::NoModifier, phase, false,
+                               Qt::MouseEventNotSynthesized, pad);
+                QCoreApplication::sendEvent(innerChild, &ev);
+            };
+            send(QPoint(0, -30), QPoint(0, -30), Qt::ScrollBegin);
+            QTest::qWait(16);
+            send(QPoint(0, -30), QPoint(0, -30), Qt::ScrollUpdate);
+            QTest::qWait(16);
+            send(QPoint(0, 0), QPoint(0, 0), Qt::ScrollEnd);
+            QTRY_VERIFY(outerV->property("contentY").toReal() > 250.0);
+
+            const qreal beforeWheel = outerV->property("contentY").toReal();
+            send(QPoint(), QPoint(0, -120), Qt::NoScrollPhase);
+            QTest::qWait(150);
+            QVERIFY(outerV->property("contentY").toReal() > beforeWheel + 80.0);
+        }
+
+        // 4) Zero-delta ScrollBegin stops coasting immediately, and clicking during a pending
+        // NoScrollPhase pixel gesture clears it so scrolling does not restart after the click.
+        {
+            QQmlComponent component(&engine);
+            component.setData(R"(
+                import QtQuick
+                import Folio 1.0
+                Window {
+                    width: 300; height: 200; visible: true
+                    Flickable {
+                        id: flick
+                        objectName: "flick"
+                        anchors.fill: parent
+                        contentWidth: width; contentHeight: 2000
+                        boundsBehavior: Flickable.StopAtBounds
+                        KineticScroll { target: flick }
+                    }
+                }
+            )", QUrl("file:///KineticStopAndClickTest.qml"));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            std::unique_ptr<QObject> root(component.create());
+            auto *win = qobject_cast<QQuickWindow *>(root.get());
+            QVERIFY(win && QTest::qWaitForWindowExposed(win));
+            auto *flick = win->findChild<QQuickItem *>("flick");
+            QVERIFY(flick);
+
+            const QPointF center(150, 100);
+            const auto send = [&](QPoint delta, Qt::ScrollPhase phase) {
+                QWheelEvent ev(center, win->mapToGlobal(center), delta, delta,
+                               Qt::NoButton, Qt::NoModifier, phase, false,
+                               Qt::MouseEventNotSynthesized, pad);
+                QCoreApplication::sendEvent(win, &ev);
+            };
+
+            // Start a coast, then touch down with zero-delta ScrollBegin.
+            flick->setProperty("contentY", 200);
+            send(QPoint(0, -40), Qt::ScrollBegin);
+            QTest::qWait(16);
+            send(QPoint(0, -40), Qt::ScrollUpdate);
+            QTest::qWait(16);
+            send(QPoint(0, -40), Qt::ScrollUpdate);
+            QTest::qWait(16);
+            send(QPoint(0, 0), Qt::ScrollEnd);
+            QTest::qWait(20);
+            send(QPoint(0, 0), Qt::ScrollBegin);
+            const qreal stoppedAt = flick->property("contentY").toReal();
+            QTest::qWait(120);
+            QCOMPARE(flick->property("contentY").toReal(), stoppedAt);
+
+            // Pixel-based NoScrollPhase gesture followed by a click before the 60 ms endTimer.
+            flick->setProperty("contentY", 200);
+            send(QPoint(0, -40), Qt::NoScrollPhase);
+            QTest::qWait(16);
+            send(QPoint(0, -40), Qt::NoScrollPhase);
+            QTest::mousePress(win, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+            QTest::mouseRelease(win, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+            const qreal afterClick = flick->property("contentY").toReal();
+            QTest::qWait(150);
+            QCOMPARE(flick->property("contentY").toReal(), afterClick);
+        }
     }
 
     void viewButtonsCycleViewAndShortcuts()

@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
@@ -381,6 +382,7 @@ ApplicationWindow {
             id: flick
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            KineticScroll { target: flick }
             contentWidth: width
             contentHeight: body.implicitHeight + 72
 

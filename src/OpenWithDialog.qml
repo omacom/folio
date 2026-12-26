@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -77,6 +78,7 @@ FolioDialog {
         clip: true
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
+        KineticScroll { target: list }
         highlightMoveDuration: 0
         model: dialog.shown
         currentIndex: dialog.current
