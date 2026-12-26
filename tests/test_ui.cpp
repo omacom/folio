@@ -3285,6 +3285,26 @@ private slots:
         QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, QPoint(640, 300));
         QTRY_VERIFY(!f.sidebar->isVisible());
 
+        QQmlComponent component(&f.engine);
+        component.setData(R"(
+            import QtQuick
+            PlainButton { x: 540; y: 60; text: "Cancel"; width: 100; height: 32 }
+        )", QUrl("qrc:/FolioUI/CompactSidebarButtonTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *cancel = qobject_cast<QQuickItem *>(root.get());
+        QVERIFY(cancel);
+        cancel->setParentItem(f.pane);
+        QSignalSpy cancellation(cancel, SIGNAL(clicked()));
+        QVERIFY(cancellation.isValid());
+        clickItem(f.window, button);
+        QTRY_VERIFY(f.sidebar->isVisible());
+        clickItem(f.window, cancel);
+        QTRY_VERIFY(!f.sidebar->isVisible());
+        QCOMPARE(cancellation.count(), 0);
+        clickItem(f.window, cancel);
+        QCOMPARE(cancellation.count(), 1);
+
         auto *grid = findVisibleItem(f.pane, [](QQuickItem *item) { return item->inherits("QQuickGridView"); });
         QVERIFY(grid);
         QTest::keyClick(f.window, Qt::Key_0, Qt::ControlModifier);
@@ -3353,6 +3373,13 @@ private slots:
         QVERIFY(started.isValid());
         const QPoint start = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2)).toPoint();
         QVERIFY(start.x() > f.sidebar->width());
+        const QStringList selectedBefore = f.backend->folder()->selectedPaths();
+        QVERIFY(!selectedBefore.contains(sourcePath));
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier, start);
+        QTRY_VERIFY(!f.sidebar->isVisible());
+        QCOMPARE(f.backend->folder()->selectedPaths(), selectedBefore);
+        clickItem(f.window, button);
+        QTRY_VERIFY(f.sidebar->isVisible());
         QTest::mousePress(f.window, Qt::LeftButton, Qt::NoModifier, start);
         QTest::mouseMove(f.window, start + QPoint(30, 0));
         QTest::mouseMove(f.window, start + QPoint(60, 0));
