@@ -453,6 +453,7 @@
   "Stopped extracting; nothing was extracted.": "Stopped extracting; nothing was extracted.",
   "Stopped extracting; only part was extracted.": "Stopped extracting; only part was extracted.",
   "Stopped partway: part of %1 is restored, to %2.": "Stopped partway: part of %1 is restored, to %2.",
+  "System": "System",
   "Take out of the queue": "Take out of the queue",
   "Target": "Target",
   "That drive is gone.": "That drive is gone.",

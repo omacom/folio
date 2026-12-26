@@ -28,6 +28,11 @@ class Places : public QObject {
     Q_PROPERTY(QVariantList pinned READ pinned NOTIFY changed)
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    // The system's own drive, at the root of the filesystem: {path, icon,
+    // free}, its free space -1 until it's been read. The drives above leave
+    // it out, and Home is a folder on it, so the sidebar gives it a row of
+    // its own.
+    Q_PROPERTY(QVariantMap system READ system NOTIFY changed)
     Q_PROPERTY(QVariantMap mounting READ mounting NOTIFY mountingChanged)
 
 public:
@@ -40,6 +45,7 @@ public:
     QVariantList pinned() const { return m_pinned; }
     QVariantList views() const { return m_views; }
     QVariantList devices() const { return m_devices; }
+    QVariantMap system() const { return m_system; }
     QVariantMap mounting() const;
 
     Q_INVOKABLE void refresh();
@@ -94,6 +100,9 @@ public:
         bool canEject = false;
         bool canUnmount = false;
         qint64 free = -1;
+        // The root of the filesystem, read with the drives for its free
+        // space, and kept apart from them (see system()).
+        bool system = false;
         QString identity;
         QString disk;
         QString filesystem;
@@ -147,6 +156,7 @@ private:
     QString m_home;
     bool m_realHome;
     QVariantList m_places, m_pinned, m_views, m_devices;
+    QVariantMap m_system{{"path", QStringLiteral("/")}, {"icon", QStringLiteral("drive")}, {"free", qint64(-1)}};
     bool m_bookmarkImportFailureReported = false;
     // The names of home's folders left out of its section.
     QStringList m_hidden;
