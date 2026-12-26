@@ -2462,6 +2462,9 @@ private slots:
         // is, not onto or into itself, and not onto a file.
         QVERIFY(ops.canDrop(urls("a.txt"), dir.filePath("album")));
         QVERIFY(!ops.canDrop(urls("a.txt"), dir.path()));
+        QVERIFY(!ops.canDrop(urls("a.txt") + urls("b.txt"), dir.path()));
+        QVERIFY(ops.canDrop(urls("a.txt") + urls("album/inner"), dir.path()));
+        QVERIFY(!ops.canDrop(urls("a.txt") + urls("album"), dir.filePath("album/inner")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("album")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("album/inner")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("a.txt")));

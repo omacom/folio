@@ -5247,7 +5247,15 @@ private slots:
         QQuickItem *highlight = dropArea->childItems().first();
         QVERIFY(!highlight->isVisible());
 
-        QMimeData data;
+        // A Wayland source may block while serving the URI list.
+        struct DragData : QMimeData {
+            mutable int reads = 0;
+            QVariant retrieveData(const QString &type, QMetaType preferred) const override {
+                if (type == "text/uri-list")
+                    ++reads;
+                return QMimeData::retrieveData(type, preferred);
+            }
+        } data;
         data.setUrls({QUrl::fromLocalFile(home.filePath("project/install"))});
 
         // 1. Entering empty space lights up the backdrop highlight.
@@ -5255,6 +5263,13 @@ private slots:
         QGuiApplication::sendEvent(window, &enterEmpty);
         QVERIFY(enterEmpty.isAccepted());
         QVERIFY(highlight->isVisible());
+
+        const int reads = data.reads;
+        QVERIFY(reads > 0);
+        QDragMoveEvent stillEmpty(QPointF(110, 160), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &stillEmpty);
+        QVERIFY(stillEmpty.isAccepted());
+        QCOMPARE(data.reads, reads);
 
         // 2. Moving onto the refusing subfolder rejects the move (forbidden cursor)
         // and clears the backdrop highlight.
@@ -5293,9 +5308,14 @@ private slots:
         QVERIFY(moveToEmpty.isAccepted());
         QVERIFY(highlight->isVisible());
 
-        QDragLeaveEvent leave2;
-        QGuiApplication::sendEvent(window, &leave2);
+        // A hover is only a hint. Recheck the actual URLs on release.
+        const auto original = data.urls();
+        data.setUrls({QUrl::fromLocalFile(home.filePath("project"))});
+        QDropEvent changed(QPointF(100, 150), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QGuiApplication::sendEvent(window, &changed);
+        QVERIFY(!changed.isAccepted());
         QVERIFY(!highlight->isVisible());
+        data.setUrls(original);
 
         // 6. Null `items` (e.g. while a Loader is switching views) safely rejects without error.
         root->setProperty("detachItems", true);
@@ -5307,7 +5327,7 @@ private slots:
         QGuiApplication::sendEvent(window, &dropDetached);
         QVERIFY(!dropDetached.isAccepted());
 
-        // 6. Dropping with CopyAction | LinkAction (FileDrag's actions) accepts a supported action.
+        // 7. Dropping with CopyAction | LinkAction (FileDrag's actions) accepts a supported action.
         root->setProperty("detachItems", false);
         QSignalSpy done(&ops, &FileOps::done);
         QDragEnterEvent enterCopy(QPointF(100, 150), Qt::CopyAction | Qt::LinkAction, &data, Qt::LeftButton, Qt::NoModifier);

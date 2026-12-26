@@ -903,9 +903,15 @@ bool FileOps::sameDrive(const QString &path, const QString &folder) {
 }
 
 bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
+    const QString target = QDir::cleanPath(folder);
+    // A drag starts over its own folder. Reject that no-op without asking a
+    // remote drive about every selected file while another window needs the URLs.
+    if (std::all_of(urls.cbegin(), urls.cend(), [&](const QUrl &url) {
+            return !url.isLocalFile() || QFileInfo(QDir::cleanPath(url.toLocalFile())).path() == target;
+        }))
+        return false;
     if (!QFileInfo(folder).isDir() || inTrash(folder))
         return false;
-    const QString target = QDir::cleanPath(folder);
     bool any = false;
     for (const QUrl &url : urls) {
         if (!url.isLocalFile())
@@ -915,7 +921,7 @@ bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
         if (path == target || inside(target, path))
             return false;
         // Already there: nothing would happen.
-        if (!alreadyIn(path, target))
+        if (!any && !alreadyIn(path, target))
             any = true;
     }
     return any;
