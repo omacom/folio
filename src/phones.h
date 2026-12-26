@@ -54,6 +54,9 @@ public:
     // apps of one name are left out, to go by their identifiers. It asks
     // the device, so never on the UI thread.
     static QHash<QString, QString> readAppNames(const QString &documents);
+    // Keeps `names` for appName(), in place of all that was kept for the same
+    // device, and returns them without those two apps share.
+    static QHash<QString, QString> keepAppNames(const QString &documents, QHash<QString, QString> names);
     // What an app's folder is called on screen, as last read; empty for any
     // other folder, or before its device's have been read.
     static QString appName(const QString &path);

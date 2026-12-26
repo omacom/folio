@@ -248,19 +248,25 @@ QHash<QString, QString> Phones::readAppNames(const QString &documents) {
     g_object_unref(root);
     if (!apps)
         return names;
-    QHash<QString, int> uses;
     while (GFileInfo *info = g_file_enumerator_next_file(apps, nullptr, nullptr)) {
         const QString name = QString::fromUtf8(g_file_info_get_display_name(info)).trimmed();
         // Shown where a folder's name goes, so it can't look like a path.
-        if (!name.isEmpty() && !name.contains('/')) {
+        if (!name.isEmpty() && !name.contains('/'))
             names.insert(QFile::decodeName(g_file_info_get_name(info)), name);
-            ++uses[name];
-        }
         g_object_unref(info);
     }
     g_object_unref(apps);
+    return keepAppNames(documents, names);
+}
+
+QHash<QString, QString> Phones::keepAppNames(const QString &documents, QHash<QString, QString> names) {
+    QHash<QString, int> uses;
+    for (const QString &name : std::as_const(names))
+        ++uses[name];
     names.removeIf([&](const auto &app) { return uses.value(app.value()) > 1; });
     const QMutexLocker lock(&appNamesMutex);
+    // An app that's gone, or now shares its name, loses the one it had.
+    appNames().removeIf([&](const auto &app) { return app.key().startsWith(documents + '/'); });
     for (auto it = names.cbegin(); it != names.cend(); ++it)
         appNames().insert(documents + '/' + it.key(), it.value());
     return names;

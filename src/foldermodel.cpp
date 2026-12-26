@@ -1145,6 +1145,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
     // more matches than the limit.
     QMimeDatabase mimes;
     const QString rootPrefix = absRoot.endsWith(QLatin1Char('/')) ? absRoot : absRoot + QLatin1Char('/');
+    // An iPhone's folders are found, and shown, by their apps' names too.
+    const QHash<QString, QString> apps = Phones::readAppNames(absRoot);
     std::deque<QString> folders{absRoot};
     while (!folders.empty() && entries.size() < limit) {
         if (stop && stop())
@@ -1199,11 +1201,15 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                     const bool isDir = loadStat() && S_ISDIR(st.st_mode);
                     candidate = wanted.matchesName(name, isDir);
                 }
+                if (!candidate && currentDir == absRoot && apps.contains(name))
+                    candidate = wanted.matchesName(apps.value(name), true);
                 if (candidate) {
                     const QString fullPath = dirPrefix + name;
                     const bool ok = loadStat();
                     Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
                     e.name = fullPath.startsWith(rootPrefix) ? fullPath.mid(rootPrefix.size()) : fullPath;
+                    if (const QString top = e.name.section('/', 0, 0); apps.contains(top))
+                        e.name.replace(0, top.size(), apps.value(top));
                     // Only what fits a file chooser's filter uses up the limit.
                     if (compiledFilter.matches(e))
                         entries.push_back(std::move(e));

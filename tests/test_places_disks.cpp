@@ -1256,6 +1256,29 @@ private slots:
         QVERIFY(Phones::readAppNames("/home/me").isEmpty());
     }
 
+    void anIphonesAppsGoByTheirLatestNames()
+    {
+        const QString documents = Mounter::root() + "/afc:host=names,port=3";
+        const QString other = Mounter::root() + "/afc:host=other,port=3";
+        const QString readdle = "com.readdle.ReaddleDocs", vlc = "org.videolan.vlc-ios", second = "com.example.docs";
+        Phones::keepAppNames(other, {{readdle, "Documents"}});
+        QCOMPARE(Phones::keepAppNames(documents, {{readdle, "Documents"}, {vlc, "VLC"}}).size(), 2);
+        QCOMPARE(Phones::appName(documents + '/' + readdle), QString("Documents"));
+
+        // A second app of the same name: both go by their identifiers, also
+        // where the first one's name was known. Another device keeps its own.
+        const auto names = Phones::keepAppNames(documents, {{readdle, "Documents"}, {second, "Documents"}, {vlc, "VLC"}});
+        QCOMPARE(names, (QHash<QString, QString>{{vlc, "VLC"}}));
+        QVERIFY(Phones::appName(documents + '/' + readdle).isEmpty());
+        QVERIFY(Phones::appName(documents + '/' + second).isEmpty());
+        QCOMPARE(Phones::appName(documents + '/' + vlc), QString("VLC"));
+        QCOMPARE(Phones::appName(other + '/' + readdle), QString("Documents"));
+
+        // One that's been removed is forgotten.
+        Phones::keepAppNames(documents, {});
+        QVERIFY(Phones::appName(documents + '/' + vlc).isEmpty());
+    }
+
     void phonesAreMountedThenReleasedLikeDrives()
     {
         Phones::Device unmounted;
