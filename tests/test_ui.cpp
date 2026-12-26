@@ -8285,6 +8285,70 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void sidebarTrashMenuEmptiesTrash()
+    {
+        QTemporaryDir home, data;
+        QVERIFY(home.isValid() && data.isValid());
+        const auto restore = dataHomeAt(data.path());
+        const QString trash = data.filePath("Trash");
+        QVERIFY(QDir().mkpath(trash + "/files"));
+        QVERIFY(QDir().mkpath(trash + "/info"));
+        write(trash + "/files/notes.txt", "notes");
+        write(trash + "/files/old.log", "log");
+        write(trash + "/info/notes.txt.trashinfo", "[Trash Info]\nPath=/tmp/notes.txt\nDeletionDate=2026-01-01T00:00:00\n");
+        write(trash + "/info/old.log.trashinfo", "[Trash Info]\nPath=/tmp/old.log\nDeletionDate=2026-01-01T00:00:00\n");
+
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("columns"), QSize(1000, 640), 0);
+        QVERIFY(f.ready);
+        auto *fileOps = f.pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(fileOps);
+        QCOMPARE(fileOps->trashCount(), 2);
+
+        QQuickItem *trashRow = findVisibleItem(f.sidebar, [](QQuickItem *it) {
+            return it->property("text").toString() == QStringLiteral("Trash")
+                   && it->metaObject()->indexOfProperty("dropTrashes") >= 0;
+        });
+        QVERIFY(trashRow);
+        const auto rightClickTrash = [&] {
+            const QPoint at = trashRow->mapToScene(QPointF(trashRow->width() / 2, trashRow->height() / 2)).toPoint();
+            QTest::mouseClick(f.window, Qt::RightButton, Qt::NoModifier, at);
+        };
+        const auto findTrashMenu = [&]() -> QObject * {
+            for (QObject *child : f.sidebar->findChildren<QObject *>())
+                if (child->metaObject()->indexOfProperty("canEmpty") >= 0)
+                    return child;
+            return nullptr;
+        };
+
+        // With items in the trash, right-clicking Trash offers Empty Trash….
+        rightClickTrash();
+        QObject *menu = nullptr;
+        QTRY_VERIFY((menu = findTrashMenu()) != nullptr);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QQuickItem *empty = menuItemAt(menu, 0);
+        QVERIFY(empty);
+        QCOMPARE(empty->property("text").toString(), QStringLiteral("Empty Trash…"));
+        QVERIFY(empty->property("enabled").toBool());
+        QVERIFY(empty->property("visible").toBool());
+
+        // Choosing it asks first, then empties the trash.
+        clickMenuItem(f.window, menu, 0);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(fileOps->trashCount(), 0);
+        QVERIFY(!QFileInfo::exists(trash + "/files/notes.txt"));
+        QVERIFY(!QFileInfo::exists(trash + "/files/old.log"));
+
+        // With nothing left, the entry is still shown, but dimmed (disabled).
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        rightClickTrash();
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(!menu->property("canEmpty").toBool());
+        QCOMPARE(empty->property("text").toString(), QStringLiteral("Empty Trash…"));
+        QVERIFY(empty->property("visible").toBool());
+        QVERIFY(!empty->property("enabled").toBool());
+    }
 };
 
 QTEST_MAIN(UiTests)

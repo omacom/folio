@@ -2890,16 +2890,26 @@ private slots:
             };
 
             QQuickItem *recentLoader = loaderFor("RecentMenu.qml");
+            QQuickItem *trashLoader = loaderFor("TrashMenu.qml");
             QQuickItem *recentsRow = rowNamed("Recents");
             QQuickItem *trashRow = rowNamed("Trash");
-            QVERIFY(recentLoader && recentsRow && trashRow);
+            QVERIFY(recentLoader && trashLoader && recentsRow && trashRow);
             QTRY_VERIFY(recentsRow->y() > 0 && trashRow->y() > recentsRow->y());
 
-            // Right-clicking Trash does not open RecentMenu.
+            // Right-clicking Trash opens its own menu, not RecentMenu.
             const QPointF trashClick = trashRow->mapToItem(nullptr, QPointF(trashRow->width() / 2.0, trashRow->height() / 2.0));
             QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, trashClick.toPoint());
-            QCoreApplication::processEvents();
+            QTRY_VERIFY(trashLoader->property("active").toBool());
+            QObject *trashMenu = trashLoader->property("item").value<QObject *>();
+            QVERIFY(trashMenu);
+            QTRY_VERIFY(trashMenu->property("visible").toBool());
             QVERIFY(!recentLoader->property("active").toBool());
+            const QRectF t = menuBounds(trashMenu);
+            QVERIFY2(std::abs((mirrored ? t.right() : t.left()) - trashClick.x()) <= 2.0,
+                     qPrintable(QString("TrashMenu mirrored=%1 edge=%2 clickX=%3")
+                                    .arg(mirrored).arg(mirrored ? t.right() : t.left()).arg(trashClick.x())));
+            QVERIFY(QMetaObject::invokeMethod(trashMenu, "close"));
+            QTRY_VERIFY(!trashMenu->property("visible").toBool());
 
             // Right-clicking Recents opens RecentMenu at the pointer, not offset to row midpoint.
             const qreal localX = mirrored ? recentsRow->width() - 32.0 : 32.0;
@@ -2921,13 +2931,16 @@ private slots:
             QTRY_VERIFY(!recentMenu->property("visible").toBool());
             QCOMPARE(root->property("cleared").toInt(), 1);
 
-            // Keyboard shortcut on Recents opens beside the row; on Trash it does not.
+            // Keyboard shortcut on Recents opens beside the row; on Trash it
+            // opens TrashMenu instead.
             QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
             const int viewsAt = sidebar->property("viewsAt").toInt();
             sidebar->setProperty("cursor", viewsAt + 1);
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
-            QCoreApplication::processEvents();
+            QTRY_VERIFY(trashMenu->property("visible").toBool());
             QVERIFY(!recentMenu->property("visible").toBool());
+            QVERIFY(QMetaObject::invokeMethod(trashMenu, "close"));
+            QTRY_VERIFY(!trashMenu->property("visible").toBool());
 
             sidebar->setProperty("cursor", viewsAt);
             QTest::keyClick(window, Qt::Key_F10, Qt::ShiftModifier);
