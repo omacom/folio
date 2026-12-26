@@ -8285,6 +8285,365 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    // In a narrow window the sidebar collapses to a compact icon rail with
+    // centered glyphs, hover tooltips, and short section dashes (lit in the
+    // accent color for the active section), and restores seamlessly on widening.
+    void sidebarCollapsesToIconsInNarrowWindow()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Documents"));
+        QVERIFY(QDir(home.path()).mkpath("Downloads"));
+        QVERIFY(QDir(home.path()).mkpath("Work/PinnedFolder"));
+        const QString docsDir = home.filePath("Documents");
+        const QString dlDir = home.filePath("Downloads");
+        const QString pinnedDir = home.filePath("Work/PinnedFolder");
+        write(docsDir + "/doc.txt", "doc");
+        write(dlDir + "/dl.txt", "dl");
+        write(pinnedDir + "/pin.txt", "pin");
+
+        FolioWindowFixture f(home.path(), docsDir, QStringLiteral("list"), QSize(1000, 640), 1);
+        QVERIFY(f.ready);
+        QVERIFY(f.places.pin(pinnedDir).isEmpty());
+
+        auto sidebarRowNamed = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text
+                       && it->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+        QQuickItem *docsRow = nullptr;
+        QQuickItem *dlRow = nullptr;
+        QQuickItem *pinRow = nullptr;
+        QQuickItem *recentsRow = nullptr;
+        QTRY_VERIFY((docsRow = sidebarRowNamed(QStringLiteral("Documents"))) != nullptr
+                    && (dlRow = sidebarRowNamed(QStringLiteral("Downloads"))) != nullptr
+                    && (pinRow = sidebarRowNamed(QStringLiteral("PinnedFolder"))) != nullptr
+                    && (recentsRow = sidebarRowNamed(QStringLiteral("Recents"))) != nullptr);
+
+        auto *homeSection = f.sidebar->findChild<QQuickItem *>(QStringLiteral("homeSection"));
+        auto *pinnedSection = f.sidebar->findChild<QQuickItem *>(QStringLiteral("pinnedSection"));
+        auto *viewsSection = f.sidebar->findChild<QQuickItem *>(QStringLiteral("viewsSection"));
+        QVERIFY(homeSection && pinnedSection && viewsSection);
+
+        auto labelOf = [](QQuickItem *section) { return section->findChild<QQuickItem *>(QStringLiteral("sectionLabel")); };
+        auto dashOf = [](QQuickItem *section) { return section->findChild<QQuickItem *>(QStringLiteral("sectionDash")); };
+        auto labelsOf = [](QQuickItem *row) { return row->findChild<QQuickItem *>(QStringLiteral("placeLabels")); };
+        auto glyphOf = [](QQuickItem *row) { return row->findChild<QQuickItem *>(QStringLiteral("placeGlyph")); };
+        auto tipOf = [](QQuickItem *row) { return row->findChild<QObject *>(QStringLiteral("placeToolTip")); };
+
+        QQuickItem *homeLabel = labelOf(homeSection);
+        QQuickItem *homeDash = dashOf(homeSection);
+        QQuickItem *pinnedDash = dashOf(pinnedSection);
+        QQuickItem *viewsDash = dashOf(viewsSection);
+        QQuickItem *buttons = findViewButtons(f.sidebar);
+        QVERIFY(homeLabel && homeDash && pinnedDash && viewsDash && buttons);
+
+        const qreal expandedWidth = std::round(190.0 * f.theme.textScale());
+        const qreal compactWidth = std::round(52.0 * f.theme.textScale());
+
+        // 1. At normal widths (1000 px and 720 px), the sidebar stays expanded with labels visible.
+        QVERIFY(!f.sidebar->property("compact").toBool());
+        QCOMPARE(f.sidebar->width(), expandedWidth);
+        QVERIFY(labelsOf(docsRow)->isVisible());
+        QVERIFY(homeLabel->isVisible());
+        QVERIFY(!homeDash->isVisible());
+        QCOMPARE(buttons->property("columns").toInt(), 4);
+
+        f.window->resize(720, 640);
+        QTRY_COMPARE(f.window->width(), 720);
+        QVERIFY(!f.sidebar->property("compact").toBool());
+        QCOMPARE(f.sidebar->width(), expandedWidth);
+
+        // 2. Below the narrow threshold, the sidebar collapses to the compact icon rail.
+        f.window->resize(600, 640);
+        QTRY_COMPARE(f.window->width(), 600);
+        QTRY_VERIFY(f.sidebar->property("compact").toBool());
+        QTRY_COMPARE(f.sidebar->width(), compactWidth);
+        QCOMPARE(buttons->property("columns").toInt(), 1);
+        QVERIFY(buttons->width() <= f.sidebar->width());
+
+        // Text labels and section text hide; glyphs stay visible and centered in each row.
+        QVERIFY(!labelsOf(docsRow)->isVisible());
+        QVERIFY(!labelsOf(dlRow)->isVisible());
+        QVERIFY(!labelsOf(pinRow)->isVisible());
+        QVERIFY(!labelsOf(recentsRow)->isVisible());
+        QVERIFY(!homeLabel->isVisible());
+
+        QQuickItem *docsGlyph = glyphOf(docsRow);
+        QVERIFY(docsGlyph && docsGlyph->isVisible());
+        const QPointF docsGlyphOrigin = docsGlyph->mapToItem(docsRow, QPointF(0, 0));
+        const qreal docsGlyphCenterX = docsGlyphOrigin.x() + docsGlyph->width() / 2.0;
+        QVERIFY2(qAbs(docsGlyphCenterX - docsRow->width() / 2.0) <= 1.0,
+                 qPrintable(QString("compact glyph center %1 != row center %2")
+                                .arg(docsGlyphCenterX).arg(docsRow->width() / 2.0)));
+
+        // Section headers render as short centered dashes; the active section gets the accent color.
+        QVERIFY(homeDash->isVisible() && pinnedDash->isVisible() && viewsDash->isVisible());
+        QCOMPARE(homeDash->width(), std::round(18.0 * f.theme.textScale()));
+        QCOMPARE(homeDash->height(), 2.0);
+        const QColor accent = f.theme.accent();
+        QCOMPARE(homeDash->property("color").value<QColor>(), accent);
+        QVERIFY(pinnedDash->property("color").value<QColor>() != accent);
+        QVERIFY(viewsDash->property("color").value<QColor>() != accent);
+
+        // 3. Clicking icons navigates and shifts the active-section accent dash; dismiss stays hidden.
+        QQuickItem *dismissBtn = findChildProp(pinRow, "glyph", QStringLiteral("close"));
+        QVERIFY(dismissBtn);
+        const QPoint pinPt = pinRow->mapToScene(QPointF(pinRow->width() / 2, pinRow->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, pinPt);
+        QTRY_VERIFY(pinRow->property("pointerHovered").toBool());
+        QVERIFY(!dismissBtn->isVisible());
+
+        clickItem(f.window, pinRow);
+        QTRY_COMPARE(f.backend->path(), pinnedDir);
+        QTRY_COMPARE(pinnedDash->property("color").value<QColor>(), accent);
+        QVERIFY(homeDash->property("color").value<QColor>() != accent);
+        QVERIFY(viewsDash->property("color").value<QColor>() != accent);
+
+        clickItem(f.window, recentsRow);
+        QTRY_COMPARE(f.backend->path(), QStringLiteral("recent:"));
+        QTRY_COMPARE(viewsDash->property("color").value<QColor>(), accent);
+        QVERIFY(homeDash->property("color").value<QColor>() != accent);
+        QVERIFY(pinnedDash->property("color").value<QColor>() != accent);
+
+        clickItem(f.window, homeSection);
+        QTRY_COMPARE(f.backend->path(), home.path());
+        QTRY_COMPARE(homeDash->property("color").value<QColor>(), accent);
+
+        // 4. Hovering a compact icon row shows its name in a FolioToolTip beside the rail.
+        QObject *dlTip = tipOf(dlRow);
+        QVERIFY(dlTip);
+        const QPoint dlPt = dlRow->mapToScene(QPointF(dlRow->width() / 2, dlRow->height() / 2)).toPoint();
+        QTest::mouseMove(f.window, dlPt);
+        QTRY_VERIFY(dlRow->property("pointerHovered").toBool());
+        QCOMPARE(dlTip->property("text").toString(), QStringLiteral("Downloads"));
+        QTRY_VERIFY_WITH_TIMEOUT(dlTip->property("visible").toBool(), 2000);
+        auto *dlTipBg = dlTip->property("background").value<QQuickItem *>();
+        QVERIFY(dlTipBg);
+        QVERIFY2(dlTipBg->mapToScene(QPointF(0, 0)).x() >= f.sidebar->width(),
+                 qPrintable(QString("LTR tooltip x=%1 overlapped compact sidebar width %2")
+                                .arg(dlTipBg->mapToScene(QPointF(0, 0)).x()).arg(f.sidebar->width())));
+
+        // 5. Keyboard navigation works cleanly in compact mode and clears the hover tooltip.
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QTRY_VERIFY(!dlTip->property("visible").toBool());
+        QTest::keyClick(f.window, Qt::Key_Down);
+        const int cur = f.sidebar->property("cursor").toInt();
+        const QVariantList rows = f.sidebar->property("rows").toList();
+        QVERIFY(cur >= 0 && cur < rows.size());
+        const QString expectedPath = rows[cur].toMap().value(QStringLiteral("path")).toString();
+        QVERIFY(!expectedPath.isEmpty());
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), expectedPath);
+        QTRY_VERIFY(!f.sidebar->hasActiveFocus());
+
+        // 6. RTL layout keeps the compact rail on the right edge with centered glyphs and leftward tooltip.
+        {
+            const Qt::LayoutDirection savedDir = QGuiApplication::layoutDirection();
+            const auto restoreDir = qScopeGuard([savedDir] { QGuiApplication::setLayoutDirection(savedDir); });
+            QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+            QTRY_VERIFY(f.sidebar->mapToScene(QPointF(0, 0)).x() > f.window->width() / 2);
+            QCOMPARE(f.sidebar->width(), compactWidth);
+
+            const QPointF rtlGlyphOrigin = docsGlyph->mapToItem(docsRow, QPointF(0, 0));
+            const qreal rtlGlyphCenterX = rtlGlyphOrigin.x() + docsGlyph->width() / 2.0;
+            QVERIFY2(qAbs(rtlGlyphCenterX - docsRow->width() / 2.0) <= 1.0,
+                     qPrintable(QString("RTL compact glyph center %1 != row center %2")
+                                    .arg(rtlGlyphCenterX).arg(docsRow->width() / 2.0)));
+
+            QObject *docsTip = tipOf(docsRow);
+            QVERIFY(docsTip);
+            const QPoint docsPt = docsRow->mapToScene(QPointF(docsRow->width() / 2, docsRow->height() / 2)).toPoint();
+            QTest::mouseMove(f.window, docsPt);
+            QTRY_VERIFY(docsRow->property("pointerHovered").toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(docsTip->property("visible").toBool(), 2000);
+            auto *docsTipBg = docsTip->property("background").value<QQuickItem *>();
+            QVERIFY(docsTipBg);
+            const qreal tipRight = docsTipBg->mapToScene(QPointF(docsTipBg->width(), 0)).x();
+            const qreal sidebarLeft = f.sidebar->mapToScene(QPointF(0, 0)).x();
+            QVERIFY2(tipRight <= sidebarLeft + 1.0,
+                     qPrintable(QString("RTL tooltip right %1 crossed sidebar left %2").arg(tipRight).arg(sidebarLeft)));
+
+            clickItem(f.window, docsRow);
+            QTRY_COMPARE(f.backend->path(), docsDir);
+        }
+
+        // 7. Widening the window restores the full sidebar width, labels, and ViewButtons layout.
+        f.window->resize(1000, 640);
+        QTRY_COMPARE(f.window->width(), 1000);
+        QTRY_VERIFY(!f.sidebar->property("compact").toBool());
+        QTRY_COMPARE(f.sidebar->width(), expandedWidth);
+        QVERIFY(labelsOf(docsRow)->isVisible());
+        QVERIFY(homeLabel->isVisible());
+        QVERIFY(!homeDash->isVisible());
+        QCOMPARE(buttons->property("columns").toInt(), 4);
+    }
+
+    // Compact mode hides the inline close button on sidebar rows, so
+    // dismissible plugin rows expose their removal action via a right-click
+    // menu (and keyboard menu shortcut) without duplicating PlaceMenu on pins.
+    void compactPluginRowsRemoveViaContextMenu()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        const QString pinnedDir = home.filePath("Work/PinnedFolder");
+        QVERIFY(QDir().mkpath(pinnedDir));
+
+        writePlugin(pluginDir.path(), "tailscale",
+                    R"({"folio": 1, "poll": {"command": ["./poll"], "every": 86400},
+                        "section": {"title": "Tailnet", "rows": "opened"},
+                        "view": {"title": "Tailnet", "label": "Machines"}})",
+                    {{"poll", "#!/bin/sh\necho '{\"items\": [{\"id\": \"m1\", \"name\": \"studio\"}, {\"id\": \"m2\", \"name\": \"build\"}]}'\n"}});
+        writePlugin(pluginDir.path(), "fixed",
+                    R"({"folio": 1, "poll": {"command": ["./poll"], "every": 86400},
+                        "section": {"title": "Fixed"}})",
+                    {{"poll", "#!/bin/sh\necho '{\"items\": [{\"id\": \"f1\", \"name\": \"always\"}]}'\n"}});
+
+        Plugins plugins("en", {pluginDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.sections().size(), 2);
+        plugins.remember("plugin:tailscale/m1");
+        plugins.remember("plugin:tailscale/m2");
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        const QString pinErr = places.pin(pinnedDir);
+        QVERIFY2(pinErr.isEmpty(), qPrintable(pinErr));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+
+        QmlTestHost host;
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            Window {
+                width: 600; height: 640; visible: true
+                Sidebar {
+                    id: sidebar
+                    objectName: "sidebar"
+                    compact: true
+                    width: implicitWidth
+                    height: parent.height
+                    target: backend
+                }
+            }
+        )qml", QUrl(QStringLiteral("qrc:/FolioUI/CompactPluginMenuTest.qml")), true), qPrintable(host.lastError));
+
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        auto *sidebar = window->findChild<QQuickItem *>(QStringLiteral("sidebar"));
+        QVERIFY(sidebar);
+        QVERIFY(sidebar->property("compact").toBool());
+
+        auto rowNamed = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text
+                       && it->metaObject()->indexOfProperty("dismissText") >= 0
+                       && it->width() > 0 && it->height() > 0;
+            });
+        };
+        auto *dismissLoader = sidebar->findChild<QQuickItem *>(QStringLiteral("dismissMenuLoader"));
+        QVERIFY(dismissLoader);
+        QVERIFY(!dismissLoader->property("active").toBool());
+
+        QQuickItem *placeLoader = nullptr;
+        for (QQuickItem *child : sidebar->findChildren<QQuickItem *>()) {
+            if (child->property("source").toUrl().toString().endsWith(QLatin1String("PlaceMenu.qml"))) {
+                placeLoader = child;
+                break;
+            }
+        }
+        QVERIFY(placeLoader);
+
+        QQuickItem *studioRow = nullptr;
+        QQuickItem *buildRow = nullptr;
+        QQuickItem *alwaysRow = nullptr;
+        QQuickItem *machinesRow = nullptr;
+        QQuickItem *pinRow = nullptr;
+        QTRY_VERIFY((studioRow = rowNamed(QStringLiteral("studio"))) != nullptr
+                    && (buildRow = rowNamed(QStringLiteral("build"))) != nullptr
+                    && (alwaysRow = rowNamed(QStringLiteral("always"))) != nullptr
+                    && (machinesRow = rowNamed(QStringLiteral("Machines"))) != nullptr
+                    && (pinRow = rowNamed(QStringLiteral("PinnedFolder"))) != nullptr);
+
+        auto centerOf = [](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width() / 2.0, item->height() / 2.0)).toPoint();
+        };
+
+        // 1. In compact mode the inline close button stays hidden; right-clicking
+        // a forgettable plugin row opens the dismiss menu and removes the item.
+        QQuickItem *studioDismissBtn = findChildProp(studioRow, "glyph", QStringLiteral("close"));
+        QVERIFY(studioDismissBtn);
+        QTest::mouseMove(window, QPoint(window->width() - 10, window->height() - 10));
+        QTest::mouseMove(window, centerOf(studioRow));
+        QTRY_VERIFY(studioRow->property("pointerHovered").toBool());
+        QVERIFY(!studioDismissBtn->isVisible());
+
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(studioRow));
+        QTRY_VERIFY(dismissLoader->property("active").toBool());
+        QObject *dismissMenu = dismissLoader->property("item").value<QObject *>();
+        QVERIFY(dismissMenu);
+        QTRY_VERIFY(dismissMenu->property("opened").toBool());
+        QQuickItem *removeEntry = menuItemAt(dismissMenu, 0);
+        QVERIFY(removeEntry);
+        QCOMPARE(removeEntry->property("text").toString(), QStringLiteral("Remove from the sidebar"));
+
+        clickMenuItem(window, dismissMenu, 0);
+        QTRY_VERIFY(!dismissMenu->property("visible").toBool());
+        QTRY_VERIFY(!plugins.opened(QStringLiteral("tailscale")).contains(QStringLiteral("m1")));
+        QTRY_VERIFY(rowNamed(QStringLiteral("studio")) == nullptr);
+        QTRY_VERIFY(rowNamed(QStringLiteral("build")) != nullptr);
+
+        // 2. Non-forgettable plugin rows and plugin view rows do not open the dismiss menu.
+        // Re-fetch after plugins.forget() rebuilt the plugin Repeater delegates.
+        QTRY_VERIFY((alwaysRow = rowNamed(QStringLiteral("always"))) != nullptr
+                    && (machinesRow = rowNamed(QStringLiteral("Machines"))) != nullptr);
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(alwaysRow));
+        QCoreApplication::processEvents();
+        QVERIFY(!dismissMenu->property("visible").toBool());
+
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(machinesRow));
+        QCoreApplication::processEvents();
+        QVERIFY(!dismissMenu->property("visible").toBool());
+
+        // 3. Pinned rows keep their own PlaceMenu and do not also open the dismiss menu.
+        pinRow = rowNamed(QStringLiteral("PinnedFolder"));
+        QVERIFY(pinRow);
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, centerOf(pinRow));
+        QTRY_VERIFY(placeLoader->property("active").toBool());
+        QObject *placeMenu = placeLoader->property("item").value<QObject *>();
+        QVERIFY(placeMenu);
+        QTRY_VERIFY(placeMenu->property("visible").toBool());
+        QVERIFY(!dismissMenu->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(placeMenu, "close"));
+        QTRY_VERIFY(!placeMenu->property("visible").toBool());
+
+        // 4. Keyboard menu shortcut opens the dismiss menu on a forgettable plugin row.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QTRY_VERIFY(sidebar->hasActiveFocus());
+        buildRow = rowNamed(QStringLiteral("build"));
+        QVERIFY(buildRow);
+        sidebar->setProperty("cursor", buildRow->property("rowIndex").toInt());
+        QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(dismissMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dismissMenu->property("visible").toBool());
+        QTRY_VERIFY(!plugins.opened(QStringLiteral("tailscale")).contains(QStringLiteral("m2")));
+        QTRY_VERIFY(rowNamed(QStringLiteral("build")) == nullptr);
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
 };
 
 QTEST_MAIN(UiTests)
