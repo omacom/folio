@@ -3329,6 +3329,39 @@ private slots:
         QCOMPARE(QDir(trash + "/info").entryList(QDir::Files), QStringList({"arriving.txt.trashinfo"}));
     }
 
+    void trashOrdersParentsBeforeChildren()
+    {
+        QTemporaryDir home;
+        const auto restore = dataHomeAt(home.path());
+        const QString trash = home.filePath("Trash");
+        QDir().mkpath(trash + "/files/Downloads");
+        QDir().mkpath(trash + "/info");
+        write(trash + "/files/Downloads/kept.txt", "kept");
+        write(trash + "/info/Downloads.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Downloads"), "/")
+                  + "\nDeletionDate=2026-12-22T04:24:38\n");
+        write(trash + "/files/child.txt", "child");
+        write(trash + "/info/child.txt.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Downloads/child.txt"), "/")
+                  + "\nDeletionDate=2026-12-22T04:23:34\n");
+
+        const QStringList found = FileOps::trashedItems({trash});
+        QCOMPARE(found.size(), 2);
+        // Even if the nested item is listed first, orderForRestore puts the
+        // parent folder first so it lands at its original name rather than "(copy)".
+        const QStringList ordered = FileOps::orderForRestore({trash + "/files/child.txt", trash + "/files/Downloads"});
+        QCOMPARE(ordered, QStringList({trash + "/files/Downloads", trash + "/files/child.txt"}));
+
+        for (const QString &p : ordered) {
+            QString error;
+            QVERIFY2(!FileOps::restoreOne(p, &error).isEmpty(), qPrintable(error));
+        }
+        QVERIFY(QFile::exists(home.filePath("Downloads/kept.txt")));
+        QVERIFY(QFile::exists(home.filePath("Downloads/child.txt")));
+        QVERIFY(!QFile::exists(home.filePath("Downloads (copy)")));
+        QVERIFY(FileOps::trashedItems({trash}).isEmpty());
+    }
+
     void trashKeepsTheNoteOfWhatStays()
     {
         // A note goes only once its item is gone, so what couldn't be
