@@ -3159,6 +3159,66 @@ private slots:
                                   home.filePath("g"), home.filePath("zdir")}));
     }
 
+    void gridBandScrollsWhileHeldAtTheEdge()
+    {
+        QTemporaryDir home;
+        for (int i = 0; i < 15; ++i)
+            write(home.filePath(QString("file%1.txt").arg(i)), "x");
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        auto *folder = backend.folder();
+        QTRY_COMPARE(folder->rowCount(), 15);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", QVariantMap{{"language", "en"}});
+        // Three columns of 200 by 192, with two of the five rows in sight.
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window { width: 600; height: 384; visible: true
+                FolderGrid { objectName: "grid"; anchors.fill: parent }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/GridBandScrollTest.qml")), qPrintable(host.lastError));
+        auto *grid = host.window->findChild<QQuickItem *>("grid");
+        QVERIFY(grid);
+
+        // A single move from between tiles to the bottom edge must keep
+        // picking up new rows without losing the ones that scroll out.
+        QTest::mousePress(host.window, Qt::LeftButton, {}, QPoint(200, 96));
+        QTest::mouseMove(host.window, QPoint(500, 382));
+        QTRY_VERIFY(grid->property("atYEnd").toBool());
+        for (int i = 0; i < 15; ++i)
+            QCOMPARE(folder->isSelected(i), i % 3 != 0);
+        QTest::mouseRelease(host.window, Qt::LeftButton, {}, QPoint(500, 382));
+
+        // Start again in the last row. Moving inside the scrolled view
+        // selects the visible tiles without scrolling back up.
+        QTest::mousePress(host.window, Qt::LeftButton, {}, QPoint(200, 288));
+        QTest::mouseMove(host.window, QPoint(500, 96));
+        QCOMPARE(folder->selectedCount(), 4);
+        QVERIFY(folder->isSelected(14));
+        QVERIFY(grid->property("atYEnd").toBool());
+        QTest::mouseMove(host.window, QPoint(500, 2));
+        QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QTest::mouseRelease(host.window, Qt::LeftButton, {}, QPoint(500, 2));
+        for (int i = 0; i < 15; ++i)
+            QCOMPARE(folder->isSelected(i), i % 3 != 0);
+
+        // Releasing at the edge stops the scroll before the end.
+        QTest::mousePress(host.window, Qt::LeftButton, {}, QPoint(200, 96));
+        QTest::mouseMove(host.window, QPoint(500, 382));
+        QTRY_VERIFY(!grid->property("atYBeginning").toBool());
+        QTest::mouseRelease(host.window, Qt::LeftButton, {}, QPoint(500, 382));
+        const qreal stopped = grid->property("contentY").toReal();
+        QVERIFY(!grid->property("atYEnd").toBool());
+        QTest::qWait(80);
+        QCOMPARE(grid->property("contentY").toReal(), stopped);
+    }
+
     void folderViewsKeepNoCacheBuffer_data()
     {
         QTest::addColumn<QString>("pane");
