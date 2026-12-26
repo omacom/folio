@@ -70,7 +70,12 @@ GridView {
     property real zoom: 1
     readonly property real tileZoom: Math.max(0.5, Math.min(zoom * theme.textScale, (width - 40) / 128))
     // The rows reflow, so bring the cursor's tile back into view.
-    onTileZoomChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, GridView.Contain) } })
+    onTileZoomChanged: Qt.callLater(() => {
+        if (!grid || grid.currentIndex < 0)
+            return
+        grid.forceLayout()
+        grid.positionViewAtIndex(grid.currentIndex, GridView.Contain)
+    })
     readonly property int columns: Math.max(1, Math.floor(width / (40 + 128 * tileZoom)))
     cellWidth: Math.floor(width / columns)
     cellHeight: Math.round(48 + 52 * theme.textScale) + Math.round(92 * tileZoom)

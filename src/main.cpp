@@ -316,13 +316,23 @@ int main(int argc, char *argv[]) {
 
     int appArgc = argc;
     char **appArgv = argv;
+    QByteArray sessionPortalSetting;
     if (preQt.chooser) {
+        // The chooser serves the portal and doesn't need Qt to register as its client.
+        sessionPortalSetting = qgetenv("QT_NO_XDG_DESKTOP_PORTAL");
+        qputenv("QT_NO_XDG_DESKTOP_PORTAL", "1");
         appArgc = int(preQt.chooserArgv.size());
         preQt.chooserArgv.push_back(nullptr);
         appArgv = preQt.chooserArgv.data();
     }
     QGuiApplication app(appArgc, appArgv);
-    // Apps opened from Folio keep the session's platform theme.
+    // Apps opened from Folio keep the session's Qt settings.
+    if (preQt.chooser) {
+        if (sessionPortalSetting.isNull())
+            qunsetenv("QT_NO_XDG_DESKTOP_PORTAL");
+        else
+            qputenv("QT_NO_XDG_DESKTOP_PORTAL", sessionPortalSetting);
+    }
     if (sessionThemeSet)
         qputenv("QT_QPA_PLATFORMTHEME", sessionTheme);
     else
