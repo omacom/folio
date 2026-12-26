@@ -7191,6 +7191,17 @@ private slots:
             QTRY_COMPARE(backend.path(), home.filePath("one"));
             QVERIFY(back->isEnabled());
 
+            // Clicking empty space in the path bar opens it for typing.
+            const QPoint emptyPathPoint = crumbsFlick->mapToScene(
+                QPointF(crumbsFlick->width() - 8, crumbsFlick->height() / 2)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, {}, emptyPathPoint);
+            QTRY_VERIFY(bar->property("editing").toBool());
+            QQuickItem *pathField = window->activeFocusItem();
+            QVERIFY(pathField);
+            QCOMPARE(pathField->property("selectedText").toString(), pathField->property("text").toString());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!bar->property("editing").toBool());
+
             // Narrow closable pane at 2x textScale hides back/forward so close stays inside the bar.
             bar->setProperty("closable", true);
             bar->setProperty("width", 200);
