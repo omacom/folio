@@ -289,7 +289,11 @@ FocusScope {
     Keys.onPressed: (event) => {
         if (!pane.keys || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
             return
-        if (backend.folder.startsNarrowing(event.text)) {
+        // Use the typed tilde so the path bar can still accept ~/ paths.
+        if (event.text === "~") {
+            backend.navigate(places.home)
+            event.accepted = true
+        } else if (backend.folder.startsNarrowing(event.text)) {
             pathBar.narrowBy(event.text)
             event.accepted = true
         }
