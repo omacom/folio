@@ -1815,6 +1815,35 @@ private slots:
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
     }
+
+    void openAllOpensPrimaryPluginItem()
+    {
+        QTemporaryDir folder, home;
+        const QString first = home.filePath("first");
+        const QString second = home.filePath("second");
+        QVERIFY(QDir().mkpath(first));
+        QVERIFY(QDir().mkpath(second));
+
+        const QByteArray items = QJsonDocument(QJsonObject{{"items", QJsonArray{
+            QJsonObject{{"id", "a"}, {"name", "Alpha"}, {"open", QJsonObject{{"path", first}}}},
+            QJsonObject{{"id", "b"}, {"name", "Beta"}, {"open", QJsonObject{{"path", second}}}}
+        }}}).toJson();
+        writePlugin(folder.path(), "servers", R"({"folio": 1, "poll": {"command": ["cat", "items.json"], "every": 86400},
+            "view": {"title": "Servers"}})", {{"items.json", items}});
+
+        Plugins plugins("en", {folder.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.views().value("plugin:servers").toMap().value("items").toList().size(), 2);
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        backend.navigate("plugin:servers");
+        QCOMPARE(backend.path(), QString("plugin:servers"));
+
+        // When several plugin items are selected, openAll opens the primary
+        // (cursor/clicked) item rather than iterating in folder order.
+        backend.openAll({"plugin:servers/a", "plugin:servers/b"}, "plugin:servers/b");
+        QCOMPARE(backend.path(), QDir::cleanPath(second));
+    }
 };
 
 QTEST_MAIN(PluginsTests)
