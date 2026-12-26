@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "networkpaths.h"
 #include "fileops.h"
 #include "previewer.h"
 
@@ -329,7 +330,62 @@ void Backend::navigate(const QString &path, bool selectFirst) {
     go(path, true, selectFirst ? Arrival::First : Arrival::Unselected);
 }
 
-bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
+// Opening an offline sidebar pin can wait for an automount. Keep the
+// accessibility check off the window's thread, and let another navigation
+// supersede it rather than taking the user back when the mount finishes.
+void Backend::navigatePlace(const QString &path) {
+    if (path == trashPath() || !NetworkPaths::contains(path)) {
+        navigate(path);
+        return;
+    }
+    probePlace(path, [path] { return QFileInfo(path).isDir(); });
+}
+
+void Backend::cancelPlaceNavigation() {
+    ++*m_placeRequest;
+    // QtConcurrent discards a cancelled future before running its queued
+    // functor. The shared request number also guards a worker already starting.
+    m_placeProbe.cancel();
+    m_placeProbe = {};
+    if (m_placePending) {
+        m_placePending = false;
+        setBusy({});
+    }
+}
+
+void Backend::probePlace(const QString &path, std::function<bool()> accessible, QThreadPool *pool) {
+    cancelPlaceNavigation();
+    const auto generation = m_placeRequest->load();
+    m_placePending = true;
+    setBusy(tr("Opening %1…").arg(path));
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, generation] {
+        watcher->deleteLater();
+        if (generation != m_placeRequest->load() || watcher->isCanceled())
+            return;
+        const bool accessible = watcher->result();
+        m_placePending = false;
+        m_placeProbe = {};
+        setBusy({});
+        if (accessible)
+            go(path, true, Arrival::First, {}, true);
+        else
+            setMessage(tr("%1 isn't a folder.").arg(path));
+    });
+    // As with drive discovery, an unresponsive filesystem must not keep
+    // Qt's global pool from shutting down when the last window closes.
+    static QThreadPool *const probes = new QThreadPool;
+    m_placeProbe = QtConcurrent::run(pool ? pool : probes,
+                                   [latest = m_placeRequest, generation, accessible = std::move(accessible)] {
+        if (latest->load() != generation)
+            return false;
+        return accessible();
+    });
+    watcher->setFuture(m_placeProbe);
+}
+
+bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection, bool directoryChecked) {
+    cancelPlaceNavigation();
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
@@ -342,7 +398,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     }
     // A relative path (from a plugin) would be taken from wherever Folio
     // was started, which means nothing here.
-    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !QFileInfo(clean).isDir())) {
+    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || (!directoryChecked && !QFileInfo(clean).isDir()))) {
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
@@ -396,6 +452,7 @@ void Backend::moveWorkingDirectory() {
 }
 
 void Backend::open(const QString &path) {
+    cancelPlaceNavigation();
     if (path.startsWith("plugin:") && !FolderModel::isView(path)) {
         openItem(path);
         return;
@@ -509,6 +566,7 @@ void Backend::openItem(const QString &path) {
 }
 
 void Backend::mount(const QString &url, const QString &name, bool verified) {
+    cancelPlaceNavigation();
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
     // Mounted already (by Folio or another app): straight there.
@@ -896,6 +954,8 @@ bool Backend::askPlugins() {
 }
 
 Backend::~Backend() {
+    ++*m_placeRequest;
+    m_placeProbe.cancel();
     liveBackends().removeOne(this);
     // Cancel any queued details reads, archive listings, or plugin details
     // commands before they start work for a window that is going away.
