@@ -100,6 +100,32 @@ bool isPhysicalMount(const QString &root, const QString &device, const QString &
     return isBlockDevice(device) && !Disks::isSystemMount(root) && !pseudo.contains(type);
 }
 
+// Decodes /proc/self/mountinfo octal escapes (\040, \011, \012, \134, ...) in
+// a single pass so literal backslash-digits (\134040) are not double-decoded.
+QString unescapeMountField(const QByteArray &raw) {
+    QByteArray out;
+    out.reserve(raw.size());
+    for (qsizetype i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 3 < raw.size()
+            && raw[i + 1] >= '0' && raw[i + 1] <= '3'
+            && raw[i + 2] >= '0' && raw[i + 2] <= '7'
+            && raw[i + 3] >= '0' && raw[i + 3] <= '7') {
+            const int value = (raw[i + 1] - '0') * 64 + (raw[i + 2] - '0') * 8 + (raw[i + 3] - '0');
+            if (value > 0) {
+                out.append(char(value));
+                i += 3;
+                continue;
+            }
+        }
+        out.append(raw[i]);
+    }
+    return QString::fromUtf8(out);
+}
+
+bool coversPath(const QString &ancestor, const QString &path) {
+    return path == ancestor || ancestor == "/" || path.startsWith(ancestor + '/');
+}
+
 // Whether two device paths name the same block device (directly, or through
 // symlinks such as /dev/mapper/luks-... -> /dev/dm-1).
 bool sameDevice(const QString &a, const QString &b) {
@@ -743,32 +769,109 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
     return mounts;
 }
 
+QList<Places::Mount> Places::physicalMountsFromMountInfo(const QByteArray &mountInfo) {
+    struct Entry {
+        int id = -1;
+        int parentId = -1;
+        QString root;
+        QString device;
+        QString type;
+    };
+    QList<Entry> entries;
+    QHash<int, qsizetype> byId;
+    QHash<int, QList<qsizetype>> childrenOf;
+
+    for (const QByteArray &line : mountInfo.split('\n')) {
+        if (line.isEmpty())
+            continue;
+        const QList<QByteArray> fields = line.split(' ');
+        if (fields.size() < 9)
+            continue;
+        bool idOk = false, parentOk = false;
+        const int id = fields.at(0).toInt(&idOk);
+        const int parentId = fields.at(1).toInt(&parentOk);
+        if (!idOk || !parentOk)
+            continue;
+        qsizetype sep = -1;
+        for (qsizetype i = 6; i < fields.size(); ++i) {
+            if (fields.at(i) == "-") {
+                sep = i;
+                break;
+            }
+        }
+        if (sep < 0 || sep + 2 >= fields.size())
+            continue;
+        const QString rawRoot = unescapeMountField(fields.at(4));
+        if (!rawRoot.startsWith('/'))
+            continue;
+        const QString root = QDir::cleanPath(rawRoot);
+        const QString type = unescapeMountField(fields.at(sep + 1));
+        const QString device = unescapeMountField(fields.at(sep + 2));
+        const qsizetype index = entries.size();
+        entries << Entry{id, parentId, root, device, type};
+        byId.insert(id, index);
+        if (parentId != id)
+            childrenOf[parentId] << index;
+    }
+
+    // A mount is hidden if a child covers its own path or if, along its
+    // parent_id chain, a sibling covers the ancestor mount point leading to it.
+    auto isCovered = [&](qsizetype index) {
+        QSet<int> visited;
+        qsizetype cur = index;
+        qsizetype via = -1;
+        while (true) {
+            const Entry &e = entries.at(cur);
+            if (visited.contains(e.id))
+                break;
+            visited.insert(e.id);
+            const QString &stepRoot = via < 0 ? e.root : entries.at(via).root;
+            for (const qsizetype child : childrenOf.value(e.id)) {
+                if (child != via && coversPath(entries.at(child).root, stepRoot))
+                    return true;
+            }
+            const auto parent = byId.constFind(e.parentId);
+            if (parent == byId.cend())
+                break;
+            via = cur;
+            cur = parent.value();
+        }
+        return false;
+    };
+
+    QList<Mount> physical;
+    for (qsizetype i = 0; i < entries.size(); ++i) {
+        const Entry &e = entries.at(i);
+        if (!isPhysicalMount(e.root, e.device, e.type) || isCovered(i))
+            continue;
+        physical << Mount{e.root, e.device, e.type, {}};
+    }
+    return physical;
+}
+
 QList<Places::Mount> Places::readMounts() {
     const QList<Disk> disks = Disks::instance()->list();
     const QString systemDevice = QString::fromUtf8(QStorageInfo::root().device());
 
-    // Resolve stacked mounts from the full mount table first, so a covering
-    // non-physical mount (tmpfs, network share) hides the block device beneath
-    // it without calling statvfs() on the covering mount.
-    const auto volumes = QStorageInfo::mountedVolumes();
-    QHash<QString, qsizetype> topmost;
-    for (qsizetype i = 0; i < volumes.size(); ++i)
-        topmost.insert(QDir::cleanPath(volumes.at(i).rootPath()), i);
+    // Read /proc/self/mountinfo directly instead of QStorageInfo::mountedVolumes():
+    // Qt's mountedVolumes() calls statfs() on every entry before returning, which
+    // triggers systemd autofs automounts and stalls on offline network shares
+    // before isPhysicalMount() ever gets to skip them.
+    QFile mountInfo(QStringLiteral("/proc/self/mountinfo"));
+    if (!mountInfo.open(QIODevice::ReadOnly))
+        return mountsForDisks(disks, {}, systemDevice);
 
     QList<Mount> mounted;
-    for (qsizetype i = 0; i < volumes.size(); ++i) {
-        const QStorageInfo &v = volumes.at(i);
-        const QString root = QDir::cleanPath(v.rootPath());
-        if (topmost.value(root) != i)
-            continue;
+    for (Mount mount : physicalMountsFromMountInfo(mountInfo.readAll())) {
+        const QStorageInfo v(mount.root);
         const QString device = QString::fromUtf8(v.device());
         const QString type = QString::fromUtf8(v.fileSystemType());
-        // Skip pseudo, non-block and system mounts before calling
-        // isReady()/bytesAvailable(), so a network filesystem cannot
-        // hold up the sidebar.
-        if (!isPhysicalMount(root, device, type) || !v.isValid() || !v.isReady())
+        if (!v.isValid() || !v.isReady() || QDir::cleanPath(v.rootPath()) != mount.root
+            || !isPhysicalMount(mount.root, device, type))
             continue;
-        Mount mount{root, device, type, v.name()};
+        mount.device = device;
+        mount.type = type;
+        mount.label = v.name();
         // A read-only medium (an installer image, a DVD) has nothing
         // free to speak of; it says nothing rather than "0 B free".
         mount.free = v.isReadOnly() ? -1 : v.bytesAvailable();
