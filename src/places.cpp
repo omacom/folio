@@ -140,6 +140,7 @@ QString volumeKeyFor(const Disk::Volume &volume) {
 
 Places::Places(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home), m_realHome(home.isEmpty()) {
+    m_homeOpen = !QFileInfo::exists(foldedPath());
     // Drives get plugged in and folders come and go: a gentle poll keeps
     // the sidebar honest without any background service.
     connect(&m_mounts, &QFutureWatcherBase::finished, this, &Places::mountsRead);
@@ -235,6 +236,29 @@ QString Places::legacyBookmarksPath() const {
 
 QString Places::hiddenPath() const {
     return configPath() + "/folio/hidden-in-home";
+}
+
+QString Places::foldedPath() const {
+    return configPath() + "/folio/home-folded";
+}
+
+void Places::setHomeOpen(bool open) {
+    if (open == m_homeOpen)
+        return;
+    m_homeOpen = open;
+    emit homeOpenChanged();
+    // Kept for the next time Folio opens; failing that, it's only this
+    // time, and said.
+    bool saved = true;
+    if (open) {
+        saved = QFile::remove(foldedPath()) || !QFileInfo::exists(foldedPath());
+    } else {
+        QDir().mkpath(QFileInfo(foldedPath()).absolutePath());
+        QFile marker(foldedPath());
+        saved = marker.open(QIODevice::WriteOnly);
+    }
+    if (!saved)
+        emit failed(tr("Couldn't save whether Home is folded, in %1.").arg(foldedPath()));
 }
 
 // A JSON array of names, so a name with any character in it (a newline
@@ -774,7 +798,15 @@ QList<Places::Mount> Places::readMounts() {
         mount.free = v.isReadOnly() ? -1 : v.bytesAvailable();
         mounted << mount;
     }
-    return mountsForDisks(disks, mounted, systemDevice);
+    QList<Mount> mounts = mountsForDisks(disks, mounted, systemDevice);
+    // The system's drive is left out of the drives, but its free space is
+    // read here with theirs, off the window's thread all the same.
+    const QStorageInfo root = QStorageInfo::root();
+    Mount system{QStringLiteral("/"), systemDevice, QString::fromUtf8(root.fileSystemType()), root.name()};
+    system.system = true;
+    system.free = root.isValid() && root.isReady() && !root.isReadOnly() ? root.bytesAvailable() : -1;
+    mounts << system;
+    return mounts;
 }
 
 void Places::refreshDevices() {
@@ -793,9 +825,16 @@ void Places::refreshDevices() {
 
 void Places::mountsRead() {
     QList<Mount> mounts = m_mounts.result();
+    QVariantMap system = m_system;
+    mounts.removeIf([&](const Mount &m) {
+        if (m.system)
+            system.insert("free", m.free);
+        return m.system;
+    });
     const QVariantList devices = physicalDrives(mounts);
-    if (devices != m_devices) {
+    if (devices != m_devices || system != m_system) {
         m_devices = devices;
+        m_system = system;
         emit changed();
     }
     if (std::exchange(m_rereadMounts, false))
