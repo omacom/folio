@@ -120,10 +120,12 @@ private:
 
     void start() {
         f3d::engine::autoloadPlugins();
-        // STEP and IGES; without it, the rest still show.
-        try {
-            f3d::engine::loadPlugin("occt");
-        } catch (const std::exception &) {
+        // STEP and IGES, then 3MF; without one, the rest still show.
+        for (const char *plugin : {"occt", "assimp"}) {
+            try {
+                f3d::engine::loadPlugin(plugin);
+            } catch (const std::exception &) {
+            }
         }
         m_engine.emplace(f3d::engine::createEGL());
     }
@@ -136,7 +138,7 @@ private:
         const bool cad = extension == "step" || extension == "stp" || extension == "iges" || extension == "igs";
         const bool stl = extension == "stl";
         // CAD and printing formats have z up, the others y.
-        m_yUp = !cad && !stl;
+        m_yUp = !cad && !stl && extension != "3mf";
         f3d::options &options = m_engine->getOptions();
         options.scene.up_direction = m_yUp ? f3d::direction_t{0, 1, 0} : f3d::direction_t{0, 0, 1};
         options.ui.loader_progress = false;

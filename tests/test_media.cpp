@@ -682,6 +682,7 @@ private slots:
         QCOMPARE(Previewer::viewerFor("audio/mpeg", false), QString("audio"));
         QCOMPARE(Previewer::viewerFor("application/pdf", false), QString("pdf"));
         QCOMPARE(Previewer::viewerFor("model/stl", false), QString("model"));
+        QCOMPARE(Previewer::viewerFor("model/3mf", false), QString("model"));
         QCOMPARE(Previewer::viewerFor("model/step", false), QString("model"));
         QCOMPARE(Previewer::viewerFor("model/gltf-binary", false), QString("model"));
         QCOMPARE(Previewer::viewerFor("text/markdown", false), QString("markdown"));
