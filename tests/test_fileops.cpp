@@ -549,6 +549,35 @@ private slots:
         QCOMPARE(names("my  notes"), QString("my  notes.txt"));
     }
 
+    void folderSearchSpaceFindsDashesAndUnderscores()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("Pictures/summer-photos");
+        write(dir.filePath("Summer photos.txt"), "x");
+        write(dir.filePath("summer_photos.zip"), "x");
+        write(dir.filePath("summerphotos.txt"), "x");
+        write(dir.filePath("photos summer.txt"), "x");
+        auto names = [&](const QString &query) {
+            QStringList out;
+            for (const auto &e : FolderModel::search(dir.path(), query, false, "name"))
+                out << e.name;
+            out.sort();
+            return out.join(", ");
+        };
+        QCOMPARE(names("summer photos"), QString("Pictures/summer-photos, Summer photos.txt, summer_photos.zip"));
+        QCOMPARE(names("summer photos ext:zip"), QString("summer_photos.zip"));
+        // Without a space, a dash or underscore is only ever itself.
+        QCOMPARE(names("summer-photos"), QString("Pictures/summer-photos"));
+        QCOMPARE(names("summer_photos"), QString("summer_photos.zip"));
+        // Dashes typed along with spaces still match as they are.
+        write(dir.filePath("city - night.jpg"), "x");
+        QCOMPARE(names("city - night"), QString("city - night.jpg"));
+
+        // Typing a name in the folder finds the same.
+        const auto narrowed = FolderModel::narrowed(FolderModel::list(dir.path(), false, "name", nullptr), "summer photos");
+        QCOMPARE(narrowed.size(), 2);
+    }
+
     void folderSearchSkipsSymlinkedFolders()
     {
         // A link back up the tree would otherwise be walked round and round.
