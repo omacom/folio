@@ -1098,6 +1098,31 @@ private slots:
         QVERIFY(bundledPlugin("tailscale").id.isEmpty());
     }
 
+    /** @brief Peer discovery and SFTP should work without local MagicDNS. */
+    void tailscalePluginUsesPeerAddressesWithoutLosingNames()
+    {
+        QTemporaryDir dir;
+        const QByteArray status = R"({"BackendState":"Running","Self":{"Online":true},"Peer":{
+            "a":{"HostName":"build","OS":"linux","Online":true,"DNSName":"build.example.ts.net.",
+                 "TailscaleIPs":["fd7a:115c:a1e0::1","100.64.0.1"]},
+            "b":{"HostName":"lab","OS":"linux","Online":true,"TailscaleIPs":["fd7a:115c:a1e0::2"]},
+            "c":{"HostName":"missing","OS":"linux","Online":true,"TailscaleIPs":[]}
+        }})";
+        const QString bin = binWith(dir.filePath("bin"), {{"tailscale", "#!/bin/sh\ncat <<'EOF'\n" + status + "\nEOF\n"}});
+        const auto path = pathAt(bin);
+        const auto plugin = bundledPlugin("tailscale");
+        QVERIFY(plugin.section && !plugin.opened);
+        const auto run = runBundled(plugin, plugin.poll, bin, dir.path());
+        QVERIFY2(run.ok(), qPrintable(run.lastError));
+        const auto output = Plugins::parseOutput(run.out);
+        QVERIFY(output);
+        QCOMPARE(output->items.size(), 2);
+        QCOMPARE(output->items[0].id, QString("build.example.ts.net"));
+        QCOMPARE(output->items[0].open.value("mount").toString(), QString("sftp://100.64.0.1/"));
+        QCOMPARE(output->items[1].id, QString("fd7a:115c:a1e0::2"));
+        QCOMPARE(output->items[1].open.value("mount").toString(), QString("sftp://[fd7a:115c:a1e0::2]/"));
+    }
+
     void tailscalePluginSendsWithTaildrop()
     {
         QTemporaryDir dir;

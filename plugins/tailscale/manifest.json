@@ -2,7 +2,7 @@
   "folio": 1,
   "requires": ["tailscale", "jq"],
   "poll": { "command": ["./machines"] },
-  "section": { "title": "Tailnet", "rows": "opened" },
+  "section": { "title": "Tailnet", "rows": "all" },
   "view": { "title": "Tailnet", "label": "Machines", "icon": "tailnet",
             "empty": "No machines are online" },
   "actions": [
