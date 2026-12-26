@@ -4558,6 +4558,56 @@ private slots:
         QTRY_VERIFY(f.rightPane->property("fileKeys").toBool());
     }
 
+    void sidebarHomeFoldsAndUnfoldsFromItsLabel()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkpath("Documents"));
+        QVERIFY(QDir(home.path()).mkpath("Work"));
+        QVERIFY(QDir(home.path()).mkpath("Pinned/keep"));
+
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("columns"), QSize(1100, 640), 3);
+        QVERIFY(f.ready);
+        const QString pinDir = home.filePath("Pinned/keep");
+        f.places.pin(pinDir);
+
+        auto sidebarRowNamed = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text
+                       && it->metaObject()->indexOfProperty("keyed") >= 0;
+            });
+        };
+
+        // Home starts open, so nobody's sidebar changes until they fold it.
+        QVERIFY(f.sidebar->property("homeOpen").toBool());
+        QTRY_VERIFY(sidebarRowNamed("Documents") != nullptr);
+        QTRY_VERIFY(sidebarRowNamed("keep") != nullptr);
+
+        QQuickItem *toggle = nullptr;
+        QTRY_VERIFY((toggle = findChildProp(f.sidebar, "text", QStringLiteral("Fold Home"))) != nullptr);
+        const QPoint at = toggle->mapToScene(QPointF(toggle->width() / 2, toggle->height() / 2)).toPoint();
+
+        // Folded: Home's folders go, the pinned one stays, and the keyboard's
+        // rows are only what shows.
+        QTest::mouseClick(f.window, Qt::LeftButton, {}, at);
+        QTRY_VERIFY(!f.sidebar->property("homeOpen").toBool());
+        QTRY_VERIFY(sidebarRowNamed("Documents") == nullptr);
+        QTRY_VERIFY(sidebarRowNamed("Work") == nullptr);
+        QVERIFY(sidebarRowNamed("keep") != nullptr);
+        QCOMPARE(f.sidebar->property("pinnedAt").toInt(), 0);
+        QVERIFY(QSettings().value("sidebarHomeOpen").toString() == QStringLiteral("false")
+                || QSettings().value("sidebarHomeOpen").toBool() == false);
+
+        // Unfolding brings the folders back.
+        QTRY_VERIFY((toggle = findChildProp(f.sidebar, "text", QStringLiteral("Unfold Home"))) != nullptr);
+        QTest::mouseClick(f.window, Qt::LeftButton, {},
+                          toggle->mapToScene(QPointF(toggle->width() / 2, toggle->height() / 2)).toPoint());
+        QTRY_VERIFY(f.sidebar->property("homeOpen").toBool());
+        QTRY_VERIFY(sidebarRowNamed("Documents") != nullptr);
+        QTRY_VERIFY(sidebarRowNamed("Work") != nullptr);
+        QVERIFY(f.sidebar->property("pinnedAt").toInt() > 0);
+    }
+
     void helpOverlayListsHomeEndAndAltD()
     {
         QTemporaryDir dir;

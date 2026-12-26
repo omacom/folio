@@ -2,6 +2,7 @@ import QtQuick
 import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtCore
 import "Format.js" as Format
 
 // Home's folders, pinned folders, views, drives and plugins' sections. The one holding the current folder stays lit while you
@@ -18,6 +19,13 @@ Rectangle {
     // rows, ⏎ (or →, toward the files) opens one and hands the keyboard
     // back to the files, and Delete does what a row's ✕ does.
     property int cursor: 0
+    // Home's folders fold away under their label, so the pinned ones are
+    // what shows. Open by default, and remembered between launches.
+    property bool homeOpen: true
+    Settings {
+        property alias sidebarHomeOpen: sidebar.homeOpen
+    }
+    readonly property var homeShown: homeOpen ? places.places : []
     // The pane the sidebar acts on, the one used last, its backend and its file work.
     property var pane
     property var target: pane ? pane.paneBackend : backend
@@ -83,8 +91,8 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
-    readonly property int pinnedAt: places.places.length
+    readonly property var rows: [].concat(homeShown, places.pinned, places.views, places.devices, pluginRows)
+    readonly property int pinnedAt: homeShown.length
     readonly property int viewsAt: pinnedAt + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
@@ -492,18 +500,33 @@ Rectangle {
             spacing: 1
 
             // The section's label is home itself: click it to go there.
-            SectionLabel {
-                Layout.topMargin: 0
-                text: qsTr("Home")
-                color: sidebar.target.path === places.home ? theme.accent
-                     : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
-                Accessible.role: Accessible.Button
-                HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: sidebar.go(places.home) }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                SectionLabel {
+                    Layout.topMargin: 0
+                    text: qsTr("Home")
+                    color: sidebar.target.path === places.home ? theme.accent
+                         : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
+                    Accessible.role: Accessible.Button
+                    HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: sidebar.go(places.home) }
+                }
+                Item { Layout.fillWidth: true }
+                IconButton {
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: Math.round(28 * theme.textScale)
+                    implicitHeight: Math.round(28 * theme.textScale)
+                    glyph: "forward"
+                    text: sidebar.homeOpen ? qsTr("Fold Home") : qsTr("Unfold Home")
+                    // Points toward the folders when folded, down when they show.
+                    rotation: sidebar.homeOpen ? 90 : 0
+                    onClicked: sidebar.homeOpen = !sidebar.homeOpen
+                }
             }
             Repeater {
                 id: homeRows
-                model: places.places
+                model: sidebar.homeShown
                 PlaceRow {
                     id: homeRow
                     required property var modelData
