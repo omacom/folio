@@ -14,11 +14,72 @@
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <dlfcn.h>
+#include <linux/limits.h>
+#include <linux/magic.h>
 #include <random>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <thread>
+#include <unistd.h>
 
 #include "filemanager1.h"
+
+// Faults are limited to the destination of one synchronous copy on this thread.
+struct CopyFault {
+    QByteArray destination;
+    int syncError;
+    bool closeError;
+    bool cifs;
+    bool injected = false;
+};
+
+static thread_local CopyFault *copyFault = nullptr;
+
+static bool isCopyDestination(int fd)
+{
+    if (!copyFault)
+        return false;
+    char link[64], path[PATH_MAX];
+    std::snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    const ssize_t size = ::readlink(link, path, sizeof(path));
+    return size >= 0 && QByteArrayView(path, size) == copyFault->destination;
+}
+
+extern "C" int fdatasync(int fd)
+{
+    static const auto realSync = reinterpret_cast<decltype(&fdatasync)>(dlsym(RTLD_NEXT, "fdatasync"));
+    if (isCopyDestination(fd) && copyFault->syncError) {
+        copyFault->injected = true;
+        errno = copyFault->syncError;
+        return -1;
+    }
+    return realSync(fd);
+}
+
+extern "C" int close(int fd)
+{
+    static const auto realClose = reinterpret_cast<decltype(&close)>(dlsym(RTLD_NEXT, "close"));
+    const bool fail = isCopyDestination(fd) && copyFault->closeError;
+    const int result = realClose(fd);
+    if (result == 0 && fail) {
+        copyFault->injected = true;
+        errno = EIO;
+        return -1;
+    }
+    return result;
+}
+
+extern "C" int fstatfs(int fd, struct statfs *info) noexcept
+{
+    static const auto realStat = reinterpret_cast<decltype(&fstatfs)>(dlsym(RTLD_NEXT, "fstatfs"));
+    const int result = realStat(fd, info);
+    if (result == 0 && isCopyDestination(fd) && copyFault->cifs)
+        info->f_type = SMB2_SUPER_MAGIC;
+    return result;
+}
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -3790,6 +3851,54 @@ private slots:
         bool made = true;
         QVERIFY(!FileOps::copyRecursively(from.filePath("a.txt"), to.filePath("a.txt"), &error, false, nullptr, &made));
         QVERIFY(!made);
+    }
+
+    void fileOpsHandlesLateCopyErrors_data()
+    {
+        QTest::addColumn<bool>("move");
+        QTest::addColumn<bool>("cifs");
+        QTest::addColumn<int>("syncError");
+        QTest::addColumn<bool>("closeError");
+        QTest::addColumn<bool>("success");
+
+        QTest::newRow("CIFS writeback") << false << true << EIO << false << false;
+        QTest::newRow("local copy close") << false << false << 0 << true << false;
+        QTest::newRow("move writeback") << true << false << EIO << false << false;
+        QTest::newRow("move close") << true << false << 0 << true << false;
+        QTest::newRow("move without sync support") << true << false << EOPNOTSUPP << false << true;
+        QTest::newRow("CIFS without sync support") << false << true << EOPNOTSUPP << false << false;
+    }
+
+    void fileOpsHandlesLateCopyErrors()
+    {
+        QFETCH(bool, move);
+        QFETCH(bool, cifs);
+        QFETCH(int, syncError);
+        QFETCH(bool, closeError);
+        QFETCH(bool, success);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString source = dir.filePath("source"), target = dir.filePath("target");
+        write(source, "file data");
+        CopyFault fault{QFile::encodeName(target), syncError, closeError, cifs};
+        QString error;
+        bool made = false;
+        {
+            copyFault = &fault;
+            const auto reset = qScopeGuard([] { copyFault = nullptr; });
+            QCOMPARE(FileOps::copyRecursively(source, target, &error, move, nullptr, &made), success);
+        }
+
+        QVERIFY(fault.injected);
+        QCOMPARE(error.isEmpty(), success);
+        QCOMPARE(made, success);
+        QCOMPARE(QFile::exists(target), success);
+        if (success)
+            QCOMPARE(contents(target), QByteArray("file data"));
+        QCOMPARE(QFile::exists(source), !move || !success);
+        if (!move || !success)
+            QCOMPARE(contents(source), QByteArray("file data"));
     }
 
     void fileOpsReplaceThatFailsPutsTheOldOneBack()

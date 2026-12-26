@@ -111,6 +111,7 @@ if(BUILD_TESTING)
   endfunction()
 
   folio_add_test(NAME test_fileops SOURCES tests/test_fileops.cpp)
+  target_link_libraries(test_fileops PRIVATE ${CMAKE_DL_LIBS})
   folio_add_test(NAME test_ui SOURCES tests/test_ui.cpp)
   folio_add_test(NAME test_media SOURCES tests/test_media.cpp)
   folio_add_test(NAME test_places_disks SOURCES tests/test_places_disks.cpp)

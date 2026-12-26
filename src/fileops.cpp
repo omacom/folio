@@ -27,9 +27,11 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <optional>
 #include <poll.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -259,7 +261,8 @@ static bool writeAll(int fd, const char *data, qint64 size) {
 // QFile::copy, it never overwrites, and the copy gets the file's permissions:
 // it's made with them, so a private file is never open to others while it's
 // copied.
-static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, const timespec *modified = nullptr) {
+static bool copyFile(const QString &from, const QString &to, bool move, FileOps::Job *job,
+                     const timespec *modified) {
     QFile in, out(to);
     // An open that waits would hold a pipe nobody writes to, or a file another program holds a lease on, out of Stop's reach; the lease is asked for again until it's given up.
     int source;
@@ -315,7 +318,21 @@ static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, 
             (void)::futimens(out.handle(), times);
         }
     }
+    if (ok && !(job && job->cancelled)) {
+        const int fd = out.handle();
+        struct statfs fs;
+        const bool requireSync = ::fstatfs(fd, &fs) != 0
+                                 || fs.f_type == CIFS_SUPER_MAGIC || fs.f_type == SMB2_SUPER_MAGIC;
+        // CIFS can defer write errors, and a move is about to lose its source.
+        if (requireSync || move) {
+            ok = TEMP_FAILURE_RETRY(::fdatasync(fd)) == 0;
+            // Some non-CIFS filesystems can't sync. They still have to close cleanly.
+            if (!ok && !requireSync)
+                ok = errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP;
+        }
+    }
     out.close();
+    ok = ok && out.error() == QFileDevice::NoError && !(job && job->cancelled);
     if (!ok)
         out.remove();
     return ok;
@@ -392,7 +409,7 @@ bool FileOps::copyRecursively(const QString &from, const QString &to, QString *e
         return true;
     }
     if (!info.isDir()) {
-        if (!copyFile(from, to, job, known && S_ISREG(was.st_mode) ? &was.st_mtim : nullptr)) {
+        if (!copyFile(from, to, move, job, known && S_ISREG(was.st_mode) ? &was.st_mtim : nullptr)) {
             // Stopped when asked: that's not a problem to report.
             if (!job || !job->cancelled)
                 *error = QObject::tr("Couldn't copy %1.").arg(info.fileName());
