@@ -15,6 +15,7 @@
 #include <optional>
 
 class QMimeData;
+struct NameSuggestionCache;
 
 // What can be done to files: the clipboard (copy, cut, paste, and yanking
 // paths as text), trash, rename, new folder, and opening with another app.
@@ -174,6 +175,20 @@ public:
     // ".pdf" in "Report v1.2.pdf", ".tar.gz" kept whole. -1 for folders and
     // dotfiles, which have none.
     Q_INVOKABLE static int extensionStart(const QString &name, bool isDir);
+    // Asks for the names in `folder` that a name being typed could become,
+    // read in the background: returns the request's id and
+    // nameSuggestionsReady(request, names) follows on the UI thread. Matching
+    // is a case-insensitive prefix of the part before the extension; when the
+    // typed name has one (".zip", ".tar.gz"), only entries with the same
+    // extension count. Hidden entries need a typed name starting with '.', and
+    // paths ("/", "~") suggest nothing. Results are naturally sorted and
+    // capped at 50. The folder's listing is reused between edits; `refresh`
+    // reads it again. A newer request supersedes one still under way, and its
+    // result is dropped.
+    Q_INVOKABLE int requestNameSuggestions(const QString &folder, const QString &typed, bool refresh = false);
+    // Stops the latest request and drops its answer, for a list no longer
+    // shown. A later request starts again.
+    Q_INVOKABLE void cancelNameSuggestions();
     // First free name in `folder` for a new folder ("Untitled Folder",
     // "Untitled Folder 2"...).
     Q_INVOKABLE QString suggestNewFolderName(const QString &folder) const;
@@ -353,6 +368,9 @@ signals:
     void historyChanged();
     void queuedChanged();
     void dropHintChanged();
+    // The background read asked for by requestNameSuggestions: `names` is
+    // empty when nothing matches or the folder can't be read.
+    void nameSuggestionsReady(int request, const QStringList &names);
     // A drive mounted at `root` is about to be changed: whatever shows a
     // folder on it leaves.
     void releasing(const QString &root);
@@ -460,6 +478,11 @@ private:
     QStringList m_activePaths;
     QList<std::pair<int, QStringList>> m_sideWork;
     int m_nextSideId = 0;
+    // Folder listings kept between edits for name suggestions, shared with
+    // the worker reading them, and the request that is still wanted.
+    std::shared_ptr<NameSuggestionCache> m_suggestionCache;
+    std::shared_ptr<std::atomic_bool> m_suggestionStop;
+    int m_suggestionRequest = 0;
     // Work waiting on answers about the names it would take: each item
     // whose name is taken, with the folder it's going into, and what
     // carries on once the last answer is in.

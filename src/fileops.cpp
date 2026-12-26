@@ -4,7 +4,9 @@
 #include "notifications.h"
 #include "previewer.h"
 
+#include <QCache>
 #include <QClipboard>
+#include <QCollator>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
@@ -13,11 +15,14 @@
 #include <QLocale>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QMutex>
 #include <QProcess>
 #include <QSet>
 #include <QStorageInfo>
 #include <QStandardPaths>
+#include <QStringDecoder>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QUrl>
 #include <QTimer>
 #include <QtConcurrent>
@@ -80,6 +85,7 @@ FileOps::FileOps(QObject *parent) : QObject(parent) {
 }
 
 FileOps::~FileOps() {
+    cancelNameSuggestions();
     s_everyone.removeOne(this);
     s_working -= int(m_sideWork.size());
     release();
@@ -208,6 +214,222 @@ int FileOps::extensionStart(const QString &name, bool isDir) {
     if (dot > 4 && name.mid(dot - 4, 4).compare(".tar", Qt::CaseInsensitive) == 0)
         dot -= 4;
     return dot;
+}
+
+namespace {
+
+struct SuggestionEntry {
+    QString name;
+    bool isDir = false;
+};
+struct SuggestionListing {
+    qint64 stamp = 0;
+    QVector<SuggestionEntry> entries;
+};
+
+// Never deleted, like FolderModel's listing pool: a listing stuck on a dead
+// mount gets a second to finish, and one stuck longer may meet destroyed statics.
+QThreadPool &suggestionPool() {
+    static QThreadPool *const pool = [] {
+        qAddPostRoutine([] { suggestionPool().waitForDone(1000); });
+        auto *p = new QThreadPool;
+        // Four, so folders stuck on slow mounts leave threads for the next
+        // edit and for other windows; stale scans stop at their next check.
+        p->setMaxThreadCount(4);
+        return p;
+    }();
+    return *pool;
+}
+
+bool suggestionStopped(const std::shared_ptr<std::atomic_bool> &stop) {
+    return stop && stop->load(std::memory_order_relaxed);
+}
+
+// A folder's modification time in nanoseconds: it changes when an entry is
+// added, removed or renamed, so a cached listing can be told from a stale one.
+bool folderStamp(const QString &folder, qint64 *stamp) {
+    struct stat st{};
+    if (::stat(QFile::encodeName(folder).constData(), &st) != 0 || !S_ISDIR(st.st_mode))
+        return false;
+    *stamp = qint64(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
+    return true;
+}
+
+// A name decoded exactly, or null when the bytes aren't UTF-8: a lossy
+// decode could match another entry's name.
+QString suggestionName(const char *raw) {
+    using Flag = QStringConverter::Flag;
+    QStringDecoder decode(QStringDecoder::Utf8, Flag::Stateless | Flag::ConvertInitialBom);
+    const QString name = decode(QByteArrayView(raw));
+    return decode.hasError() ? QString() : name;
+}
+
+QVector<SuggestionEntry> listSuggestionEntries(const QString &folder,
+                                                const std::shared_ptr<std::atomic_bool> &stop) {
+    QVector<SuggestionEntry> entries;
+    DIR *dir = ::opendir(QFile::encodeName(folder).constData());
+    if (!dir)
+        return entries;
+    const int dfd = ::dirfd(dir);
+    while (dirent *ent = ::readdir(dir)) {
+        if (suggestionStopped(stop)) {
+            ::closedir(dir);
+            return {};
+        }
+        const char *raw = ent->d_name;
+        if (raw[0] == '.' && (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0')))
+            continue;
+        const QString name = suggestionName(raw);
+        if (name.isNull())
+            continue;
+        bool isDir = ent->d_type == DT_DIR;
+        if (ent->d_type == DT_LNK || ent->d_type == DT_UNKNOWN) {
+            struct stat st{};
+            if (::fstatat(dfd, raw, &st, 0) == 0)
+                isDir = S_ISDIR(st.st_mode);
+        }
+        entries.push_back({name, isDir});
+    }
+    ::closedir(dir);
+    return entries;
+}
+
+QStringList matchingSuggestions(const QVector<SuggestionEntry> &entries, const QString &typed, int limit,
+                                const QLocale &locale,
+                                const std::shared_ptr<std::atomic_bool> &stop) {
+    const int typedDot = FileOps::extensionStart(typed, false);
+    const QString stem = typedDot > 0 ? typed.left(typedDot) : typed;
+    const QString extension = typedDot > 0 ? typed.mid(typedDot) : QString();
+    if (stem.isEmpty())
+        return {};
+    const bool wantsHidden = stem.startsWith('.');
+    QStringList matches;
+    int checked = 0;
+    for (const SuggestionEntry &entry : entries) {
+        if ((++checked & 1023) == 0 && suggestionStopped(stop))
+            return {};
+        if (!wantsHidden && entry.name.startsWith('.'))
+            continue;
+        if (!entry.name.startsWith(stem, Qt::CaseInsensitive))
+            continue;
+        if (!extension.isEmpty()) {
+            const int dot = FileOps::extensionStart(entry.name, entry.isDir);
+            if (dot <= 0 || entry.name.mid(dot).compare(extension, Qt::CaseInsensitive) != 0)
+                continue;
+        }
+        matches << entry.name;
+    }
+    if (suggestionStopped(stop))
+        return {};
+    QCollator collator(locale);
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    const auto before = [&](const QString &a, const QString &b) { return collator.compare(a, b) < 0; };
+    const qsizetype keep = std::min<qsizetype>(limit, matches.size());
+    if (keep < matches.size())
+        std::partial_sort(matches.begin(), matches.begin() + keep, matches.end(), before);
+    else
+        std::sort(matches.begin(), matches.end(), before);
+    matches.resize(keep);
+    return matches;
+}
+
+} // namespace
+
+struct NameSuggestionCache {
+    QMutex mutex;
+    // The last few folders typed in, so stepping back and forth reuses them.
+    QCache<QString, SuggestionListing> folders{8};
+};
+
+namespace {
+
+// Lists `folder` (reusing the cached listing while its modification time is
+// unchanged and `refresh` isn't asked for) and matches `typed` against it.
+// `cancelled` says a newer request or cancelNameSuggestions() stopped this
+// one before it finished.
+QStringList suggestionsFor(const QString &folder, const QString &typed, int limit, bool refresh,
+                           const QLocale &locale, const std::shared_ptr<NameSuggestionCache> &cache,
+                           const std::shared_ptr<std::atomic_bool> &stop, bool *cancelled) {
+    *cancelled = false;
+    if (suggestionStopped(stop)) {
+        *cancelled = true;
+        return {};
+    }
+    if (typed.isEmpty() || limit <= 0 || typed.contains('/') || typed.startsWith('~'))
+        return {};
+    const QString clean = QDir::cleanPath(folder);
+    qint64 stamp = 0;
+    if (!folderStamp(clean, &stamp))
+        return {};
+    if (suggestionStopped(stop)) {
+        *cancelled = true;
+        return {};
+    }
+    QVector<SuggestionEntry> entries;
+    bool cached = false;
+    {
+        QMutexLocker locker(&cache->mutex);
+        if (const SuggestionListing *listing = cache->folders.object(clean)) {
+            if (!refresh && listing->stamp == stamp) {
+                entries = listing->entries;
+                cached = true;
+            }
+        }
+    }
+    if (!cached) {
+        entries = listSuggestionEntries(clean, stop);
+        if (suggestionStopped(stop)) {
+            *cancelled = true;
+            return {};
+        }
+        auto *listing = new SuggestionListing;
+        listing->stamp = stamp;
+        listing->entries = entries;
+        QMutexLocker locker(&cache->mutex);
+        cache->folders.insert(clean, listing, 1);
+    }
+    QStringList names = matchingSuggestions(entries, typed, limit, locale, stop);
+    if (suggestionStopped(stop)) {
+        *cancelled = true;
+        return {};
+    }
+    return names;
+}
+
+} // namespace
+
+int FileOps::requestNameSuggestions(const QString &folder, const QString &typed, bool refresh) {
+    if (!m_suggestionCache)
+        m_suggestionCache = std::make_shared<NameSuggestionCache>();
+    if (m_suggestionStop)
+        m_suggestionStop->store(true, std::memory_order_relaxed);
+    auto stop = std::make_shared<std::atomic_bool>(false);
+    m_suggestionStop = stop;
+    const int request = ++m_suggestionRequest;
+    auto cache = m_suggestionCache;
+    const QLocale locale;
+    auto *watcher = new QFutureWatcher<QStringList>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, request, stop] {
+        watcher->deleteLater();
+        if (request != m_suggestionRequest || suggestionStopped(stop))
+            return;
+        emit nameSuggestionsReady(request, watcher->result());
+    });
+    watcher->setFuture(QtConcurrent::run(&suggestionPool(), [folder, typed, refresh, cache, locale, stop] {
+        bool cancelled = false;
+        QStringList names = suggestionsFor(folder, typed, 50, refresh, locale, cache, stop, &cancelled);
+        return cancelled ? QStringList() : names;
+    }));
+    return request;
+}
+
+void FileOps::cancelNameSuggestions() {
+    if (!m_suggestionStop)
+        return;
+    m_suggestionStop->store(true, std::memory_order_relaxed);
+    m_suggestionStop.reset();
+    ++m_suggestionRequest;
 }
 
 // Whether something is at `path`, a link that leads nowhere included.

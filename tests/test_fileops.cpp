@@ -32,6 +32,18 @@ static int lastWindowClosed()
     return QCoreApplication::exec();
 }
 
+// Asks for name suggestions and waits for the background answer.
+static QStringList nameSuggestions(FileOps &ops, const QString &folder, const QString &typed, bool refresh = false)
+{
+    QSignalSpy ready(&ops, &FileOps::nameSuggestionsReady);
+    const int request = ops.requestNameSuggestions(folder, typed, refresh);
+    if (!ready.wait(5000) || ready.count() != 1 || ready.at(0).at(0).toInt() != request) {
+        QTest::qFail("No matching name-suggestions answer", __FILE__, __LINE__);
+        return {};
+    }
+    return ready.at(0).at(1).toStringList();
+}
+
 class FileOpsTests : public FolioTestBase {
     Q_OBJECT
 
@@ -1789,6 +1801,127 @@ private slots:
         write(dir.filePath("50%2 off.pdf"), "x");
         write(dir.filePath("50%2 off (copy).pdf"), "x");
         QCOMPARE(FileOps::freeName(dir.path(), "50%2 off.pdf"), QString("50%2 off (copy 2).pdf"));
+    }
+
+    void nameSuggestionsMatchTheTypedName()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const char *name : {"myArchive1.zip", "myArchive2.zip", "myArchive10.zip", "MyArchive5.ZIP",
+                                 "myArchive3.tar.gz", "myArchive4.txt", ".myArcHidden.zip", "other.zip", "myArc"})
+            write(dir.filePath(name), "x");
+        QVERIFY(QDir(dir.path()).mkdir("myArchiveFolder"));
+        QVERIFY(QDir(dir.path()).mkdir("myArchive9.zip"));
+        FileOps ops;
+        const auto suggest = [&](const QString &typed) { return nameSuggestions(ops, dir.path(), typed); };
+
+        // An extension narrows the list to files with that extension, keeping
+        // the case of what's on disk; folders have none, and numbers sort as
+        // numbers. The prefix is the part before the typed extension.
+        QCOMPARE(suggest("myArc.zip"),
+                 QStringList({"myArchive1.zip", "myArchive2.zip", "MyArchive5.ZIP", "myArchive10.zip"}));
+        QCOMPARE(suggest("MyArc.ZIP"),
+                 QStringList({"myArchive1.zip", "myArchive2.zip", "MyArchive5.ZIP", "myArchive10.zip"}));
+        QCOMPARE(suggest("myArchive.tar.gz"), QStringList({"myArchive3.tar.gz"}));
+        QCOMPARE(suggest("myArchive1.zip"), QStringList({"myArchive1.zip", "myArchive10.zip"}));
+
+        // Without an extension every prefix match counts, folders included.
+        const QStringList all = suggest("myArc");
+        for (const char *name : {"myArc", "myArchive1.zip", "myArchive2.zip", "myArchive10.zip", "MyArchive5.ZIP",
+                                 "myArchive3.tar.gz", "myArchive4.txt", "myArchiveFolder", "myArchive9.zip"})
+            QVERIFY2(all.contains(name), name);
+        QVERIFY(!all.contains(".myArcHidden.zip"));
+        QVERIFY(!all.contains("other.zip"));
+        QVERIFY(all.indexOf("myArchive1.zip") < all.indexOf("myArchive2.zip"));
+        QVERIFY(all.indexOf("myArchive2.zip") < all.indexOf("myArchive10.zip"));
+
+        // Hidden entries need a typed name starting with '.'.
+        QCOMPARE(suggest(".myArc"), QStringList({".myArcHidden.zip"}));
+        QCOMPARE(suggest(".myArc.zip"), QStringList({".myArcHidden.zip"}));
+
+        // Paths and empty names suggest nothing, nor does a folder that's gone.
+        QVERIFY(suggest("").isEmpty());
+        QVERIFY(suggest("/myArc").isEmpty());
+        QVERIFY(suggest("~/myArc").isEmpty());
+        QVERIFY(suggest("sub/myArc").isEmpty());
+        QVERIFY(nameSuggestions(ops, dir.filePath("missing"), "myArc").isEmpty());
+    }
+
+    void nameSuggestionsRunInTheBackgroundAndFollowChanges()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("myArchive1.zip"), "x");
+        write(dir.filePath("myArchive2.zip"), "x");
+        const QString many = dir.filePath("many");
+        QVERIFY(QDir(dir.path()).mkdir("many"));
+        for (int n = 1; n <= 55; ++n)
+            write(QDir(many).filePath(QString("myArc%1.zip").arg(n, 3, 10, QLatin1Char('0'))), "x");
+        FileOps ops;
+        QSignalSpy ready(&ops, &FileOps::nameSuggestionsReady);
+        const int first = ops.requestNameSuggestions(dir.path(), "myArc.zip");
+        QVERIFY(first > 0);
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(ready.at(0).at(0).toInt(), first);
+        QCOMPARE(ready.at(0).at(1).toStringList(), QStringList({"myArchive1.zip", "myArchive2.zip"}));
+
+        // A newer request supersedes one still under way: only its answer is said.
+        ready.clear();
+        const int superseded = ops.requestNameSuggestions(dir.path(), "myArc.zip");
+        const int latest = ops.requestNameSuggestions(dir.path(), "myArchive.tar.gz");
+        QVERIFY(latest > superseded);
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(ready.at(0).at(0).toInt(), latest);
+        QVERIFY(ready.at(0).at(1).toStringList().isEmpty());
+        QTest::qWait(100);
+        QCOMPARE(ready.count(), 1);
+
+        // Changes in the folder are seen on the next request, and a refresh
+        // lists it again for a folder that was reloaded.
+        write(dir.filePath("myArchive3.zip"), "x");
+        ready.clear();
+        ops.requestNameSuggestions(dir.path(), "myArc.zip");
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(ready.at(0).at(1).toStringList(),
+                 QStringList({"myArchive1.zip", "myArchive2.zip", "myArchive3.zip"}));
+        QVERIFY(QFile::remove(dir.filePath("myArchive2.zip")));
+        ready.clear();
+        ops.requestNameSuggestions(dir.path(), "myArc.zip", true);
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(ready.at(0).at(1).toStringList(), QStringList({"myArchive1.zip", "myArchive3.zip"}));
+
+        // The cached listing is reused while the folder's modification time
+        // holds, and refresh reads the folder again.
+        struct stat before{};
+        QCOMPARE(::stat(QFile::encodeName(dir.path()).constData(), &before), 0);
+        write(dir.filePath("myArchive4.zip"), "x");
+        const struct timespec times[2] = {before.st_atim, before.st_mtim};
+        QCOMPARE(::utimensat(AT_FDCWD, QFile::encodeName(dir.path()).constData(), times, 0), 0);
+        QCOMPARE(nameSuggestions(ops, dir.path(), "myArc.zip"),
+                 QStringList({"myArchive1.zip", "myArchive3.zip"}));
+        QCOMPARE(nameSuggestions(ops, dir.path(), "myArc.zip", true),
+                 QStringList({"myArchive1.zip", "myArchive3.zip", "myArchive4.zip"}));
+
+        // The list stops at 50 names, keeping the first 50 in natural order.
+        const QStringList capped = nameSuggestions(ops, many, "myArc.zip");
+        QCOMPARE(capped.size(), 50);
+        QCOMPARE(capped.first(), QString("myArc001.zip"));
+        QCOMPARE(capped.last(), QString("myArc050.zip"));
+    }
+
+    void nameSuggestionRequestsCanBeCancelled()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("myArchive1.zip"), "x");
+        FileOps ops;
+        QSignalSpy ready(&ops, &FileOps::nameSuggestionsReady);
+        const int request = ops.requestNameSuggestions(dir.path(), "myArc.zip");
+        QVERIFY(request > 0);
+        ops.cancelNameSuggestions();
+        QTest::qWait(100);
+        QCOMPARE(ready.count(), 0);
+        QCOMPARE(nameSuggestions(ops, dir.path(), "myArc.zip"), QStringList({"myArchive1.zip"}));
     }
 
     void fileOpsRenameNeverOverwrites()
