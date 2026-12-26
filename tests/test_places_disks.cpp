@@ -183,25 +183,81 @@ private slots:
         for (const char *dir : {"Work", "Documents", "omarchy", ".config", "project10", "project9"})
             QDir(home.path()).mkpath(dir);
         write(home.filePath("notes.txt"), "not a folder");
-        auto names = [](const Places &p) {
+        auto names = [](const QVariantList &rows) {
             QStringList list;
-            for (const auto &v : p.places()) list << v.toMap().value("name").toString();
+            for (const auto &v : rows) list << v.toMap().value("name").toString();
             return list;
         };
-        QCOMPARE(names(Places(home.path())),
-                 QStringList({"Documents", "Omarchy", "Project9", "Project10", "Work"}));
+        // The XDG folders are the Library's, with glyphs of their own, and
+        // Home has the rest.
+        const Places listed(home.path());
+        QCOMPARE(names(listed.library()), QStringList({"Documents"}));
+        QCOMPARE(listed.library().at(0).toMap().value("icon").toString(), QString("documents"));
+        QCOMPARE(names(listed.places()), QStringList({"Omarchy", "Project9", "Project10", "Work"}));
 
-        // The XDG folders have glyphs of their own; Dropbox's mark comes
-        // from its plugin.
+        // Dropbox's mark comes from its plugin.
         QDir(home.path()).mkpath("Dropbox");
         const Places withDropbox(home.path());
-        QCOMPARE(names(withDropbox).at(1), QString("Dropbox"));
-        QCOMPARE(withDropbox.places().at(1).toMap().value("icon").toString(), QString("folder"));
-        QCOMPARE(withDropbox.places().at(0).toMap().value("icon").toString(), QString("documents"));
+        QCOMPARE(names(withDropbox.places()).at(0), QString("Dropbox"));
+        QCOMPARE(withDropbox.places().at(0).toMap().value("icon").toString(), QString("folder"));
         // Omarchy's folder shows Omarchy's mark, from the app's resources.
-        QCOMPARE(withDropbox.places().at(2).toMap().value("name").toString(), QString("Omarchy"));
-        QCOMPARE(withDropbox.places().at(2).toMap().value("icon").toString(), QString(":/omarchy.svg"));
+        QCOMPARE(withDropbox.places().at(1).toMap().value("name").toString(), QString("Omarchy"));
+        QCOMPARE(withDropbox.places().at(1).toMap().value("icon").toString(), QString(":/omarchy.svg"));
         QVERIFY(QFile::exists(":/omarchy.svg"));
+    }
+
+    // Home's Documents, Downloads, Music, Pictures and Videos are the
+    // sidebar's Library, in the order Home would list them, and are hidden,
+    // shown again and renamed as Home's other folders are.
+    void placesKeepTheXdgFoldersInTheLibrary()
+    {
+        QTemporaryDir home;
+        for (const char *dir : {"Videos", "Pictures", "Music", "music", "Downloads", "Documents", "Desktop", "Work"})
+            QDir(home.path()).mkpath(dir);
+        auto names = [](const QVariantList &rows) {
+            QStringList list;
+            for (const auto &v : rows) list << v.toMap().value("name").toString();
+            return list;
+        };
+        auto icons = [](const QVariantList &rows) {
+            QStringList list;
+            for (const auto &v : rows) list << v.toMap().value("icon").toString();
+            return list;
+        };
+        Places places(home.path());
+        QCOMPARE(names(places.library()), QStringList({"Documents", "Downloads", "Music", "Pictures", "Videos"}));
+        QCOMPARE(icons(places.library()), QStringList({"documents", "downloads", "music", "pictures", "videos"}));
+        QCOMPARE(places.library().at(3).toMap().value("path").toString(), home.filePath("Pictures"));
+        // A folder that only shares a name with one of them stays in Home,
+        // under its exact name.
+        QCOMPARE(names(places.places()), QStringList({"Desktop", "music", "Work"}));
+
+        // Still one of home's own folders, it isn't pinned as well.
+        QVERIFY(!places.pin(home.filePath("Pictures")).isEmpty());
+        QVERIFY(places.pinned().isEmpty());
+
+        // Hidden, it leaves the Library without turning up in Home.
+        QSignalSpy changed(&places, &Places::changed);
+        places.hideFromHome(home.filePath("Music"));
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(places.hiddenFromHome(home.filePath("Music")));
+        QCOMPARE(names(places.library()), QStringList({"Documents", "Downloads", "Pictures", "Videos"}));
+        QCOMPARE(names(places.places()), QStringList({"Desktop", "Music", "Work"}));
+        QCOMPARE(places.places().at(1).toMap().value("path").toString(), home.filePath("music"));
+        QCOMPARE(names(Places(home.path()).library()), QStringList({"Documents", "Downloads", "Pictures", "Videos"}));
+        places.showInHome(home.filePath("Music"));
+        QCOMPARE(names(places.library()), QStringList({"Documents", "Downloads", "Music", "Pictures", "Videos"}));
+
+        // Renamed, it's a folder of Home's like any other.
+        QVERIFY(QDir(home.path()).rename("Videos", "Films"));
+        places.renamed(home.filePath("Videos"), home.filePath("Films"));
+        QCOMPARE(names(places.library()), QStringList({"Documents", "Downloads", "Music", "Pictures"}));
+        QCOMPARE(names(places.places()), QStringList({"Desktop", "Films", "music", "Work"}));
+
+        // A file by one of their names isn't a folder to list.
+        write(home.filePath("Videos"), "not a folder");
+        places.refresh();
+        QCOMPARE(names(places.library()), QStringList({"Documents", "Downloads", "Music", "Pictures"}));
     }
 
     void placesKeepExactNamesWhenCaseCollides()
@@ -886,6 +942,7 @@ private slots:
             import QtQuick
             QtObject {
                 property string home: "/tmp/home"
+                property var library: []
                 property var places: []
                 property var pinned: []
                 property var views: []
@@ -2485,6 +2542,7 @@ private slots:
                         signal failed(string message)
                         signal mounted(string volume, string root, string identity, string volumeKey)
                         property string home: "/tmp"
+                        property var library: []
                         property var places: [{ name: "Docs", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: []
@@ -2632,6 +2690,7 @@ private slots:
                         signal failed(string message)
                         signal mounted(string volume, string root, string identity, string volumeKey)
                         property string home: "/tmp"
+                        property var library: []
                         property var places: [{ name: "Documents", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: [{ name: "Trash", path: "trash:", icon: "trash" }]
@@ -2785,6 +2844,7 @@ private slots:
             import QtQuick
             QtObject {
                 property string home: "/tmp/home"
+                property var library: []
                 property var places: [{ name: "Documents", path: "/tmp/home/Documents", icon: "folder" }]
                 property var pinned: []
                 property var views: [
@@ -3537,6 +3597,7 @@ private slots:
                     signal mounted(string volume, string root, string identity, string volumeKey)
                     property var mounting: ({})
                     property string home: "/tmp/home"
+                    property var library: []
                     property var places: [
                         { name: "Documents", path: "/tmp/home/Documents", icon: "folder" }
                     ]
