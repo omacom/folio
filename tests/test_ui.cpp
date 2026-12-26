@@ -1776,7 +1776,7 @@ private slots:
                 ? [{ id: "alpha", name: "Alpha", isDefault: true }, { id: "beta", name: "Beta", isDefault: false }]
                 : [],
             undoName: "",
-            canPaste: false, shiftHeld: () => false, canBurn: () => false,
+            canPaste: false, shiftHeld: () => false, canBurn: () => false, onRemovable: () => false,
             burnTargets: () => [], canSetExecutable: () => false, executable: () => false,
             canExtract: () => false, openWith: () => {}, defaultAppName: () => "", open: () => {}
         }))");
@@ -4351,6 +4351,7 @@ private slots:
                     function shiftHeld() { return false }
                     function canExtract() { return false }
                     function canBurn() { return false }
+                    function onRemovable(p) { return false }
                     function burnTargets() { return [] }
                     function canSetExecutable() { return false }
                     function executable() { return false }
@@ -4862,6 +4863,7 @@ private slots:
                     function appsFor(p, m) { return realFileOps.appsFor(p, m) }
                     function canExtract(ps) { return realFileOps.canExtract(ps) }
                     function canBurn(p) { return realFileOps.canBurn(p) }
+                    function onRemovable(p) { return realFileOps.onRemovable(p) }
                     function burnTargets(p) { return realFileOps.burnTargets(p) }
                     function canSetExecutable(ps) { return realFileOps.canSetExecutable(ps) }
                     function executable(ps) { return realFileOps.executable(ps) }
@@ -4975,6 +4977,7 @@ private slots:
                     function appsFor(p, m) { return [] }
                     function canExtract(ps) { return false }
                     function canBurn(p) { return false }
+                    function onRemovable(p) { return false }
                     function burnTargets(p) { return [] }
                     function canSetExecutable(ps) { return false }
                     function executable(ps) { return false }
