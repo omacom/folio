@@ -1030,7 +1030,7 @@ private slots:
             QPointer<QQuickItem> oldPinRow = rowNamed("Work");
             QPointer<QQuickItem> oldDriveRow = rowNamed("USB Drive");
             QVERIFY(placeLoader && driveLoader && oldHomeRow && oldPinRow && oldDriveRow);
-            QTRY_VERIFY(oldHomeRow->y() > 0 && oldDriveRow->y() > oldHomeRow->y());
+            QTRY_VERIFY(oldHomeRow->y() > 0 && oldDriveRow->mapToScene({}).y() > oldHomeRow->mapToScene({}).y());
 
             // 1. Open PlaceMenu (Home & Pinned) and DriveMenu via keyboard (Alt+Return);
             //    verify neither reparents onto the Repeater delegate and both stay in bounds.
@@ -1100,7 +1100,7 @@ private slots:
             QQuickItem *rebuiltHomeRow = rowNamed("Documents");
             QQuickItem *rebuiltDriveRow = rowNamed("USB Drive");
             QVERIFY(rebuiltHomeRow && rebuiltDriveRow);
-            QTRY_VERIFY(rebuiltHomeRow->y() > 0 && rebuiltDriveRow->y() > rebuiltHomeRow->y());
+            QTRY_VERIFY(rebuiltHomeRow->y() > 0 && rebuiltDriveRow->mapToScene({}).y() > rebuiltHomeRow->mapToScene({}).y());
 
             const QPointF placeClick = rightClickRow(rebuiltHomeRow);
             QTRY_VERIFY(placeMenu->property("visible").toBool());
@@ -1123,6 +1123,34 @@ private slots:
                                     .arg(mirrored).arg(mirrored ? driveRect.right() : driveRect.left()).arg(driveClick.x())));
             QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
             QTRY_VERIFY(!driveMenu->property("visible").toBool());
+
+            // Moving Pinned keeps the same folder selected and moves the keyboard
+            // boundary along with the rows, in either layout direction.
+            auto *heading = findVisibleItem(sidebar, [](QQuickItem *item) {
+                return item->property("text").toString() == "Pinned";
+            });
+            QVERIFY(heading);
+            sidebar->setProperty("cursor", sidebar->property("pinnedAt").toInt() + 1);
+            auto above = [](QQuickItem *a, QQuickItem *b) {
+                return a->mapToScene({}).y() < b->mapToScene({}).y();
+            };
+            auto *notes = rowNamed("Notes");
+            QVERIFY(notes);
+            QTRY_VERIFY(above(rebuiltHomeRow, notes));
+            rightClickRow(heading);
+            auto *up = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+                return item->property("text").toString() == "Move Up";
+            });
+            QTRY_VERIFY(up && up->width() > 0);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              up->mapToScene(up->boundingRect().center()).toPoint());
+            QTRY_COMPARE(sidebar->property("pinnedAt").toInt(), 0);
+            QTRY_VERIFY(above(notes, rebuiltHomeRow));
+            QCOMPARE(sidebar->property("cursor").toInt(), 1);
+            sidebar->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_VERIFY(above(rebuiltHomeRow, notes));
+            QCOMPARE(sidebar->property("cursor").toInt(), 3);
         }
     }
 
