@@ -139,7 +139,14 @@ Item {
         anchors.topMargin: 12
         anchors.horizontalCenter: parent.horizontalCenter
         width: parent.width - 28
-        text: tile.name
+        // A search of the whole computer names what it finds by full path,
+        // too long for a tile: its name, and the folder it's in below.
+        text: {
+            if (!tile.name.startsWith("/"))
+                return tile.name
+            const parts = tile.name.split("/")
+            return parts[parts.length - 1] + "\n" + (parts[parts.length - 2] || "/")
+        }
         color: tile.cut ? theme.secondaryForeground : tile.current ? theme.accent : theme.foreground
         size: 12
         horizontalAlignment: Text.AlignHCenter

@@ -549,6 +549,53 @@ private slots:
         QCOMPARE(names("my  notes"), QString("my  notes.txt"));
     }
 
+    void everywhereSearchCoversEveryRoot()
+    {
+        if (QStandardPaths::findExecutable("fd").isEmpty())
+            QSKIP("fd isn't installed");
+        QTemporaryDir one, two;
+        const QString a = QFileInfo(one.path()).canonicalFilePath(), b = QFileInfo(two.path()).canonicalFilePath();
+        QDir(a).mkpath("deep/er");
+        QDir(a).mkpath("proc");
+        QDir(a).mkpath(".local/share/Trash/files");
+        QDir(b).mkpath(".hidden/Trailer cuts");
+        write(a + "/deep/er/7_Trailer.mp4", "x");
+        write(a + "/proc/trailer.txt", "x");
+        write(a + "/.local/share/Trash/files/trailer.mov", "x");
+        write(b + "/.hidden/trailer.mp4", "x");
+        write(b + "/.gitignore", "*.mp4\n");
+        write(b + "/other.mp4", "x");
+        const auto paths = [](const FolderModel::Roots &roots, const QString &query, int limit = 1000) {
+            QStringList out;
+            for (const auto &e : FolderModel::searchRoots(roots, query, "name", nullptr, {}, limit)) {
+                if (e.name != e.path)
+                    return QStringList{"name isn't the path: " + e.name};
+                out << e.path;
+            }
+            out.sort();
+            return out;
+        };
+        QStringList all{a + "/deep/er/7_Trailer.mp4", b + "/.hidden/Trailer cuts", b + "/.hidden/trailer.mp4"};
+        all.sort();
+        // Hidden folders too, without the trash or the system's own /proc.
+        QCOMPARE(paths({{}, {a, b}}, "trailer"), all);
+        // A folder of one's own called proc is searched, and what both
+        // passes find is listed once.
+        all << a + "/proc/trailer.txt";
+        all.sort();
+        QCOMPARE(paths({{a, b}, {a, b}}, "trailer"), all);
+        // The first roots are searched without what's hidden.
+        QCOMPARE(paths({{b}, {}}, "trailer"), QStringList());
+        QCOMPARE(paths({{b}, {}}, "ext:mp4"), QStringList{b + "/other.mp4"});
+        QCOMPARE(paths({{}, {a, b}}, "7_ ext:mp4"), QStringList{a + "/deep/er/7_Trailer.mp4"});
+        QCOMPARE(paths({{}, {a, b}}, "trailer", 1).size(), 1);
+        QCOMPARE(paths({{}, {a}}, "a/b"), QStringList());
+        // Characters that mean something to a pattern, or an option, are text.
+        QCOMPARE(paths({{}, {a}}, ".*"), QStringList());
+        QCOMPARE(paths({{}, {a}}, "--help"), QStringList());
+        QVERIFY(FolderModel::searchRoots({{}, {a}}, "trailer", "name", nullptr, [] { return true; }).isEmpty());
+    }
+
     void folderSearchSkipsSymlinkedFolders()
     {
         // A link back up the tree would otherwise be walked round and round.

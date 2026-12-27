@@ -36,12 +36,47 @@ Rectangle {
     }
     // /: search this folder and every folder below it, as you type. The
     // results replace the folder until Escape, or until going elsewhere.
-    readonly property bool searching: backend.folder.query.length > 0 || backend.folder.narrow.length > 0 || searchFocused
-    readonly property bool searchFocused: searchField.activeFocus
+    readonly property bool searching: (backend.folder.query.length > 0 && !backend.folder.everywhere) || backend.folder.narrow.length > 0 || searchField.activeFocus
+    readonly property bool searchFocused: searchField.activeFocus || everywhereField.activeFocus
+    // The field beside the path searches the whole computer. In a pane too
+    // narrow for both it stands aside until Ctrl+Shift+F asks for it.
+    property bool everywhereAsked: false
+    readonly property bool showEverywhere: width >= Math.round(620 * theme.textScale) || everywhereAsked
+                                           || everywhereField.activeFocus || backend.folder.everywhere
+    function searchEverywhere() {
+        everywhereAsked = true
+        everywhereField.forceActiveFocus()
+        everywhereField.selectAll()
+        everywhereAsked = false
+    }
+    // Set while a search itself goes home, so the typing goes on in the field.
+    property bool goingHome: false
+    function lookEverywhere() {
+        everywhereDelay.stop()
+        const q = everywhereField.text.trim()
+        if (q.length > 0 && (!backend.path.startsWith("/") || fileOps.inTrash(backend.path))) {
+            // What's found are ordinary files, but the trash and plugins'
+            // views offer other actions (Restore, Delete…) for what they
+            // list, so the search is shown over the home folder instead.
+            goingHome = true
+            backend.navigate(places.home)
+            goingHome = false
+        }
+        searchDelay.stop()
+        searchField.text = ""
+        narrowing = false
+        backend.folder.searchEverywhere(q)
+    }
     // Whether the field narrows this folder to what's typed, rather than
     // searching every folder below it.
     property bool narrowing: false
     function search() {
+        if (backend.folder.everywhere || everywhereField.text.length > 0) {
+            everywhereDelay.stop()
+            everywhereField.text = ""
+            if (backend.folder.everywhere)
+                backend.folder.query = ""
+        }
         // What narrowed this folder becomes the search, looking deeper.
         const narrowed = backend.folder.narrow
         narrowing = false
@@ -64,6 +99,13 @@ Rectangle {
     // names contain them, from the first key, and the typing goes on in the
     // field. With a search up, they go on its query instead.
     function narrowBy(text) {
+        if (backend.folder.everywhere) {
+            everywhereField.text += text
+            everywhereDelay.restart()
+            everywhereField.forceActiveFocus()
+            everywhereField.cursorPosition = everywhereField.text.length
+            return
+        }
         if (backend.folder.query.length > 0 || searchDelay.running) {
             searchField.text += text
             searchDelay.restart()
@@ -77,7 +119,9 @@ Rectangle {
     }
     function endSearch() {
         searchDelay.stop()
+        everywhereDelay.stop()
         searchField.text = ""
+        everywhereField.text = ""
         backend.folder.query = ""
         backend.folder.narrow = ""
         narrowing = false
@@ -88,10 +132,20 @@ Rectangle {
         interval: 150
         onTriggered: backend.folder.query = searchField.text.trim()
     }
+    Timer {
+        id: everywhereDelay
+        interval: 200
+        onTriggered: bar.lookEverywhere()
+    }
     // Going to another folder ends the search there.
     Connections {
         target: backend.folder
-        function onQueryChanged() { if (backend.folder.query === "" && backend.folder.narrow === "" && !searchField.activeFocus) searchField.text = "" }
+        function onQueryChanged() {
+            if (!backend.folder.everywhere && !everywhereField.activeFocus)
+                everywhereField.text = ""
+            if (backend.folder.query === "" && backend.folder.narrow === "" && !searchField.activeFocus)
+                searchField.text = ""
+        }
         function onNarrowChanged() {
             if (backend.folder.narrow === "" && !searchField.activeFocus) {
                 bar.narrowing = false
@@ -103,6 +157,12 @@ Rectangle {
         // the field) ends the filter or a pending search there too: what was
         // typed was for the folder left, and the keyboard goes back to the files.
         function onPathChanged() {
+            if (bar.goingHome)
+                return
+            everywhereDelay.stop()
+            everywhereField.text = ""
+            if (everywhereField.activeFocus)
+                bar.editDone()
             const pendingSearch = searchDelay.running
             searchDelay.stop()
             if (!bar.narrowing && !pendingSearch)
@@ -322,6 +382,40 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        PlainField {
+            id: everywhereField
+            objectName: "everywhereField"
+            visible: bar.showEverywhere
+            Layout.leftMargin: 10
+            Layout.preferredWidth: Math.round(Math.max(170 * theme.textScale, Math.min(340 * theme.textScale, bar.width * 0.3)))
+            font.pixelSize: Math.round(13 * theme.textScale)
+            placeholderText: qsTr("Search everywhere")
+            readonly property int spinnerRoom: everywhereSpinner.visible ? everywhereSpinner.width + 22 : 12
+            leftPadding: LayoutMirroring.enabled ? spinnerRoom : 12
+            rightPadding: LayoutMirroring.enabled ? 12 : spinnerRoom
+            Spinner {
+                id: everywhereSpinner
+                visible: backend.folder.loading && backend.folder.everywhere
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            onTextEdited: everywhereDelay.restart()
+            // Enter or ↓ goes to the results, leaving the search up.
+            function toResults() {
+                if (text.trim().length === 0) {
+                    bar.endSearch()
+                    return
+                }
+                if (everywhereDelay.running)
+                    bar.lookEverywhere()
+                bar.editDone()
+            }
+            onAccepted: toResults()
+            Keys.onDownPressed: toResults()
+            Keys.onEscapePressed: bar.endSearch()
         }
 
         Item {

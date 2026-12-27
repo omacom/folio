@@ -5779,6 +5779,71 @@ private slots:
         QVERIFY(said->isVisible());
     }
 
+    void everywhereFieldSearchesOutsideTheFolder()
+    {
+        if (QStandardPaths::findExecutable("fd").isEmpty())
+            QSKIP("fd isn't installed");
+        for (const QString &mode : {QStringLiteral("list"), QStringLiteral("grid"), QStringLiteral("columns")}) {
+            QTemporaryDir home, elsewhere;
+            write(home.filePath("here.txt"), "x");
+            const QString name = "folio-everywhere-" + QFileInfo(elsewhere.path()).fileName().right(6) + ".txt";
+            const QString there = QFileInfo(elsewhere.path()).canonicalFilePath() + "/" + name;
+            write(there, "x");
+            write(elsewhere.filePath("aaa.txt"), "x");
+
+            FolioWindowFixture f(home.path(), home.path(), mode, QSize(1000, 640), 1);
+            QVERIFY2(f.ready, qPrintable(mode));
+            FolderModel *m = f.backend->folder();
+            // In sight without asking for it, right of the path.
+            QQuickItem *field = findVisibleItem(f.pane, [](QQuickItem *item) { return item->objectName() == "everywhereField"; });
+            QVERIFY(field);
+            QMetaObject::invokeMethod(f.pane, "focusView");
+            QTRY_VERIFY(f.pane->property("keys").toBool());
+
+            QTest::keyClick(f.window, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_VERIFY(field->hasActiveFocus());
+            typeText(f.window, name.chopped(4));
+            QTRY_VERIFY(m->everywhere());
+            QTRY_VERIFY_WITH_TIMEOUT(!m->loading(), 30000);
+            QCOMPARE(m->count(), 1);
+            QCOMPARE(m->get(0).value("path").toString(), there);
+            QCOMPARE(m->get(0).value("name").toString(), there);
+
+            // Escape goes back to the folder.
+            QTest::keyClick(f.window, Qt::Key_Escape);
+            QTRY_COMPARE(m->query(), QString());
+            QVERIFY(!m->everywhere());
+            QCOMPARE(field->property("text").toString(), QString());
+            QTRY_COMPARE(m->count(), 1);
+            QTRY_COMPARE(m->get(0).value("name").toString(), QStringLiteral("here.txt"));
+
+            // From a view that isn't a folder, the results are shown over home,
+            // so they get the menu of ordinary files.
+            f.backend->navigate(FolderModel::recentPath());
+            QTRY_COMPARE(m->path(), FolderModel::recentPath());
+            QTest::keyClick(f.window, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_VERIFY(field->hasActiveFocus());
+            typeText(f.window, name);
+            QTRY_VERIFY(m->everywhere());
+            QCOMPARE(m->path(), home.path());
+            QCOMPARE(field->property("text").toString(), name);
+            QTRY_VERIFY_WITH_TIMEOUT(!m->loading(), 30000);
+            // The field keeps the keyboard, so Enter goes to the results
+            // rather than opening one.
+            QVERIFY(field->hasActiveFocus());
+            QCOMPARE(m->count(), 1);
+
+            // Showing a result in its folder ends the search there.
+            QTest::keyClick(f.window, Qt::Key_Return);
+            QTRY_VERIFY(!field->hasActiveFocus());
+            m->setQuery({});
+            f.backend->showItem(there);
+            QTRY_COMPARE(m->path(), QFileInfo(there).path());
+            QCOMPARE(field->property("text").toString(), QString());
+            QTRY_COMPARE(m->selectedPaths(), QStringList{there});
+        }
+    }
+
     void typingNarrowsTheFolderInEveryView()
     {
         for (const QString &mode : {QStringLiteral("list"), QStringLiteral("grid"), QStringLiteral("columns")}) {

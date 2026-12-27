@@ -20,6 +20,8 @@
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QMutex>
+#include <QProcess>
+#include <QStorageInfo>
 #include <QPair>
 #include <QSaveFile>
 #include <QScopeGuard>
@@ -70,7 +72,12 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
         if (!m_watcher.files().contains(file) && QFileInfo::exists(file))
             m_watcher.addPath(file);
     });
-    connect(&m_debounce, &QTimer::timeout, this, &FolderModel::reload);
+    connect(&m_debounce, &QTimer::timeout, this, [this] {
+        // A search of the whole computer isn't about this folder, so a change
+        // in it is no reason to go through every drive again.
+        if (!m_everywhere)
+            reload();
+    });
     m_staleClear.setSingleShot(true);
     m_staleClear.setInterval(150);
     connect(&m_staleClear, &QTimer::timeout, this, &FolderModel::clearEntries);
@@ -264,10 +271,12 @@ void FolderModel::setPath(const QString &path, const QString &sort, bool folders
         reload();
 }
 
-void FolderModel::setQuery(const QString &query) {
-    if (query == m_query)
+void FolderModel::setSearch(const QString &query, bool everywhere) {
+    everywhere = everywhere && !query.isEmpty();
+    if (query == m_query && everywhere == m_everywhere)
         return;
     m_query = query;
+    m_everywhere = everywhere;
     // A search lists matches of its own, from every folder below.
     const bool clearedNarrow = !m_query.isEmpty() && !m_narrow.isEmpty();
     if (clearedNarrow) {
@@ -382,6 +391,7 @@ void FolderModel::setPath(const QString &path) {
     // A search is of one folder; going elsewhere ends it.
     if (!m_parsing && !m_query.isEmpty()) {
         m_query.clear();
+        m_everywhere = false;
         emit queryChanged();
     }
     setSelected({});
@@ -1220,6 +1230,116 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
     return entries;
 }
 
+FolderModel::Roots FolderModel::everyRoot() {
+    Roots roots{{QDir::homePath()}, {QStringLiteral("/")}};
+    for (const QStorageInfo &volume : QStorageInfo::mountedVolumes()) {
+        const QString at = volume.rootPath();
+        if (at.startsWith(QLatin1String("/mnt/")) || at.startsWith(QLatin1String("/media/")))
+            roots.first << at;
+        // /run is left out of the search of /, but drives plugged in are there.
+        else if (at.startsWith(QLatin1String("/run/media/"))) {
+            roots.first << at;
+            roots.all << at;
+        }
+    }
+    return roots;
+}
+
+QVector<FolderModel::Entry> FolderModel::searchRoots(const Roots &roots, const QString &query, const QString &sort,
+                                                     QString *error, const std::function<bool()> &stop, int limit,
+                                                     const QLocale &locale, const QStringList &filter,
+                                                     const std::function<void(const QVector<Entry> &)> &found,
+                                                     bool foldersFirst) {
+    QVector<Entry> entries;
+    const SearchFilter wanted(query);
+    // No name holds a /, and fd refuses one.
+    if ((wanted.text.isEmpty() && wanted.extensions.isEmpty()) || wanted.text.contains(QLatin1Char('/')))
+        return entries;
+    const CompiledFilter compiledFilter(filter);
+    QMimeDatabase mimes;
+    QSet<QString> seen;
+    qsizetype told = 0;
+    QElapsedTimer since;
+    since.start();
+    const auto tell = [&](bool all) {
+        if (found && entries.size() > told && (all || since.elapsed() >= 100)) {
+            found(entries.mid(told));
+            told = entries.size();
+            since.restart();
+        }
+    };
+    const auto take = [&](const QByteArray &raw) {
+        QString path = exactFilename(raw.constData());
+        // fd ends folders with a /.
+        while (path.size() > 1 && path.endsWith(QLatin1Char('/')))
+            path.chop(1);
+        if (path.isEmpty() || seen.contains(path))
+            return;
+        seen.insert(path);
+        struct stat st{};
+        int linkError = 0;
+        // Gone since fd saw it.
+        if (!statEntry(AT_FDCWD, QFile::encodeName(path).constData(), &st, &linkError))
+            return;
+        const QString name = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+        if (!wanted.matchesName(name, S_ISDIR(st.st_mode)))
+            return;
+        Entry e = entryFromStat(name, path, &st, mimes, linkError);
+        e.name = path;
+        if (compiledFilter.matches(e))
+            entries.push_back(std::move(e));
+    };
+
+    QStringList common{"--no-ignore", "--ignore-case", "--fixed-strings", "--absolute-path", "--print0", "--color=never"};
+    // What's in a trash is found from the Trash, where it can be restored.
+    common << "--exclude" << "**/.local/share/Trash" << "--exclude" << "**/.Trash-*";
+    for (const QString &extension : wanted.extensions)
+        common << "--extension" << extension;
+    const QStringList system{"--hidden", "--exclude", "/proc", "--exclude", "/sys", "--exclude", "/dev",
+                             "--exclude", "/run", "--exclude", "/.snapshots"};
+    for (const bool everything : {false, true}) {
+        const QStringList &where = everything ? roots.all : roots.first;
+        if (where.isEmpty() || entries.size() >= limit)
+            continue;
+        QProcess fd;
+        fd.setStandardErrorFile(QProcess::nullDevice());
+        fd.setStandardInputFile(QProcess::nullDevice());
+        fd.start("fd", common + (everything ? system : QStringList()) + QStringList{"--", wanted.text} + where);
+        if (!fd.waitForStarted()) {
+            if (error)
+                *error = QObject::tr("Searching everywhere needs fd, which isn't installed.");
+            break;
+        }
+        QByteArray rest;
+        bool stopped = false;
+        while (true) {
+            stopped = stop && stop();
+            if (stopped || entries.size() >= limit)
+                break;
+            const bool running = fd.state() != QProcess::NotRunning;
+            if (running)
+                fd.waitForReadyRead(50);
+            rest += fd.readAllStandardOutput();
+            qsizetype from = 0;
+            for (qsizetype end; entries.size() < limit && (end = rest.indexOf('\0', from)) >= 0; from = end + 1)
+                take(rest.mid(from, end - from));
+            rest.remove(0, from);
+            tell(false);
+            if (!running)
+                break;
+        }
+        if (fd.state() != QProcess::NotRunning) {
+            fd.kill();
+            fd.waitForFinished(1000);
+        }
+        if (stopped)
+            return {};
+    }
+    tell(true);
+    sortEntries(entries, sort, locale, foldersFirst);
+    return entries;
+}
+
 QStringList FolderModel::sortModes() {
     // "modified" is newest first; it keeps its name so saved settings
     // from before "oldest" existed still read right.
@@ -1965,7 +2085,7 @@ void FolderModel::reload() {
     const QStringList filter = m_filter;
     const QStringList expanded = expandable() ? QStringList(m_expanded.begin(), m_expanded.end()) : QStringList();
     // A search of a folder shows its matches as they're found.
-    if (!query.isEmpty() && path != recentPath() && !isPluginView(path) && !isTrash(path)) {
+    if (m_everywhere || (!query.isEmpty() && path != recentPath() && !isPluginView(path) && !isTrash(path))) {
         searchHere(generation);
         return;
     }
@@ -2326,11 +2446,13 @@ void FolderModel::searchHere(quint64 generation) {
     const QStringList filter = m_filter;
     const QLocale locale;
     const auto latest = m_latest;
+    const bool everywhere = m_everywhere;
     // A new search starts empty and fills in as matches are found. The same
     // one again (the folder changed under it) leaves its matches up, and
     // replaces them only if they've changed once it's done.
-    const bool fresh = query != m_shownQuery;
-    m_shownQuery = query;
+    const QString shown = (everywhere ? QStringLiteral("/") : QString()) + query;
+    const bool fresh = shown != m_shownQuery;
+    m_shownQuery = shown;
     m_staleClear.stop();
     if (fresh)
         clearEntries();
@@ -2338,6 +2460,8 @@ void FolderModel::searchHere(quint64 generation) {
     auto *watcher = new QFutureWatcher<QVector<Entry>>(this);
     // Told once, at its first matches, so the cursor goes to the first.
     auto announced = std::make_shared<bool>(false);
+    // Written by the search, and read once it's finished.
+    auto problem = std::make_shared<QString>();
     connect(watcher, &QFutureWatcherBase::resultsReadyAt, this, [this, watcher, generation, fresh, announced](int from, int to) {
         if (generation != m_generation || !fresh)
             return;
@@ -2348,10 +2472,11 @@ void FolderModel::searchHere(quint64 generation) {
             emit loaded();
         }
     });
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, fresh, announced] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, fresh, announced, problem] {
         watcher->deleteLater();
         if (generation != m_generation)
             return;
+        setError(*problem);
         if (!fresh) {
             QVector<Entry> all;
             for (const QVector<Entry> &found : watcher->future().results())
@@ -2366,7 +2491,12 @@ void FolderModel::searchHere(quint64 generation) {
         emit loaded();
         countFolders(generation, std::exchange(m_recountAll, false));
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, everywhere, showHidden, sort, foldersFirst, filter, locale, latest, generation, problem](QPromise<QVector<Entry>> &promise) {
+        if (everywhere) {
+            searchRoots(everyRoot(), query, sort, problem.get(), [&] { return *latest != generation; }, 1000, locale, filter,
+                        [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst);
+            return;
+        }
         search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter,
                [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst);
     }));
