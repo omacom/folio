@@ -346,12 +346,15 @@ FocusScope {
     }
 
     // The rows of `names`, each an item here or, as "folder/name", in a
-    // folder opened in place, leaving out those not listed.
+    // folder opened in place, leaving out those not listed. Only a lone name
+    // is looked for by itself too, for what's listed from elsewhere (another
+    // drive's trash): that walks the whole folder, and several names are only
+    // ever file work's, whose paths are known.
     function rowsOf(names) {
         const inside = backend.path.endsWith("/") ? backend.path : backend.path + "/"
         return names.map(name => {
             const row = backend.folder.indexOfPath(inside + name)
-            return row >= 0 ? row : backend.folder.indexOf(name)
+            return row >= 0 || names.length > 1 ? row : backend.folder.indexOf(name)
         }).filter(row => row >= 0)
     }
     // Selects all of `rows`, with the cursor on the topmost.
