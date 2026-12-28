@@ -8291,6 +8291,7 @@ private slots:
     // compositor does), while leaving manual user scrolling alone.
     void revealedItemStaysVisibleWhenWindowResizes()
     {
+        QTest::failOnWarning(QRegularExpression("Selecting\\.qml.*(?:ReferenceError|TypeError)"));
         QTemporaryDir home;
         QVERIFY(QDir(home.path()).mkpath("many"));
         const QString many = home.filePath("many");
@@ -8307,38 +8308,90 @@ private slots:
             QTRY_VERIFY(!f.backend->folder()->loading());
             QTRY_COMPARE(f.pane->property("currentIndex").toInt(), 100);
 
-            auto activeView = [&]() -> QQuickItem * {
-                return findVisibleItem(f.pane, [&](QQuickItem *it) {
-                    return it->metaObject()->indexOfProperty("contentY") >= 0
-                           && it->metaObject()->indexOfProperty("currentIndex") >= 0
-                           && it->property("currentIndex").toInt() == 100;
-                });
-            };
-            auto targetInView = [&]() -> bool {
-                QQuickItem *view = activeView();
-                if (!view) return false;
-                QQuickItem *row = findVisibleItem(view, [&](QQuickItem *it) {
-                    return it->property("path").toString() == target;
-                });
-                if (!row) return false;
+            QQuickItem *view = findVisibleItem(f.pane, [](QQuickItem *item) {
+                return item->property("contentY").isValid() && item->property("currentIndex").toInt() == 100;
+            });
+            QVERIFY(view);
+            auto targetInView = [&] {
+                auto *row = view->property("currentItem").value<QQuickItem *>();
+                if (!row || row->property("path").toString() != target)
+                    return false;
                 const qreal y = row->mapToItem(view, QPointF()).y();
                 return y >= -0.5 && y + row->height() <= view->height() + 0.5;
             };
-            QTRY_VERIFY2(targetInView(), qPrintable("target not visible after showItem in " + mode));
+            QTRY_VERIFY2(targetInView(), qPrintable(mode));
 
-            // Simulate compositor shrinking the window (and narrowing it in grid view).
-            f.window->resize(mode == QStringLiteral("grid") ? QSize(720, 540) : QSize(1280, 540));
-            QTRY_VERIFY2(targetInView(), qPrintable("target scrolled off-screen after resize in " + mode));
+            // Wait for the view to resize before checking the row. Growing the
+            // window can clamp the scroll offset before it shrinks again.
+            const qreal tall = view->height();
+            const QSize small(mode == QStringLiteral("grid") ? 720 : 1280, 540);
+            for (int i = 0; i < 2; ++i) {
+                f.window->resize(small);
+                QTRY_VERIFY(view->height() < tall);
+                QTRY_VERIFY2(targetInView(), qPrintable(mode));
+                f.window->resize(QSize(1280, 800));
+                QTRY_COMPARE(view->height(), tall);
+                QTRY_VERIFY2(targetInView(), qPrintable(mode));
+            }
 
-            // Manual scrolling clears followResize so later resizes don't yank contentY back.
-            QQuickItem *view = activeView();
-            QVERIFY(view);
+            // A manual scroll should stick through the next resize.
             view->setProperty("contentY", 0.0);
             QTRY_COMPARE(view->property("contentY").toReal(), 0.0);
             f.window->resize(QSize(1280, 480));
             QCoreApplication::processEvents();
             QTest::qWait(50);
             QCOMPARE(view->property("contentY").toReal(), 0.0);
+
+            // Show the same item again with its folder already open.
+            f.backend->showItem(target);
+            QTRY_VERIFY2(targetInView(), qPrintable(mode));
+            f.window->resize(QSize(1280, 800));
+            QTRY_COMPARE(view->height(), tall);
+            QTRY_VERIFY2(targetInView(), qPrintable(mode));
+            f.window->resize(small);
+            QTRY_VERIFY(view->height() < tall);
+            QTRY_VERIFY2(targetInView(), qPrintable(mode));
+        }
+    }
+
+    void columnPicksKeepVisibleRowsInPlace()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("many"));
+        const QString many = home.filePath("many");
+        for (int i = 0; i < 30; ++i)
+            write(QString("%1/item_%2.txt").arg(many).arg(i, 2, 10, QLatin1Char('0')), "x");
+        const QString target = many + "/item_13.txt";
+
+        FolioWindowFixture f(home.path(), many, QStringLiteral("columns"), QSize(1280, 540), 30);
+        QVERIFY(f.ready);
+        auto *columns = findVisibleItem(f.pane, [](QQuickItem *item) {
+            return item->property("lastPickedPath").isValid();
+        });
+        QVERIFY(columns);
+        for (bool band : {false, true}) {
+            f.backend->navigate(home.path());
+            QTRY_VERIFY(!f.backend->folder()->loading());
+            if (band)
+                QVERIFY(QMetaObject::invokeMethod(columns, "pickItems", Q_ARG(QVariant, many), Q_ARG(QVariant, QStringList{target})));
+            else
+                QVERIFY(QMetaObject::invokeMethod(columns, "pickItem", Q_ARG(QVariant, target), Q_ARG(QVariant, 0), Q_ARG(QVariant, QPointF())));
+            QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{target});
+            auto *here = findVisibleItem(columns, [](QQuickItem *item) {
+                return item->property("contentY").isValid() && item->property("currentIndex").toInt() == 13;
+            });
+            QVERIFY(here);
+            QCOMPARE(here->property("contentY").toReal(), 0.0);
+            QTRY_VERIFY(!f.backend->folder()->loading());
+
+            // Typing the same path later is a new reveal, even after a click.
+            QVERIFY(f.backend->goTyped(target));
+            const qreal tall = here->height();
+            f.window->resize(QSize(1280, 460));
+            QTRY_VERIFY(here->height() < tall);
+            QTRY_VERIFY(here->property("contentY").toReal() > 0);
+            f.window->resize(QSize(1280, 540));
+            QTRY_COMPARE(here->height(), tall);
         }
     }
 };

@@ -63,6 +63,7 @@ FocusScope {
     readonly property var details: detailsColumn.item
 
     property bool selectingPicked: false
+    property bool pendingClick: false
     property var pendingBand: null
     function select(row, keep) {
         selectInternal(row, keep, false)
@@ -71,6 +72,9 @@ FocusScope {
         selectInternal(row, false, true)
     }
     function selectInternal(row, keep, center) {
+        // Only the first selection belongs to the click. Its path stays for a double-click.
+        const clicked = pendingClick
+        pendingClick = false
         if (pendingBand) {
             const band = pendingBand
             pendingBand = null
@@ -88,7 +92,7 @@ FocusScope {
         if (!picked)
             lastPickedPath = ""
         selectingPicked = picked
-        if (center && !picked)
+        if (center && !(clicked && picked))
             selecting.revealRow(row)
         else
             selecting.select(row, keep)
@@ -325,8 +329,10 @@ FocusScope {
             return
         pendingBand = null
         here.forceActiveFocus()
-        backend.showItem(path)
+        // A remembered listing can signal loaded before showItem returns.
+        pendingClick = true
         lastPickedPath = path
+        backend.showItem(path)
         lastPickedAt = Date.now()
         lastPickedPos = scenePos
     }
@@ -339,7 +345,7 @@ FocusScope {
         if (inFolder.length === 0)
             return
         lastPickedPath = ""
-        pendingBand = inFolder.length > 1 ? { folder: folder, paths: inFolder } : null
+        pendingBand = { folder: folder, paths: inFolder }
         here.forceActiveFocus()
         backend.showItem(inFolder[0])
         if (backend.path !== folder)

@@ -11,44 +11,41 @@ QtObject {
 
     // The ListView or GridView whose currentIndex is the cursor.
     required property var view
-    // Keep a freshly positioned item visible if the view's geometry settles
-    // after selection (e.g. a compositor tiling a new window shorter or
-    // narrower than its initial size, or a newly loaded view laying out),
-    // until the user scrolls or interacts with the view.
+
+    // A tiled window can change size after Show in Folder has placed the cursor.
     property bool followResize: false
-    property bool repositioning: false
     property real positionedY: 0
-    property int revealMode: ListView.Contain
-    function positionSelected(index, mode) {
-        if (!view || index < 0)
-            return
-        repositioning = true
-        view.forceLayout()
-        view.positionViewAtIndex(index, mode)
-        positionedY = view.contentY
-        repositioning = false
-        revealMode = mode
-        followResize = true
-    }
-    function keepInView() {
+    function centerRevealed() {
         if (!followResize || !view || view.currentIndex < 0)
             return
-        Qt.callLater(() => {
-            if (!selecting || !view || !followResize || view.currentIndex < 0)
-                return
-            positionSelected(view.currentIndex, revealMode)
-        })
+        followResize = false
+        view.forceLayout()
+        view.positionViewAtIndex(view.currentIndex, ListView.Center)
+        positionedY = view.contentY
+        followResize = true
+    }
+    // A view switch destroys the timer along with the selection it belongs to.
+    readonly property Timer resizeTimer: Timer {
+        interval: 0
+        onTriggered: selecting.centerRevealed()
     }
     readonly property Connections viewChanges: Connections {
         target: selecting.view
         function onCurrentIndexChanged() { selecting.cursorMoved() }
         function onContentYChanged() {
-            if (selecting.followResize && !selecting.repositioning
-                    && Math.abs(selecting.view.contentY - selecting.positionedY) > 1)
+            if (!selecting.followResize)
+                return
+            // Growing the viewport can clamp the offset to its new end without a scroll.
+            const end = view.originY + Math.max(0, view.contentHeight - view.height)
+            if (Math.abs(view.contentY - Math.min(selecting.positionedY, end)) > 1)
                 selecting.followResize = false
         }
-        function onHeightChanged() { selecting.keepInView() }
-        function onWidthChanged() { if (selecting.grid) selecting.keepInView() }
+        function onHeightChanged() { if (selecting.followResize) selecting.resizeTimer.restart() }
+        function onWidthChanged() { if (selecting.grid && selecting.followResize) selecting.resizeTimer.restart() }
+    }
+    readonly property Connections selectionChanges: Connections {
+        target: backend.folder
+        function onSelectionChanged() { selecting.followResize = false }
     }
     property int anchor: -1
     // The anchor's item, so its row is found again when rows come or go
@@ -64,6 +61,7 @@ QtObject {
     property bool quiet: false
 
     function moveTo(index) {
+        followResize = false
         quiet = true
         view.currentIndex = index
         quiet = false
@@ -99,7 +97,6 @@ QtObject {
     function click(index, modifiers) {
         if (index < 0)
             return
-        followResize = false
         const adding = (modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         if (modifiers & Qt.ShiftModifier) {
             // With no anchor (let go of by a click on empty space), the
@@ -266,7 +263,6 @@ QtObject {
     function extendTo(index) {
         if (index < 0 || index >= view.count)
             return
-        followResize = false
         // With no cursor (let go of by a click on empty space), the range
         // starts at the first item, where a step from no cursor starts.
         if (anchor < 0)
@@ -279,7 +275,6 @@ QtObject {
     // No cursor, as a click on empty space leaves it. What's selected (by
     // Ctrl+A or the rubber band since) stays selected.
     function letGo() {
-        followResize = false
         moveTo(-1)
         setAnchor(-1)
     }
@@ -298,18 +293,17 @@ QtObject {
 
     function applySelection(row, keep, center) {
         const index = row >= 0 ? row : (view.count > 0 ? 0 : -1)
+        const retain = keep && followResize && index === view.currentIndex
         moveTo(index)
         if (!(keep && backend.folder.selectedCount > 0)) {
             backend.folder.selectOnly(index)
             setAnchor(index)
         }
-        if (index >= 0) {
-            const mode = center ? (grid ? GridView.Center : ListView.Center)
-                                : (grid ? GridView.Contain : ListView.Contain)
-            positionSelected(index, mode)
-        } else {
-            followResize = false
-        }
+        followResize = (center && row >= 0) || retain
+        if (followResize)
+            centerRevealed()
+        else if (index >= 0)
+            view.positionViewAtIndex(index, ListView.Contain)
     }
 
     // Right-click on an item outside the selection selects just it, so
