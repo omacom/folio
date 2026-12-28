@@ -314,7 +314,7 @@ FocusScope {
             if (dialogLoader.item && dialogLoader.item.creating)
                 dialogLoader.item.close()
         }
-        function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
+        function onSelectRequested(name) { if (view.item) view.item.revealRow(backend.folder.indexOf(name)) }
         function onSelectPathRequested(path) {
             const row = backend.folder.indexOfPath(path)
             if (view.item && row >= 0)
@@ -450,9 +450,13 @@ FocusScope {
             if ((answersHere || leaveUnselected) && arrived) {
                 backend.folder.selectOnly(-1)
                 view.item.letGo()
-            } else if (pending)
-                view.item.select(backend.folder.indexOf(pending), false)
-            else if (!same || newSearch)
+            } else if (pending) {
+                const targetRow = backend.folder.indexOf(pending)
+                if (!leftBehind)
+                    view.item.revealRow(targetRow)
+                else
+                    view.item.select(targetRow, false)
+            } else if (!same || newSearch)
                 view.item.select(-1, false)
             else if (answersHere && pane.lastPath.length > 0 && row < 0 && backend.folder.selectedCount === 0) {
                 backend.folder.selectOnly(-1)
