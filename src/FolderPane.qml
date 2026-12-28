@@ -450,8 +450,13 @@ FocusScope {
             if ((answersHere || leaveUnselected) && arrived) {
                 backend.folder.selectOnly(-1)
                 view.item.letGo()
-            } else if (pending)
-                view.item.select(backend.folder.indexOf(pending), false)
+            } else if (pending) {
+                const targetRow = backend.folder.indexOf(pending)
+                if (!leftBehind)
+                    view.item.revealRow(targetRow)
+                else
+                    view.item.select(targetRow, false)
+            }
             else if (!same || newSearch)
                 view.item.select(-1, false)
             else if (answersHere && pane.lastPath.length > 0 && row < 0 && backend.folder.selectedCount === 0) {

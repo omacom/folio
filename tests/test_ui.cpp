@@ -8285,6 +8285,62 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    // Revealing an item (e.g. via ShowItems) must keep it visible even when
+    // the window is resized shorter/narrower right after load (as a tiling
+    // compositor does), while leaving manual user scrolling alone.
+    void revealedItemStaysVisibleWhenWindowResizes()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("many"));
+        const QString many = home.filePath("many");
+        for (int i = 0; i < 105; ++i)
+            write(QString("%1/item_%2.txt").arg(many).arg(i, 3, 10, QLatin1Char('0')), "x");
+        const QString target = many + "/item_100.txt";
+
+        for (const QString &mode : {QStringLiteral("columns"), QStringLiteral("list"), QStringLiteral("grid")}) {
+            FolioWindowFixture f(home.path(), home.path(), mode, QSize(1280, 800), 1);
+            QVERIFY(f.ready);
+
+            f.backend->showItem(target);
+            QTRY_COMPARE(f.backend->path(), many);
+            QTRY_VERIFY(!f.backend->folder()->loading());
+            QTRY_COMPARE(f.pane->property("currentIndex").toInt(), 100);
+
+            auto activeView = [&]() -> QQuickItem * {
+                return findVisibleItem(f.pane, [&](QQuickItem *it) {
+                    return it->metaObject()->indexOfProperty("contentY") >= 0
+                           && it->metaObject()->indexOfProperty("currentIndex") >= 0
+                           && it->property("currentIndex").toInt() == 100;
+                });
+            };
+            auto targetInView = [&]() -> bool {
+                QQuickItem *view = activeView();
+                if (!view) return false;
+                QQuickItem *row = findVisibleItem(view, [&](QQuickItem *it) {
+                    return it->property("path").toString() == target;
+                });
+                if (!row) return false;
+                const qreal y = row->mapToItem(view, QPointF()).y();
+                return y >= -0.5 && y + row->height() <= view->height() + 0.5;
+            };
+            QTRY_VERIFY2(targetInView(), qPrintable("target not visible after showItem in " + mode));
+
+            // Simulate compositor shrinking the window (and narrowing it in grid view).
+            f.window->resize(mode == QStringLiteral("grid") ? QSize(720, 540) : QSize(1280, 540));
+            QTRY_VERIFY2(targetInView(), qPrintable("target scrolled off-screen after resize in " + mode));
+
+            // Manual scrolling clears followResize so later resizes don't yank contentY back.
+            QQuickItem *view = activeView();
+            QVERIFY(view);
+            view->setProperty("contentY", 0.0);
+            QTRY_COMPARE(view->property("contentY").toReal(), 0.0);
+            f.window->resize(QSize(1280, 480));
+            QCoreApplication::processEvents();
+            QTest::qWait(50);
+            QCOMPARE(view->property("contentY").toReal(), 0.0);
+        }
+    }
 };
 
 QTEST_MAIN(UiTests)

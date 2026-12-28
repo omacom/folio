@@ -65,6 +65,12 @@ FocusScope {
     property bool selectingPicked: false
     property var pendingBand: null
     function select(row, keep) {
+        selectInternal(row, keep, false)
+    }
+    function revealRow(row) {
+        selectInternal(row, false, true)
+    }
+    function selectInternal(row, keep, center) {
         if (pendingBand) {
             const band = pendingBand
             pendingBand = null
@@ -82,7 +88,10 @@ FocusScope {
         if (!picked)
             lastPickedPath = ""
         selectingPicked = picked
-        selecting.select(row, keep)
+        if (center && !picked)
+            selecting.revealRow(row)
+        else
+            selecting.select(row, keep)
         selectingPicked = false
     }
     signal cursorLetGo()

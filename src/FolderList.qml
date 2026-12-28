@@ -9,6 +9,7 @@ FileListView {
     id: list
 
     function select(row, keep) { selecting.select(row, keep) }
+    function revealRow(row) { selecting.revealRow(row) }
     // A click on empty space lets go of the cursor; the pane then keeps it
     // let go of through a re-read or a switch of view.
     signal cursorLetGo()

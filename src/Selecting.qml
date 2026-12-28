@@ -11,9 +11,44 @@ QtObject {
 
     // The ListView or GridView whose currentIndex is the cursor.
     required property var view
+    // Keep a freshly positioned item visible if the view's geometry settles
+    // after selection (e.g. a compositor tiling a new window shorter or
+    // narrower than its initial size, or a newly loaded view laying out),
+    // until the user scrolls or interacts with the view.
+    property bool followResize: false
+    property bool repositioning: false
+    property real positionedY: 0
+    property int revealMode: ListView.Contain
+    function positionSelected(index, mode) {
+        if (!view || index < 0)
+            return
+        repositioning = true
+        view.forceLayout()
+        view.positionViewAtIndex(index, mode)
+        positionedY = view.contentY
+        repositioning = false
+        revealMode = mode
+        followResize = true
+    }
+    function keepInView() {
+        if (!followResize || !view || view.currentIndex < 0)
+            return
+        Qt.callLater(() => {
+            if (!selecting || !view || !followResize || view.currentIndex < 0)
+                return
+            positionSelected(view.currentIndex, revealMode)
+        })
+    }
     readonly property Connections viewChanges: Connections {
         target: selecting.view
         function onCurrentIndexChanged() { selecting.cursorMoved() }
+        function onContentYChanged() {
+            if (selecting.followResize && !selecting.repositioning
+                    && Math.abs(selecting.view.contentY - selecting.positionedY) > 1)
+                selecting.followResize = false
+        }
+        function onHeightChanged() { selecting.keepInView() }
+        function onWidthChanged() { if (selecting.grid) selecting.keepInView() }
     }
     property int anchor: -1
     // The anchor's item, so its row is found again when rows come or go
@@ -54,6 +89,7 @@ QtObject {
                 anchor = backend.folder.indexOfPath(anchorPath)
             return
         }
+        followResize = false
         backend.folder.selectOnly(view.currentIndex)
         setAnchor(view.currentIndex)
         view.positionViewAtIndex(view.currentIndex, ListView.Contain)
@@ -63,6 +99,7 @@ QtObject {
     function click(index, modifiers) {
         if (index < 0)
             return
+        followResize = false
         const adding = (modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         if (modifiers & Qt.ShiftModifier) {
             // With no anchor (let go of by a click on empty space), the
@@ -229,6 +266,7 @@ QtObject {
     function extendTo(index) {
         if (index < 0 || index >= view.count)
             return
+        followResize = false
         // With no cursor (let go of by a click on empty space), the range
         // starts at the first item, where a step from no cursor starts.
         if (anchor < 0)
@@ -241,6 +279,7 @@ QtObject {
     // No cursor, as a click on empty space leaves it. What's selected (by
     // Ctrl+A or the rubber band since) stays selected.
     function letGo() {
+        followResize = false
         moveTo(-1)
         setAnchor(-1)
     }
@@ -248,14 +287,29 @@ QtObject {
     // Puts the cursor on `row` (or, for -1, the first item). `keep` leaves a
     // selection of several alone, for a folder that was only re-read.
     function select(row, keep) {
+        applySelection(row, keep, false)
+    }
+
+    // Selects a specifically revealed item (e.g. from ShowItems) and centers
+    // it in the viewport.
+    function revealRow(row) {
+        applySelection(row, false, true)
+    }
+
+    function applySelection(row, keep, center) {
         const index = row >= 0 ? row : (view.count > 0 ? 0 : -1)
         moveTo(index)
         if (!(keep && backend.folder.selectedCount > 0)) {
             backend.folder.selectOnly(index)
             setAnchor(index)
         }
-        if (index >= 0)
-            view.positionViewAtIndex(index, ListView.Contain)
+        if (index >= 0) {
+            const mode = center ? (grid ? GridView.Center : ListView.Center)
+                                : (grid ? GridView.Contain : ListView.Contain)
+            positionSelected(index, mode)
+        } else {
+            followResize = false
+        }
     }
 
     // Right-click on an item outside the selection selects just it, so
