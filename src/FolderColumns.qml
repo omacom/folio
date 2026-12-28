@@ -35,6 +35,9 @@ FocusScope {
             here.positionViewAtIndex(here.currentIndex, ListView.Contain)
         }
     }
+    // Kept free under every column, so a folder full to the bottom still has
+    // empty space for its own menu, a click to let go, or a drop.
+    readonly property int footHeight: Math.round(32 * theme.textScale)
     // The rows reflow, so bring the cursor's row back into view, as the list does.
     onRowHeightChanged: Qt.callLater(keepCurrentInView)
     // PreviewPane's minimum readable width, scaled with the font so scaled
@@ -388,6 +391,29 @@ FocusScope {
                 view.focusFolder(folder, mouse.modifiers, mapToItem(null, mouse.x, mouse.y))
         }
     }
+    // The empty space under a column's list. It lies outside the list, in the
+    // flickable's content, under the column's place in the row (`slot`).
+    component ColumnFoot: Item {
+        id: foot
+        required property Item slot
+        required property string folder
+        signal clicked(int modifiers, point scenePos)
+        parent: flick.contentItem
+        x: row.x + slot.x
+        y: row.height - height
+        width: view.columnWidth
+        height: view.footHeight
+        visible: slot.visible
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: (point) => view.contextMenu(null, foot.folder, point.scenePosition)
+        }
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            onTapped: (point) => foot.clicked(point.modifiers, point.scenePosition)
+        }
+        FolderDrop { anchors.fill: parent; folder: foot.folder; bare: true }
+    }
     // Where the first item would be, lined up with the names.
     component ColumnEmpty: FolioText {
         readonly property int nameInset: 14 + Math.round(20 * view.zoom * theme.textScale) + 12
@@ -486,7 +512,7 @@ FocusScope {
                     FileListView {
                         id: column
                         width: view.columnWidth
-                        height: parent.height
+                        height: parent.height - view.footHeight
                         model: folderLoader.item
                         property bool revealed: false
                         Loader {
@@ -522,6 +548,11 @@ FocusScope {
                         onHeightChanged: if (!revealed) revealNext()
                         ColumnDrop { items: column; folder: ancestor.path }
                         ColumnEmptyClick { items: column; folder: ancestor.path }
+                        ColumnFoot {
+                            slot: ancestor
+                            folder: ancestor.path
+                            onClicked: (modifiers, scenePos) => view.focusFolder(ancestor.path, modifiers, scenePos)
+                        }
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             onTapped: (point) => {
@@ -551,7 +582,7 @@ FocusScope {
                 id: here
                 function letGo() { view.letGo() }
                 width: view.columnWidth
-                height: row.height
+                height: row.height - view.footHeight
                 focus: true
                 // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by ListView.
                 keyNavigationEnabled: false
@@ -569,6 +600,19 @@ FocusScope {
                 }
                 Band { view: here; rowHeight: view.rowHeight }
                 ColumnDrop { items: here; folder: backend.path }
+                ColumnFoot {
+                    slot: here
+                    folder: backend.path
+                    onClicked: (modifiers, scenePos) => {
+                        if (view.resumeDoubleClick(modifiers, scenePos))
+                            return
+                        here.forceActiveFocus()
+                        if ((modifiers & (Qt.AltModifier | Qt.ControlModifier)) === 0) {
+                            backend.folder.clearSelection()
+                            view.letGo()
+                        }
+                    }
+                }
 
                 Keys.onPressed: (event) => selecting.handleKey(event)
                 // Into a folder is the way the columns grow: leftward, when
@@ -613,7 +657,7 @@ FocusScope {
             FileListView {
                 id: inside
                 width: view.columnWidth
-                height: row.height
+                height: row.height - view.footHeight
                 visible: view.selected.isDir === true
                 onVisibleChanged: Qt.callLater(row.forceLayout)
                 TapHandler {
@@ -643,6 +687,11 @@ FocusScope {
                     onFinished: (paths) => view.pickItems(insideFolder.path, paths)
                 }
                 ColumnDrop { items: inside; folder: view.selected.path ?? "" }
+                ColumnFoot {
+                    slot: inside
+                    folder: view.selected.path ?? ""
+                    onClicked: (modifiers, scenePos) => view.focusFolder(insideFolder.path, modifiers, scenePos)
+                }
                 delegate: FileRow {
                     width: inside.width
                     zoom: view.zoom

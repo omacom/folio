@@ -13,7 +13,12 @@ DropArea {
     // The list or grid whose items lie over this area.
     property Item items
 
+    // Set where no items can lie over this area: all of it is empty space.
+    property bool bare: false
+
     function overEmptySpace(x, y) {
+        if (bare)
+            return true
         if (!items || !items.contentItem || typeof items.itemAt !== "function")
             return false
         const at = area.mapToItem(items.contentItem, x, y)
