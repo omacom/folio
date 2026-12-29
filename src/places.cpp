@@ -20,10 +20,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
-
-#undef signals
-#include <gio/gunixmounts.h>
-#define signals Q_SIGNALS
+#include <mntent.h>
 
 namespace {
 
@@ -427,22 +424,26 @@ bool Places::writeBookmarks(const QList<FolioBookmark> &bookmarks) {
 // user-mountable local target, never a label, parent or device name.
 QSet<QString> Places::manualMounts(const char *table) {
     QSet<QString> paths;
-    size_t count = 0;
-    GUnixMountPoint **points = g_unix_mount_points_get_from_file(table, nullptr, &count);
-    for (size_t i = 0; i < count; ++i) {
-        GUnixMountPoint *point = points[i];
-        const QString path = QString::fromUtf8(g_unix_mount_point_get_mount_path(point));
-        const QString source = QString::fromUtf8(g_unix_mount_point_get_device_path(point));
-        const QStringList options = QString::fromUtf8(g_unix_mount_point_get_options(point)).split(',');
+    std::unique_ptr<FILE, decltype(&endmntent)> file(setmntent(table, "r"), endmntent);
+    if (!file)
+        return paths;
+
+    // Refresh and activation can read fstab concurrently. Use the reentrant
+    // reader, which also decodes escaped spaces in mount points.
+    mntent entry{};
+    char buffer[16384];
+    while (getmntent_r(file.get(), &entry, buffer, sizeof buffer)) {
+        const QString path = QDir::cleanPath(QFile::decodeName(entry.mnt_dir));
+        const QString source = QFile::decodeName(entry.mnt_fsname);
+        const QStringList options = QString::fromUtf8(entry.mnt_opts).split(',');
         const bool local = source.startsWith("/dev/") || source.startsWith("UUID=") || source.startsWith("LABEL=")
                            || source.startsWith("PARTUUID=") || source.startsWith("PARTLABEL=");
-        if (local && !Disks::isSystemMount(path) && g_unix_mount_point_is_user_mountable(point)
-            && options.contains("noauto") && !options.contains("x-systemd.automount")
-            && !options.contains("bind") && !options.contains("rbind"))
-            paths.insert(QDir::cleanPath(path));
-        g_unix_mount_point_free(point);
+        const bool userMountable = options.contains("user") || options.contains("users");
+        if (local && QDir::isAbsolutePath(path) && !Disks::isSystemMount(path) && userMountable
+            && options.contains("noauto") && !options.contains("nouser") && !options.contains("_netdev")
+            && !options.contains("x-systemd.automount") && !options.contains("bind") && !options.contains("rbind"))
+            paths.insert(path);
     }
-    g_free(points);
     return paths;
 }
 
@@ -1004,10 +1005,7 @@ void Places::mountPin(const QString &volume) {
         refreshDevices();
     });
     watcher->setFuture(QtConcurrent::run([path]() -> QString {
-        const auto mountedHere = [&] {
-            g_autoptr(GUnixMountEntry) entry = g_unix_mount_entry_at(QFile::encodeName(path).constData(), nullptr);
-            return entry != nullptr;
-        };
+        const auto mountedHere = [&] { return QStorageInfo(path).rootPath() == path; };
         if (mountedHere())
             return {};
         if (!manualMounts("/etc/fstab").contains(path) || QFileInfo(path).canonicalFilePath() != path)

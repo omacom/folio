@@ -3509,12 +3509,18 @@ private slots:
     {
         QTemporaryDir dir;
         const QString table = dir.filePath("fstab");
-        write(table, "UUID=example /mnt/data ext4 noauto,user 0 0\n"
+        QVERIFY(Places::manualMounts(QFile::encodeName(table).constData()).isEmpty());
+        write(table, "# UUID=example /mnt/disabled ext4 noauto,user 0 0\n"
+                     "UUID=example /mnt/data ext4 noauto,user 0 0\n"
                      "LABEL=Shared /mnt/My\\040Files ntfs3 noauto,users 0 0\n"
                      "/dev/sdb1 /mnt/automatic ext4 user 0 0\n"
                      "/dev/sdb2 /mnt/root-only ext4 noauto 0 0\n"
                      "/dev/sdb3 /mnt/autofs ext4 noauto,user,x-systemd.automount 0 0\n"
                      "/dev/sdb4 /boot ext4 noauto,user 0 0\n"
+                     "/dev/sdb5 /mnt/restricted ext4 noauto,nouser 0 0\n"
+                     "/dev/sdb6 /mnt/remote-block ext4 noauto,user,_netdev 0 0\n"
+                     "/dev/sdb7 /mnt/other ext4 noauto,user_xattr 0 0\n"
+                     "/dev/sdb8 /mnt/bind none noauto,user,bind 0 0\n"
                      "server:/data /mnt/remote nfs noauto,user 0 0\n");
         QCOMPARE(Places::manualMounts(QFile::encodeName(table).constData()),
                  QSet<QString>({"/mnt/data", "/mnt/My Files"}));
