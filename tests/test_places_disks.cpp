@@ -3505,6 +3505,42 @@ private slots:
         QCOMPARE(fake->calls, QStringList{"unmount " + at + "nvme0n1p4"});
     }
 
+    void onlyManualLocalUserMountsArePinTargets()
+    {
+        QTemporaryDir dir;
+        const QString table = dir.filePath("fstab");
+        write(table, "UUID=example /mnt/data ext4 noauto,user 0 0\n"
+                     "LABEL=Shared /mnt/My\\040Files ntfs3 noauto,users 0 0\n"
+                     "/dev/sdb1 /mnt/automatic ext4 user 0 0\n"
+                     "/dev/sdb2 /mnt/root-only ext4 noauto 0 0\n"
+                     "/dev/sdb3 /mnt/autofs ext4 noauto,user,x-systemd.automount 0 0\n"
+                     "/dev/sdb4 /boot ext4 noauto,user 0 0\n"
+                     "server:/data /mnt/remote nfs noauto,user 0 0\n");
+        QCOMPARE(Places::manualMounts(QFile::encodeName(table).constData()),
+                 QSet<QString>({"/mnt/data", "/mnt/My Files"}));
+    }
+
+    void staleMountPinNeverOpensTheBareFolder()
+    {
+        QTemporaryDir home;
+        const QString path = home.filePath("drives/data");
+        QVERIFY(QDir().mkpath(path));
+        Places places(home.path());
+        QCOMPARE(places.pin(path), QString());
+        QVERIFY(!places.pinned().first().toMap().contains("volume"));
+        QSignalSpy done(&places, &Places::mounted), failed(&places, &Places::failed);
+        // Simulate a stale sidebar row after its fstab entry was removed.
+        const QString volume = "fstab:" + path;
+        places.mount(volume);
+        places.mount(volume);
+        QCOMPARE(places.mounting().size(), 1);
+        QTRY_COMPARE(done.count(), 1);
+        QCOMPARE(done.first().at(0).toString(), volume);
+        QVERIFY(done.first().at(1).toString().isEmpty());
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(places.mounting().isEmpty());
+    }
+
     void sidebarUnmountedDriveMountingAndMenu()
     {
         QTemporaryDir dir;
@@ -3540,7 +3576,9 @@ private slots:
                     property var places: [
                         { name: "Documents", path: "/tmp/home/Documents", icon: "folder" }
                     ]
-                    property var pinned: []
+                    property var pinned: [
+                        { name: "Data", path: "/mnt/data", icon: "folder", volume: "fstab:/mnt/data" }
+                    ]
                     property var views: []
                     property var devices: [
                         { name: "USB Drive", path: "/run/media/me/USB", icon: "drive", release: "eject", free: 2 * 1024 * 1024 * 1024, identity: "usb-1" },
@@ -3855,6 +3893,29 @@ private slots:
         QCOMPARE(root->property("mountIdentities").toStringList().last(), QString("disk-1"));
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
+
+        // A pinned mount point has a path even when the volume isn't mounted.
+        // Both a click and Return must wait for the mount before opening it.
+        sidebar->setProperty("pane", QVariant::fromValue(leftPane));
+        QQuickItem *pin = rowNamed("Data");
+        QVERIFY(pin);
+        const QString target = "fstab:/mnt/data";
+        const QStringList before = leftPane->property("navigated").toStringList();
+        QVERIFY(QMetaObject::invokeMethod(pin, "clicked"));
+        QCOMPARE(root->property("mountCalls").toStringList().last(), target);
+        QCOMPARE(leftPane->property("navigated").toStringList(), before);
+        QVERIFY(QMetaObject::invokeMethod(places, "mounted", Q_ARG(QString, target), Q_ARG(QString, ""),
+                                          Q_ARG(QString, ""), Q_ARG(QString, "")));
+        QCOMPARE(leftPane->property("navigated").toStringList(), before);
+        QVERIFY(pendingVolumes().isEmpty());
+
+        sidebar->forceActiveFocus();
+        sidebar->setProperty("cursor", sidebar->property("pinnedAt"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(pendingVolumes(), QStringList({target}));
+        QVERIFY(QMetaObject::invokeMethod(places, "mounted", Q_ARG(QString, target), Q_ARG(QString, "/mnt/data"),
+                                          Q_ARG(QString, ""), Q_ARG(QString, "")));
+        QCOMPARE(leftPane->property("navigated").toStringList(), before + QStringList{"/mnt/data"});
     }
 };
 

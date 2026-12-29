@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QProcess>
 #include <QSaveFile>
 #include <QUrl>
 #include <QFileInfo>
@@ -19,6 +20,10 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
+
+#undef signals
+#include <gio/gunixmounts.h>
+#define signals Q_SIGNALS
 
 namespace {
 
@@ -418,6 +423,29 @@ bool Places::writeBookmarks(const QList<FolioBookmark> &bookmarks) {
     return file.commit();
 }
 
+// Two subvolumes can share a device and UUID. Match only an explicit,
+// user-mountable local target, never a label, parent or device name.
+QSet<QString> Places::manualMounts(const char *table) {
+    QSet<QString> paths;
+    size_t count = 0;
+    GUnixMountPoint **points = g_unix_mount_points_get_from_file(table, nullptr, &count);
+    for (size_t i = 0; i < count; ++i) {
+        GUnixMountPoint *point = points[i];
+        const QString path = QString::fromUtf8(g_unix_mount_point_get_mount_path(point));
+        const QString source = QString::fromUtf8(g_unix_mount_point_get_device_path(point));
+        const QStringList options = QString::fromUtf8(g_unix_mount_point_get_options(point)).split(',');
+        const bool local = source.startsWith("/dev/") || source.startsWith("UUID=") || source.startsWith("LABEL=")
+                           || source.startsWith("PARTUUID=") || source.startsWith("PARTLABEL=");
+        if (local && !Disks::isSystemMount(path) && g_unix_mount_point_is_user_mountable(point)
+            && options.contains("noauto") && !options.contains("x-systemd.automount")
+            && !options.contains("bind") && !options.contains("rbind"))
+            paths.insert(QDir::cleanPath(path));
+        g_unix_mount_point_free(point);
+    }
+    g_free(points);
+    return paths;
+}
+
 void Places::refreshPinned() {
     bool readable = false, imported = false;
     QList<FolioBookmark> bookmarks = readBookmarks(&readable, &imported);
@@ -444,6 +472,15 @@ void Places::refreshPinned() {
         m_bookmarkImportFailureReported = false;
     }
     m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    const auto targets = manualMounts("/etc/fstab");
+    for (QVariant &pin : m_pinned) {
+        QVariantMap row = pin.toMap();
+        const QString path = row.value("path").toString();
+        if (targets.contains(path)) {
+            row.insert("volume", "fstab:" + path);
+            pin = row;
+        }
+    }
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -945,6 +982,51 @@ QVariantMap Places::mounting() const {
     return map;
 }
 
+// Reuse the sidebar's pending mount handling, including navigation away
+// and repeat clicks. Only mount on activation, never during a refresh.
+void Places::mountPin(const QString &volume) {
+    const QString path = volume.mid(6);
+    if (!isPinned(path)) {
+        emit mounted(volume, {}, {}, {});
+        return;
+    }
+    m_mounting.insert(volume, {});
+    emit mountingChanged();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, volume, path] {
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        m_mounting.remove(volume);
+        emit mountingChanged();
+        if (!error.isEmpty())
+            emit failed(tr("Couldn't mount %1: %2").arg(path, error));
+        emit mounted(volume, error.isEmpty() ? path : QString(), {}, {});
+        refreshDevices();
+    });
+    watcher->setFuture(QtConcurrent::run([path]() -> QString {
+        const auto mountedHere = [&] {
+            g_autoptr(GUnixMountEntry) entry = g_unix_mount_entry_at(QFile::encodeName(path).constData(), nullptr);
+            return entry != nullptr;
+        };
+        if (mountedHere())
+            return {};
+        if (!manualMounts("/etc/fstab").contains(path) || QFileInfo(path).canonicalFilePath() != path)
+            return Places::tr("The drive was changed or removed.");
+
+        // Let mount enforce fstab permissions as the current user. The
+        // target alone selects the right entry, including subvol=.
+        QProcess process;
+        process.setStandardInputFile(QProcess::nullDevice());
+        process.start("/usr/bin/mount", {"--target", path});
+        if (!process.waitForFinished(-1))
+            return process.errorString();
+        if (mountedHere())
+            return {};
+        const QString error = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+        return error.isEmpty() ? Places::tr("The drive was changed or removed.") : error;
+    }));
+}
+
 void Places::mount(const QString &volume, const QString &expectedIdentity, const QString &expectedVolumeKey) {
     if (volume.isEmpty())
         return;
@@ -956,6 +1038,11 @@ void Places::mount(const QString &volume, const QString &expectedIdentity, const
         const bool sameVolume = expectedVolumeKey.isEmpty() || active.volumeKey == expectedVolumeKey;
         if (!sameIdentity || !sameVolume)
             emit mounted(volume, {}, expectedIdentity, expectedVolumeKey);
+        return;
+    }
+
+    if (volume.startsWith("fstab:")) {
+        mountPin(volume);
         return;
     }
 
