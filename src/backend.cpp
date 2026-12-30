@@ -389,10 +389,20 @@ void Backend::keepWorkingDirectory() {
     syncFoldersFirst(foldersFirstDefault());
 }
 
+void Backend::releaseWorkingDirectory() {
+    if (s_working == this)
+        s_working = nullptr;
+    if (s_workingOwner != this)
+        return;
+    s_workingOwner = nullptr;
+    if (!QDir::setCurrent(m_home))
+        QDir::setCurrent(QDir::rootPath());
+}
+
 void Backend::moveWorkingDirectory() {
     const QString p = path();
-    if (!FolderModel::isView(p) && !p.startsWith(gvfsRoot() + "/"))
-        QDir::setCurrent(p);
+    if (!FolderModel::isView(p) && !p.startsWith(gvfsRoot() + "/") && QDir::setCurrent(p))
+        s_workingOwner = this;
 }
 
 void Backend::open(const QString &path) {
@@ -900,8 +910,7 @@ Backend::~Backend() {
     // Cancel any queued details reads, archive listings, or plugin details
     // commands before they start work for a window that is going away.
     ++*m_describing;
-    if (s_working == this)
-        s_working = nullptr;
+    releaseWorkingDirectory();
     // The preview follows this window; it closes with it.
     if (previewing()) {
         m_preview.terminate();

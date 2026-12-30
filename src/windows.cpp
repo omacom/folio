@@ -164,8 +164,10 @@ void Windows::release(Pane &pane) {
         m_releasing.append(pane.item);
         pane.item->deleteLater();
     }
-    if (pane.backend)
+    if (pane.backend) {
+        pane.backend->releaseWorkingDirectory();
         pane.backend->deleteLater();
+    }
     if (pane.fileOps)
         pane.fileOps->deleteWhenDone();
     if (pane.context)

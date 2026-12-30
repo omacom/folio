@@ -158,8 +158,10 @@ public:
     // Omarchy's Super+Return opens a terminal in the focused window's working
     // directory, so the process works in the folder this pane shows, from
     // now on as it moves, until another pane asks for it. Views and servers
-    // aren't local folders and leave it where it was.
+    // aren't local folders and leave it where it was. Closing the pane returns
+    // it home, so a process that lives on doesn't keep a drive from unmounting.
     Q_INVOKABLE void keepWorkingDirectory();
+    void releaseWorkingDirectory();
 
     // Called for org.freedesktop.FileManager1: open a folder, or open the
     // folder holding a file and select it.
@@ -270,8 +272,11 @@ private:
     QVariantMap m_pluginItem;
     QVariantList m_pluginRows;
     std::shared_ptr<std::atomic<quint64>> m_describing = std::make_shared<std::atomic<quint64>>(0);
-    // The pane the working directory follows: the one used last.
+    // The pane the working directory follows (the one used last), and the
+    // pane that last moved it (which differs while the active pane shows a
+    // view or GVfs folder).
     static inline Backend *s_working = nullptr;
+    static inline Backend *s_workingOwner = nullptr;
     void moveWorkingDirectory();
     static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
 };
