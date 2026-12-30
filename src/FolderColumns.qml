@@ -320,6 +320,8 @@ FocusScope {
         lastPickedPath = path
         lastPickedAt = Date.now()
         lastPickedPos = scenePos
+        if (modifiers === Qt.NoModifier)
+            backend.clicked(path)
     }
     function pickItems(folder, paths) {
         if (!folder || paths.length === 0)
@@ -594,6 +596,8 @@ FocusScope {
                         view.lastPickedPath = ""
                         view.pendingBand = null
                         selecting.click(index, modifiers)
+                        if (modifiers === Qt.NoModifier)
+                            backend.clicked(path)
                         here.forceActiveFocus()
                     }
                     onActivated: backend.open(path)

@@ -88,7 +88,12 @@ GridView {
         zoom: grid.tileZoom
         current: selected
         cursor: GridView.isCurrentItem && !selected
-        onClicked: (modifiers) => { selecting.click(index, modifiers); grid.forceActiveFocus() }
+        onClicked: (modifiers) => {
+            selecting.click(index, modifiers)
+            grid.forceActiveFocus()
+            if (modifiers === Qt.NoModifier)
+                backend.clicked(path)
+        }
         onActivated: backend.open(path)
     }
 }

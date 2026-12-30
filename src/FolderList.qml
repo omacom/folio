@@ -98,7 +98,12 @@ FileListView {
         current: selected
         cursor: ListView.isCurrentItem && !selected
         onToggled: { list.forceActiveFocus(); backend.folder.setExpanded(index, !expanded) }
-        onClicked: (modifiers) => { selecting.click(index, modifiers); list.forceActiveFocus() }
+        onClicked: (modifiers) => {
+            selecting.click(index, modifiers)
+            list.forceActiveFocus()
+            if (modifiers === Qt.NoModifier)
+                backend.clicked(path)
+        }
         onActivated: backend.open(path)
     }
 }
