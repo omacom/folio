@@ -4601,19 +4601,16 @@ private slots:
                 width: 520
                 height: 240
                 visible: true
-                Flickable {
+                MouseArea {
                     objectName: "behind"
                     anchors.fill: parent
-                    contentWidth: width
-                    contentHeight: 5000
+                    acceptedButtons: Qt.AllButtons
                     property alias hovered: hover.hovered
                     property int clicks: 0
+                    property int wheels: 0
                     HoverHandler { id: hover }
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.AllButtons
-                        onPressed: parent.parent.clicks += 1
-                    }
+                    onPressed: ++clicks
+                    onWheel: ++wheels
                 }
                 HelpOverlay { anchors.fill: parent }
             }
@@ -4624,32 +4621,20 @@ private slots:
         auto *behind = window->findChild<QQuickItem *>("behind");
         QVERIFY(behind);
 
-        const auto wheelDown = [&](QPointF at) {
-            QWheelEvent ev(at, window->mapToGlobal(at), QPoint(), QPoint(0, -120), Qt::NoButton,
-                           Qt::NoModifier, Qt::NoScrollPhase, false);
-            QCoreApplication::sendEvent(window, &ev);
-        };
+        for (const QPoint at : {QPoint(5, 5), QPoint(window->width() / 2, window->height() / 2)}) {
+            // Scroll up while the shortcuts list is already at the top.
+            QWheelEvent wheel(at, window->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &wheel);
+            QCOMPARE(behind->property("wheels").toInt(), 0);
 
-        // On the dimmed backdrop, outside the card.
-        wheelDown(QPointF(5, 5));
-        // On the card, well past the end of the shortcuts list.
-        for (int i = 0; i < 100; ++i)
-            wheelDown(QPointF(window->width() / 2.0, window->height() / 2.0));
-        QTest::qWait(300);
-        QCOMPARE(behind->property("contentY").toReal(), 0.0);
-
-        // Nor does it show the files behind as hovered.
-        QTest::mouseMove(window, QPoint(5, 5));
-        QTest::mouseMove(window, QPoint(window->width() / 2, window->height() / 2));
-        QCoreApplication::processEvents();
-        QVERIFY(!behind->property("hovered").toBool());
-
-        // Nor do clicks other than the left one, on the backdrop or on the card.
-        for (const QPoint at : {QPoint(5, 5), QPoint(window->width() / 2, window->height() / 2)})
+            QTest::mouseMove(window, at);
+            QCoreApplication::processEvents();
+            QVERIFY(!behind->property("hovered").toBool());
             for (const Qt::MouseButton button : {Qt::RightButton, Qt::MiddleButton})
                 QTest::mouseClick(window, button, Qt::NoModifier, at);
-        QCoreApplication::processEvents();
-        QCOMPARE(behind->property("clicks").toInt(), 0);
+            QCOMPARE(behind->property("clicks").toInt(), 0);
+        }
     }
 
     void folioCheckBoxAndCheckedMenuItemsWorkConsistently()
