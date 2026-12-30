@@ -27,7 +27,7 @@ FocusScope {
         return Math.min(preferred, Math.max(minReadable, Math.floor(flick.width)))
     }
     readonly property int columnStep: columnWidth + 1
-    onColumnStepChanged: Qt.callLater(view.revealEnd, true)
+    onColumnStepChanged: revealEndTimer.restart()
     readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
     function keepCurrentInView() {
         if (here.currentIndex >= 0) {
@@ -283,7 +283,10 @@ FocusScope {
     }
     function revealEnd(forceLayout) { reveal(true, forceLayout) }
     function revealIfNeeded() { reveal(false, true) }
-    LayoutMirroring.onEnabledChanged: Qt.callLater(view.revealEnd, true)
+    // Owned by `view` so a pending reveal is cancelled when the view is unloaded
+    // (e.g. when saved Settings switch away from columns during startup).
+    Timer { id: revealEndTimer; interval: 0; repeat: false; onTriggered: view.revealEnd(true) }
+    LayoutMirroring.onEnabledChanged: revealEndTimer.restart()
     function enter() {
         if (view.selected.isDir && (insideFolder.loading || insideFolder.count > 0 || insideFolder.error.length > 0))
             backend.navigate(view.selected.path)
