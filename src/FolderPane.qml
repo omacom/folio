@@ -226,28 +226,32 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Z"; enabled: pane.paneKeys; onActivated: fileOps.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: pane.paneKeys; onActivated: fileOps.redo() }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: pane.keys; onActivated: backend.folder.selectAll() }
-    // Escape stops file work under way; otherwise it dismisses a problem
-    // the banner says, narrows a selection of several back to the cursor,
-    // then ends a search.
-    Shortcut { sequence: "Escape"; enabled: pane.keys && fileOps.busy.length > 0; onActivated: fileOps.cancel() }
-    // The banner's buttons stay out of the keyboard's way, as Cancel does:
-    // Escape stops the work under way, and with Shift, lets go of all that
-    // waits behind it.
-    Shortcut { sequence: "Shift+Escape"; enabled: pane.keys && (fileOps.queued || 0) > 0; onActivated: fileOps.clearQueue() }
+    // Escape dismisses a problem the banner says first; otherwise it stops
+    // file work under way, narrows a selection of several back to the cursor,
+    // then ends a search. Auto-repeat is off so holding Escape to dismiss a
+    // message never cascades into stopping work under way.
     Shortcut {
         sequence: "Escape"
-        enabled: pane.keys && fileOps.busy.length === 0
-                 && (backend.message.length > 0 || backend.folder.selectedCount > 1
+        autoRepeat: false
+        enabled: pane.keys
+                 && (backend.message.length > 0 || fileOps.busy.length > 0
+                     || backend.folder.selectedCount > 1
                      || backend.folder.query.length > 0 || backend.folder.narrow.length > 0)
         onActivated: {
             if (backend.message.length > 0)
                 backend.dismissMessage()
+            else if (fileOps.busy.length > 0)
+                fileOps.cancel()
             else if (backend.folder.selectedCount > 1)
                 backend.folder.selectOnly(view.item ? view.item.currentIndex : -1)
             else
                 pathBar.endSearch()
         }
     }
+    // The banner's buttons stay out of the keyboard's way, as Cancel does:
+    // Escape stops the work under way, and with Shift, lets go of all that
+    // waits behind it.
+    Shortcut { sequence: "Shift+Escape"; enabled: pane.keys && (fileOps.queued || 0) > 0; onActivated: fileOps.clearQueue() }
     Shortcut { sequence: "/"; enabled: pane.paneKeys && backend.path !== "recent:"; onActivated: pathBar.search() }
     // The right-click menu from the keyboard, beside the selected item.
     function showKeyFileMenu(openedWithShift) {
@@ -498,6 +502,7 @@ FocusScope {
         // updates don't keep putting it off.
         Timer {
             id: slowWork
+            objectName: "slowWork"
             interval: 1000
             readonly property string working: backend.busy || fileOps.busy
             property bool shown: false
@@ -566,6 +571,13 @@ FocusScope {
                 Behavior on width { enabled: progressWash.visible; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
             }
 
+            // Cancel or a queue removal button can take Dismiss's place.
+            // Ignore a second click there during the double-click interval.
+            Timer {
+                id: dismissGuard
+                interval: Math.max(400, Qt.styleHints.mouseDoubleClickInterval)
+            }
+
             RowLayout {
                 id: bannerRow
                 anchors.fill: parent
@@ -584,6 +596,8 @@ FocusScope {
                 // the work stops.
                 PlainButton {
                     visible: statusBanner.showingFileWork
+                    enabled: !dismissGuard.running
+                    opacity: enabled ? 1 : 0.5
                     focusPolicy: Qt.NoFocus
                     implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                     text: qsTr("Cancel")
@@ -593,7 +607,11 @@ FocusScope {
                     visible: backend.message.length > 0
                     glyph: "close"
                     text: qsTr("Dismiss")
-                    onClicked: backend.dismissMessage()
+                    onClicked: {
+                        if (fileOps.busy.length > 0 || slowWork.queued > 0)
+                            dismissGuard.restart()
+                        backend.dismissMessage()
+                    }
                 }
             }
 
@@ -694,6 +712,7 @@ FocusScope {
                         implicitWidth: Math.round(28 * theme.textScale)
                         implicitHeight: Math.round(28 * theme.textScale)
                         text: qsTr("Take out of the queue")
+                        enabled: !dismissGuard.running
                         onClicked: fileOps.dequeue(queuedRow.index)
                     }
                 }
