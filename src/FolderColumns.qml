@@ -85,6 +85,7 @@ FocusScope {
         selecting.select(row, keep)
         selectingPicked = false
     }
+    readonly property alias currentList: here
     signal cursorLetGo()
     function letGo() { lastPickedPath = ""; pendingBand = null; selecting.letGo(); cursorLetGo() }
 
