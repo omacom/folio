@@ -3856,6 +3856,39 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(driveMenu, "close"));
         QTRY_VERIFY(!driveMenu->property("visible").toBool());
     }
+
+    void physicalMountsAreOnlyTheDrivesOnTop()
+    {
+        QTemporaryDir dir;
+        QFile table(dir.filePath("mountinfo"));
+        QVERIFY(table.open(QIODevice::WriteOnly));
+        table.write(
+            // The system's own, loop, zram, FUSE and network mounts aren't drives.
+            "35 2 0:32 /@ / rw,noatime shared:1 - btrfs /dev/nvme0n1p2 rw\n"
+            "67 35 259:1 / /boot rw,relatime shared:2 - vfat /dev/nvme0n1p1 rw\n"
+            "100 35 7:0 / /mnt/loop rw - ext4 /dev/loop0 rw\n"
+            "101 35 253:0 / /mnt/zram rw - ext4 /dev/zram0 rw\n"
+            "102 35 0:85 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+            "104 35 0:90 / /mnt/nfs rw - nfs4 server:/export rw\n"
+            // An automount: nothing on it yet, a drive on it, a share on it.
+            "50 35 0:44 / /mnt/asleep rw,relatime shared:22 - autofs systemd-1 rw,direct\n"
+            "51 35 0:45 / /mnt/usb rw,relatime shared:23 - autofs systemd-1 rw,direct\n"
+            "200 51 8:1 / /mnt/usb rw,nosuid,nodev shared:24 - exfat /dev/sda1 rw\n"
+            "52 35 0:46 / /mnt/share rw,relatime shared:25 - autofs systemd-1 rw,direct\n"
+            "201 52 0:74 / /mnt/share rw shared:26 - cifs //nas/share rw\n"
+            // A drive under a share, at the same path or above it, is out of reach.
+            "204 35 8:33 / /mnt/covered rw - ext4 /dev/sdc1 rw\n"
+            "205 204 0:92 / /mnt/covered rw - cifs //nas/share rw\n"
+            "214 35 8:145 / /mnt/parent/disk rw - ext4 /dev/sdj1 rw\n"
+            "215 35 0:94 / /mnt/parent rw - cifs //nas/share rw\n"
+            "207 35 8:65 / /run/media/me/Caf\xc3\xa9\\040USB rw shared:30 master:1 - ext4 /dev/sde1 rw\n");
+        table.close();
+
+        QStringList found;
+        for (const Places::Mount &m : Places::physicalMounts(table.fileName()))
+            found << m.root + ' ' + m.device + ' ' + m.type;
+        QCOMPARE(found, QStringList({"/mnt/usb /dev/sda1 exfat", "/run/media/me/Café USB /dev/sde1 ext4"}));
+    }
 };
 
 QTEST_MAIN(PlacesDisksTests)

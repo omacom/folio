@@ -20,6 +20,12 @@
 #include <algorithm>
 #include <memory>
 
+// GIO's headers use `signals` as a struct member, which Qt defines as a
+// keyword.
+#undef signals
+#include <gio/gunixmounts.h>
+#define signals Q_SIGNALS
+
 namespace {
 
 // Whether `path` is one of home's own folders, which only Home lists.
@@ -743,32 +749,40 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
     return mounts;
 }
 
+QList<Places::Mount> Places::physicalMounts(const QString &mountTable) {
+    // Later entries cover earlier ones at the same path and below it.
+    QMap<QString, Mount> mounts;
+    size_t count = 0;
+    GUnixMountEntry **entries = g_unix_mount_entries_get_from_file(QFile::encodeName(mountTable).constData(), nullptr, &count);
+    for (size_t i = 0; i < count; ++i) {
+        const Mount mount{QDir::cleanPath(QFile::decodeName(g_unix_mount_entry_get_mount_path(entries[i]))),
+                          QFile::decodeName(g_unix_mount_entry_get_device_path(entries[i])),
+                          QString::fromUtf8(g_unix_mount_entry_get_fs_type(entries[i])), {}};
+        mounts.removeIf([&](const auto &m) { return m->root.startsWith(mount.root + '/'); });
+        mounts.insert(mount.root, mount);
+        g_unix_mount_entry_free(entries[i]);
+    }
+    g_free(entries);
+    mounts.removeIf([](const auto &m) { return !isPhysicalMount(m->root, m->device, m->type); });
+    return mounts.values();
+}
+
 QList<Places::Mount> Places::readMounts() {
     const QList<Disk> disks = Disks::instance()->list();
     const QString systemDevice = QString::fromUtf8(QStorageInfo::root().device());
 
-    // Resolve stacked mounts from the full mount table first, so a covering
-    // non-physical mount (tmpfs, network share) hides the block device beneath
-    // it without calling statvfs() on the covering mount.
-    const auto volumes = QStorageInfo::mountedVolumes();
-    QHash<QString, qsizetype> topmost;
-    for (qsizetype i = 0; i < volumes.size(); ++i)
-        topmost.insert(QDir::cleanPath(volumes.at(i).rootPath()), i);
-
+    // Only drives are asked about: QStorageInfo::mountedVolumes() asks every
+    // filesystem, which wakes automounts and waits on a server that's gone.
     QList<Mount> mounted;
-    for (qsizetype i = 0; i < volumes.size(); ++i) {
-        const QStorageInfo &v = volumes.at(i);
-        const QString root = QDir::cleanPath(v.rootPath());
-        if (topmost.value(root) != i)
+    for (Mount mount : physicalMounts()) {
+        const QStorageInfo v(mount.root);
+        mount.device = QString::fromUtf8(v.device());
+        mount.type = QString::fromUtf8(v.fileSystemType());
+        // Something else may be mounted there by now.
+        if (!v.isReady() || QDir::cleanPath(v.rootPath()) != mount.root
+            || !isPhysicalMount(mount.root, mount.device, mount.type))
             continue;
-        const QString device = QString::fromUtf8(v.device());
-        const QString type = QString::fromUtf8(v.fileSystemType());
-        // Skip pseudo, non-block and system mounts before calling
-        // isReady()/bytesAvailable(), so a network filesystem cannot
-        // hold up the sidebar.
-        if (!isPhysicalMount(root, device, type) || !v.isValid() || !v.isReady())
-            continue;
-        Mount mount{root, device, type, v.name()};
+        mount.label = v.name();
         // A read-only medium (an installer image, a DVD) has nothing
         // free to speak of; it says nothing rather than "0 B free".
         mount.free = v.isReadOnly() ? -1 : v.bytesAvailable();

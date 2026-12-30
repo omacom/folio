@@ -132,6 +132,9 @@ private:
     // asks each filesystem, and a network one (an NFS or SMB server that's
     // gone away) can take its time answering, or never answer.
     static QList<Mount> readMounts();
+    // The physical drives in a mount table, topmost at each path, without
+    // asking any filesystem.
+    static QList<Mount> physicalMounts(const QString &mountTable = "/proc/self/mountinfo");
     void mountsRead();
     void refreshPinned();
     QString bookmarksPath() const;
