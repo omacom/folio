@@ -346,6 +346,8 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
+    if (arrival == Arrival::StartAt && !FolderModel::isView(clean))
+        emit startAtRequested(clean);
     // Moving on clears any stale problem banner from the folder left behind.
     setMessage({});
     if (record) {
@@ -492,7 +494,7 @@ void Backend::openItem(const QString &path) {
     m_plugins->remember(path);
     const QJsonObject open = item->open;
     if (open.contains("path")) {
-        navigate(Plugins::expand(open.value("path").toString()));
+        go(Plugins::expand(open.value("path").toString()), true, Arrival::StartAt);
     } else if (open.contains("mount")) {
         mount(open.value("mount").toString(), item->name, open.value("verified").toBool());
     } else if (open.contains("run")) {
@@ -500,7 +502,7 @@ void Backend::openItem(const QString &path) {
         QPointer<Backend> self(this);
         m_plugins->run(path, [self, run](const Plugins::Result &result) {
             if (self)
-                self->finish(run, result);
+                self->finish(run, result, Arrival::StartAt);
         });
         // It never finishes before this returns, so its busy text is up first.
         m_runs.append({run, tr("Opening %1…").arg(item->name)});
@@ -594,7 +596,7 @@ void Backend::perform(const QString &plugin, const QString &action, const QStrin
     }
 }
 
-void Backend::finish(int run, const Plugins::Result &result) {
+void Backend::finish(int run, const Plugins::Result &result, Arrival arrival) {
     if (m_runs.removeIf([run](const auto &r) { return r.first == run; }) > 0)
         emit busyChanged();
     if (!result.copy.isEmpty())
@@ -602,8 +604,8 @@ void Backend::finish(int run, const Plugins::Result &result) {
     if (!result.notice.isEmpty())
         showNotice(result.notice);
     if (!result.path.isEmpty())
-        navigate(Plugins::expand(result.path));
-    // Set after navigate(), since navigating clears the error banner.
+        go(Plugins::expand(result.path), true, arrival);
+    // Navigation clears the error banner.
     if (!result.error.isEmpty())
         setMessage(result.error);
 }

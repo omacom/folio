@@ -1815,6 +1815,109 @@ private slots:
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
     }
+
+    // Opening a plugin's sidebar item starts the columns view at its folder,
+    // scrolling home out of sight to the left just as Home's own rows do,
+    // whether the item opens a local path directly or through a run command.
+    void pluginItemsStartColumnsAtOpenedFolder()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        const QString cloud = home.filePath("Cloud Files");
+        const QString missing = home.filePath("Missing");
+        QVERIFY(QDir().mkpath(cloud + "/Test"));
+
+        const QString pollScript = QStringLiteral(
+            "#!/bin/sh\n"
+            "cat <<'EOF'\n"
+            "{\"items\":["
+            "{\"id\":\"mounted\",\"name\":\"Google Drive\",\"open\":{\"path\":\"%1\"}},"
+            "{\"id\":\"unmounted\",\"name\":\"Cloud Run\",\"open\":{\"run\":[\"./open\"]}},"
+            "{\"id\":\"missing\",\"name\":\"Missing Folder\",\"open\":{\"path\":\"%2\"}}"
+            "]}\n"
+            "EOF\n").arg(cloud, missing);
+        const QString openScript = QStringLiteral(
+            "#!/bin/sh\n"
+            "printf '{\"path\":\"%1\"}\\n'\n").arg(cloud);
+        writePlugin(pluginDir.path(), "cloud",
+                    R"({"folio": 1, "poll": {"command": ["./poll"]}, "section": {"title": "Cloud", "rows": "all"}})",
+                    {{"poll", pollScript.toUtf8()}, {"open", openScript.toUtf8()}});
+
+        Plugins plugins("en", {pluginDir.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.sections().size(), 1);
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        backend.navigate(home.path());
+        Places places(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QVERIFY2(host.loadUrl(QUrl::fromLocalFile(sourceFolder() + "/Main.qml")), qPrintable(host.lastError));
+        host.window->setProperty("viewMode", QStringLiteral("columns"));
+        QTRY_VERIFY(host.window->property("settled").toBool());
+
+        auto *root = host.window->contentItem();
+        auto *flick = findVisibleItem(root, [](QQuickItem *item) {
+            return item->inherits("QQuickFlickable") && item->parentItem()
+                   && item->parentItem()->property("columnStep").isValid();
+        });
+        QVERIFY(flick);
+        const auto scrolled = [&] { return flick->property("contentX").toReal(); };
+        const auto clickRow = [&](const QString &label) {
+            auto *row = findVisibleItem(root, [&](QQuickItem *item) {
+                return item->property("rowIndex").isValid() && item->property("text").toString() == label;
+            });
+            QVERIFY2(row, qPrintable("missing sidebar row: " + label));
+            QVERIFY(QMetaObject::invokeMethod(row, "clicked"));
+        };
+
+        // Starting from home, clicking a plugin item with open.path hides home's column.
+        QTRY_COMPARE(backend.path(), home.path());
+        QCOMPARE(scrolled(), 0.0);
+        clickRow("Google Drive");
+        QTRY_COMPARE(backend.path(), cloud);
+        QTRY_COMPARE(scrolled(), 261.0);
+
+        // Going up reveals home again.
+        backend.goUp();
+        QTRY_COMPARE(backend.path(), home.path());
+        QTRY_COMPARE(scrolled(), 0.0);
+
+        // Starting from home, clicking a plugin item with open.run returning a path hides home's column too.
+        clickRow("Cloud Run");
+        QTRY_COMPARE(backend.path(), cloud);
+        QTRY_COMPARE(scrolled(), 261.0);
+
+        // Clicking the plugin item when already at its folder (after navigating directly) hides home again.
+        backend.goUp();
+        QTRY_COMPARE(scrolled(), 0.0);
+        backend.navigate(cloud);
+        QTRY_COMPARE(backend.path(), cloud);
+        QTRY_COMPARE(scrolled(), 0.0);
+        clickRow("Google Drive");
+        QTRY_COMPARE(scrolled(), 261.0);
+
+        // A failed open leaves no pending scroll when the folder later appears.
+        backend.goUp();
+        QTRY_COMPARE(scrolled(), 0.0);
+        clickRow("Missing Folder");
+        QVERIFY(!backend.message().isEmpty());
+        QVERIFY(QDir().mkpath(missing));
+        backend.navigate(missing);
+        QTRY_COMPARE(backend.path(), missing);
+        QTRY_COMPARE(scrolled(), 0.0);
+    }
 };
 
 QTEST_MAIN(PluginsTests)
