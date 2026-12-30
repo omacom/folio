@@ -8285,6 +8285,227 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void scrollBarRespondsToMouseHoverDragAndTrackClick_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("list") << QStringLiteral("list");
+        QTest::newRow("grid") << QStringLiteral("grid");
+        QTest::newRow("columns") << QStringLiteral("columns");
+    }
+
+    // Moving the mouse onto a view's scroll bar reveals it, dragging its thumb
+    // scrolls proportionally without starting rubber-band or file interaction,
+    // clicking its track jumps up/down, wheel scrolling reveals it, and a
+    // non-scrollable folder hides it so trailing-edge clicks reach the files (#401).
+    void scrollBarRespondsToMouseHoverDragAndTrackClick()
+    {
+        QFETCH(QString, viewMode);
+
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString longDir = home.filePath(QStringLiteral("deep/long"));
+        const QString shortDir = home.filePath(QStringLiteral("short"));
+        QVERIFY(QDir().mkpath(longDir));
+        QVERIFY(QDir().mkpath(shortDir));
+        for (int i = 0; i < 80; ++i)
+            write(longDir + QStringLiteral("/file-%1.txt").arg(i, 2, 10, QLatin1Char('0')), "x");
+        write(shortDir + QStringLiteral("/a.txt"), "a");
+        write(shortDir + QStringLiteral("/b.txt"), "b");
+
+        FolioWindowFixture f(home.path(), longDir, viewMode, QSize(900, 500), 80);
+        QVERIFY(f.ready);
+        auto *window = f.window.data();
+        auto *backend = f.backend;
+        auto *pane = f.pane;
+
+        QQuickItem *flick = nullptr;
+        QQuickItem *sb = nullptr;
+        QQuickItem *band = nullptr;
+        const auto locate = [&] {
+            flick = nullptr;
+            sb = nullptr;
+            band = nullptr;
+            for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+                if (!item->isVisible())
+                    continue;
+                if (!item->inherits("QQuickListView") && !item->inherits("QQuickGridView"))
+                    continue;
+                auto *model = qobject_cast<FolderModel *>(item->property("model").value<QObject *>());
+                if (model != backend->folder())
+                    continue;
+                flick = item;
+                for (QQuickItem *child : flick->childItems()) {
+                    if (child->inherits("QQuickScrollBar") && child->property("vertical").toBool())
+                        sb = child;
+                    else if (QString::fromLatin1(child->metaObject()->className()).startsWith("Band"))
+                        band = child;
+                }
+                return sb != nullptr;
+            }
+            return false;
+        };
+        QTRY_VERIFY(locate() && flick->property("contentHeight").toReal() > flick->height());
+        auto *thumb = sb->property("contentItem").value<QQuickItem *>();
+        QVERIFY(thumb);
+        QVERIFY(band);
+
+        const qreal maxScroll = flick->property("contentHeight").toReal() - flick->height();
+        QVERIFY(maxScroll > 300.0);
+
+        // Move pointer away first so the scroll bar starts unhovered and quiet.
+        const QPoint viewCenter = flick->mapToScene(QPointF(flick->width() * 0.4, flick->height() * 0.5)).toPoint();
+        QTest::mouseMove(window, viewCenter);
+        QCoreApplication::processEvents();
+        QVERIFY(sb->width() >= 12.0);
+        QVERIFY(!thumb->isVisible());
+
+        // 1. Moving the pointer onto the scroll bar reveals it immediately,
+        //    even near the inner edge of its hit target (10 px from trailing edge).
+        const QPoint barHoverPt = sb->mapToScene(QPointF(2.0, sb->height() * 0.2)).toPoint();
+        QTest::mouseMove(window, barHoverPt);
+        QTRY_VERIFY(sb->property("hovered").toBool());
+        QVERIFY(sb->property("active").toBool());
+        QVERIFY(thumb->isVisible());
+
+        // Moving away hides it again.
+        QTest::mouseMove(window, viewCenter);
+        QTRY_VERIFY(!sb->property("hovered").toBool());
+        QTRY_VERIFY(!thumb->isVisible());
+
+        // 2. Discrete mouse-wheel scrolling via KineticScroll also reveals the scroll bar.
+        QWheelEvent wheelDown(viewCenter, window->mapToGlobal(viewCenter), QPoint(), QPoint(0, -120),
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheelDown);
+        QTRY_VERIFY(flick->property("contentY").toReal() > 10.0);
+        QVERIFY(thumb->isVisible());
+
+        // Reset to top with empty selection before drag and track-click tests.
+        flick->setProperty("contentY", 0.0);
+        backend->folder()->clearSelection();
+        QTRY_COMPARE(flick->property("contentY").toReal(), 0.0);
+        QCOMPARE(backend->folder()->selectedPaths().size(), 0);
+
+        // 3. Press and drag the thumb down (with slight horizontal drift), then back up.
+        const QPoint thumbMid = sb->mapToScene(QPointF(sb->width() * 0.5, thumb->y() + thumb->height() * 0.5)).toPoint();
+        const QPoint dragDownEnd = sb->mapToScene(QPointF(sb->width() * 0.5 - 24.0, sb->height() * 0.65)).toPoint();
+        const QPoint dragUpEnd = sb->mapToScene(QPointF(sb->width() * 0.5 - 24.0, sb->height() * 0.25)).toPoint();
+
+        QTest::mouseMove(window, thumbMid);
+        QTRY_VERIFY(thumb->isVisible());
+        QTest::mousePress(window, Qt::LeftButton, {}, thumbMid);
+        QTRY_VERIFY(sb->property("pressed").toBool());
+        const auto drag = [&](QPoint from, QPoint to, int steps) {
+            for (int i = 1; i <= steps; ++i) {
+                QTest::mouseMove(window, from + (to - from) * i / steps);
+                QCoreApplication::processEvents();
+            }
+        };
+        drag(thumbMid, dragDownEnd, 8);
+        const qreal afterDragDown = flick->property("contentY").toReal();
+        QVERIFY2(afterDragDown > maxScroll * 0.35,
+                 qPrintable(QString("expected scroll down > %1, got %2").arg(maxScroll * 0.35).arg(afterDragDown)));
+        QVERIFY(!band->property("active").toBool());
+        QVERIFY(!band->property("dragging").toBool());
+        QVERIFY(backend->folder()->selectedPaths().isEmpty());
+
+        drag(dragDownEnd, dragUpEnd, 6);
+        const qreal afterDragUp = flick->property("contentY").toReal();
+        QVERIFY2(afterDragUp < afterDragDown - 100.0,
+                 qPrintable(QString("expected scroll up from %1, got %2").arg(afterDragDown).arg(afterDragUp)));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, dragUpEnd);
+        QTRY_VERIFY(!sb->property("pressed").toBool());
+        QVERIFY(!band->property("active").toBool());
+        QVERIFY(!band->property("dragging").toBool());
+        QVERIFY(backend->folder()->selectedPaths().isEmpty());
+
+        // 4. Track click below the thumb jumps down, and above the thumb jumps back up.
+        flick->setProperty("contentY", 0.0);
+        QTRY_COMPARE(flick->property("contentY").toReal(), 0.0);
+        const QPoint lowerTrack = sb->mapToScene(QPointF(sb->width() * 0.5, sb->height() * 0.85)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, lowerTrack);
+        QTRY_VERIFY(flick->property("contentY").toReal() > maxScroll * 0.5);
+        QVERIFY(backend->folder()->selectedPaths().isEmpty());
+        QVERIFY(!band->property("active").toBool());
+
+        const QPoint upperTrack = sb->mapToScene(QPointF(sb->width() * 0.5, sb->height() * 0.1)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, upperTrack);
+        QTRY_VERIFY(flick->property("contentY").toReal() < maxScroll * 0.25);
+        QVERIFY(backend->folder()->selectedPaths().isEmpty());
+
+        // 5. In columns view, the horizontal scroll bar also responds to hover and drag.
+        if (viewMode == QStringLiteral("columns")) {
+            QQuickItem *hFlick = nullptr;
+            QQuickItem *hSb = nullptr;
+            for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+                if (item->inherits("QQuickFlickable") && !item->inherits("QQuickListView") && !item->inherits("QQuickGridView")) {
+                    for (QQuickItem *child : item->childItems()) {
+                        if (child->inherits("QQuickScrollBar") && child->property("horizontal").toBool()) {
+                            hFlick = item;
+                            hSb = child;
+                        }
+                    }
+                }
+            }
+            QVERIFY(hFlick && hSb);
+            if (hFlick->property("contentWidth").toReal() <= hFlick->width()) {
+                window->resize(720, 500);
+                QTRY_VERIFY(hFlick->property("contentWidth").toReal() > hFlick->width());
+            }
+            auto *hThumb = hSb->property("contentItem").value<QQuickItem *>();
+            QVERIFY(hThumb);
+            const QPoint hThumbMid = hSb->mapToScene(QPointF(hThumb->x() + hThumb->width() * 0.5, hSb->height() * 0.5)).toPoint();
+            QTest::mouseMove(window, hThumbMid);
+            QTRY_VERIFY(hSb->property("hovered").toBool());
+            QVERIFY(hThumb->isVisible());
+            const qreal xBefore = hFlick->property("contentX").toReal();
+            const qreal targetX = xBefore > 10.0 ? hSb->width() * 0.1 : hSb->width() * 0.85;
+            const QPoint hDragEnd = hSb->mapToScene(QPointF(targetX, hSb->height() * 0.5)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, {}, hThumbMid);
+            QTRY_VERIFY(hSb->property("pressed").toBool());
+            drag(hThumbMid, hDragEnd, 6);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, hDragEnd);
+            QTRY_VERIFY(std::abs(hFlick->property("contentX").toReal() - xBefore) > 20.0);
+        }
+
+        // 6. Short (non-scrollable) folder hides the scroll bar so clicks near the
+        //    trailing edge of rows reach the item, and returning to a long folder
+        //    re-enables scroll bar dragging.
+        backend->navigate(shortDir);
+        QTRY_COMPARE(backend->folder()->rowCount(), 2);
+        QTRY_VERIFY(locate());
+        QTRY_VERIFY(sb->property("size").toReal() >= 1.0);
+        QVERIFY(!sb->isVisible());
+        backend->folder()->clearSelection();
+        if (viewMode != QStringLiteral("grid")) {
+            const QPoint rowEdge = flick->mapToScene(QPointF(flick->width() - 4.0, 16.0)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, {}, rowEdge);
+            QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({shortDir + QStringLiteral("/a.txt")}));
+        }
+
+        backend->navigate(longDir);
+        QTRY_COMPARE(backend->folder()->rowCount(), 80);
+        QTRY_VERIFY(locate() && sb->property("size").toReal() < 1.0);
+        QVERIFY(sb->isVisible());
+        thumb = sb->property("contentItem").value<QQuickItem *>();
+        QVERIFY(thumb);
+        flick->setProperty("contentY", 0.0);
+        QTRY_COMPARE(flick->property("contentY").toReal(), 0.0);
+        const QPoint thumbAgain = sb->mapToScene(QPointF(sb->width() * 0.5, thumb->y() + thumb->height() * 0.5)).toPoint();
+        const QPoint dragAgainEnd = sb->mapToScene(QPointF(sb->width() * 0.5, sb->height() * 0.6)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, thumbAgain);
+        QTest::mouseMove(window, dragAgainEnd);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, dragAgainEnd);
+        QTRY_VERIFY(flick->property("contentY").toReal() > 100.0);
+
+        // Normal file click still selects the item underneath after scroll bar use.
+        flick->setProperty("contentY", 0.0);
+        QTRY_COMPARE(flick->property("contentY").toReal(), 0.0);
+        backend->folder()->clearSelection();
+        const QPoint fileClickPt = flick->mapToScene(QPointF(80.0, viewMode == QStringLiteral("grid") ? 60.0 : 16.0)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, {}, fileClickPt);
+        QTRY_COMPARE(backend->folder()->selectedPaths(), QStringList({longDir + QStringLiteral("/file-00.txt")}));
+    }
 };
 
 QTEST_MAIN(UiTests)
