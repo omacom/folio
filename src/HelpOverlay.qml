@@ -126,7 +126,14 @@ Rectangle {
         return columns
     }
 
-    MouseArea { anchors.fill: parent; onClicked: overlay.dismissed() }
+    // The overlay is modal, so no mouse input may reach the folder behind it.
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.AllButtons
+        onClicked: mouse => { if (mouse.button === Qt.LeftButton) overlay.dismissed() }
+        onWheel: wheel => wheel.accepted = true
+    }
 
     Rectangle {
         id: card

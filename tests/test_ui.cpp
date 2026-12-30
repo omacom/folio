@@ -4604,6 +4604,56 @@ private slots:
         QVERIFY(foundFoldersFirst);
     }
 
+    // #393: the wheel, hover and clicks reached the folder behind the help overlay.
+    void helpOverlayKeepsTheMouseFromTheFolderBehind()
+    {
+        QTemporaryDir dir;
+        Theme theme(dir.filePath("theme"));
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("theme", &theme);
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 520
+                height: 240
+                visible: true
+                MouseArea {
+                    objectName: "behind"
+                    anchors.fill: parent
+                    acceptedButtons: Qt.AllButtons
+                    property alias hovered: hover.hovered
+                    property int clicks: 0
+                    property int wheels: 0
+                    HoverHandler { id: hover }
+                    onPressed: ++clicks
+                    onWheel: ++wheels
+                }
+                HelpOverlay { anchors.fill: parent }
+            }
+        )qml", QUrl("qrc:/FolioUI/")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *behind = window->findChild<QQuickItem *>("behind");
+        QVERIFY(behind);
+
+        for (const QPoint at : {QPoint(5, 5), QPoint(window->width() / 2, window->height() / 2)}) {
+            // Scroll up while the shortcuts list is already at the top.
+            QWheelEvent wheel(at, window->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &wheel);
+            QCOMPARE(behind->property("wheels").toInt(), 0);
+
+            QTest::mouseMove(window, at);
+            QCoreApplication::processEvents();
+            QVERIFY(!behind->property("hovered").toBool());
+            for (const Qt::MouseButton button : {Qt::RightButton, Qt::MiddleButton})
+                QTest::mouseClick(window, button, Qt::NoModifier, at);
+            QCOMPARE(behind->property("clicks").toInt(), 0);
+        }
+    }
+
     void folioCheckBoxAndCheckedMenuItemsWorkConsistently()
     {
         QTemporaryDir home;
