@@ -34,6 +34,7 @@ Backend::Backend(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home) {
     liveBackends().append(this);
     m_folder.setFoldersFirst(foldersFirstDefault());
+    m_folder.setShowHidden(showHiddenDefault());
     m_noticeTimer.setSingleShot(true);
     m_noticeTimer.setInterval(4000);
     connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
@@ -214,6 +215,7 @@ struct SortsCache {
     FileStamp stamp;
     QHash<QString, QString> sorts;
     bool foldersFirst = false;
+    bool showHidden = false;
 };
 
 SortsCache &sortsCache() {
@@ -234,9 +236,11 @@ const SortsCache &cachedSettings(const QString &file) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
+        cache.showHidden = settings.value("showHidden", false).toBool();
     } else {
         cache.sorts.clear();
         cache.foldersFirst = false;
+        cache.showHidden = false;
     }
     return cache;
 }
@@ -263,6 +267,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
     cache.foldersFirst = foldersFirst;
+    cache.showHidden = settings.value("showHidden", false).toBool();
 }
 }
 
@@ -273,6 +278,21 @@ QString Backend::sortFor(const QString &path) {
 
 bool Backend::foldersFirstDefault() {
     return cachedSettings(s_settingsFile).foldersFirst;
+}
+
+bool Backend::showHiddenDefault() {
+    return cachedSettings(s_settingsFile).showHidden;
+}
+
+void Backend::setShowHidden(bool show) {
+    m_folder.setShowHidden(show);
+    // Panes already open keep their own; the next one starts this way. Not
+    // from another app's Open or Save dialog, a peek for that one file.
+    if (m_choosing)
+        return;
+    updateSettings(s_settingsFile, [&](QSettings &settings, QHash<QString, QString> &, bool &) {
+        settings.setValue("showHidden", show);
+    });
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {

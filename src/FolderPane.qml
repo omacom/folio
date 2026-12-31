@@ -275,7 +275,7 @@ FocusScope {
     Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
     Shortcut { sequence: "Alt+Home"; enabled: pane.viewKeys; onActivated: backend.navigate(places.home) }
-    Shortcut { sequence: "Ctrl+H"; enabled: pane.viewKeys; onActivated: backend.folder.showHidden = !backend.folder.showHidden }
+    Shortcut { sequence: "Ctrl+H"; enabled: pane.viewKeys; onActivated: backend.setShowHidden(!backend.folder.showHidden) }
     // Ctrl+S steps through the sort orders, Ctrl+Shift+S back; Ctrl+Alt+S
     // toggles folders first. With a modifier, so that S, like every letter,
     // is typed to narrow the folder.
