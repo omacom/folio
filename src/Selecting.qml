@@ -162,9 +162,9 @@ QtObject {
         return true
     }
 
-    // Plain ↑ / ↓ moves the cursor in a list; Shift+↑ / ↓ extends the
-    // selection; Ctrl+↑ / ↓ moves the cursor alone. Alt/Meta combos
-    // (e.g. Alt+Up) are left alone.
+    // Plain ↑ / ↓ moves the cursor in a list (wrapping around at the top and
+    // bottom); Shift+↑ / ↓ extends the selection; Ctrl+↑ / ↓ moves the cursor
+    // alone. Alt/Meta combos (e.g. Alt+Up) are left alone.
     function stepList(event) {
         if (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down)
             return false
@@ -175,17 +175,35 @@ QtObject {
             return false
         if (event.modifiers & Qt.ShiftModifier)
             return extendBy(event, step)
-        if (step < 0)
-            view.decrementCurrentIndex()
-        else
-            view.incrementCurrentIndex()
         event.accepted = true
+        if (view.count === 0)
+            return true
+        if (step < 0) {
+            if (view.currentIndex < 0) {
+                view.currentIndex = view.count - 1
+            } else if (view.currentIndex === 0) {
+                if (!event.isAutoRepeat)
+                    view.currentIndex = view.count - 1
+            } else {
+                view.decrementCurrentIndex()
+            }
+        } else {
+            if (view.currentIndex < 0) {
+                view.currentIndex = 0
+            } else if (view.currentIndex >= view.count - 1) {
+                if (!event.isAutoRepeat)
+                    view.currentIndex = 0
+            } else {
+                view.incrementCurrentIndex()
+            }
+        }
         return true
     }
 
-    // Plain arrows move the cursor across a grid; Shift+arrows extend the
-    // selection; Ctrl+arrows move the cursor alone. Alt/Meta combos
-    // (e.g. Alt+Left/Right/Up) are left alone.
+    // Plain arrows move the cursor across a grid (↑ / ↓ wrap around at the top
+    // and bottom of each column); Shift+arrows extend the selection; Ctrl+arrows
+    // move the cursor alone. Alt/Meta combos (e.g. Alt+Left/Right/Up) are left
+    // alone.
     function stepGrid(event) {
         if (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right
                 && event.key !== Qt.Key_Up && event.key !== Qt.Key_Down)
@@ -208,15 +226,34 @@ QtObject {
         }
         if (event.modifiers & Qt.ShiftModifier)
             return extendBy(event, step)
-        if (event.key === Qt.Key_Left)
-            view.moveCurrentIndexLeft()
-        else if (event.key === Qt.Key_Right)
-            view.moveCurrentIndexRight()
-        else if (event.key === Qt.Key_Up)
-            view.moveCurrentIndexUp()
-        else
-            view.moveCurrentIndexDown()
         event.accepted = true
+        if (view.count === 0)
+            return true
+        if (event.key === Qt.Key_Left) {
+            view.moveCurrentIndexLeft()
+        } else if (event.key === Qt.Key_Right) {
+            view.moveCurrentIndexRight()
+        } else if (event.key === Qt.Key_Up) {
+            if (view.currentIndex < 0) {
+                view.currentIndex = view.count - 1
+            } else if (view.currentIndex < view.columns) {
+                if (!event.isAutoRepeat) {
+                    const col = view.currentIndex % view.columns
+                    const lastRow = Math.floor((view.count - 1) / view.columns)
+                    const bottom = lastRow * view.columns + col
+                    view.currentIndex = bottom < view.count ? bottom : bottom - view.columns
+                }
+            } else {
+                view.moveCurrentIndexUp()
+            }
+        } else {
+            if (view.currentIndex + view.columns >= view.count) {
+                if (!event.isAutoRepeat)
+                    view.currentIndex = view.currentIndex % view.columns
+            } else {
+                view.moveCurrentIndexDown()
+            }
+        }
         return true
     }
 

@@ -2145,12 +2145,15 @@ private slots:
             QMetaObject::invokeMethod(root.get(), "cursorInView", Q_RETURN_ARG(QVariant, inView));
             return inView.toBool();
         };
-        // Thirty presses take the cursor well past the fold in every view.
+        // Thirty presses take the cursor well past the fold in every view
+        // (and wrap cleanly back into view in the multi-column grid).
+        int maxCursor = -1;
         for (int i = 0; i < 30; ++i) {
             QTest::keyClick(window, Qt::Key_Down);
             QTRY_VERIFY(cursorInView());
+            maxCursor = qMax(maxCursor, root->property("cursor").toInt());
         }
-        QVERIFY(root->property("cursor").toInt() >= 29);
+        QVERIFY(maxCursor >= 29);
 
         // Page Down moves a screenful (more than one row, keeping the
         // cursor in sight), Page Up as far back, and both stop at the ends.
@@ -6950,6 +6953,208 @@ private slots:
         QTest::keyClick(window, Qt::Key_Left, Qt::ControlModifier);
         QCOMPARE(root->property("cursor").toInt(), 0);
         QCOMPARE(names(), QStringList({"item-0.txt", "item-2.txt"}));
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
+    void plainArrowsWrapAroundAtTopAndBottom_data()
+    {
+        QTest::addColumn<QString>("viewType");
+        QTest::newRow("columns") << QStringLiteral("FolderColumns");
+        QTest::newRow("list") << QStringLiteral("FolderList");
+        QTest::newRow("grid") << QStringLiteral("FolderGrid");
+    }
+
+    void plainArrowsWrapAroundAtTopAndBottom()
+    {
+        QFETCH(QString, viewType);
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("many"));
+        QVERIFY(QDir(home.path()).mkpath("empty"));
+        const int count = 40;
+        for (int i = 0; i < count; ++i)
+            write(home.filePath(QString("many/item-%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+
+        Backend backend(home.path());
+        backend.navigate(home.filePath("many"));
+        QTRY_COMPARE(backend.folder()->rowCount(), count);
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+
+        // One item per row in the grid too, so Up/Down wraps the whole list in every view.
+        QVERIFY2(host.loadData(QString(R"(
+            import QtQuick
+            Window {
+                width: viewWidth; height: 320; visible: true
+                readonly property int viewWidth: "%1" === "FolderGrid" ? 200 : 720
+                property alias cursor: folderView.currentIndex
+                %1 {
+                    id: folderView
+                    anchors.fill: parent
+                    Component.onCompleted: focusView()
+                }
+                function selectRow(row) { folderView.select(row, false) }
+                function letGo() { folderView.letGo() }
+            }
+        )").arg(viewType).toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/ArrowWrapTest.qml"), true),
+                 qPrintable(host.lastError));
+        QObject *root = host.root.get();
+        QQuickWindow *window = host.window;
+        FolderModel *folder = backend.folder();
+        auto names = [folder] {
+            QStringList list;
+            for (const QString &path : folder->selectedPaths())
+                list << QFileInfo(path).fileName();
+            list.sort();
+            return list;
+        };
+
+        // Up at the first item wraps to the last item and selects only it.
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, 0)));
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(root->property("cursor").toInt(), count - 1);
+        QCOMPARE(names(), QStringList({QString("item-%1.txt").arg(count - 1, 2, 10, QLatin1Char('0'))}));
+
+        // Down at the last item wraps back to the first item.
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QCOMPARE(names(), QStringList({"item-00.txt"}));
+
+        // Held auto-repeat at the top or bottom stops at the boundary instead of overshooting.
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, 0)));
+        {
+            QKeyEvent repeatUp(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier, QString(), true);
+            QCoreApplication::sendEvent(window, &repeatUp);
+            QCOMPARE(root->property("cursor").toInt(), 0);
+        }
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, count - 1)));
+        {
+            QKeyEvent repeatDown(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier, QString(), true);
+            QCoreApplication::sendEvent(window, &repeatDown);
+            QCOMPARE(root->property("cursor").toInt(), count - 1);
+        }
+
+        // Shift+Up and Ctrl+Up at the top do not wrap.
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, 0)));
+        QTest::keyClick(window, Qt::Key_Up, Qt::ShiftModifier);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QCOMPARE(names(), QStringList({"item-00.txt"}));
+        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QCOMPARE(names(), QStringList({"item-00.txt"}));
+
+        // Shift+Down and Ctrl+Down at the bottom do not wrap either.
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, count - 1)));
+        QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
+        QCOMPARE(root->property("cursor").toInt(), count - 1);
+        QCOMPARE(names(), QStringList({QString("item-%1.txt").arg(count - 1, 2, 10, QLatin1Char('0'))}));
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(root->property("cursor").toInt(), count - 1);
+        QCOMPARE(names(), QStringList({QString("item-%1.txt").arg(count - 1, 2, 10, QLatin1Char('0'))}));
+
+        // With no cursor, plain Up lands on the last item and plain Down on the first.
+        QVERIFY(QMetaObject::invokeMethod(root, "letGo"));
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(root->property("cursor").toInt(), count - 1);
+        QCOMPARE(names(), QStringList({QString("item-%1.txt").arg(count - 1, 2, 10, QLatin1Char('0'))}));
+
+        QVERIFY(QMetaObject::invokeMethod(root, "letGo"));
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+        QCOMPARE(names(), QStringList({"item-00.txt"}));
+
+        // Empty folder: Up and Down leave cursor at -1 cleanly.
+        backend.navigate(home.filePath("empty"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 0);
+        QVERIFY(QMetaObject::invokeMethod(root, "letGo"));
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("cursor").toInt(), -1);
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
+    void gridWrapPreservesColumnWithPartialLastRow()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("grid"));
+        QVERIFY(QDir(home.path()).mkpath("singleRow"));
+        Backend backend(home.path());
+        backend.navigate(home.filePath("grid"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 0);
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 720; height: 480; visible: true
+                property alias cursor: grid.currentIndex
+                property alias columns: grid.columns
+                FolderGrid {
+                    id: grid
+                    anchors.fill: parent
+                    Component.onCompleted: focusView()
+                }
+                function selectRow(row) { grid.select(row, false) }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/GridColumnWrapTest.qml"), true),
+                 qPrintable(host.lastError));
+        QObject *root = host.root.get();
+        QQuickWindow *window = host.window;
+        const int cols = root->property("columns").toInt();
+        QVERIFY(cols >= 2);
+
+        // Two full rows plus one item in column 0 of the third row.
+        const int total = cols * 2 + 1;
+        for (int i = 0; i < total; ++i)
+            write(home.filePath(QString("grid/item-%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+        backend.folder()->reload();
+        QTRY_COMPARE(backend.folder()->rowCount(), total);
+
+        // Column 0 has an item on the last row: 0 <-> cols * 2.
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, 0)));
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(root->property("cursor").toInt(), cols * 2);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("cursor").toInt(), 0);
+
+        // Last column ends on the second row: (cols - 1) <-> (cols * 2 - 1).
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, cols - 1)));
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(root->property("cursor").toInt(), cols * 2 - 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("cursor").toInt(), cols - 1);
+
+        // Single-row grid: Up and Down stay on the same item.
+        write(home.filePath("singleRow/a.txt"), "x");
+        write(home.filePath("singleRow/b.txt"), "x");
+        backend.navigate(home.filePath("singleRow"));
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, 1)));
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(root->property("cursor").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("cursor").toInt(), 1);
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
