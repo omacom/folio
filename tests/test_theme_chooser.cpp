@@ -1050,23 +1050,31 @@ private slots:
 
         // A folder's name typed to save under goes into that folder, spaces
         // and all, as a file's name is kept.
-        replies.clear();
         QDir(home.path()).mkdir(" sp ");
         QDir(home.path()).mkdir("sp");
+        QDir(home.path()).mkdir("sp ");
         ChooserRequest into;
         into.mode = ChooserRequest::Save;
         into.title = "Save into a folder";
         into.folder = home.path();
-        window = open(into);
-        QVERIFY(window);
-        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->property("placeholderText").toString() == "Name");
-        for (const char key : QByteArray(" sp "))
-            QTest::keyClick(window, key);
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_COMPARE(paneOf(window)->path(), home.filePath(" sp "));
-        QVERIFY(replies.isEmpty());
-        window->close();
-        QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
+        const auto checkSaveFolder = [&](const QString &typed, const QString &expected) {
+            replies.clear();
+            window = open(into);
+            QVERIFY(window);
+            QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->property("placeholderText").toString() == "Name");
+            QVERIFY(window->activeFocusItem()->setProperty("text", typed));
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(paneOf(window)->path(), home.filePath(expected));
+            QVERIFY(replies.isEmpty());
+            window->close();
+            QTRY_COMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
+        };
+        checkSaveFolder(" sp ", " sp ");
+        checkSaveFolder("./sp ", "sp");
+
+        const QString folderWithBom = QString("sp") + QChar(0xfeff);
+        QVERIFY(QDir(home.path()).mkdir(folderWithBom));
+        checkSaveFolder("./" + folderWithBom, folderWithBom);
 
         // Tab goes round to the bar as to the window's other parts: out of
         // the name and back into it when saving, and to the answer when

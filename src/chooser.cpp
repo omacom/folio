@@ -211,8 +211,6 @@ QStringList ChooserRequest::answer(const QString &folder, const QStringList &pic
     // is somewhere to go, not a file to save.
     if (typed.trimmed().isEmpty() || typed.trimmed().endsWith('/'))
         return {};
-    // A name is kept as typed, spaces and all; only a path is read the way
-    // the path bar reads one.
     const QString path = typed.contains('/') || typed.startsWith('~')
                              ? QDir::cleanPath(Backend::expandTyped(typed, QDir::homePath(), folder))
                              : QDir(folder).filePath(typed);

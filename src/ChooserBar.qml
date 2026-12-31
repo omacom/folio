@@ -43,8 +43,6 @@ Item {
             // Nothing to answer with yet: a folder typed as the name is gone
             // into, and a folder picked to open is opened.
             if (naming && nameField.text.trim().length > 0) {
-                // Read the way answer() reads it: a bare name exactly as
-                // typed, and only a path the way the path bar does.
                 const name = nameField.text
                 const here = backend.path + "/" + name
                 if (!name.includes("/") && !name.startsWith("~")) {
@@ -52,7 +50,7 @@ Item {
                         backend.navigate(here)
                         nameField.text = ""
                     }
-                } else if (backend.goTyped(name)) {
+                } else if (backend.goTyped(name, false)) {
                     nameField.text = ""
                 }
             } else if (pane.current.isDir) {
