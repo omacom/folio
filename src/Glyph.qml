@@ -11,6 +11,7 @@ Item {
 
     property string name: "file"
     property color color: theme.foreground
+    property color fill: "transparent"
     property real size: 18
     property real stroke: 1.6
     // UI glyphs follow the desktop text size; icons inside a pre-scaled art
@@ -100,6 +101,7 @@ Item {
         case "audio": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
         case "check": return "M5 12l5 5 9-10"
         case "close": return "M6 6l12 12M18 6L6 18"
+        case "star": return "M12 3.5l2.6 5.3 5.9.8-4.2 4.1 1 5.8L12 16.7l-5.3 2.8 1-5.8-4.2-4.1 5.9-.8z"
         default: return page()
         }
     }
@@ -120,7 +122,7 @@ Item {
 
         ShapePath {
             strokeColor: glyph.color
-            fillColor: "transparent"
+            fillColor: glyph.fill
             strokeWidth: glyph.stroke
             capStyle: theme.radius > 0 ? ShapePath.RoundCap : ShapePath.SquareCap
             joinStyle: theme.radius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin

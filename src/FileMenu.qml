@@ -24,6 +24,7 @@ FolioMenu {
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
     signal pinRequested(string path)
+    signal favoriteRequested(var paths, bool favorite)
     // A file, and its type (empty when the menu didn't read one), to open
     // in an app other than those that say they can.
     signal openWithRequested(string path, string mime)
@@ -57,6 +58,10 @@ FolioMenu {
     // the menu opens rather than on a binding to a stale item snapshot.
     property bool forSelection: false
     property var paths: []
+    // Favorite folders sort to the top of their directory; works on one
+    // folder or a multi-selection of folders, outside the trash and views.
+    property bool canFavorite: false
+    property bool allFavorited: false
     // One disk image, and the drives it could be burned to, asked of udisks
     // as the menu opens rather than on every binding.
     property bool canBurn: false
@@ -80,6 +85,15 @@ FolioMenu {
         forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
+        canFavorite = !trashView && forFiles && forItem && paths.length > 0 && (
+            forSelection
+                ? paths.every(p => {
+                    const row = backend.folder.indexOfPath(p)
+                    return row >= 0 && backend.folder.get(row).isDir === true && p.startsWith("/")
+                })
+                : forFolder && target.path.startsWith("/")
+        )
+        allFavorited = canFavorite && typeof backend.folder.allFavorites === "function" && backend.folder.allFavorites(paths)
         syncShift(ignoreInitialShift)
         // Not in the trash, where the menu is about getting things back.
         actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
@@ -167,6 +181,12 @@ FolioMenu {
         text: fileMenu.forFolder && places.isPinned(fileMenu.target.path) ? qsTr("Unpin") : qsTr("Pin")
         keys: "Ctrl+P"
         onTriggered: fileMenu.pinRequested(fileMenu.target.path)
+    }
+    FolioMenuItem {
+        shown: fileMenu.canFavorite
+        text: fileMenu.allFavorited ? qsTr("Unfavorite") : qsTr("Favorite")
+        keys: "Ctrl+D"
+        onTriggered: fileMenu.favoriteRequested(fileMenu.paths, !fileMenu.allFavorited)
     }
     // A folder of home's hidden from its sidebar section goes back there.
     FolioMenuItem {

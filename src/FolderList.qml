@@ -91,6 +91,7 @@ FileListView {
     model: backend.folder
 
     delegate: FileRow {
+        required favorite
         width: list.width
         zoom: list.zoom
         detailed: true

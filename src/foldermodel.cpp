@@ -17,9 +17,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QMutex>
+#include <QMutexLocker>
 #include <QPair>
 #include <QSaveFile>
 #include <QScopeGuard>
@@ -44,7 +47,81 @@ static QString desktopRecentFile() {
         + QStringLiteral("/recently-used.xbel");
 }
 
+namespace {
+struct FavoritesStamp {
+    bool existed = false;
+    qint64 mtimeSec = 0;
+    qint64 mtimeNsec = 0;
+    qint64 size = 0;
+
+    static FavoritesStamp of(const QString &path) {
+        struct stat st{};
+        if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+            return {};
+        return {true, st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_size};
+    }
+    bool operator==(const FavoritesStamp &other) const {
+        return existed == other.existed
+               && (!existed || (mtimeSec == other.mtimeSec && mtimeNsec == other.mtimeNsec && size == other.size));
+    }
+};
+
+struct FavoritesState {
+    QMutex mutex;
+    QString overrideFile;
+    QString loadedFile;
+    FavoritesStamp stamp;
+    QSet<QString> paths;
+};
+
+FavoritesState &favoritesState() {
+    static FavoritesState state;
+    return state;
+}
+
+QString defaultFavoritesPath() {
+    QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    if (config.isEmpty())
+        config = QDir::homePath() + QStringLiteral("/.config");
+    return config + QStringLiteral("/folio/favorites");
+}
+
+QString resolvedFavoritesPath(const FavoritesState &state) {
+    return state.overrideFile.isEmpty() ? defaultFavoritesPath() : state.overrideFile;
+}
+
+QSet<QString> readFavoritesFile(const QString &filePath) {
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QSet<QString> paths;
+    for (const QJsonValue &value : QJsonDocument::fromJson(file.readAll()).array()) {
+        const QString clean = QDir::cleanPath(value.toString());
+        if (clean.startsWith('/'))
+            paths.insert(clean);
+    }
+    return paths;
+}
+
+bool writeFavoritesFile(const QString &filePath, const QSet<QString> &paths) {
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
+    QStringList sorted(paths.begin(), paths.end());
+    sorted.sort();
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(QJsonArray::fromStringList(sorted)).toJson());
+    return file.commit();
+}
+
+QSet<FolderModel *> &liveFolderModels() {
+    static QSet<FolderModel *> models;
+    return models;
+}
+}
+
 FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
+    liveFolderModels().insert(this);
     // Copies, saves and downloads change a folder in bursts; wait for the
     // burst to settle instead of relisting on every event.
     m_debounce.setSingleShot(true);
@@ -82,6 +159,7 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
 // Generations start at 1, so 0 stops any search or folder count still
 // running for this model.
 FolderModel::~FolderModel() {
+    liveFolderModels().remove(this);
     *m_latest = 0;
     *m_latestCount = 0;
 }
@@ -137,8 +215,8 @@ bool FolderModel::sameListing(const QVector<Entry> &a, const QVector<Entry> &b) 
         // Name, subtitle, icon and details too: a plugin's item keeps its
         // path (its id) when they change.
         if (a[i].path != b[i].path || a[i].size != b[i].size || a[i].modified != b[i].modified
-            || a[i].isDir != b[i].isDir || a[i].kind != b[i].kind || a[i].mime != b[i].mime
-            || a[i].name != b[i].name || a[i].extension != b[i].extension
+            || a[i].isDir != b[i].isDir || a[i].favorite != b[i].favorite || a[i].kind != b[i].kind
+            || a[i].mime != b[i].mime || a[i].name != b[i].name || a[i].extension != b[i].extension
             || a[i].icon != b[i].icon || a[i].details != b[i].details || a[i].depth != b[i].depth)
             return false;
     return true;
@@ -196,6 +274,7 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const {
     case IconRole: return e.icon;
     case DepthRole: return e.depth;
     case ExpandedRole: return m_expanded.contains(e.path);
+    case FavoriteRole: return e.favorite;
     }
     return {};
 }
@@ -206,6 +285,7 @@ QHash<int, QByteArray> FolderModel::roleNames() const {
         {ModifiedRole, "modified"}, {KindRole, "kind"}, {MimeRole, "mime"},
         {ExtensionRole, "extension"}, {ItemCountRole, "itemCount"}, {SelectedRole, "selected"},
         {IconRole, "icon"}, {DepthRole, "depth"}, {ExpandedRole, "expanded"},
+        {FavoriteRole, "favorite"},
     };
 }
 
@@ -988,6 +1068,7 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
 
     const int dfd = ::dirfd(dir);
     const QString prefix = absPath.endsWith(QLatin1Char('/')) ? absPath : absPath + QLatin1Char('/');
+    const QSet<QString> favorites = isTrash(absPath) ? QSet<QString>{} : favoritePaths();
     // Extension-only matching: reading every file's header would make large
     // folders and network mounts crawl.
     QMimeDatabase mimes;
@@ -1005,7 +1086,10 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
         struct stat st;
         int linkError = 0;
         const bool ok = statEntry(dfd, raw, &st, &linkError);
-        entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError));
+        Entry e = entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError);
+        if (e.isDir && !favorites.isEmpty())
+            e.favorite = favorites.contains(QDir::cleanPath(e.path));
+        entries.push_back(std::move(e));
     }
     ::closedir(dir);
     sortEntries(entries, sort, locale, foldersFirst);
@@ -1137,6 +1221,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
     // Breadth first, so what's near comes before what's deep when there are
     // more matches than the limit.
     QMimeDatabase mimes;
+    const QSet<QString> favorites = isTrash(absRoot) ? QSet<QString>{} : favoritePaths();
     const QString rootPrefix = absRoot.endsWith(QLatin1Char('/')) ? absRoot : absRoot + QLatin1Char('/');
     std::deque<QString> folders{absRoot};
     while (!folders.empty() && entries.size() < limit) {
@@ -1196,6 +1281,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                     const QString fullPath = dirPrefix + name;
                     const bool ok = loadStat();
                     Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
+                    if (e.isDir && !favorites.isEmpty())
+                        e.favorite = favorites.contains(QDir::cleanPath(e.path));
                     e.name = fullPath.startsWith(rootPrefix) ? fullPath.mid(rootPrefix.size()) : fullPath;
                     // Only what fits a file chooser's filter uses up the limit.
                     if (compiledFilter.matches(e))
@@ -1244,6 +1331,8 @@ struct Order {
     // given true, their extensions) as a collator does.
     template <typename Collate>
     bool operator()(const FolderModel::Entry &a, const FolderModel::Entry &b, const Collate &collate) const {
+        if (a.favorite != b.favorite)
+            return a.favorite;
         if (foldersFirst && a.isDir != b.isDir)
             return a.isDir;
         if (newest && a.modified != b.modified)
@@ -2193,8 +2282,8 @@ QVariantMap FolderModel::get(int row) const {
 
 QVariantMap FolderModel::toMap(const Entry &entry) {
     return {
-        {"name", entry.name}, {"path", entry.path}, {"isDir", entry.isDir}, {"size", entry.size},
-        {"modified", entry.modified}, {"kind", entry.kind}, {"mime", entry.mime},
+        {"name", entry.name}, {"path", entry.path}, {"isDir", entry.isDir}, {"favorite", entry.favorite},
+        {"size", entry.size}, {"modified", entry.modified}, {"kind", entry.kind}, {"mime", entry.mime},
         {"extension", entry.extension}, {"itemCount", entry.itemCount}, {"icon", entry.icon},
         {"details", entry.details}, {"depth", entry.depth},
     };
@@ -2309,6 +2398,156 @@ QStringList FolderModel::selectedPaths() const {
         if (m_selected.contains(e.path))
             paths << e.path;
     return paths;
+}
+
+static void reloadLiveModelsForFavorites() {
+    recentListings().clear();
+    const QList<FolderModel *> models = liveFolderModels().values();
+    for (FolderModel *model : models) {
+        const QString path = model->path();
+        if (!path.isEmpty() && !FolderModel::isView(path) && !FolderModel::isTrash(path))
+            model->reload();
+    }
+}
+
+void FolderModel::setFavoritesFile(const QString &file) {
+    {
+        auto &state = favoritesState();
+        QMutexLocker lock(&state.mutex);
+        state.overrideFile = file;
+        state.loadedFile.clear();
+        state.stamp = {};
+        state.paths.clear();
+    }
+    recentListings().clear();
+}
+
+QSet<QString> FolderModel::favoritePaths() {
+    auto &state = favoritesState();
+    QMutexLocker lock(&state.mutex);
+    const QString filePath = resolvedFavoritesPath(state);
+    const FavoritesStamp stamp = FavoritesStamp::of(filePath);
+    if (state.loadedFile == filePath && state.stamp == stamp)
+        return state.paths;
+    state.loadedFile = filePath;
+    state.stamp = stamp;
+    state.paths = stamp.existed ? readFavoritesFile(filePath) : QSet<QString>{};
+    return state.paths;
+}
+
+bool FolderModel::isFavorite(const QString &path) {
+    const QString clean = QDir::cleanPath(path);
+    if (!clean.startsWith('/'))
+        return false;
+    return favoritePaths().contains(clean);
+}
+
+bool FolderModel::allFavorites(const QStringList &paths) {
+    if (paths.isEmpty())
+        return false;
+    const QSet<QString> favs = favoritePaths();
+    for (const QString &path : paths) {
+        const QString clean = QDir::cleanPath(path);
+        if (!clean.startsWith('/') || !favs.contains(clean))
+            return false;
+    }
+    return true;
+}
+
+QString FolderModel::setFavorites(const QStringList &paths, bool favorite) {
+    QStringList cleaned;
+    for (const QString &path : paths) {
+        const QString clean = QDir::cleanPath(path);
+        if (!clean.startsWith('/') || isTrash(clean))
+            continue;
+        if (favorite && !QFileInfo(clean).isDir())
+            continue;
+        cleaned << clean;
+    }
+    if (cleaned.isEmpty())
+        return {};
+
+    bool changed = false;
+    QString error;
+    {
+        auto &state = favoritesState();
+        QMutexLocker lock(&state.mutex);
+        const QString filePath = resolvedFavoritesPath(state);
+        QDir().mkpath(QFileInfo(filePath).absolutePath());
+        QLockFile fileLock(filePath + QStringLiteral(".lock"));
+        if (!fileLock.lock())
+            return tr("Couldn't save favorites to %1.").arg(filePath);
+        QSet<QString> current = QFileInfo::exists(filePath) ? readFavoritesFile(filePath) : QSet<QString>{};
+        for (const QString &clean : cleaned) {
+            if (favorite) {
+                if (!current.contains(clean)) {
+                    current.insert(clean);
+                    changed = true;
+                }
+            } else {
+                if (current.remove(clean))
+                    changed = true;
+            }
+        }
+        if (changed) {
+            if (!writeFavoritesFile(filePath, current))
+                error = tr("Couldn't save favorites to %1.").arg(filePath);
+            else {
+                state.loadedFile = filePath;
+                state.stamp = FavoritesStamp::of(filePath);
+                state.paths = std::move(current);
+            }
+        }
+    }
+    if (!error.isEmpty())
+        return error;
+    if (changed)
+        reloadLiveModelsForFavorites();
+    return {};
+}
+
+void FolderModel::renameFavorite(const QString &from, const QString &to) {
+    const QString before = QDir::cleanPath(from);
+    const QString after = QDir::cleanPath(to);
+    if (!before.startsWith('/') || !after.startsWith('/') || before == after || !QFileInfo(after).isDir())
+        return;
+
+    const QString beforePrefix = before.endsWith('/') ? before : before + '/';
+    const QString afterPrefix = after.endsWith('/') ? after : after + '/';
+    bool changed = false;
+    {
+        auto &state = favoritesState();
+        QMutexLocker lock(&state.mutex);
+        const QString filePath = resolvedFavoritesPath(state);
+        if (!QFileInfo::exists(filePath))
+            return;
+        QLockFile fileLock(filePath + QStringLiteral(".lock"));
+        if (!fileLock.lock())
+            return;
+        const QSet<QString> current = readFavoritesFile(filePath);
+        QSet<QString> updated;
+        updated.reserve(current.size());
+        for (const QString &entry : current) {
+            if (entry == before) {
+                updated.insert(after);
+                changed = true;
+            } else if (entry.startsWith(beforePrefix)) {
+                updated.insert(afterPrefix + entry.mid(beforePrefix.size()));
+                changed = true;
+            } else {
+                updated.insert(entry);
+            }
+        }
+        if (changed && writeFavoritesFile(filePath, updated)) {
+            state.loadedFile = filePath;
+            state.stamp = FavoritesStamp::of(filePath);
+            state.paths = std::move(updated);
+        } else {
+            changed = false;
+        }
+    }
+    if (changed)
+        reloadLiveModelsForFavorites();
 }
 
 // Among the folder's own items, not those of a folder opened in place.

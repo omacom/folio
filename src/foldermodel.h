@@ -62,12 +62,14 @@ public:
         IconRole,
         DepthRole,
         ExpandedRole,
+        FavoriteRole,
     };
 
     struct Entry {
         QString name;
         QString path;
         bool isDir = false;
+        bool favorite = false;
         qint64 size = 0;
         QDateTime modified;
         QString kind;
@@ -138,6 +140,15 @@ public:
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE bool isSelected(int row) const;
     Q_INVOKABLE QStringList selectedPaths() const;
+
+    // Favorite folders sort to the top of their directory in every sort mode.
+    // Kept as a JSON array of cleaned paths in ~/.config/folio/favorites.
+    Q_INVOKABLE static bool isFavorite(const QString &path);
+    Q_INVOKABLE static bool allFavorites(const QStringList &paths);
+    Q_INVOKABLE static QString setFavorites(const QStringList &paths, bool favorite);
+    Q_INVOKABLE static void renameFavorite(const QString &from, const QString &to);
+    static QSet<QString> favoritePaths();
+    static void setFavoritesFile(const QString &file);
 
     // The tree: a folder opened in place lists its items right under it, a
     // level deeper, read in the background; closed, they go, and so does
