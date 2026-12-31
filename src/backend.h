@@ -49,6 +49,7 @@ class Backend : public QObject {
     // bar's buttons.
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
+    Q_PROPERTY(bool pinnedFirst READ pinnedFirst NOTIFY pinnedFirstChanged)
 
 public:
     explicit Backend(const QString &home = {}, QObject *parent = nullptr);
@@ -69,6 +70,7 @@ public:
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
+    static bool pinnedFirstDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
@@ -76,6 +78,7 @@ public:
     Q_INVOKABLE void chooseSort(const QString &sort);
     bool foldersFirst() const { return m_folder.foldersFirst(); }
     Q_INVOKABLE void setFoldersFirst(bool foldersFirst);
+    bool pinnedFirst() const { return m_pinnedFirst; }
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
@@ -187,6 +190,7 @@ signals:
     void describingChanged();
     void navigatingChanged();
     void historyChanged();
+    void pinnedFirstChanged();
     void newWindowRequested(const QString &path);
     void chosen(const QString &path);
     void selectRequested(const QString &name);
@@ -261,6 +265,7 @@ private:
     QCache<QString, QVariantMap> m_detailsCache{64};
     bool m_describingNow = false;
     bool m_navigating = false;
+    bool m_pinnedFirst = false;
     void setDescribing(bool describing);
     // Whose details they are (the path and its type, as a file can be
     // replaced by a folder of the same name), and the newest describe(),
@@ -274,4 +279,5 @@ private:
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
     static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
+    static void syncPinnedFirst(bool pinnedFirst);
 };

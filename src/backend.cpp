@@ -34,6 +34,7 @@ Backend::Backend(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home) {
     liveBackends().append(this);
     m_folder.setFoldersFirst(foldersFirstDefault());
+    m_pinnedFirst = pinnedFirstDefault();
     m_noticeTimer.setSingleShot(true);
     m_noticeTimer.setInterval(4000);
     connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
@@ -214,6 +215,7 @@ struct SortsCache {
     FileStamp stamp;
     QHash<QString, QString> sorts;
     bool foldersFirst = false;
+    bool pinnedFirst = false;
 };
 
 SortsCache &sortsCache() {
@@ -234,9 +236,11 @@ const SortsCache &cachedSettings(const QString &file) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
+        cache.pinnedFirst = settings.value("pinnedFirst", false).toBool();
     } else {
         cache.sorts.clear();
         cache.foldersFirst = false;
+        cache.pinnedFirst = false;
     }
     return cache;
 }
@@ -256,6 +260,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     settings.sync();
     auto sorts = readSorts(settings);
     bool foldersFirst = settings.value("foldersFirst", false).toBool();
+    const bool pinnedFirst = settings.value("pinnedFirst", false).toBool();
     mutate(settings, sorts, foldersFirst);
     settings.sync();
     auto &cache = sortsCache();
@@ -263,6 +268,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
     cache.foldersFirst = foldersFirst;
+    cache.pinnedFirst = pinnedFirst;
 }
 }
 
@@ -273,6 +279,10 @@ QString Backend::sortFor(const QString &path) {
 
 bool Backend::foldersFirstDefault() {
     return cachedSettings(s_settingsFile).foldersFirst;
+}
+
+bool Backend::pinnedFirstDefault() {
+    return cachedSettings(s_settingsFile).pinnedFirst;
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
@@ -314,6 +324,15 @@ void Backend::syncFoldersFirst(bool foldersFirst, Backend *skip) {
             b->m_folder.setFoldersFirst(foldersFirst);
         if (notifyPreview)
             b->m_preview.write(foldersFirst ? "folders-first 1\n" : "folders-first 0\n");
+    }
+}
+
+void Backend::syncPinnedFirst(bool pinnedFirst) {
+    for (Backend *b : liveBackends()) {
+        if (b->m_pinnedFirst != pinnedFirst) {
+            b->m_pinnedFirst = pinnedFirst;
+            emit b->pinnedFirstChanged();
+        }
     }
 }
 
@@ -375,6 +394,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     if (previewChanged)
         m_preview.write(ff ? "folders-first 1\n" : "folders-first 0\n");
     syncFoldersFirst(ff, this);
+    syncPinnedFirst(pinnedFirstDefault());
     if (s_working == this)
         moveWorkingDirectory();
     emit pathChanged();
@@ -385,8 +405,9 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
 void Backend::keepWorkingDirectory() {
     s_working = this;
     moveWorkingDirectory();
-    // Pick up any foldersFirst change written by another Folio process (e.g. a file chooser).
+    // Pick up any foldersFirst or pinnedFirst change written to folio.conf.
     syncFoldersFirst(foldersFirstDefault());
+    syncPinnedFirst(pinnedFirstDefault());
 }
 
 void Backend::moveWorkingDirectory() {

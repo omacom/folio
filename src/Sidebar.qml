@@ -80,14 +80,21 @@ Rectangle {
     // included), so the pin box shows.
     property int dropHovers: 0
     readonly property bool dragging: drop.containsDrag || dropHovers > 0 || pinDrop.containsDrag
+    property bool pinnedFirst: Boolean(target && target.pinnedFirst)
+    readonly property bool showPinned: places.pinned.length > 0 || sidebar.dragging
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
-    readonly property int pinnedAt: places.places.length
-    readonly property int viewsAt: pinnedAt + places.pinned.length
+    readonly property var rows: pinnedFirst
+        ? [].concat(places.pinned, places.places, places.views, places.devices, pluginRows)
+        : [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
+    readonly property int homeAt: pinnedFirst ? places.pinned.length : 0
+    readonly property int pinnedAt: pinnedFirst ? 0 : places.places.length
+    readonly property int viewsAt: places.places.length + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
+    function inHomeSection(i) { return i >= homeAt && i < homeAt + places.places.length }
+    function inPinnedSection(i) { return i >= pinnedAt && i < pinnedAt + places.pinned.length }
     // Where a plugin section's rows start in `rows`.
     function sectionAt(index) {
         let at = pluginsAt
@@ -141,7 +148,7 @@ Rectangle {
     // A pinned folder is unpinned, a plugin's item taken off the sidebar.
     Keys.onDeletePressed: {
         const row = rows[cursor]
-        if (cursor >= pinnedAt && cursor < viewsAt)
+        if (inPinnedSection(cursor))
             places.unpin(row.path)
         else if (row && row.forgettable)
             plugins.forget(row.plugin, row.id)
@@ -154,8 +161,8 @@ Rectangle {
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
-                                    : cursor < pinnedAt ? homeRows.itemAt(cursor)
-                                    : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
+                                    : inHomeSection(cursor) ? homeRows.itemAt(cursor - homeAt)
+                                    : inPinnedSection(cursor) ? pinRows.itemAt(cursor - pinnedAt) : null
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
@@ -182,7 +189,7 @@ Rectangle {
         if (keyedDrive)
             showDriveMenu(keyedDrive.modelData, keyedDrive)
         else if (keyedPlace)
-            showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
+            showPlaceMenu(keyedPlace.modelData, inPinnedSection(cursor), keyedPlace, null,
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
             showRecentMenu(keyedView)
@@ -218,14 +225,15 @@ Rectangle {
             const row = pinRows.itemAt(i)
             if (!row)
                 continue
-            const bottom = row.y + row.height + (i + 1 < pinRows.count ? column.spacing : 0)
-            if (y >= row.y && y < bottom)
+            const top = row.mapToItem(column, 0, 0).y
+            const bottom = top + row.height + (i + 1 < pinRows.count ? column.spacing : 0)
+            if (y >= top && y < bottom)
                 return row
         }
         return null
     }
     function movePin(path, destination) {
-        const keepCursor = cursor >= pinnedAt && cursor < viewsAt && rows[cursor]?.path === path
+        const keepCursor = inPinnedSection(cursor) && rows[cursor]?.path === path
         if (!places.movePin(path, destination) || !keepCursor)
             return
         const at = places.pinned.findIndex(pin => pin.path === path)
@@ -491,114 +499,148 @@ Rectangle {
             width: sidebar.width - 24
             spacing: 1
 
-            // The section's label is home itself: click it to go there.
-            SectionLabel {
-                Layout.topMargin: 0
-                text: qsTr("Home")
-                color: sidebar.target.path === places.home ? theme.accent
-                     : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
-                Accessible.role: Accessible.Button
-                HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: sidebar.go(places.home) }
-            }
-            Repeater {
-                id: homeRows
-                model: places.places
-                PlaceRow {
-                    id: homeRow
-                    required property var modelData
-                    required property int index
-                    rowIndex: index
-                    dropPath: modelData.path
-                    text: modelData.name
-                    glyph: modelData.icon
-                    active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
+            // Home and Pinned keep their own layouts and swap slots when
+            // pinnedFirst is set, preserving delegates and DropArea state.
+            Item {
+                id: firstSectionSlot
+                Layout.fillWidth: true
+                visible: sidebar.pinnedFirst ? sidebar.showPinned : true
+                implicitHeight: sidebar.pinnedFirst ? pinnedSection.implicitHeight : homeSection.implicitHeight
+
+                // The section's label is home itself: click it to go there.
+                ColumnLayout {
+                    id: homeSection
+                    parent: sidebar.pinnedFirst ? secondSectionSlot : firstSectionSlot
+                    width: parent ? parent.width : 0
+                    spacing: column.spacing
+
+                    SectionLabel {
+                        Layout.topMargin: sidebar.pinnedFirst && sidebar.showPinned ? 21 : 0
+                        text: qsTr("Home")
+                        color: sidebar.target.path === places.home ? theme.accent
+                             : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
+                        Accessible.role: Accessible.Button
+                        HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: sidebar.go(places.home) }
+                    }
+                    Repeater {
+                        id: homeRows
+                        model: places.places
+                        PlaceRow {
+                            id: homeRow
+                            required property var modelData
+                            required property int index
+                            rowIndex: sidebar.homeAt + index
+                            dropPath: modelData.path
+                            text: modelData.name
+                            glyph: modelData.icon
+                            active: sidebar.activePath === modelData.path
+                            onClicked: sidebar.go(modelData.path)
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
+                            }
+                        }
                     }
                 }
             }
 
-            // Pinned folders from anywhere, kept in Folio's bookmarks. While a
-            // folder is dragged over the sidebar, the section shows (even
-            // empty) as the place to drop it.
-            SectionLabel { text: qsTr("Pinned"); visible: places.pinned.length > 0 || sidebar.dragging }
-            Repeater {
-                id: pinRows
-                model: places.pinned
-                PlaceRow {
-                    id: pinRow
-                    required property var modelData
-                    required property int index
-                    rowIndex: sidebar.pinnedAt + index
-                    dropPath: modelData.path
-                    text: modelData.name
-                    glyph: modelData.icon
-                    active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
-                    dismissText: qsTr("Unpin")
-                    onDismissed: places.unpin(pinRow.modelData.path)
+            Item {
+                id: secondSectionSlot
+                Layout.fillWidth: true
+                visible: sidebar.pinnedFirst ? true : sidebar.showPinned
+                implicitHeight: sidebar.pinnedFirst ? homeSection.implicitHeight : pinnedSection.implicitHeight
 
-                    readonly property Item pinOver: pinDrag.active ? sidebar.pinAt(pinDrag.centroid.scenePosition) : null
-                    opacity: pinDrag.active ? 0.5 : 1
-                    DragHandler {
-                        id: pinDrag
-                        enabled: places.pinned.length > 1
-                        target: null
-                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                        cursorShape: Qt.ClosedHandCursor
-                        onActiveChanged: sidebar.draggedPin = active ? pinRow : null
-                        onGrabChanged: (transition, point) => {
-                            if (transition !== PointerDevice.UngrabExclusive)
-                                return
-                            const destination = sidebar.pinAt(point.scenePosition)
-                            // Reordering replaces the rows after the grab is released.
-                            if (destination && destination !== pinRow)
-                                Qt.callLater(sidebar.movePin, pinRow.modelData.path, destination.modelData.path)
+                // Pinned folders from anywhere, kept in Folio's bookmarks. While a
+                // folder is dragged over the sidebar, the section shows (even
+                // empty) as the place to drop it.
+                ColumnLayout {
+                    id: pinnedSection
+                    parent: sidebar.pinnedFirst ? firstSectionSlot : secondSectionSlot
+                    width: parent ? parent.width : 0
+                    visible: sidebar.showPinned
+                    spacing: column.spacing
+
+                    SectionLabel {
+                        Layout.topMargin: sidebar.pinnedFirst ? 0 : 21
+                        text: qsTr("Pinned")
+                    }
+                    Repeater {
+                        id: pinRows
+                        model: places.pinned
+                        PlaceRow {
+                            id: pinRow
+                            required property var modelData
+                            required property int index
+                            rowIndex: sidebar.pinnedAt + index
+                            dropPath: modelData.path
+                            text: modelData.name
+                            glyph: modelData.icon
+                            active: sidebar.activePath === modelData.path
+                            onClicked: sidebar.go(modelData.path)
+                            dismissText: qsTr("Unpin")
+                            onDismissed: places.unpin(pinRow.modelData.path)
+
+                            readonly property Item pinOver: pinDrag.active ? sidebar.pinAt(pinDrag.centroid.scenePosition) : null
+                            opacity: pinDrag.active ? 0.5 : 1
+                            DragHandler {
+                                id: pinDrag
+                                enabled: places.pinned.length > 1
+                                target: null
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                cursorShape: Qt.ClosedHandCursor
+                                onActiveChanged: sidebar.draggedPin = active ? pinRow : null
+                                onGrabChanged: (transition, point) => {
+                                    if (transition !== PointerDevice.UngrabExclusive)
+                                        return
+                                    const destination = sidebar.pinAt(point.scenePosition)
+                                    // Reordering replaces the rows after the grab is released.
+                                    if (destination && destination !== pinRow)
+                                        Qt.callLater(sidebar.movePin, pinRow.modelData.path, destination.modelData.path)
+                                }
+                            }
+                            Rectangle {
+                                visible: sidebar.draggedPin !== null && sidebar.draggedPin !== pinRow
+                                         && sidebar.draggedPin.pinOver === pinRow
+                                width: parent.width
+                                height: 2
+                                y: visible && sidebar.draggedPin.index < pinRow.index ? parent.height - height : 0
+                                color: theme.accent
+                            }
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
+                            }
                         }
                     }
                     Rectangle {
-                        visible: sidebar.draggedPin !== null && sidebar.draggedPin !== pinRow
-                                 && sidebar.draggedPin.pinOver === pinRow
-                        width: parent.width
-                        height: 2
-                        y: visible && sidebar.draggedPin.index < pinRow.index ? parent.height - height : 0
-                        color: theme.accent
-                    }
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
-                    }
-                }
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: Math.max(34, Math.round(28 * theme.textScale), Math.ceil(dropPinLabel.implicitHeight) + 10)
-                visible: sidebar.dragging
-                color: Qt.alpha(theme.accent, pinDrop.containsDrag ? 0.22 : 0.08)
-                border.width: pinDrop.containsDrag ? 2 : 1
-                border.color: theme.accent
-                radius: Math.min(4, theme.radius)
-                FolioText {
-                    id: dropPinLabel
-                    anchors.centerIn: parent
-                    text: qsTr("Drop to pin")
-                    color: theme.accent
-                    size: 12
-                }
-                DropArea {
-                    id: pinDrop
-                    anchors.fill: parent
-                    keys: ["text/uri-list"]
-                    onDropped: (drop) => {
-                        for (const path of fileOps.localPaths(drop.urls)) {
-                            const problem = places.pin(path)
-                            if (problem.length > 0)
-                                sidebar.target.showMessage(problem)
+                        Layout.fillWidth: true
+                        implicitHeight: Math.max(34, Math.round(28 * theme.textScale), Math.ceil(dropPinLabel.implicitHeight) + 10)
+                        visible: sidebar.dragging
+                        color: Qt.alpha(theme.accent, pinDrop.containsDrag ? 0.22 : 0.08)
+                        border.width: pinDrop.containsDrag ? 2 : 1
+                        border.color: theme.accent
+                        radius: Math.min(4, theme.radius)
+                        FolioText {
+                            id: dropPinLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Drop to pin")
+                            color: theme.accent
+                            size: 12
                         }
-                        drop.accept(drop.supportedActions & Qt.LinkAction ? Qt.LinkAction : drop.proposedAction)
+                        DropArea {
+                            id: pinDrop
+                            anchors.fill: parent
+                            keys: ["text/uri-list"]
+                            onDropped: (drop) => {
+                                for (const path of fileOps.localPaths(drop.urls)) {
+                                    const problem = places.pin(path)
+                                    if (problem.length > 0)
+                                        sidebar.target.showMessage(problem)
+                                }
+                                drop.accept(drop.supportedActions & Qt.LinkAction ? Qt.LinkAction : drop.proposedAction)
+                            }
+                        }
                     }
                 }
             }
