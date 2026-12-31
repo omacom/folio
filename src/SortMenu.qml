@@ -15,7 +15,7 @@ FolioMenu {
         delegate: FolioMenuItem {
             required property var modelData
             text: modelData.label
-            checked: menu.target.folder.sortMode === modelData.mode
+            checked: menu.target.folder.sortMode === modelData.mode || menu.target.folder.sortMode === modelData.reverse
             onTriggered: menu.target.chooseSort(modelData.mode)
         }
         onObjectAdded: (index, object) => menu.insertItem(index, object)
