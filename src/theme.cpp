@@ -407,16 +407,19 @@ qreal Theme::effectiveTextScale(qreal fixedPoints) const {
 
 void Theme::readSystemFont(bool reloadConfig) {
     const QFont fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    // A size-only update keeps the family last resolved: the configuration
-    // Qt started with may predate a fonts.conf change resolved since.
-    QString family = !reloadConfig && fixed.family() == m_requestedFamily ? m_resolvedFamily : QString();
+    static const QString alias = QStringLiteral("monospace");
+    QString family;
+    if (!reloadConfig && !m_resolvedFamily.isEmpty() && m_requestedFamily == alias)
+        family = m_resolvedFamily;
     if (family.isEmpty() && !reloadConfig) {
         if (FcConfig *current = FcConfigGetCurrent())
-            family = matchFamily(current, fixed.family());
+            family = matchFamily(current, alias);
     }
     if (family.isEmpty())
-        family = resolveFamily(fixed.family());
-    m_requestedFamily = fixed.family();
+        family = resolveFamily(alias);
+    if (family.isEmpty())
+        family = alias;
+    m_requestedFamily = alias;
     m_resolvedFamily = family;
     const qreal scale = effectiveTextScale(fixed.pointSizeF());
     QFont font(family);
