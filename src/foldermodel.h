@@ -34,6 +34,9 @@ class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     // Set, the folder lists what matches it here and in every folder below.
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
+    // Whether the query is of the whole computer (every drive, hidden
+    // folders too) rather than of this folder and below.
+    Q_PROPERTY(bool everywhere READ everywhere NOTIFY queryChanged)
     // Set, the folder lists only its own items whose names contain it
     // (ignoring case), as typed over the view. Unlike a query it looks no
     // deeper and reads nothing again: it narrows what's already listed.
@@ -105,7 +108,11 @@ public:
     // Goes to `path` already in `sort` and `foldersFirst`, listing it once.
     void setPath(const QString &path, const QString &sort, bool foldersFirst);
     QString query() const { return m_query; }
-    void setQuery(const QString &query);
+    void setQuery(const QString &query) { setSearch(query, false); }
+    bool everywhere() const { return m_everywhere; }
+    // Lists what matches `query` on the whole computer, until the query is
+    // cleared or another folder is opened. An empty one ends the search.
+    Q_INVOKABLE void searchEverywhere(const QString &query) { setSearch(query, true); }
     QString narrow() const { return m_narrow; }
     void setNarrow(const QString &narrow);
     // Whether a key's text starts narrowing: one letter or digit, in any
@@ -239,6 +246,23 @@ public:
                                  const std::function<void(const QVector<Entry> &)> &found = {},
                                  bool foldersFirst = false);
 
+    // Where a search of the whole computer looks: `first` (the home folder and
+    // the mounted drives) without hidden files, so what's yours is found
+    // before the limit is reached, then everything under `all`.
+    struct Roots {
+        QStringList first;
+        QStringList all;
+    };
+    static Roots everyRoot();
+    // As search(), but of all of `roots`, and named by full path. It asks fd,
+    // which reads folders in parallel; without fd, or if it fails to start,
+    // `error` says so.
+    static QVector<Entry> searchRoots(const Roots &roots, const QString &query, const QString &sort, QString *error = nullptr,
+                                      const std::function<bool()> &stop = {}, int limit = 1000,
+                                      const QLocale &locale = QLocale(), const QStringList &filter = {},
+                                      const std::function<void(const QVector<Entry> &)> &found = {},
+                                      bool foldersFirst = false);
+
 signals:
     void pathChanged();
     void countChanged();
@@ -259,6 +283,7 @@ signals:
     void expandFailed(const QString &message);
 
 private:
+    void setSearch(const QString &query, bool everywhere);
     void setLoading(bool loading);
     void loadPath();
     // A search of the folder and below, its matches shown as they're found.
@@ -302,6 +327,7 @@ private:
     QString m_sort = "name";
     bool m_foldersFirst = false;
     QString m_query;
+    bool m_everywhere = false;
     QString m_narrow;
     // Everything listed, while `m_narrow` shows only part of it.
     QVector<Entry> m_listed;

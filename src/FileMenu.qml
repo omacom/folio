@@ -134,6 +134,19 @@ FolioMenu {
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
     }
+    // A search finds things in other folders: this goes to the one it's in.
+    FolioMenuItem {
+        shown: fileMenu.forItem && fileMenu.forFiles && !fileMenu.trashView && backend.folder.query.length > 0
+        text: qsTr("Show in Folder")
+        onTriggered: {
+            const path = fileMenu.target.path
+            // Hidden, it wouldn't be in its folder's listing.
+            if (path.slice(path.lastIndexOf("/") + 1).startsWith("."))
+                backend.folder.showHidden = true
+            backend.folder.query = ""
+            backend.showItem(path)
+        }
+    }
     // Every app that says it can open this type, the default first.
     FolioMenu {
         id: openWithMenu

@@ -25,6 +25,7 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Ctrl+L | Type a path |
 | Type a name | Show only what matches here |
 | / | Search here and below |
+| Ctrl+Shift+F | Search the whole computer |
 | Ctrl+C / X / V | Copy, cut, paste |
 | F2, Delete | Rename, move to the trash |
 | Ctrl+Shift+N | New folder |

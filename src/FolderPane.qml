@@ -249,6 +249,7 @@ FocusScope {
         }
     }
     Shortcut { sequence: "/"; enabled: pane.paneKeys && backend.path !== "recent:"; onActivated: pathBar.search() }
+    Shortcut { sequence: "Ctrl+Shift+F"; enabled: pane.viewKeys; onActivated: pathBar.searchEverywhere() }
     // The right-click menu from the keyboard, beside the selected item.
     function showKeyFileMenu(openedWithShift) {
         const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
