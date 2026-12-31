@@ -137,9 +137,11 @@ public:
     // The path as it's shown for editing (~ for home), going to a typed
     // path (a folder, or a file to select in its folder; ~ works; or a
     // server's address, connecting to it), and completing the last part of
-    // one to a folder name.
+    // one to a folder name. A relative path is taken from `from` when
+    // given (a file chooser's folder picked to save in), else from the
+    // folder shown.
     Q_INVOKABLE QString typedPath() const;
-    Q_INVOKABLE bool goTyped(const QString &text);
+    Q_INVOKABLE bool goTyped(const QString &text, const QString &from = {});
     Q_INVOKABLE QString completePath(const QString &text) const;
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.

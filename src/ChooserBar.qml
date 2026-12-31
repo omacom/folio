@@ -29,7 +29,18 @@ Item {
     function picked() {
         if (!pane || pane.loadedPath !== pane.paneBackend.folder.path)
             return []
+        // Saving reads only a folder selected in the columns, which shows
+        // its contents beside it as if gone into; a cursor passing over a
+        // folder, or a row picked in the list or grid, still saves in the
+        // folder shown.
+        if (naming || chooser.mode === "saveFiles")
+            return pane.viewMode === "columns" ? pane.paneBackend.folder.selectedPaths() : []
         return chooser.mode === "directory" ? pane.paneBackend.folder.selectedPaths() : pane.selectedPaths()
+    }
+    // Where a save goes: the one folder picked, or the folder shown.
+    function saveFolder(items) {
+        const folders = items.length === 1 ? chooser.folders(items) : []
+        return folders.length === 1 ? folders[0] : pane.paneBackend.path
     }
 
     function answer(items) {
@@ -44,15 +55,17 @@ Item {
             // into, and a folder picked to open is opened.
             if (naming && nameField.text.trim().length > 0) {
                 // Read the way answer() reads it: a bare name exactly as
-                // typed, and only a path the way the path bar does.
+                // typed, and only a path the way the path bar does, both
+                // from the folder the save would go into.
                 const name = nameField.text
-                const here = backend.path + "/" + name
+                const into = saveFolder(items)
+                const here = into + "/" + name
                 if (!name.includes("/") && !name.startsWith("~")) {
                     if (chooser.folders([here]).length > 0) {
                         backend.navigate(here)
                         nameField.text = ""
                     }
-                } else if (backend.goTyped(name)) {
+                } else if (backend.goTyped(name, into)) {
                     nameField.text = ""
                 }
             } else if (pane.current.isDir) {
