@@ -1,4 +1,5 @@
 #include "plugins.h"
+#include "backend.h"
 #include "mounter.h"
 #include "translator.h"
 
@@ -1071,6 +1072,7 @@ QStringList Plugins::opened(const QString &plugin) const {
 
 void Plugins::writeOpened(const QString &plugin, const QStringList &ids) {
     QSettings settings(m_settingsFile, QSettings::IniFormat);
+    Backend::preserveHiddenPatterns(settings);
     // Rewritten whole, so a shorter list leaves none of the old entries.
     settings.remove("opened/" + plugin);
     settings.beginWriteArray("opened/" + plugin, ids.size());
@@ -1109,6 +1111,7 @@ void Plugins::migrate() {
     QSettings settings(m_settingsFile, QSettings::IniFormat);
     if (!settings.contains("opened-machines/size"))
         return;
+    Backend::preserveHiddenPatterns(settings);
     QStringList hosts;
     const int count = settings.beginReadArray("opened-machines");
     for (int i = 0; i < count; ++i) {

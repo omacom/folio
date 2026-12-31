@@ -16,6 +16,7 @@
 #include <memory>
 #include <vector>
 
+#include "backend.h"
 #include "chooser.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
@@ -251,7 +252,7 @@ static int preview(QGuiApplication &app) {
     theme.followSystemFont();
     Thumbnails thumbnails;
     Previewer previewer;
-    previewer.start(path, showHidden, sort, foldersFirst);
+    previewer.start(path, showHidden, sort, foldersFirst, Backend::hiddenPatternsDefault());
     if (follow)
         previewer.connectToFolio();
 

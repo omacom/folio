@@ -111,7 +111,8 @@ static QCache<QString, QVector<FolderModel::Entry>> &recentListings() {
 // The language is part of it: names sort by its alphabet.
 QString FolderModel::cacheKey() const {
     return m_path + '\n' + (m_showHidden ? "h" : "") + '\n' + m_sort + '\n' + (m_foldersFirst ? "f" : "") + '\n'
-           + QLocale().name() + '\n' + m_filter.join('\n');
+           + QLocale().name() + '\n' + QString::number(m_hiddenPatterns.size()) + '\n'
+           + m_hiddenPatterns.join(QLatin1Char('\0')) + '\n' + m_filter.join('\n');
 }
 
 void FolderModel::remember() {
@@ -224,8 +225,23 @@ void FolderModel::setShowHidden(bool show) {
         return;
     m_showHidden = show;
     emit showHiddenChanged();
-    if (!m_parsing)
+    if (!m_parsing) {
+        if (!m_path.isEmpty())
+            m_recountAll = true;
         reload();
+    }
+}
+
+void FolderModel::setHiddenPatterns(const QStringList &patterns) {
+    if (patterns == m_hiddenPatterns)
+        return;
+    m_hiddenPatterns = patterns;
+    emit hiddenPatternsChanged();
+    if (!m_parsing) {
+        if (!m_path.isEmpty())
+            m_recountAll = true;
+        reload();
+    }
 }
 
 void FolderModel::setSortMode(const QString &sort) {
@@ -247,6 +263,11 @@ void FolderModel::setFoldersFirst(bool foldersFirst) {
 }
 
 void FolderModel::setPath(const QString &path, const QString &sort, bool foldersFirst) {
+    setPath(path, sort, foldersFirst, m_hiddenPatterns);
+}
+
+void FolderModel::setPath(const QString &path, const QString &sort, bool foldersFirst,
+                          const QStringList &hiddenPatterns) {
     const bool resort = sort != m_sort && sortModes().contains(sort);
     if (resort) {
         m_sort = sort;
@@ -257,11 +278,19 @@ void FolderModel::setPath(const QString &path, const QString &sort, bool folders
         m_foldersFirst = foldersFirst;
         emit foldersFirstChanged();
     }
+    const bool patternsChanged = hiddenPatterns != m_hiddenPatterns;
+    if (patternsChanged) {
+        m_hiddenPatterns = hiddenPatterns;
+        emit hiddenPatternsChanged();
+    }
     const QString clean = path.isEmpty() || isView(path) ? path : QDir::cleanPath(path);
-    if (clean != m_path)
+    if (clean != m_path) {
         setPath(clean);
-    else if ((resort || groupChanged) && !m_parsing)
+    } else if ((resort || groupChanged || patternsChanged) && !m_parsing) {
+        if (patternsChanged && !m_path.isEmpty())
+            m_recountAll = true;
         reload();
+    }
 }
 
 void FolderModel::setQuery(const QString &query) {
@@ -438,6 +467,29 @@ void FolderModel::loadPath() {
 }
 
 namespace {
+
+// Pre-compiled filename globs for hiddenPatterns so filtering a listing,
+// search, or folder count compiles each wildcard once.
+struct CompiledHiddenPatterns {
+    QList<QRegularExpression> regexes;
+
+    explicit CompiledHiddenPatterns(const QStringList &patterns) {
+        regexes.reserve(patterns.size());
+        for (const QString &pattern : patterns) {
+            if (!pattern.isEmpty())
+                regexes.push_back(QRegularExpression::fromWildcard(pattern, Qt::CaseSensitive));
+        }
+    }
+
+    bool isEmpty() const { return regexes.isEmpty(); }
+
+    bool matches(QStringView name) const {
+        for (const QRegularExpression &re : regexes)
+            if (re.matchView(name).hasMatch())
+                return true;
+        return false;
+    }
+};
 
 // Pre-compiled representation of a file chooser filter so filtering a folder
 // of thousands of files compiles each glob once and checks MIME inheritance
@@ -689,6 +741,22 @@ bool FolderModel::isInvalidLinkKind(const QString &kind) {
     return kind == QLatin1String("broken")
         || kind == QLatin1String("loop")
         || kind == QLatin1String("unreadable");
+}
+
+bool FolderModel::isHiddenName(const QString &name, const QStringList &hiddenPatterns) {
+    if (name.isEmpty())
+        return false;
+    if (name.startsWith(QLatin1Char('.')))
+        return true;
+    if (hiddenPatterns.isEmpty())
+        return false;
+    thread_local QStringList lastPatterns;
+    thread_local std::optional<CompiledHiddenPatterns> compiled;
+    if (!compiled || lastPatterns != hiddenPatterns) {
+        lastPatterns = hiddenPatterns;
+        compiled.emplace(hiddenPatterns);
+    }
+    return compiled->matches(name);
 }
 
 bool FolderModel::fits(const QStringList &filter, const Entry &entry) {
@@ -968,10 +1036,11 @@ QString FolderModel::typeName(const QString &mime) {
 
 QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidden, const QString &sort,
                                               QString *error, const std::function<bool()> &stop,
-                                              const QLocale &locale, bool foldersFirst) {
+                                              const QLocale &locale, bool foldersFirst,
+                                              const QStringList &hiddenPatterns) {
     if (path == recentPath()) {
         // Recents are always most recently used first; that's what they're for.
-        return listRecent(recentFile(), showHidden, 200, stop);
+        return listRecent(recentFile(), showHidden, 200, stop, hiddenPatterns);
     }
     QVector<Entry> entries;
     const QString absPath = QFileInfo(path).absoluteFilePath();
@@ -988,6 +1057,7 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
 
     const int dfd = ::dirfd(dir);
     const QString prefix = absPath.endsWith(QLatin1Char('/')) ? absPath : absPath + QLatin1Char('/');
+    const CompiledHiddenPatterns hidden(showHidden ? QStringList{} : hiddenPatterns);
     // Extension-only matching: reading every file's header would make large
     // folders and network mounts crawl.
     QMimeDatabase mimes;
@@ -1001,6 +1071,8 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
         }
         const QString name = exactFilename(raw);
         if (name.isNull())
+            continue;
+        if (!showHidden && !hidden.isEmpty() && hidden.matches(name))
             continue;
         struct stat st;
         int linkError = 0;
@@ -1019,7 +1091,7 @@ bool FolderModel::isTrash(const QString &path) {
 QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs, const QString &query, bool showHidden,
                                                    const QString &sort, const std::function<bool()> &stop,
                                                    int limit, const QLocale &locale, const QStringList &filter,
-                                                   bool foldersFirst) {
+                                                   bool foldersFirst, const QStringList &hiddenPatterns) {
     // A search's limit is for every trash together, and a listing left
     // behind stops before it reads another drive.
     QVector<Entry> entries;
@@ -1028,8 +1100,8 @@ QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs,
             return {};
         if (!query.isEmpty() && entries.size() >= limit)
             break;
-        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst)
-                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
+        entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst, hiddenPatterns)
+                                   : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst, hiddenPatterns);
     }
     sortEntries(entries, sort, locale, foldersFirst);
     return entries;
@@ -1114,7 +1186,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                                                 const QString &sort, const std::function<bool()> &stop,
                                                 int limit, const QLocale &locale, const QStringList &filter,
                                                 const std::function<void(const QVector<Entry> &)> &found,
-                                                bool foldersFirst) {
+                                                bool foldersFirst, const QStringList &hiddenPatterns) {
     QVector<Entry> entries;
     // What's been found since `found` was last told.
     qsizetype told = 0;
@@ -1133,6 +1205,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         return entries;
     const SearchFilter wanted(query);
     const CompiledFilter compiledFilter(filter);
+    const CompiledHiddenPatterns hidden(showHidden ? QStringList{} : hiddenPatterns);
 
     // Breadth first, so what's near comes before what's deep when there are
     // more matches than the limit.
@@ -1163,6 +1236,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
             const bool definitelyNonDir = dtype != DT_DIR && dtype != DT_LNK && dtype != DT_UNKNOWN;
             const QString name = exactFilename(raw);
             if (name.isNull())
+                continue;
+            if (!showHidden && !hidden.isEmpty() && hidden.matches(name))
                 continue;
 
             // Check name match before stating, when we know it's not a dir (or no ext: filter).
@@ -1561,7 +1636,8 @@ static QThreadPool &recentWriterPool() {
 // Recents are stored in Folio's own XBEL file. On first use, existing
 // desktop history is imported without changing its source.
 QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool showHidden, int limit,
-                                                    const std::function<bool()> &stop) {
+                                                    const std::function<bool()> &stop,
+                                                    const QStringList &hiddenPatterns) {
     // Adopt the desktop's existing history once, then keep Folio's history
     // independent. The source remains untouched for other applications.
     QString source = xbel;
@@ -1577,6 +1653,7 @@ QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool sh
             source = desktopRecentFile();
     }
     const QVector<RecentBookmark> bookmarks = readRecentBookmarks(source);
+    const CompiledHiddenPatterns hidden(showHidden ? QStringList{} : hiddenPatterns);
 
     QVector<Entry> entries;
     QSet<QString> seen;
@@ -1586,7 +1663,9 @@ QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool sh
         if (stop && stop())
             break;
         const QFileInfo info(bookmark.path);
-        if (seen.contains(bookmark.path) || !info.exists() || (!showHidden && info.fileName().startsWith('.')))
+        const QString name = info.fileName();
+        if (seen.contains(bookmark.path) || !info.exists()
+            || (!showHidden && (name.startsWith(QLatin1Char('.')) || (!hidden.isEmpty() && hidden.matches(name)))))
             continue;
         seen.insert(bookmark.path);
         entries.push_back(entryFor(info, mimes));
@@ -1850,13 +1929,14 @@ void FolderModel::clearRecentAsync(QObject *context, const std::function<void(bo
     watcher->setFuture(future);
 }
 
-void FolderModel::summarize(Entry &entry, bool showHidden) {
+void FolderModel::summarize(Entry &entry, bool showHidden, const QStringList &hiddenPatterns) {
     entry.itemCount = -1;
     entry.peek.clear();
     DIR *dir = ::opendir(QFile::encodeName(entry.path).constData());
     if (!dir)
         return;
 
+    const CompiledHiddenPatterns hidden(showHidden ? QStringList{} : hiddenPatterns);
     static const QSet<QString> pictures{QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("png"),
                                         QStringLiteral("webp"), QStringLiteral("gif"), QStringLiteral("heic"),
                                         QStringLiteral("avif"), QStringLiteral("jxl")};
@@ -1876,8 +1956,16 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
             break;
         }
         const char *raw = ent->d_name;
-        if (skipDotEntry(raw, showHidden) || !isExactFilename(raw))
+        if (skipDotEntry(raw, showHidden))
             continue;
+        QString name;
+        if (!showHidden && !hidden.isEmpty()) {
+            name = exactFilename(raw);
+            if (name.isNull() || hidden.matches(name))
+                continue;
+        } else if (!isExactFilename(raw)) {
+            continue;
+        }
         ++count;
         const char *dot = std::strrchr(raw, '.');
         if (!dot || dot[1] == '\0')
@@ -1885,7 +1973,8 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
         const QString ext = QString::fromLatin1(dot + 1).toLower();
         if (!pictures.contains(ext))
             continue;
-        const QString name = exactFilename(raw);
+        if (name.isNull())
+            name = exactFilename(raw);
         if (found == 0) {
             best[0] = name;
             found = 1;
@@ -1912,7 +2001,8 @@ void FolderModel::summarize(Entry &entry, bool showHidden) {
         entry.peek << prefix + best[i];
 }
 
-static int itemCountBounded(const QString &folder, bool showHidden, const std::function<bool()> &stop, int limit) {
+static int itemCountBounded(const QString &folder, bool showHidden, const std::function<bool()> &stop, int limit,
+                            const CompiledHiddenPatterns &hidden) {
     DIR *dir = ::opendir(QFile::encodeName(folder).constData());
     if (!dir)
         return -1;
@@ -1937,13 +2027,20 @@ static int itemCountBounded(const QString &folder, bool showHidden, const std::f
             ::closedir(dir);
             return -2;
         }
-        if (isExactFilename(raw))
+        if (!showHidden && !hidden.isEmpty()) {
+            const QString name = exactFilename(raw);
+            if (!name.isNull() && !hidden.matches(name))
+                ++count;
+        } else if (isExactFilename(raw)) {
             ++count;
+        }
     }
 }
 
-int FolderModel::itemCount(const QString &folder, bool showHidden, const std::function<bool()> &stop) {
-    return itemCountBounded(folder, showHidden, stop, 0);
+int FolderModel::itemCount(const QString &folder, bool showHidden, const std::function<bool()> &stop,
+                           const QStringList &hiddenPatterns) {
+    return itemCountBounded(folder, showHidden, stop, 0,
+                            CompiledHiddenPatterns(showHidden ? QStringList{} : hiddenPatterns));
 }
 
 void FolderModel::reload() {
@@ -1957,6 +2054,7 @@ void FolderModel::reload() {
 
     const QString path = m_path;
     const bool showHidden = m_showHidden;
+    const QStringList hiddenPatterns = m_hiddenPatterns;
     const QString sort = m_sort;
     const bool foldersFirst = m_foldersFirst;
     const QString query = m_query;
@@ -2008,16 +2106,16 @@ void FolderModel::reload() {
         countFolders(generation, std::exchange(m_recountAll, false));
     });
     const QString recentXbel = path == recentPath() ? recentFile() : QString();
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, recentXbel, showHidden, sort, foldersFirst, query, items, filter, expanded, latest, generation, locale] {
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, recentXbel, showHidden, hiddenPatterns, sort, foldersFirst, query, items, filter, expanded, latest, generation, locale] {
         QString error;
         const auto overtaken = [&] { return *latest != generation; };
         // Finding the drives' trash looks over every mount, so it's done here,
         // off the window's thread.
         const QStringList trashDirs = isTrash(path) ? FileOps::trashDirs() : QStringList();
         auto entries = isPluginView(path) ? listItems(items, query)
-                     : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter, foldersFirst)
-                     : path == recentPath() ? listRecent(recentXbel, showHidden, 200, overtaken)
-                     : list(path, showHidden, sort, &error, overtaken, locale, foldersFirst);
+                     : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter, foldersFirst, hiddenPatterns)
+                     : path == recentPath() ? listRecent(recentXbel, showHidden, 200, overtaken, hiddenPatterns)
+                     : list(path, showHidden, sort, &error, overtaken, locale, foldersFirst, hiddenPatterns);
         const CompiledFilter compiledFilter(filter);
         if (!isPluginView(path) && !compiledFilter.empty)
             entries.removeIf([&](const Entry &entry) { return !compiledFilter.matches(entry); });
@@ -2029,7 +2127,7 @@ void FolderModel::reload() {
             if (overtaken())
                 break;
             QString why;
-            auto items = list(folder, showHidden, sort, &why, overtaken, locale, foldersFirst);
+            auto items = list(folder, showHidden, sort, &why, overtaken, locale, foldersFirst, hiddenPatterns);
             if (!why.isEmpty()) {
                 unread.insert(folder, why);
                 continue;
@@ -2082,6 +2180,7 @@ void FolderModel::countFolders(quint64 generation, bool again) {
     }
 
     const bool showHidden = m_showHidden;
+    const QStringList hiddenPatterns = m_hiddenPatterns;
     m_recountAll = full;
     const quint64 countGeneration = ++m_countGeneration;
     *m_latestCount = countGeneration;
@@ -2132,10 +2231,11 @@ void FolderModel::countFolders(quint64 generation, bool again) {
     });
     const auto latest = m_latest;
     const auto latestCount = m_latestCount;
-    watcher->setFuture(QtConcurrent::run([folders, showHidden, latest, generation, latestCount, countGeneration](QPromise<QVector<FolderRef>> &promise) mutable {
+    watcher->setFuture(QtConcurrent::run([folders, showHidden, hiddenPatterns, latest, generation, latestCount, countGeneration](QPromise<QVector<FolderRef>> &promise) mutable {
         // Overtaken (another folder, a re-read, or a newer count), the counts
         // would be thrown away, so it stops instead of listing every subfolder.
         const auto overtaken = [&] { return *latest != generation || *latestCount != countGeneration; };
+        const CompiledHiddenPatterns hidden(showHidden ? QStringList{} : hiddenPatterns);
         constexpr int fastPassLimit = 1024;
         QVector<FolderRef> batch;
         QVector<FolderRef> large;
@@ -2147,7 +2247,7 @@ void FolderModel::countFolders(quint64 generation, bool again) {
         for (auto &folder : folders) {
             if (overtaken())
                 return;
-            const int c = itemCountBounded(folder.path, showHidden, overtaken, fastPassLimit);
+            const int c = itemCountBounded(folder.path, showHidden, overtaken, fastPassLimit, hidden);
             if (overtaken())
                 return;
             if (c == -1)
@@ -2170,7 +2270,7 @@ void FolderModel::countFolders(quint64 generation, bool again) {
         for (auto &folder : large) {
             if (overtaken())
                 return;
-            const int c = itemCount(folder.path, showHidden, overtaken);
+            const int c = itemCountBounded(folder.path, showHidden, overtaken, 0, hidden);
             if (overtaken())
                 return;
             if (c < 0)
@@ -2322,6 +2422,7 @@ int FolderModel::indexOf(const QString &name) const {
 void FolderModel::searchHere(quint64 generation) {
     const QString path = m_path, query = m_query, sort = m_sort;
     const bool showHidden = m_showHidden;
+    const QStringList hiddenPatterns = m_hiddenPatterns;
     const bool foldersFirst = m_foldersFirst;
     const QStringList filter = m_filter;
     const QLocale locale;
@@ -2366,9 +2467,9 @@ void FolderModel::searchHere(quint64 generation) {
         emit loaded();
         countFolders(generation, std::exchange(m_recountAll, false));
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, query, showHidden, hiddenPatterns, sort, foldersFirst, filter, locale, latest, generation](QPromise<QVector<Entry>> &promise) {
         search(path, query, showHidden, sort, [&] { return *latest != generation; }, 1000, locale, filter,
-               [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst);
+               [&](const QVector<Entry> &found) { promise.addResult(found); }, foldersFirst, hiddenPatterns);
     }));
 }
 
@@ -2477,6 +2578,7 @@ void FolderModel::setExpanded(int row, bool expanded) {
     m_opening.insert(folder, opening);
     const quint64 generation = m_generation;
     const bool showHidden = m_showHidden;
+    const QStringList hiddenPatterns = m_hiddenPatterns;
     const QString sort = m_sort;
     const bool foldersFirst = m_foldersFirst;
     const QStringList filter = m_filter;
@@ -2526,9 +2628,9 @@ void FolderModel::setExpanded(int row, bool expanded) {
         if (!m_loading)
             countFolders(generation);
     });
-    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, sort, foldersFirst, filter, latest, generation, locale] {
+    watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [folder, showHidden, hiddenPatterns, sort, foldersFirst, filter, latest, generation, locale] {
         QString error;
-        auto items = list(folder, showHidden, sort, &error, [&] { return *latest != generation; }, locale, foldersFirst);
+        auto items = list(folder, showHidden, sort, &error, [&] { return *latest != generation; }, locale, foldersFirst, hiddenPatterns);
         const CompiledFilter compiledFilter(filter);
         if (!compiledFilter.empty)
             items.removeIf([&](const Entry &entry) { return !compiledFilter.matches(entry); });

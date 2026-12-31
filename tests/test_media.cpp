@@ -3564,6 +3564,38 @@ private slots:
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QCOMPARE(host->property("inTrashCalls").toInt(), 0);
     }
+
+    void previewerRespectsHiddenPatterns()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("album"));
+        write(dir.filePath("paper.tex"), "tex");
+        write(dir.filePath("paper.aux"), "aux");
+        write(dir.filePath("paper.log"), "log");
+        write(dir.filePath("album/a.jpg"), "x");
+        write(dir.filePath("album/draft.aux"), "x");
+
+        // Hidden patterns are excluded from siblings and folder summaries when showHidden is false.
+        Previewer previewer;
+        previewer.start(dir.filePath("paper.tex"), false, "name", false, {"*.aux"});
+        QTRY_COMPARE(previewer.count(), 3); // album, paper.log, paper.tex
+        previewer.show(dir.filePath("album"));
+        QTRY_COMPARE(previewer.item().value("itemCount").toInt(), 1);
+
+        // Live update over stdin updates siblings and folder summary.
+        previewer.receive("hidden-patterns *.aux;*.log");
+        QTRY_COMPARE(previewer.count(), 2); // album, paper.tex
+
+        previewer.receive("hidden-patterns ");
+        QTRY_COMPARE(previewer.count(), 4); // album, paper.aux, paper.log, paper.tex
+        QTRY_COMPARE(previewer.item().value("itemCount").toInt(), 2);
+
+        // With showHidden enabled, pattern-matched files remain visible.
+        Previewer showingAll;
+        showingAll.start(dir.filePath("paper.tex"), true, "name", false, {"*.aux", "*.log"});
+        QTRY_COMPARE(showingAll.count(), 4);
+    }
 };
 
 QTEST_MAIN(MediaTests)

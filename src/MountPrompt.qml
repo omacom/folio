@@ -13,6 +13,9 @@ FolioDialog {
     readonly property var mounter: backend.mounter
     readonly property bool question: mounter.choices.length > 0
     property bool remember: false
+    property bool settingsReady: false
+    onRememberChanged: if (settingsReady && backend && backend.prepareSettingsWrite) backend.prepareSettingsWrite()
+    Component.onDestruction: if (backend && backend.prepareSettingsWrite) backend.prepareSettingsWrite()
 
     Settings {
         category: "connect"
@@ -43,7 +46,12 @@ FolioDialog {
 
     onVisibleChanged: reset()
     // Defensive: initialize even if loaded already visible (no false -> true transition).
-    Component.onCompleted: if (visible) reset()
+    Component.onCompleted: {
+        if (backend && backend.prepareSettingsWrite)
+            backend.prepareSettingsWrite()
+        settingsReady = true
+        if (visible) reset()
+    }
 
     function submit() {
         if (prompt.mounter.canRemember)
