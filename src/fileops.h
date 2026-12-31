@@ -302,6 +302,11 @@ public:
     // Moves one item to the trash; returns where it is there, or empty with
     // `error` saying why, or with no error when it went but can't be found.
     static QString trashOne(const QString &path, QString *error);
+    // Whether the trash takes `path` at all. The spec keeps out what sits on
+    // a mount whose top directory isn't the file system's — a btrfs
+    // subvolume's folder, say — and GIO answers for that; no answer counts
+    // as yes, and the trash then has its say and says why.
+    static bool canTrash(const QString &path);
     // The items in the trash that came from `original`, and of them, which
     // newest isn't among `before`: where GIO just put it.
     static QStringList trashedFrom(const QString &original);
@@ -363,6 +368,9 @@ signals:
     // An item renamed from `from` to `to`, by Rename or by undoing or
     // redoing one, for the sidebar's pins and hidden folders to follow.
     void renamed(const QString &from, const QString &to);
+    // The trash wouldn't take these. The window asks whether they should go
+    // for good instead, the way Files offers Delete where there's no trash.
+    void askDeleteForever(const QStringList &paths);
 
 private:
     void setBusy(const QString &busy);

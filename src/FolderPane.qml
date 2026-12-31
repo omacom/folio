@@ -174,6 +174,18 @@ FocusScope {
                                        : qsTr("%Ln items will be deleted permanently. This can't be undone.", "", paths.length),
                     qsTr("Delete"), () => fileOps.deleteForever(paths))
     }
+    // Where the trash won't take a file (a mount it keeps out of itself, a
+    // btrfs subvolume's folder say), Delete asks for the delete for good
+    // instead of failing, the way Files does.
+    function confirmDeleteNoTrash(paths) {
+        if (paths.length === 0)
+            return
+        const name = paths[0].slice(paths[0].lastIndexOf("/") + 1)
+        openConfirm(qsTr("Delete for good?"),
+                    paths.length === 1 ? qsTr("%1 can't be moved to the trash. Delete it permanently?").arg(name)
+                                       : qsTr("%Ln items can't be moved to the trash. Delete them permanently?", "", paths.length),
+                    qsTr("Delete"), () => fileOps.deleteForever(paths))
+    }
     function emptyTrash() {
         const count = fileOps.trashCount()
         if (count === 0)
@@ -361,6 +373,7 @@ FocusScope {
         // A pinned folder's pin, or a folder hidden from Home, follows it
         // through a rename, and through undoing and redoing one.
         function onRenamed(from, to) { places.renamed(from, to) }
+        function onAskDeleteForever(paths) { pane.confirmDeleteNoTrash(paths) }
         function onDone(folder, name) {
             // Done inside a folder opened in place (the list's tree): its
             // item is found by its whole path, now or once the folder's
