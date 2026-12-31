@@ -2,8 +2,7 @@ import QtQuick
 
 // Rubber-band selection: press on empty space and drag a rectangle over
 // items to select them (with Ctrl or Alt, add them to what's selected). A click
-// on empty space without dragging clears the selection. Lives inside a view's
-// content, so the rectangle scrolls with it.
+// on empty space without dragging clears the selection.
 MouseArea {
     id: band
 
@@ -31,6 +30,10 @@ MouseArea {
         ]
         : null
 
+    // The mouse stays in the viewport. Measure the band from the first row
+    // so its start stays with the files as they scroll out of sight.
+    readonly property real scrollY: view.contentY - view.originY
+    readonly property real pointerY: Math.max(0, Math.min(height, mouseY))
     property point start
     property point end
     property bool active: false
@@ -46,9 +49,9 @@ MouseArea {
         }
     }
 
+    parent: view
+    anchors.fill: parent
     z: -1
-    width: view.width
-    height: Math.max(view.height, view.contentHeight)
     acceptedButtons: Qt.LeftButton
 
     function hit(a, b) {
@@ -58,15 +61,15 @@ MouseArea {
     onPressed: (mouse) => {
         // Presses on an item belong to the item (select, drag it away);
         // the padding around a tile is empty space.
-        const i = view.indexAt(mouse.x, mouse.y)
-        if (i >= 0 && hit(rectOf(i), Qt.rect(mouse.x, mouse.y, 0, 0))) {
+        const i = view.indexAt(mouse.x + view.contentX, mouse.y + view.contentY)
+        if (i >= 0 && hit(rectOf(i), Qt.rect(mouse.x, mouse.y + scrollY, 0, 0))) {
             mouse.accepted = false
             return
         }
         if (ownsSelection)
             view.forceActiveFocus()
         active = true
-        start = Qt.point(mouse.x, mouse.y)
+        start = Qt.point(mouse.x, mouse.y + scrollY)
         end = start
         dragging = false
         adding = (mouse.modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
@@ -76,13 +79,16 @@ MouseArea {
                 if (folder.isSelected(i))
                     before.push(i)
     }
-    onPositionChanged: (mouse) => {
+    onPositionChanged: updateSelection()
+    onScrollYChanged: if (dragging) updateSelection()
+
+    function updateSelection() {
         if (!active)
             return
-        end = Qt.point(mouse.x, mouse.y)
-        if (!dragging && Math.abs(end.x - start.x) + Math.abs(end.y - start.y) < 6)
+        if (!dragging && Math.abs(mouseX - start.x) + Math.abs(mouseY + scrollY - start.y) < 6)
             return
         dragging = true
+        end = Qt.point(mouseX, pointerY + scrollY)
         const area = Qt.rect(Math.min(start.x, end.x), Math.min(start.y, end.y),
                              Math.abs(end.x - start.x), Math.abs(end.y - start.y))
         const rows = before.slice()
@@ -95,14 +101,32 @@ MouseArea {
             if (hit(rectOf(i), area))
                 rows.push(i)
         folder.selectRows(rows)
-        // Dragging past the top or bottom edge scrolls.
-        const onScreen = mouse.y - view.contentY
-        const maxScroll = Math.max(0, view.contentHeight - view.height)
-        if (onScreen > view.height - 24)
-            view.contentY = Math.min(maxScroll, view.contentY + 16)
-        else if (onScreen < 24)
-            view.contentY = Math.max(0, view.contentY - 16)
     }
+
+    // Keep scrolling even when the mouse rests at the edge. Move faster
+    // closer to the edge, at most 12 pixels per tick even outside the view.
+    Timer {
+        interval: 16
+        repeat: true
+        readonly property real step: {
+            if (!band.dragging)
+                return 0
+            const edge = Math.min(24, band.height / 2)
+            if (band.pointerY < edge && !band.view.atYBeginning)
+                return (band.pointerY - edge) / 2
+            if (band.pointerY > band.height - edge && !band.view.atYEnd)
+                return (band.pointerY - band.height + edge) / 2
+            return 0
+        }
+        running: step !== 0
+        onTriggered: {
+            const view = band.view
+            const top = view.originY - view.topMargin
+            const bottom = view.originY + view.contentHeight + view.bottomMargin - view.height
+            view.contentY = Math.max(top, Math.min(bottom, view.contentY + step))
+        }
+    }
+
     onReleased: (mouse) => {
         if (!active)
             return
@@ -135,7 +159,7 @@ MouseArea {
     Rectangle {
         visible: band.dragging
         x: Math.min(band.start.x, band.end.x)
-        y: Math.min(band.start.y, band.end.y)
+        y: Math.min(band.start.y, band.end.y) - band.scrollY
         width: Math.abs(band.end.x - band.start.x)
         height: Math.abs(band.end.y - band.start.y)
         color: Qt.alpha(theme.accent, 0.12)
