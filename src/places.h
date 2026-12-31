@@ -72,10 +72,9 @@ public:
     // Whatever shows a folder on the drive mounted at `root` leaves it,
     // before the drive is let go of or changed.
     Q_INVOKABLE void leave(const QString &root);
-    // Mounts the drive that's listed but not mounted yet (its row's "volume",
-    // its udisks filesystem object path). Off the UI thread, through UDisks,
-    // which asks polkit for a password when the drive needs one; `mounted`
-    // says where it landed, `failed` why it couldn't.
+    // Mounts a drive by UDisks object path or a pin by its fstab target.
+    // Both run off the UI thread. `mounted` says where it landed, `failed`
+    // why it couldn't.
     Q_INVOKABLE void mount(const QString &volume, const QString &expectedIdentity = {},
                            const QString &expectedVolumeKey = {});
 
@@ -134,6 +133,8 @@ private:
     static QList<Mount> readMounts();
     void mountsRead();
     void refreshPinned();
+    static QSet<QString> manualMounts(const char *table);
+    void mountPin(const QString &volume);
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;
