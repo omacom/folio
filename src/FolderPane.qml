@@ -75,8 +75,13 @@ FocusScope {
     property bool cursorLetGo: false
     // While a text field has the keyboard (renaming, a password), single-key
     // and clipboard shortcuts stand aside so typing works.
+    // Whether the view's rows belong to the folder and search currently named
+    // by backend.folder (false while an uncached folder or search is reading).
+    readonly property bool loaded: loadedPath === backend.folder.path && loadedQuery === backend.folder.query
     // Whether a path is being typed in the pane's bar.
     readonly property bool editingPath: pathBar.editing
+    readonly property bool searchPending: pathBar.searchPending
+    function commitPath() { return pathBar.commitPath() }
     // Whether a modal dialog or the shortcuts overlay covers the pane.
     readonly property bool modalOpen: asking || (!!host && (!!host.helpVisible || !!host.chooserAsking))
     readonly property bool typing: modalOpen || pathBar.editing || pathBar.searchFocused || (!!host && !!host.chooserTyping)
@@ -121,6 +126,8 @@ FocusScope {
     // What file actions act on: everything selected, or the item under
     // the cursor when nothing is.
     function selectedPaths() {
+        if (!loaded)
+            return []
         return backend.folder.selectedCount > 0 ? backend.folder.selectedPaths() : (current.path ? [current.path] : [])
     }
     // The cursor's row, for the details to read the files beside it ahead.
@@ -211,7 +218,7 @@ FocusScope {
             backend.showMessage(problem)
     }
 
-    Shortcut { sequence: "Space"; enabled: pane.fileKeys; onActivated: backend.togglePreview(pane.current.path || "") }
+    Shortcut { sequence: "Space"; enabled: pane.fileKeys; onActivated: if (pane.loaded || backend.previewing) backend.togglePreview(pane.current.path || "") }
     Shortcut { sequences: [StandardKey.Copy]; enabled: pane.fileKeys; onActivated: fileOps.copy(pane.selectedPaths()) }
     // Ctrl+X alone: StandardKey.Cut is Shift+Delete too on Linux, which
     // deletes for good here.
@@ -222,10 +229,10 @@ FocusScope {
     Shortcut { sequence: "Delete"; enabled: pane.fileKeys; onActivated: pane.deleteSelected() }
     // Shift+Delete skips the trash, after asking.
     Shortcut { sequence: "Shift+Del"; enabled: pane.fileKeys; onActivated: pane.confirmDelete(pane.selectedPaths()) }
-    Shortcut { sequence: "F2"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) pane.openRename(pane.current) }
+    Shortcut { sequence: "F2"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.loaded && pane.current.path) pane.openRename(pane.current) }
     Shortcut { sequence: "Ctrl+Z"; enabled: pane.paneKeys; onActivated: fileOps.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: pane.paneKeys; onActivated: fileOps.redo() }
-    Shortcut { sequences: [StandardKey.SelectAll]; enabled: pane.keys; onActivated: backend.folder.selectAll() }
+    Shortcut { sequences: [StandardKey.SelectAll]; enabled: pane.keys && pane.loaded; onActivated: backend.folder.selectAll() }
     // Escape stops file work under way; otherwise it dismisses a problem
     // the banner says, narrows a selection of several back to the cursor,
     // then ends a search.
@@ -252,25 +259,25 @@ FocusScope {
     // The right-click menu from the keyboard, beside the selected item.
     function showKeyFileMenu(openedWithShift) {
         const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
-        pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null, openedWithShift)
+        pane.showFileMenu(pane.loaded && pane.current.path ? pane.current : null, backend.path, anchor, null, openedWithShift)
     }
     Shortcut { sequences: ["Alt+Return", "Alt+Enter", "Menu"]; enabled: pane.keys; onActivated: pane.showKeyFileMenu(false) }
     Shortcut { sequence: "Shift+F10"; enabled: pane.keys; onActivated: pane.showKeyFileMenu(true) }
-    Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
+    Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.loaded && pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
-    Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }
+    Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.loaded && pane.current.isDir ? pane.current.path : backend.path) }
     Shortcut { sequence: "Ctrl+1"; enabled: pane.viewKeys; onActivated: pane.viewMode = "columns" }
     Shortcut { sequence: "Ctrl+2"; enabled: pane.viewKeys; onActivated: pane.viewMode = "list" }
     Shortcut { sequence: "Ctrl+3"; enabled: pane.viewKeys; onActivated: pane.viewMode = "grid" }
     Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; enabled: pane.viewKeys; onActivated: pane.zoomBy(1) }
     Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.viewKeys; onActivated: pane.zoomBy(-1) }
     Shortcut { sequence: "Ctrl+0"; enabled: pane.viewKeys; onActivated: pane.zoom = 1 }
-    Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path) }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys && pane.loaded; onActivated: if (pane.current.path) backend.open(pane.current.path) }
     Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: pane.keys; onActivated: backend.goUp() }
     Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
@@ -450,9 +457,21 @@ FocusScope {
             if ((answersHere || leaveUnselected) && arrived) {
                 backend.folder.selectOnly(-1)
                 view.item.letGo()
-            } else if (pending)
-                view.item.select(backend.folder.indexOf(pending), false)
-            else if (!same || newSearch)
+            } else if (pending) {
+                const target = backend.folder.indexOf(pending)
+                if (target >= 0) {
+                    view.item.select(target, false)
+                } else if (chooser && !leftBehind) {
+                    // An item explicitly asked for in a chooser (e.g. pasted in
+                    // the path bar) wasn't listed here because of the filter or
+                    // directory mode: leave no cursor rather than highlighting
+                    // an unrelated row.
+                    backend.folder.selectOnly(-1)
+                    view.item.letGo()
+                } else {
+                    view.item.select(-1, false)
+                }
+            } else if (!same || newSearch)
                 view.item.select(-1, false)
             else if (answersHere && pane.lastPath.length > 0 && row < 0 && backend.folder.selectedCount === 0) {
                 backend.folder.selectOnly(-1)

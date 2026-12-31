@@ -1042,7 +1042,11 @@ void Backend::showItem(const QString &path) {
     const QString parent = info.absolutePath();
     if (parent == this->path()) {
         setMessage({});
-        if (!m_folder.loading() && m_folder.indexOf(name) >= 0) {
+        if (name.startsWith('.') && !m_folder.showHidden()) {
+            m_pendingSelection = name;
+            m_arrival = Arrival::Picked;
+            m_folder.setShowHidden(true);
+        } else if (!m_folder.loading() && m_folder.indexOf(name) >= 0) {
             m_pendingSelection.clear();
             m_arrival = Arrival::First;
             emit selectRequested(name);
@@ -1053,7 +1057,14 @@ void Backend::showItem(const QString &path) {
                 m_folder.reload();
         }
     } else {
-        go(parent, true, Arrival::Picked, name);
+        if (name.startsWith('.') && !m_folder.showHidden() && QFileInfo(parent).isDir())
+            m_folder.setShowHidden(true);
+        if (go(parent, true, Arrival::Picked, name) && m_folder.loading() && m_folder.indexOf(name) < 0) {
+            // A cached listing emitted loaded() before reload() finished and
+            // didn't include this item yet; keep it pending for the fresh read.
+            m_pendingSelection = name;
+            m_arrival = Arrival::Picked;
+        }
     }
     emit activateRequested();
 }

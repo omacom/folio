@@ -27,7 +27,7 @@ Item {
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
     // The selection, or (outside directory mode) the item under the cursor.
     function picked() {
-        if (!pane || pane.loadedPath !== pane.paneBackend.folder.path)
+        if (!pane || !pane.loaded)
             return []
         return chooser.mode === "directory" ? pane.paneBackend.folder.selectedPaths() : pane.selectedPaths()
     }
@@ -36,7 +36,7 @@ Item {
         const backend = pane.paneBackend
         // Wait until the new folder's rows have loaded before confirming a
         // directory choice, rather than misreading stale rows as empty.
-        if (chooser.mode === "directory" && pane.loadedPath !== backend.folder.path)
+        if (chooser.mode === "directory" && !pane.loaded)
             return
         const paths = chooser.answer(backend.path, items, nameField.text)
         if (paths.length === 0) {
@@ -55,7 +55,7 @@ Item {
                 } else if (backend.goTyped(name)) {
                     nameField.text = ""
                 }
-            } else if (pane.current.isDir) {
+            } else if (pane.loaded && pane.current.isDir) {
                 backend.open(pane.current.path)
             }
             return
@@ -108,6 +108,13 @@ Item {
     Connections {
         target: root.pane ? root.pane.paneBackend : null
         function onChosen(path) {
+            if (!root.pane)
+                return
+            const folder = root.pane.paneBackend.folder.path
+            const slash = path.lastIndexOf("/")
+            const parent = slash > 0 ? path.slice(0, slash) : (slash === 0 ? "/" : "")
+            if (!root.pane.loaded && parent !== folder)
+                return
             if (root.naming) {
                 nameField.text = path.slice(path.lastIndexOf("/") + 1)
                 root.focusName()
@@ -117,7 +124,18 @@ Item {
             }
         }
     }
-    Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: !root.waiting; onActivated: root.answer(root.picked()) }
+    // Confirming while the path bar is being edited commits the typed path
+    // instead of answering with the folder's previous selection.
+    function confirm() {
+        if (pane && pane.editingPath) {
+            pane.commitPath()
+            return
+        }
+        if (pane && pane.searchPending)
+            return
+        root.answer(root.picked())
+    }
+    Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: !root.waiting; onActivated: root.confirm() }
 
     Rectangle {
         id: bar
@@ -160,7 +178,7 @@ Item {
                 primary: true
                 text: chooser.acceptLabel || (chooser.mode.startsWith("save") ? qsTr("Save")
                                             : chooser.mode === "directory" ? qsTr("Choose") : qsTr("Open"))
-                onClicked: root.answer(root.picked())
+                onClicked: root.confirm()
             }
         }
     }
