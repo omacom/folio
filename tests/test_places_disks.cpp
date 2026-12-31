@@ -1126,6 +1126,37 @@ private slots:
         }
     }
 
+    void placesOfferReadOnlyDiscImages()
+    {
+        const QString path = "/org/freedesktop/UDisks2/block_devices/loop7";
+        const QString root = "/run/media/me/Installer";
+        Disks::Objects objects;
+        objects[path] = {{"Block", {{"Device", "/dev/loop7"}, {"Drive", "/"}, {"Size", 1000000},
+                                    {"ReadOnly", true}, {"IdType", "iso9660"}, {"IdLabel", "Installer"}}},
+                         {"Loop", {{"BackingFile", "/home/me/installer.iso"}}},
+                         {"PartitionTable", {}}, {"Filesystem", {}}};
+        auto disks = Disks::parse(objects);
+        QCOMPARE(disks.size(), 1);
+        QCOMPARE(Disks::fit(disks.first(), 1), Disks::Unfit);
+        auto rows = Places::physicalDrives(Places::mountsForDisks(disks, {}));
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap().value("volume").toString(), path);
+        objects[path]["Filesystem"]["MountPoints"] = QStringList{root};
+        disks = Disks::parse(objects);
+        rows = Places::physicalDrives(Places::mountsForDisks(disks, {{root, "/dev/loop7", "iso9660", ""}}));
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap().value("path").toString(), root);
+        QCOMPARE(rows.first().toMap().value("release").toString(), QString("unmount"));
+        objects[path]["Block"]["ReadOnly"] = false;
+        disks = Disks::parse(objects);
+        QVERIFY(disks.isEmpty());
+        // ISO9660 is mounted read-only even when its backing loop is writable.
+        QVERIFY(Places::mountsForDisks(disks, {{root, "/dev/loop7", "iso9660", ""}}).isEmpty());
+        objects[path]["Block"]["ReadOnly"] = true;
+        objects[path]["Block"]["IdType"] = "squashfs";
+        QVERIFY(Disks::parse(objects).isEmpty());
+    }
+
     void placesListOnlyPhysicalDrives()
     {
         QList<Places::Mount> mounts{

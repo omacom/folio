@@ -379,9 +379,18 @@ QList<Disk> Disks::parse(const Objects &objects) {
     for (auto it = objects.begin(); it != objects.end(); ++it) {
         const QVariantMap block = it.value().value("Block");
         const QString drive = block.value("Drive").toString();
-        if (block.isEmpty() || it.value().contains("Partition") || it.value().contains("Loop") || drive.isEmpty()
-            || drive == "/" || block.value("Size").toLongLong() <= 0)
+        if (block.isEmpty() || it.value().contains("Partition") || block.value("Size").toLongLong() <= 0)
             continue;
+        // Disk Image Mounter attaches an ISO as a read-only loop with no
+        // physical drive. Keep other loops (snap packages, swap, etc.) hidden.
+        const bool loop = it.value().contains("Loop");
+        if (loop) {
+            if (!block.value("ReadOnly").toBool() || !isDiscImage(block.value("IdType").toString())
+                || !it.value().contains("Filesystem"))
+                continue;
+        } else if (drive.isEmpty() || drive == "/") {
+            continue;
+        }
         const QVariantMap about = objects.value(drive).value("Drive");
         Disk disk;
         disk.block = it.key();
@@ -396,6 +405,11 @@ QList<Disk> Disks::parse(const Objects &objects) {
         disk.hintIgnore = block.value("HintIgnore").toBool();
         disk.vendor = about.value("Vendor").toString().trimmed();
         disk.model = about.value("Model").toString().trimmed();
+        if (loop) {
+            const QString image = it.value().value("Loop").value("BackingFile").toString();
+            disk.identity += '\n' + image;
+            disk.model = QFileInfo(image).fileName();
+        }
         disk.bus = about.value("ConnectionBus").toString();
         disk.removable = about.value("Removable").toBool() || about.value("MediaRemovable").toBool();
         disk.canPowerOff = about.value("CanPowerOff").toBool();
@@ -411,7 +425,8 @@ QList<Disk> Disks::parse(const Objects &objects) {
     // something bigger.
     for (auto it = objects.begin(); it != objects.end(); ++it) {
         auto disk = disks.find(diskOf(it.key()));
-        if (disk == disks.end())
+        // A hybrid ISO may also describe partitions. Offer only the image itself.
+        if (disk == disks.end() || (it.key() != disk->block && objects.value(disk->block).contains("Loop")))
             continue;
         const QVariantMap block = it.value().value("Block");
         if (it.value().contains("Partition"))
@@ -434,7 +449,7 @@ QList<Disk> Disks::parse(const Objects &objects) {
             const QString usage = block.value("IdUsage").toString();
             const bool hasSize = !block.contains("Size") || block.value("Size").toLongLong() > 0;
             const bool mountable = !mounts.isEmpty()
-                                   || (hasSize && !it.value().contains("PartitionTable")
+                                   || (hasSize && (it.value().contains("Loop") || !it.value().contains("PartitionTable"))
                                        && (usage.isEmpty() || usage == "filesystem"));
             if (mountable) {
                 const bool checkFstab = mounts.isEmpty();
