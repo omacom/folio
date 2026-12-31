@@ -12,6 +12,11 @@
 #define signals Q_SIGNALS
 
 struct MounterCallbacks {
+    struct MountContext {
+        QPointer<Mounter> self;
+        quint64 generation;
+    };
+
     // GMountOperation's own handlers run after these and answer
     // "unhandled" at once, which GVfs reports as a cancelled login; stopping
     // the emission leaves the operation waiting for the user's reply.
@@ -58,12 +63,13 @@ struct MounterCallbacks {
     }
 
     static void mounted(GObject *source, GAsyncResult *result, gpointer data) {
-        auto *guard = static_cast<QPointer<Mounter> *>(data);
-        Mounter *self = guard->data();
-        delete guard;
+        auto *ctx = static_cast<MountContext *>(data);
+        Mounter *self = ctx->self.data();
+        const quint64 generation = ctx->generation;
+        delete ctx;
         GError *error = nullptr;
         const bool ok = g_file_mount_enclosing_volume_finish(G_FILE(source), result, &error);
-        if (self) {
+        if (self && self->m_generation == generation) {
             // Mounted earlier (by Folio or another app) is as good as now.
             const bool already = error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED);
             if (ok || already) {
@@ -80,7 +86,9 @@ struct MounterCallbacks {
                 else
                     emit self->mounted(local);
             } else {
-                const bool cancelled = error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_FAILED_HANDLED);
+                const bool cancelled = error
+                    && (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_FAILED_HANDLED)
+                        || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
                 const QString message = cancelled ? QString() : QString::fromUtf8(error ? error->message : "");
                 self->finish();
                 emit self->failed(message);
@@ -94,15 +102,18 @@ struct MounterCallbacks {
 Mounter::Mounter(QObject *parent) : QObject(parent) {}
 
 Mounter::~Mounter() {
-    // A prompt nobody will answer any more would keep GVfs waiting.
-    cancel();
-    if (m_operation)
-        g_signal_handlers_disconnect_by_data(m_operation, this);
-    finish();
+    abandon();
 }
 
+QString Mounter::s_rootOverride;
+
 QString Mounter::root() {
-    return QStringLiteral("/run/user/%1/gvfs").arg(getuid());
+    return s_rootOverride.isEmpty() ? QStringLiteral("/run/user/%1/gvfs").arg(getuid()) : s_rootOverride;
+}
+
+bool Mounter::isGvfsPath(const QString &path) {
+    const QString gvfs = root();
+    return path == gvfs || path.startsWith(gvfs + QLatin1Char('/'));
 }
 
 QHash<QString, QString> &Mounter::known() {
@@ -146,18 +157,43 @@ void Mounter::mount(const QString &uri, bool verified) {
         return;
     m_verified = verified;
     m_url = uri;
+    ++m_generation;
     GFile *file = g_file_new_for_uri(uri.toUtf8().constData());
     m_operation = g_mount_operation_new();
+    m_cancellable = g_cancellable_new();
     g_signal_connect(m_operation, "ask-question", G_CALLBACK(MounterCallbacks::question), this);
     g_signal_connect(m_operation, "ask-password", G_CALLBACK(MounterCallbacks::password), this);
     g_signal_connect(m_operation, "aborted", G_CALLBACK(MounterCallbacks::aborted), this);
     // Qt runs on GLib's main loop on Linux, so the reply arrives on the UI
-    // thread like any other event. The window can close before GVfs answers,
-    // and GIO calls back regardless, so the callback gets a guard, not `this`.
-    g_file_mount_enclosing_volume(file, G_MOUNT_MOUNT_NONE, m_operation, nullptr,
-                                  MounterCallbacks::mounted, new QPointer<Mounter>(this));
+    // thread like any other event. The window can close or navigate away
+    // before GVfs answers, and GIO calls back regardless, so the callback
+    // carries a guard and generation rather than `this`.
+    g_file_mount_enclosing_volume(file, G_MOUNT_MOUNT_NONE, m_operation, m_cancellable,
+                                  MounterCallbacks::mounted,
+                                  new MounterCallbacks::MountContext{this, m_generation});
     // The pending mount holds its own reference to the file.
     g_object_unref(file);
+}
+
+void Mounter::abandon() {
+    if (!m_operation)
+        return;
+    ++m_generation;
+    GMountOperation *operation = m_operation;
+    GCancellable *cancellable = m_cancellable;
+    m_operation = nullptr;
+    m_cancellable = nullptr;
+    g_signal_handlers_disconnect_by_data(operation, this);
+    // A prompt nobody will answer any more would keep GVfs waiting.
+    if (m_asking)
+        g_mount_operation_reply(operation, G_MOUNT_OPERATION_ABORTED);
+    if (cancellable) {
+        g_cancellable_cancel(cancellable);
+        g_object_unref(cancellable);
+    }
+    g_object_unref(operation);
+    if (m_asking)
+        setAsking(false);
 }
 
 void Mounter::providePassword(const QString &user, const QString &password,
@@ -218,10 +254,15 @@ void Mounter::setAsking(bool asking) {
 }
 
 void Mounter::finish() {
-    if (m_asking)
-        setAsking(false);
+    if (m_cancellable) {
+        g_object_unref(m_cancellable);
+        m_cancellable = nullptr;
+    }
     if (m_operation) {
+        g_signal_handlers_disconnect_by_data(m_operation, this);
         g_object_unref(m_operation);
         m_operation = nullptr;
     }
+    if (m_asking)
+        setAsking(false);
 }

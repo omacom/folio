@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 
+typedef struct _GCancellable GCancellable;
 typedef struct _GMountOperation GMountOperation;
 
 // Mounts other machines (sftp://, smb://, anything GVfs mounts) through GIO,
@@ -44,11 +45,15 @@ public:
     // verified location's questions are answered here, with their first
     // choice.
     void mount(const QString &uri, bool verified);
+    // Cancels any in-flight mount and active prompt, freeing the mounter
+    // immediately so another address can be opened right away.
+    void abandon();
 
     // Where GVfs keeps its mounts, and the mount `url` is in (its root,
     // where its row is lit): worked out for SFTP, whose mount is named by
     // the URL alone, and known for the rest once mounted; empty otherwise.
     static QString root();
+    static bool isGvfsPath(const QString &path);
     static QString folderFor(const QString &url);
     // The folder `url` itself opens, inside its mount; empty when unknown.
     static QString destinationFor(const QString &url);
@@ -78,7 +83,10 @@ private:
     void setAsking(bool asking);
     void finish();
 
+    static QString s_rootOverride;
     GMountOperation *m_operation = nullptr;
+    GCancellable *m_cancellable = nullptr;
+    quint64 m_generation = 0;
     bool m_verified = false;
     QString m_url;
     bool m_asking = false;

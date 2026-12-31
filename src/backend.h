@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <QCache>
 #include <QObject>
 #include <QProcess>
@@ -169,6 +170,10 @@ public:
     static QString expandTyped(const QString &text, const QString &home, const QString &current);
     static QString complete(const QString &text, const QString &home, const QString &current);
     static QString mountLabel(const QString &mountFolder);
+    // Whether a bare mount address should probe for a matching local home
+    // folder on the remote machine (file-server schemes only, not MTP,
+    // gPhoto2 or AFC devices).
+    static bool probesRemoteHome(const QString &url);
     // A server address (sftp://, smb://, nfs://, ftp://, ftps://, dav://,
     // davs://, or \\server\share) as GIO mounts it, or empty when the text
     // isn't one. `problem` says why when it's an address that can't be
@@ -199,13 +204,21 @@ signals:
     void activateRequested();
 
 private:
+    friend class PlacesDisksTests;
     enum class Arrival { First, Unselected, Picked, LeftBehind };
+    struct ArrivalProbe {
+        QString targetPath;
+        bool exists = false;
+        bool isDir = false;
+        bool isSymLink = false;
+    };
 
     static QString gvfsRoot();
     QString trashPath() const;
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
-    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});
+    bool go(const QString &path, bool record, Arrival arrival = Arrival::First,
+            const QString &selection = {});
     void setMessage(const QString &message);
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.
@@ -215,7 +228,9 @@ private:
     void mount(const QString &url, const QString &name, bool verified);
     // Goes to `folder` on a mount: a bare server's to the folder at home's
     // path on it when there is one, a file's to its folder, selected.
-    void arrive(const QString &folder);
+    void arrive(const QString &folder, const QString &fallbackUrl = {}, bool verified = false);
+    void probePath(const QString &path, bool probeHome, std::function<void(const ArrivalProbe &)> done);
+    void openFile(const QString &path);
     // A plugin action finished: its busy text goes, and what it asks for
     // happens.
     void finish(int run, const Plugins::Result &result);
@@ -247,9 +262,10 @@ private:
     FileOps *m_fileOps = nullptr;
     Mounter m_mounter;
     // What's being connected to, as the window names it, and whether it's
-    // a bare server, which lands in the matching home folder.
+    // a bare server that should probe for a matching home folder.
     QString m_mountName;
-    bool m_mountBare = false;
+    bool m_mountProbeHome = false;
+    quint64 m_arriveGeneration = 0;
     // The plugin actions running, each with its busy text, oldest first.
     QList<std::pair<int, QString>> m_runs;
     int m_lastRun = 0;

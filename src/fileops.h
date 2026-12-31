@@ -360,6 +360,9 @@ signals:
     void drivesChanged();
     // Work finished in `folder`, which now holds `name` (to select it).
     void done(const QString &folder, const QString &name);
+    // Folders whose contents changed due to file work, so unwatched models
+    // (such as GVfs mounts without inotify) can refresh immediately.
+    void foldersChanged(const QStringList &folders);
     // An item renamed from `from` to `to`, by Rename or by undoing or
     // redoing one, for the sidebar's pins and hidden folders to follow.
     void renamed(const QString &from, const QString &to);
