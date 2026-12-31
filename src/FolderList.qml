@@ -91,6 +91,7 @@ FileListView {
     model: backend.folder
 
     delegate: FileRow {
+        required labelColor
         width: list.width
         zoom: list.zoom
         detailed: true

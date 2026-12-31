@@ -363,6 +363,31 @@ Rectangle {
                     return pane.hasItem && when ? Format.stamp(when, translator.dateLocale) : ""
                 }
             }
+            readonly property string itemLabelColor: pane.hasItem ? (pane.item.labelColor || "") : ""
+            readonly property string itemLabelName: pane.hasItem ? (pane.item.labelName || "") : ""
+            readonly property bool labelShown: itemLabelColor.length > 0 && theme.labelColors[itemLabelColor] !== undefined
+            FactLabel { visible: facts.labelShown; text: qsTr("Label") }
+            RowLayout {
+                visible: facts.labelShown
+                Layout.fillWidth: true
+                spacing: 6
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    objectName: "previewLabelDot"
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: Math.round(9 * theme.textScale)
+                    implicitHeight: implicitWidth
+                    radius: implicitWidth / 2
+                    color: facts.labelShown ? (theme.labelColors[facts.itemLabelColor] ?? "transparent") : "transparent"
+                    border.width: 1
+                    border.color: Qt.alpha(theme.foreground, 0.22)
+                }
+                FolioText {
+                    text: facts.itemLabelName
+                    color: theme.foreground
+                    size: 12
+                }
+            }
             // As ls writes them; Make Executable in the menu changes them. The
             // row keeps its place while they're read, so moving through files
             // doesn't shift the rows below it. Not in the trash, where nothing

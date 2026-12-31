@@ -65,6 +65,14 @@ FolioMenu {
     // whether they all run now, asked as the menu opens.
     property bool canRun: false
     property bool runs: false
+    // Color label choices and current state for the clicked item or selection,
+    // computed as the menu opens.
+    property var labelChoices: []
+    property string currentLabel: ""
+    property bool hasAnyLabel: false
+    readonly property bool canLabel: forItem && forFiles && !trashView && paths.length > 0
+                                     && paths.every(p => typeof p === "string" && p.startsWith("/"))
+                                     && typeof backend.setLabel === "function"
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard,
     // Alt+Return) beside the item it's about. When opened via Shift+F10,
@@ -90,16 +98,24 @@ FolioMenu {
         burnTargets = canBurn ? fileOps.burnTargets(target.path) : []
         canRun = forItem && forFiles && !trashView && fileOps.canSetExecutable(paths)
         runs = canRun && fileOps.executable(paths)
-        // Submenus (Open With, Share, Burn) show only when they apply.
+        const supportsLabels = canLabel && typeof backend.availableLabels === "function"
+        labelChoices = supportsLabels ? backend.availableLabels() : []
+        currentLabel = supportsLabels ? backend.commonLabel(paths) : ""
+        hasAnyLabel = supportsLabels ? backend.hasAnyLabel(paths) : false
+        // Submenus (Open With, Label, Share, Burn) show only when they apply.
         // Menu makes their entries itself, so they're set here rather than
         // bound where they're declared. A plugin's own submenus are made
         // only when they apply, so they always show.
         for (let i = 0; i < count; ++i) {
             const entry = itemAt(i)
-            if (entry && entry.subMenu)
+            if (entry && entry.subMenu) {
                 entry.shown = entry.subMenu === shareMenu ? canShare
                             : entry.subMenu === burnMenu ? canBurn
-                            : entry.subMenu === openWithMenu ? canOpenWith : true
+                            : entry.subMenu === openWithMenu ? canOpenWith
+                            : entry.subMenu === labelMenu ? canLabel : true
+                if (entry.subMenu === labelMenu)
+                    entry.swatch = currentLabel ? (theme.labelColors[currentLabel] ?? "transparent") : "transparent"
+            }
         }
         openAt(near, at)
     }
@@ -173,6 +189,29 @@ FolioMenu {
         shown: fileMenu.forFolder && places.hiddenFromHome(fileMenu.target.path)
         text: qsTr("Show in Home")
         onTriggered: places.showInHome(fileMenu.target.path)
+    }
+    FolioMenu {
+        id: labelMenu
+        objectName: "labelMenu"
+        title: qsTr("Label")
+        Instantiator {
+            model: fileMenu.labelChoices
+            delegate: FolioMenuItem {
+                required property var modelData
+                text: modelData.name
+                swatch: theme.labelColors[modelData.id] ?? "transparent"
+                checked: fileMenu.currentLabel === modelData.id
+                onTriggered: backend.setLabel(fileMenu.paths, fileMenu.currentLabel === modelData.id ? "" : modelData.id)
+            }
+            onObjectAdded: (index, object) => labelMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => labelMenu.removeItem(object)
+        }
+        MenuLine { shown: fileMenu.hasAnyLabel }
+        FolioMenuItem {
+            shown: fileMenu.hasAnyLabel
+            text: qsTr("Clear Label")
+            onTriggered: backend.clearLabel(fileMenu.paths)
+        }
     }
     MenuLine { shown: fileMenu.forItem && fileMenu.forFiles }
     FolioMenuItem {

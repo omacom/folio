@@ -8306,6 +8306,312 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void fileMenuAssignsAndClearsLabelsForSingleAndMultiSelection()
+    {
+        QTemporaryDir home, data;
+        QVERIFY(home.isValid() && data.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        const QString trashFiles = data.filePath("Trash/files");
+        QVERIFY(QDir().mkpath(trashFiles));
+        const QString alpha = home.filePath("alpha.txt");
+        const QString beta = home.filePath("beta.txt");
+        const QString trashed = trashFiles + "/old.txt";
+        write(alpha, "a");
+        write(beta, "b");
+        write(trashed, "t");
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->count(), 2);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Places places(home.path());
+        Plugins plugins("en", {}, home.filePath("folio.conf"));
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 600; visible: true
+                FileMenu { id: menu }
+                function inspect(target, folder, triggerText) {
+                    menu.show(target, folder)
+                    let labelEntry = null
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry && entry.subMenu && entry.subMenu.objectName === "labelMenu") {
+                            labelEntry = entry
+                            break
+                        }
+                    }
+                    const items = []
+                    let clearShown = false
+                    if (labelEntry && labelEntry.subMenu) {
+                        const sub = labelEntry.subMenu
+                        for (let j = 0; j < sub.count; ++j) {
+                            const s = sub.itemAt(j)
+                            if (!s || !s.shown) continue
+                            if (s.text === "Clear Label") {
+                                clearShown = true
+                            } else if (s.text) {
+                                items.push({ text: s.text, checked: s.checked, hasSwatch: s.hasSwatch })
+                            }
+                            if (triggerText && s.text === triggerText)
+                                s.triggered()
+                        }
+                    }
+                    const out = {
+                        shown: !!labelEntry && labelEntry.shown,
+                        hasSwatch: !!labelEntry && labelEntry.hasSwatch,
+                        items: items,
+                        clearShown: clearShown,
+                        forSelection: menu.forSelection,
+                        currentLabel: menu.currentLabel
+                    }
+                    menu.close()
+                    return out
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuLabelsTest.qml")),
+                 qPrintable(host.lastError));
+
+        auto inspect = [&](const QVariant &target, const QString &folder, const QString &trigger = {}) {
+            QVariant out;
+            QMetaObject::invokeMethod(host.root.get(), "inspect", Q_RETURN_ARG(QVariant, out),
+                                      Q_ARG(QVariant, target), Q_ARG(QVariant, folder), Q_ARG(QVariant, trigger));
+            return out.toMap();
+        };
+
+        const QVariantMap alphaTarget{{"path", alpha}, {"name", "alpha.txt"}, {"isDir", false}, {"mime", "text/plain"}};
+
+        // 1. Single unlabeled file: 7 colored swatch items, none checked, Clear Label hidden; trigger Red.
+        {
+            const QVariantMap res = inspect(alphaTarget, home.path(), QStringLiteral("Red"));
+            QVERIFY(res.value("shown").toBool());
+            QVERIFY(!res.value("hasSwatch").toBool());
+            QVERIFY(!res.value("clearShown").toBool());
+            const QVariantList items = res.value("items").toList();
+            QCOMPARE(items.size(), 7);
+            for (const QVariant &v : items) {
+                const QVariantMap m = v.toMap();
+                QVERIFY(m.value("hasSwatch").toBool());
+                QVERIFY(!m.value("checked").toBool());
+            }
+            QCOMPARE(backend.labelFor(alpha), QString("red"));
+        }
+
+        // 2. Re-open on labeled file: parent shows swatch, Red checked, Clear Label shown; clicking Red toggles off.
+        {
+            const QVariantMap res = inspect(alphaTarget, home.path(), QStringLiteral("Red"));
+            QVERIFY(res.value("shown").toBool());
+            QVERIFY(res.value("hasSwatch").toBool());
+            QVERIFY(res.value("clearShown").toBool());
+            QCOMPARE(res.value("currentLabel").toString(), QString("red"));
+            QVERIFY(res.value("items").toList().first().toMap().value("checked").toBool());
+            QCOMPARE(backend.labelFor(alpha), QString());
+        }
+
+        // 3. Multi-selection: assign Blue to both, then test mixed selection + Clear Label.
+        backend.folder()->selectAll();
+        QCOMPARE(backend.folder()->selectedCount(), 2);
+        {
+            const QVariantMap res = inspect(alphaTarget, home.path(), QStringLiteral("Blue"));
+            QVERIFY(res.value("forSelection").toBool());
+            QCOMPARE(backend.labelFor(alpha), QString("blue"));
+            QCOMPARE(backend.labelFor(beta), QString("blue"));
+        }
+        backend.setLabel({alpha}, "green");
+        {
+            const QVariantMap res = inspect(alphaTarget, home.path(), QStringLiteral("Clear Label"));
+            QCOMPARE(res.value("currentLabel").toString(), QString());
+            QVERIFY(res.value("clearShown").toBool());
+            QCOMPARE(backend.labelFor(alpha), QString());
+            QCOMPARE(backend.labelFor(beta), QString());
+        }
+
+        // 4. Hidden in Trash, plugin views, and empty space.
+        const QVariantMap trashTarget{{"path", trashed}, {"name", "old.txt"}, {"isDir", false}, {"mime", "text/plain"}};
+        QVERIFY(!inspect(trashTarget, trashFiles).value("shown").toBool());
+        const QVariantMap pluginTarget{{"path", "plugin:demo/item"}, {"name", "item"}, {"isDir", false}};
+        QVERIFY(!inspect(pluginTarget, QStringLiteral("plugin:demo")).value("shown").toBool());
+        QVERIFY(!inspect(QVariant(), home.path()).value("shown").toBool());
+
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join('\n')));
+    }
+
+    void labelDotsDisplayAndUpdateLiveAcrossAllViews()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir(home.path()).mkdir("sub"));
+        const QString alpha = home.filePath("alpha.txt");
+        const QString sub = home.filePath("sub");
+        const QString child = home.filePath("sub/child.txt");
+        write(alpha, "a");
+        write(child, "c");
+
+        auto findDelegateFor = [](QQuickItem *root, const QString &path) -> QQuickItem * {
+            return findVisibleItem(root, [&](QQuickItem *it) {
+                return it->property("path").toString() == path
+                       && it->metaObject()->indexOfProperty("labelColor") >= 0;
+            });
+        };
+        auto findDot = [](QQuickItem *delegate) -> QQuickItem * {
+            return delegate ? delegate->findChild<QQuickItem *>("labelDot") : nullptr;
+        };
+
+        for (const QString &viewType : {QStringLiteral("FolderList"), QStringLiteral("FolderGrid"), QStringLiteral("FolderColumns")}) {
+            Backend backend(home.path());
+            backend.navigate(home.path());
+            QTRY_COMPARE(backend.folder()->count(), 2);
+            Theme theme(home.filePath("theme"));
+            FileOps fileOps;
+            Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+            Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+
+            QmlTestHost host(&thumbnails, false);
+            host.setContextProperty("backend", &backend);
+            host.setContextProperty("theme", &theme);
+            host.setContextProperty("fileOps", &fileOps);
+            host.setContextProperty("translator", &translator);
+            host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+            host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+            QVERIFY2(host.loadData(QString(R"(
+                import QtQuick
+                Window {
+                    width: 800; height: 480; visible: true
+                    %1 { anchors.fill: parent }
+                }
+            )").arg(viewType).toUtf8(),
+                                   QUrl::fromLocalFile(sourceFolder() + "/" + viewType + "LabelTest.qml")),
+                     qPrintable(host.lastError));
+
+            QQuickItem *delegate = nullptr;
+            QTRY_VERIFY((delegate = findDelegateFor(host.window->contentItem(), alpha)) != nullptr);
+            QQuickItem *dot = findDot(delegate);
+            QVERIFY2(dot, qPrintable(viewType + " missing labelDot"));
+            QVERIFY(!dot->isVisible());
+
+            // Live set -> dot appears with the active theme's color.
+            backend.setLabel({alpha}, "red");
+            QTRY_VERIFY(dot->isVisible());
+            QCOMPARE(dot->property("color").value<QColor>(), theme.labelColor("red"));
+
+            // Live change -> dot switches color immediately.
+            backend.setLabel({alpha}, "blue");
+            QTRY_COMPARE(dot->property("color").value<QColor>(), theme.labelColor("blue"));
+
+            // Live clear -> dot hides immediately.
+            backend.clearLabel({alpha});
+            QTRY_VERIFY(!dot->isVisible());
+
+            // Columns view: ancestor and preview columns also update live.
+            if (viewType == QLatin1String("FolderColumns")) {
+                backend.navigate(sub);
+                QTRY_COMPARE(backend.folder()->count(), 1);
+                QQuickItem *ancestorAlpha = nullptr;
+                QQuickItem *childRow = nullptr;
+                QTRY_VERIFY((ancestorAlpha = findDelegateFor(host.window->contentItem(), alpha)) != nullptr
+                            && (childRow = findDelegateFor(host.window->contentItem(), child)) != nullptr);
+                QQuickItem *ancestorDot = findDot(ancestorAlpha);
+                QQuickItem *childDot = findDot(childRow);
+                QVERIFY(ancestorDot && childDot);
+                backend.setLabel({alpha}, "orange");
+                backend.setLabel({child}, "green");
+                QTRY_VERIFY(ancestorDot->isVisible());
+                QCOMPARE(ancestorDot->property("color").value<QColor>(), theme.labelColor("orange"));
+                QTRY_VERIFY(childDot->isVisible());
+                QCOMPARE(childDot->property("color").value<QColor>(), theme.labelColor("green"));
+                backend.clearLabel({alpha, child});
+                QTRY_VERIFY(!ancestorDot->isVisible());
+                QTRY_VERIFY(!childDot->isVisible());
+            }
+
+            QVERIFY2(host.warnings.isEmpty(), qPrintable(viewType + ": " + host.warnings.join('\n')));
+        }
+    }
+
+    void labelDotDoesNotOverlapLongFilenameInRtl()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString longName = QStringLiteral("very-long-filename-that-fills-the-tile-width-in-rtl-grid-view.txt");
+        const QString longFile = home.filePath(longName);
+        write(longFile, "x");
+
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->count(), 1);
+        backend.setLabel({longFile}, "red");
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), sourceFolder() + "/i18n");
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+
+        QmlTestHost host(&thumbnails, false);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 480; visible: true
+                Item {
+                    anchors.fill: parent
+                    LayoutMirroring.enabled: true
+                    LayoutMirroring.childrenInherit: true
+                    FolderGrid { anchors.fill: parent }
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FolderGridRtlLabelTest.qml")),
+                 qPrintable(host.lastError));
+
+        QQuickItem *delegate = nullptr;
+        QTRY_VERIFY((delegate = findVisibleItem(host.window->contentItem(), [&](QQuickItem *it) {
+            return it->property("path").toString() == longFile
+                   && it->metaObject()->indexOfProperty("labelColor") >= 0;
+        })) != nullptr);
+
+        QQuickItem *dot = delegate->findChild<QQuickItem *>("labelDot");
+        QQuickItem *label = findVisibleItem(delegate, [&](QQuickItem *it) {
+            return it->inherits("QQuickText") && it->property("text").toString() == longName;
+        });
+        QVERIFY(dot && label);
+        QTRY_VERIFY(dot->isVisible());
+        QTRY_VERIFY(label->width() > 0 && label->property("contentWidth").toReal() > 0);
+
+        const qreal contentWidth = label->property("contentWidth").toReal();
+        const qreal textRight = label->x() + (label->width() + contentWidth) / 2.0;
+        QVERIFY2(contentWidth > label->width() * 0.7,
+                 qPrintable(QString("expected long filename to fill label: contentWidth=%1 width=%2")
+                                .arg(contentWidth).arg(label->width())));
+        QVERIFY2(label->x() < delegate->width() - (label->x() + label->width()),
+                 qPrintable(QString("expected RTL label shifted left for dot: label.x=%1 label.w=%2 tile.w=%3")
+                                .arg(label->x()).arg(label->width()).arg(delegate->width())));
+        QVERIFY2(dot->x() >= textRight,
+                 qPrintable(QString("labelDot overlaps filename in RTL: dot.x=%1 textRight=%2 label.x=%3 label.w=%4 tile.w=%5")
+                                .arg(dot->x()).arg(textRight).arg(label->x()).arg(label->width()).arg(delegate->width())));
+        QVERIFY2(dot->x() + dot->width() <= delegate->width() - 13,
+                 qPrintable(QString("labelDot exceeds tile right margin: dotRight=%1 tile.w=%2")
+                                .arg(dot->x() + dot->width()).arg(delegate->width())));
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(UiTests)

@@ -83,6 +83,7 @@ GridView {
     ScrollBar.vertical: FolioScrollBar { }
 
     delegate: FileTile {
+        required labelColor
         width: grid.cellWidth
         height: grid.cellHeight
         zoom: grid.tileZoom

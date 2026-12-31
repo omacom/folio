@@ -6142,6 +6142,422 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void labelsPersistAndSyncAcrossFolderModels()
+    {
+        QTemporaryDir home, themeDir;
+        QVERIFY(home.isValid() && themeDir.isValid());
+        QVERIFY(QDir(home.path()).mkdir("sub"));
+        const QString alpha = home.filePath("alpha.txt");
+        const QString beta = home.filePath("beta.txt");
+        const QString sub = home.filePath("sub");
+        write(alpha, "a");
+        write(beta, "b");
+
+        // All seven semantic labels are valid, named, and resolve in both dark and light themes.
+        QCOMPARE(Labels::validIds(),
+                 QStringList({"red", "orange", "yellow", "green", "blue", "purple", "gray"}));
+        QCOMPARE(Labels::availableLabels().size(), 7);
+        QCOMPARE(Labels::nameFor("red"), QStringLiteral("Red"));
+        QCOMPARE(Labels::nameFor("purple"), QStringLiteral("Purple"));
+        QCOMPARE(Labels::nameFor("unknown"), QString());
+        QVERIFY(!Labels::isValid("neon"));
+
+        Theme darkTheme(themeDir.path());
+        for (const QString &id : Labels::validIds())
+            QVERIFY2(darkTheme.labelColor(id).isValid(), qPrintable(id));
+        QVERIFY(QDir(themeDir.path()).mkpath("theme"));
+        write(themeDir.filePath("theme/colors.toml"),
+              "mode = \"light\"\nbackground = \"#f5f5f7\"\nforeground = \"#1d1d1f\"\n"
+              "red = \"#d70015\"\norange = \"#c93400\"\nyellow = \"#b25000\"\n"
+              "green = \"#248a3d\"\nblue = \"#0040dd\"\nmagenta = \"#8944ab\"\n");
+        Theme lightTheme(themeDir.path());
+        QVERIFY(lightTheme.light());
+        QCOMPARE(lightTheme.labelColor("red"), QColor("#d70015"));
+        QCOMPARE(lightTheme.labelColor("purple"), QColor("#8944ab"));
+        QVERIFY(lightTheme.labelColor("gray").isValid());
+        QVERIFY(lightTheme.labelColor("gray") != darkTheme.labelColor("gray"));
+
+        // Two open views of the same folder receive live dataChanged updates.
+        Backend a(home.path()), b(home.path());
+        a.navigate(home.path());
+        b.navigate(home.path());
+        QTRY_COMPARE(a.folder()->count(), 3);
+        QTRY_COMPARE(b.folder()->count(), 3);
+
+        QSignalSpy changedA(a.folder(), &QAbstractItemModel::dataChanged);
+        QSignalSpy changedB(b.folder(), &QAbstractItemModel::dataChanged);
+
+        a.setLabel({alpha}, "red");
+        QVERIFY(changedA.count() >= 1);
+        QVERIFY(changedB.count() >= 1);
+        const int rowA = a.folder()->indexOfPath(alpha);
+        const int rowB = b.folder()->indexOfPath(alpha);
+        QVERIFY(rowA >= 0 && rowB >= 0);
+        QCOMPARE(a.folder()->data(a.folder()->index(rowA), FolderModel::LabelColorRole).toString(), QString("red"));
+        QCOMPARE(a.folder()->data(a.folder()->index(rowA), FolderModel::LabelNameRole).toString(), QString("Red"));
+        QCOMPARE(b.folder()->data(b.folder()->index(rowB), FolderModel::LabelColorRole).toString(), QString("red"));
+        QCOMPARE(b.folder()->get(rowB).value("labelColor").toString(), QString("red"));
+        QCOMPARE(b.folder()->get(rowB).value("labelName").toString(), QString("Red"));
+        QCOMPARE(a.commonLabel({alpha}), QString("red"));
+        QVERIFY(a.hasAnyLabel({alpha}));
+
+        // Multi-selection assign, mixed state detection, and clear.
+        a.setLabel({alpha, beta}, "blue");
+        QCOMPARE(a.commonLabel({alpha, beta}), QString("blue"));
+        QVERIFY(a.hasAnyLabel({alpha, beta}));
+        a.setLabel({alpha}, "green");
+        QCOMPARE(a.commonLabel({alpha, beta}), QString());
+        QVERIFY(a.hasAnyLabel({alpha, beta}));
+        a.clearLabel({alpha, beta});
+        QCOMPARE(a.labelFor(alpha), QString());
+        QCOMPARE(a.labelFor(beta), QString());
+        QVERIFY(!a.hasAnyLabel({alpha, beta}));
+
+        // Invalid labels and virtual paths are safely ignored.
+        a.setLabel({alpha, sub}, "purple");
+        QVERIFY(!Labels::instance()->setLabel({alpha}, "neon"));
+        QCOMPARE(a.labelFor(alpha), QString("purple"));
+        a.setLabel({"plugin:tailscale/nas", "recent:"}, "red");
+        QCOMPARE(a.labelFor("plugin:tailscale/nas"), QString());
+        QCOMPARE(a.labelFor("recent:"), QString());
+
+        // Persistence across reloads and resilience to external edits & corrupt JSON.
+        const QString store = Labels::storageFile();
+        QVERIFY(QFileInfo::exists(store));
+        const QString otherStore = slotConfig->filePath("folio/other-labels.json");
+        Labels::setStorageFile(otherStore);
+        QCOMPARE(a.labelFor(alpha), QString());
+        Labels::setStorageFile(store);
+        QCOMPARE(a.labelFor(alpha), QString("purple"));
+        QCOMPARE(a.labelFor(sub), QString("purple"));
+
+        changedB.clear();
+        write(store, QByteArrayLiteral("{\n  \"") + alpha.toUtf8() + QByteArrayLiteral("\": \"yellow\"\n}\n"));
+        Labels::instance()->reload();
+        QCOMPARE(b.folder()->data(b.folder()->index(rowB), FolderModel::LabelColorRole).toString(), QString("yellow"));
+        QVERIFY(changedB.count() >= 1);
+
+        changedB.clear();
+        write(store, "{not valid json");
+        Labels::instance()->reload();
+        QCOMPARE(a.labelFor(alpha), QString("yellow"));
+        QCOMPARE(changedB.count(), 0);
+    }
+
+    void labelsFollowRenameMoveTrashRestoreAndDelete()
+    {
+        QTemporaryDir data, dir;
+        QVERIFY(data.isValid() && dir.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        QVERIFY(QDir(dir.path()).mkpath("docs"));
+        QVERIFY(QDir(dir.path()).mkpath("dest"));
+        const QString docs = dir.filePath("docs");
+        const QString archive = dir.filePath("archive");
+        const QString note = dir.filePath("docs/note.txt");
+        const QString movedNote = dir.filePath("archive/note.txt");
+        const QString other = dir.filePath("other.txt");
+        const QString movedOther = dir.filePath("dest/other.txt");
+        write(note, "n");
+        write(other, "o");
+
+        QVERIFY(Labels::instance()->setLabel({docs}, "blue"));
+        QVERIFY(Labels::instance()->setLabel({note}, "red"));
+        QVERIFY(Labels::instance()->setLabel({other}, "green"));
+
+        FileOps ops;
+        // Rename folder updates both the folder's label and descendants' labels.
+        QCOMPARE(ops.rename(docs, "archive"), QString());
+        QCOMPARE(Labels::instance()->labelFor(archive), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(movedNote), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(docs), QString());
+        QCOMPARE(Labels::instance()->labelFor(note), QString());
+
+        // Undo and redo rename carry labels back and forth.
+        ops.undo();
+        QTRY_VERIFY(QFileInfo::exists(note));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(Labels::instance()->labelFor(docs), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(note), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(archive), QString());
+        QCOMPARE(Labels::instance()->labelFor(movedNote), QString());
+
+        ops.redo();
+        QTRY_VERIFY(QFileInfo::exists(movedNote));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(Labels::instance()->labelFor(archive), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(movedNote), QString("red"));
+
+        // Cut + paste move carries the label to the destination.
+        ops.cut({other});
+        ops.paste(dir.filePath("dest"));
+        QTRY_VERIFY(QFileInfo::exists(movedOther));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(Labels::instance()->labelFor(movedOther), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(other), QString());
+
+        // Trash moves the label out of the original path, and Restore brings it back.
+        ops.trash({movedOther});
+        QTRY_VERIFY(!QFileInfo::exists(movedOther));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(Labels::instance()->labelFor(movedOther), QString());
+        const QStringList trashed = FileOps::trashedFrom(movedOther);
+        QCOMPARE(trashed.size(), 1);
+        QCOMPARE(Labels::instance()->labelFor(trashed.first()), QString("green"));
+
+        ops.restore(trashed);
+        QTRY_VERIFY(QFileInfo::exists(movedOther));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(Labels::instance()->labelFor(movedOther), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(trashed.first()), QString());
+
+        // Permanent delete removes the label cleanly.
+        ops.deleteForever({movedOther});
+        QTRY_VERIFY(!QFileInfo::exists(movedOther));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(Labels::instance()->labelFor(movedOther), QString());
+    }
+
+    void mergeReplaceClearsRemovedFolderLabelAndUndoRestoresIt()
+    {
+        QTemporaryDir data, dir;
+        QVERIFY(data.isValid() && dir.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        QVERIFY(QDir(dir.path()).mkpath("src/box"));
+        QVERIFY(QDir(dir.path()).mkpath("dst/box"));
+        const QString srcBox = dir.filePath("src/box");
+        const QString dstBox = dir.filePath("dst/box");
+        const QString srcFile = dir.filePath("src/box/item.txt");
+        const QString dstFile = dir.filePath("dst/box/item.txt");
+        write(srcFile, "from-src");
+
+        QVERIFY(Labels::instance()->setLabel({srcBox}, "red"));
+        QVERIFY(Labels::instance()->setLabel({srcFile}, "green"));
+        QVERIFY(Labels::instance()->setLabel({dstBox}, "blue"));
+
+        FileOps ops;
+        ops.cut({srcBox});
+        ops.paste(dir.filePath("dst"));
+        QVERIFY(!ops.clash().isEmpty());
+        ops.answerClash("replace", false);
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        QVERIFY(!QFileInfo::exists(srcBox));
+        QVERIFY(QFileInfo::exists(dstFile));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString());
+        QCOMPARE(Labels::instance()->labelFor(srcFile), QString());
+        QCOMPARE(Labels::instance()->labelFor(dstBox), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(dstFile), QString("green"));
+
+        // Creating a new folder at the emptied source path must not inherit the old label.
+        QVERIFY(QDir().mkdir(srcBox));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString());
+        QVERIFY(QDir().rmdir(srcBox));
+
+        // Undoing the merge recreates src/box and restores its original label.
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFileInfo(srcBox).isDir());
+        QVERIFY(QFileInfo::exists(srcFile));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(srcFile), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(dstBox), QString("blue"));
+
+        // Redoing removes src/box and clears its label again.
+        ops.redo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(!QFileInfo::exists(srcBox));
+        QVERIFY(QFileInfo::exists(dstFile));
+        QCOMPARE(Labels::instance()->labelFor(srcBox), QString());
+        QCOMPARE(Labels::instance()->labelFor(dstFile), QString("green"));
+    }
+
+    void mergeReplacePreservesLabelsMovingIntoPreviouslyRemovedFolder()
+    {
+        QTemporaryDir data, dir;
+        QVERIFY(data.isValid() && dir.isValid());
+        const auto restoreData = dataHomeAt(data.path());
+        FileOps::forgetHistory();
+
+        QVERIFY(QDir(dir.path()).mkpath("dest/B"));
+        QVERIFY(QDir(dir.path()).mkpath("dest/A/B"));
+        QVERIFY(QDir(dir.path()).mkpath("source/A/B"));
+        const QString dest = dir.filePath("dest");
+        const QString destB = dir.filePath("dest/B");
+        const QString destAB = dir.filePath("dest/A/B");
+        const QString destABChild = dir.filePath("dest/A/B/child.txt");
+        const QString sourceA = dir.filePath("source/A");
+        const QString sourceAB = dir.filePath("source/A/B");
+        const QString sourceChild = dir.filePath("source/A/B/child.txt");
+        write(sourceChild, "payload");
+
+        QVERIFY(Labels::instance()->setLabel({destAB}, "yellow"));
+        QVERIFY(Labels::instance()->setLabel({sourceA}, "green"));
+        QVERIFY(Labels::instance()->setLabel({sourceAB}, "blue"));
+        QVERIFY(Labels::instance()->setLabel({sourceChild}, "red"));
+
+        FileOps ops;
+        QSignalSpy changed(Labels::instance(), &Labels::changed);
+        ops.cut({destAB, sourceA});
+        ops.paste(dest);
+        QVERIFY(!ops.clash().isEmpty());
+        ops.answerClash("replace", false);
+        QVERIFY(!ops.clash().isEmpty());
+        ops.answerClash("replace", false);
+        QTRY_VERIFY(ops.busy().isEmpty());
+
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(QFileInfo(destB).isDir());
+        QVERIFY(!QFileInfo::exists(sourceA));
+        QVERIFY(QFileInfo::exists(destABChild));
+        QCOMPARE(Labels::instance()->labelFor(destAB), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(destABChild), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(sourceA), QString());
+        QCOMPARE(Labels::instance()->labelFor(sourceAB), QString());
+        QCOMPARE(Labels::instance()->labelFor(sourceChild), QString());
+
+        // Undo restores source/A/B (and child) with their labels and recreates
+        // dest/A/B with its original pre-removal label.
+        changed.clear();
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(QFileInfo(sourceAB).isDir());
+        QVERIFY(QFileInfo::exists(sourceChild));
+        QVERIFY(QFileInfo(destAB).isDir());
+        QVERIFY(!QFileInfo::exists(destABChild));
+        QCOMPARE(Labels::instance()->labelFor(sourceA), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(sourceAB), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(sourceChild), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(destAB), QString("yellow"));
+        QCOMPARE(Labels::instance()->labelFor(destABChild), QString());
+
+        // Redo re-applies removal before rename so dest/A/B keeps source/A/B's
+        // labels and still records dest/A/B's pre-removal label for another undo.
+        changed.clear();
+        ops.redo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(!QFileInfo::exists(sourceA));
+        QVERIFY(QFileInfo::exists(destABChild));
+        QCOMPARE(Labels::instance()->labelFor(destAB), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(destABChild), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(sourceA), QString());
+        QCOMPARE(Labels::instance()->labelFor(sourceAB), QString());
+        QCOMPARE(Labels::instance()->labelFor(sourceChild), QString());
+
+        ops.undo();
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QCOMPARE(Labels::instance()->labelFor(sourceA), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(sourceAB), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(sourceChild), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(destAB), QString("yellow"));
+        QCOMPARE(Labels::instance()->labelFor(destABChild), QString());
+    }
+
+    void labelsMalformedStorageLeavesFileAndMemoryIntact()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString alpha = dir.filePath("alpha.txt");
+        const QString beta = dir.filePath("beta.txt");
+        const QString moved = dir.filePath("moved.txt");
+        QVERIFY(Labels::instance()->setLabel({alpha}, "red"));
+
+        const QString store = Labels::storageFile();
+        const QByteArray corrupt = "{not valid json";
+        write(store, corrupt);
+
+        QSignalSpy changed(Labels::instance(), &Labels::changed);
+        QVERIFY(!Labels::instance()->setLabel({beta}, "blue"));
+        QString captured = QStringLiteral("keep");
+        QVERIFY(!Labels::instance()->applyChanges({{Labels::Change::Remove, alpha, {}, &captured},
+                                                   {Labels::Change::Set, beta, "blue"}}));
+        QCOMPARE(captured, QStringLiteral("keep"));
+        QVERIFY(!Labels::instance()->applyChanges({{Labels::Change::Set, beta, "neon"}}));
+        Labels::instance()->renamed(alpha, moved);
+        Labels::instance()->removed({alpha});
+        Labels::instance()->reload();
+
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(Labels::instance()->labelFor(alpha), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(beta), QString());
+        QCOMPARE(Labels::instance()->labelFor(moved), QString());
+        QFile file(store);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), corrupt);
+    }
+
+    void labelsUnreadableStoragePreservesFile()
+    {
+        if (::geteuid() == 0)
+            QSKIP("root ignores file read permissions");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString alpha = dir.filePath("alpha.txt");
+        const QString beta = dir.filePath("beta.txt");
+        QVERIFY(Labels::instance()->setLabel({alpha}, "red"));
+
+        const QString store = Labels::storageFile();
+        QFile beforeFile(store);
+        QVERIFY(beforeFile.open(QIODevice::ReadOnly));
+        const QByteArray original = beforeFile.readAll();
+        beforeFile.close();
+
+        const QByteArray encoded = QFile::encodeName(store);
+        QCOMPARE(::chmod(encoded.constData(), 0200), 0);
+        const auto restore = qScopeGuard([encoded] { ::chmod(encoded.constData(), 0600); });
+
+        QVERIFY(!Labels::instance()->setLabel({beta}, "blue"));
+        QCOMPARE(Labels::instance()->labelFor(alpha), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(beta), QString());
+
+        QCOMPARE(::chmod(encoded.constData(), 0600), 0);
+        QFile afterFile(store);
+        QVERIFY(afterFile.open(QIODevice::ReadOnly));
+        QCOMPARE(afterFile.readAll(), original);
+    }
+
+    void labelsBatchedRenamedUpdatesMultiplePathsOnce()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folderA = dir.filePath("a");
+        const QString folderB = dir.filePath("b");
+        const QString childA = dir.filePath("a/child.txt");
+        const QString childB = dir.filePath("b/child.txt");
+        const QString file1 = dir.filePath("one.txt");
+        const QString file2 = dir.filePath("two.txt");
+        const QString untouched = dir.filePath("stay.txt");
+
+        QVERIFY(Labels::instance()->setLabel({folderA}, "blue"));
+        QVERIFY(Labels::instance()->setLabel({childA}, "red"));
+        QVERIFY(Labels::instance()->setLabel({file1}, "green"));
+        QVERIFY(Labels::instance()->setLabel({untouched}, "purple"));
+
+        QSignalSpy changed(Labels::instance(), &Labels::changed);
+        Labels::instance()->renamed({
+            {folderA, folderB},
+            {file1, file2},
+        });
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(Labels::instance()->labelFor(folderA), QString());
+        QCOMPARE(Labels::instance()->labelFor(childA), QString());
+        QCOMPARE(Labels::instance()->labelFor(folderB), QString("blue"));
+        QCOMPARE(Labels::instance()->labelFor(childB), QString("red"));
+        QCOMPARE(Labels::instance()->labelFor(file1), QString());
+        QCOMPARE(Labels::instance()->labelFor(file2), QString("green"));
+        QCOMPARE(Labels::instance()->labelFor(untouched), QString("purple"));
+
+        changed.clear();
+        Labels::instance()->renamed({{dir.filePath("unlabeled1"), dir.filePath("unlabeled2")}});
+        QCOMPARE(changed.count(), 0);
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

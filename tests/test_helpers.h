@@ -36,6 +36,7 @@
 #include "helddrag.h"
 #include "inputmode.h"
 #include "kineticscroll.h"
+#include "labels.h"
 #include "notifications.h"
 #include "places.h"
 #include "plugins.h"
@@ -720,6 +721,7 @@ protected slots:
         // No test ever reaches the real udisks, which would change real disks.
         fakeDisks({});
         Backend::setSettingsFile(settings.filePath("folio.conf"));
+        Labels::setStorageFile(settings.filePath("folio/labels.json"));
         // Nor the desktop's notifications: what would be shown is kept.
         Notifications::setSender([this](const Notifications::Note &note) {
             notes << note;
@@ -737,6 +739,7 @@ protected slots:
         QCoreApplication::setOrganizationName(QStringLiteral("folio-tests"));
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         Backend::setSettingsFile(slotConfig->filePath("folio.conf"));
+        Labels::setStorageFile(slotConfig->filePath("folio/labels.json"));
         const QString settingsPath = QSettings().fileName();
         QVERIFY2(settingsPath.startsWith(slotConfig->path() + '/'), qPrintable(settingsPath));
         QVERIFY(settingsPath != lastSlotSettingsPath);
@@ -760,6 +763,7 @@ protected slots:
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
         setUserSettingsDir(settings.path());
         Backend::setSettingsFile(settings.filePath("folio.conf"));
+        Labels::setStorageFile(settings.filePath("folio/labels.json"));
         slotConfig.reset();
     }
 
@@ -776,5 +780,6 @@ protected slots:
         QCoreApplication::setOrganizationName(initialOrgName);
         QCoreApplication::setOrganizationDomain(initialOrgDomain);
         QDir::setCurrent(initialCwd);
+        Labels::setStorageFile({});
     }
 };

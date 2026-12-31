@@ -24,6 +24,13 @@ Item {
     required property var size
     required property var modified
     required property bool selected
+    property string labelColor: ""
+
+    readonly property bool hasLabel: labelColor.length > 0 && theme.labelColors[labelColor] !== undefined
+    readonly property color resolvedLabelColor: hasLabel ? (theme.labelColors[labelColor] ?? "transparent") : "transparent"
+    readonly property int labelDotSize: Math.round(8 * theme.textScale)
+    readonly property int labelDotGap: 5
+    readonly property real labelDotShift: hasLabel ? (labelDotSize + labelDotGap) / 2 : 0
 
     property bool current: false
     // The keyboard's cursor on an item that isn't selected (moved there with
@@ -145,7 +152,8 @@ Item {
         anchors.top: artBox.bottom
         anchors.topMargin: 12
         anchors.horizontalCenter: parent.horizontalCenter
-        width: parent.width - 28
+        anchors.horizontalCenterOffset: tile.labelDotShift
+        width: Math.max(0, parent.width - 28 - (tile.hasLabel ? tile.labelDotSize + tile.labelDotGap : 0))
         text: tile.name
         color: tile.cut ? theme.secondaryForeground : tile.current ? theme.accent : theme.foreground
         size: 12
@@ -154,6 +162,25 @@ Item {
         maximumLineCount: 2
         elide: Text.ElideRight
         lineHeight: 1.15
+    }
+
+    Rectangle {
+        id: labelDot
+        objectName: "labelDot"
+        visible: tile.hasLabel
+        opacity: tile.cut ? 0.4 : 1
+        width: tile.labelDotSize
+        height: width
+        radius: width / 2
+        color: tile.resolvedLabelColor
+        border.width: 1
+        border.color: Qt.alpha(theme.foreground, 0.22)
+        // Sit beside the centered filename (mirrored in RTL), aligned with the
+        // first line of text even when the filename wraps to two lines.
+        x: tile.LayoutMirroring.enabled
+           ? Math.min(tile.width - 14 - width, Math.round(label.x + (label.width + label.contentWidth) / 2 + tile.labelDotGap))
+           : Math.max(14, Math.round(label.x + (label.width - label.contentWidth) / 2 - width - tile.labelDotGap))
+        y: Math.round(label.y + (Math.min(label.height, label.font.pixelSize * label.lineHeight) - height) / 2)
     }
 
     // Size and when, quietly, under the name: "28.0 KB · 2:14 PM" today,

@@ -1,5 +1,6 @@
 #include "foldermodel.h"
 #include "fileops.h"
+#include "labels.h"
 
 #include <QCache>
 #include <QCollator>
@@ -77,6 +78,26 @@ FolderModel::FolderModel(QObject *parent) : QAbstractListModel(parent) {
     connect(this, &FolderModel::pathChanged, this, &FolderModel::expandableChanged);
     connect(this, &FolderModel::queryChanged, this, &FolderModel::expandableChanged);
     connect(this, &FolderModel::narrowChanged, this, &FolderModel::expandableChanged);
+    connect(Labels::instance(), &Labels::changed, this, [this](const QStringList &paths) {
+        if (m_entries.isEmpty())
+            return;
+        static const QList<int> labelRoles{LabelColorRole, LabelNameRole};
+        if (paths.isEmpty()) {
+            emit dataChanged(index(0), index(int(m_entries.size()) - 1), labelRoles);
+            emit countChanged();
+            return;
+        }
+        ensurePathIndex();
+        QVector<int> rows;
+        for (const QString &p : paths) {
+            if (const auto it = m_pathIndex.constFind(p); it != m_pathIndex.cend())
+                rows.push_back(*it);
+        }
+        if (rows.isEmpty())
+            return;
+        emitRowsChanged(std::move(rows), labelRoles);
+        emit countChanged();
+    });
 }
 
 // Generations start at 1, so 0 stops any search or folder count still
@@ -196,6 +217,8 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const {
     case IconRole: return e.icon;
     case DepthRole: return e.depth;
     case ExpandedRole: return m_expanded.contains(e.path);
+    case LabelColorRole: return Labels::instance()->labelFor(e.path);
+    case LabelNameRole: return Labels::nameFor(Labels::instance()->labelFor(e.path));
     }
     return {};
 }
@@ -206,6 +229,7 @@ QHash<int, QByteArray> FolderModel::roleNames() const {
         {ModifiedRole, "modified"}, {KindRole, "kind"}, {MimeRole, "mime"},
         {ExtensionRole, "extension"}, {ItemCountRole, "itemCount"}, {SelectedRole, "selected"},
         {IconRole, "icon"}, {DepthRole, "depth"}, {ExpandedRole, "expanded"},
+        {LabelColorRole, "labelColor"}, {LabelNameRole, "labelName"},
     };
 }
 
@@ -2188,6 +2212,9 @@ QVariantMap FolderModel::get(int row) const {
     QVariantMap map = toMap(e);
     map.insert("selected", m_selected.contains(e.path));
     map.insert("expanded", m_expanded.contains(e.path));
+    const QString label = Labels::instance()->labelFor(e.path);
+    map.insert("labelColor", label);
+    map.insert("labelName", Labels::nameFor(label));
     return map;
 }
 
@@ -2201,6 +2228,10 @@ QVariantMap FolderModel::toMap(const Entry &entry) {
 }
 
 void FolderModel::emitRowsChanged(QVector<int> rows, int role) {
+    emitRowsChanged(std::move(rows), QList<int>{role});
+}
+
+void FolderModel::emitRowsChanged(QVector<int> rows, const QList<int> &roles) {
     if (rows.isEmpty())
         return;
     std::sort(rows.begin(), rows.end());
@@ -2209,7 +2240,7 @@ void FolderModel::emitRowsChanged(QVector<int> rows, int role) {
         int j = i;
         while (j + 1 < rows.size() && rows[j + 1] <= rows[j] + 1)
             ++j;
-        emit dataChanged(index(rows[i]), index(rows[j]), {role});
+        emit dataChanged(index(rows[i]), index(rows[j]), roles);
         i = j + 1;
     }
 }

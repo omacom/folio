@@ -9,6 +9,9 @@ MenuItem {
     id: entry
 
     property string keys
+    // Optional leading color dot (used by the Label submenu).
+    property color swatch: "transparent"
+    readonly property bool hasSwatch: swatch.a > 0
     // Said while it's highlighted, by the pointer or the arrow keys, for an
     // entry that needs a word more than its label.
     property string tip
@@ -42,11 +45,27 @@ MenuItem {
     }
 
     contentItem: Item {
-        implicitWidth: label.implicitWidth + hint.implicitWidth + 40
-        implicitHeight: label.implicitHeight
+        readonly property int swatchSize: Math.round(10 * theme.textScale)
+        readonly property int swatchGap: 10
+        readonly property int swatchOffset: entry.hasSwatch ? swatchSize + swatchGap : 0
+        implicitWidth: swatchOffset + label.implicitWidth + hint.implicitWidth + 40
+        implicitHeight: Math.max(label.implicitHeight, entry.hasSwatch ? swatchSize : 0)
+        Rectangle {
+            objectName: "swatchDot"
+            visible: entry.hasSwatch
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.swatchSize
+            height: width
+            radius: width / 2
+            color: entry.swatch
+            border.width: 1
+            border.color: Qt.alpha(theme.foreground, 0.22)
+        }
         FolioText {
             id: label
             anchors.left: parent.left
+            anchors.leftMargin: parent.swatchOffset
             anchors.verticalCenter: parent.verticalCenter
             text: entry.text
             color: !entry.enabled ? theme.secondaryForeground : entry.highlighted ? theme.brightForeground : theme.foreground

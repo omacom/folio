@@ -62,6 +62,8 @@ public:
         IconRole,
         DepthRole,
         ExpandedRole,
+        LabelColorRole,
+        LabelNameRole,
     };
 
     struct Entry {
@@ -295,6 +297,7 @@ private:
     void setSelected(const QSet<QString> &paths);
     void pruneSelection();
     void emitRowsChanged(QVector<int> rows, int role);
+    void emitRowsChanged(QVector<int> rows, const QList<int> &roles);
     bool m_loading = false;
     bool m_parsing = false;
     QString m_error;

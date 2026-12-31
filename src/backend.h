@@ -103,6 +103,14 @@ public:
                              const QString &target = {});
     Q_INVOKABLE void dismissMessage();
     Q_INVOKABLE void clearRecents();
+    // Color labels (tags) for files and folders, persisted in Folio's config dir
+    // and live-synced across all open views.
+    Q_INVOKABLE QVariantList availableLabels() const;
+    Q_INVOKABLE QString labelFor(const QString &path) const;
+    Q_INVOKABLE QString commonLabel(const QStringList &paths) const;
+    Q_INVOKABLE bool hasAnyLabel(const QStringList &paths) const;
+    Q_INVOKABLE void setLabel(const QStringList &paths, const QString &label);
+    Q_INVOKABLE void clearLabel(const QStringList &paths);
     Q_INVOKABLE void showMessage(const QString &message) { setMessage(message); }
     // Good news that needs no answer ("Link copied"): shown for a few
     // seconds in the accent, unlike problems, which wait to be dismissed.

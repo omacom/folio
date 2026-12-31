@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
+#include <QVariantMap>
 
 // The Omarchy palette, followed live. A file manager draws far more surface
 // than a one-tool app, so it reads the whole colors.toml rather than only the
@@ -28,6 +29,7 @@ class Theme : public QObject {
     Q_PROPERTY(QColor magenta READ magenta NOTIFY changed)
     Q_PROPERTY(QColor cyan READ cyan NOTIFY changed)
     Q_PROPERTY(QColor orange READ orange NOTIFY changed)
+    Q_PROPERTY(QVariantMap labelColors READ labelColors NOTIFY changed)
     Q_PROPERTY(bool light READ light NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
     // A tooltip's surface and its words, derived from the theme: a step away
@@ -66,6 +68,8 @@ public:
     QColor magenta() const { return color("magenta"); }
     QColor cyan() const { return color("cyan"); }
     QColor orange() const { return color("orange"); }
+    QVariantMap labelColors() const { return m_labelColors; }
+    Q_INVOKABLE QColor labelColor(const QString &label) const { return m_labelColors.value(label).value<QColor>(); }
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
     QColor tooltipBackground() const { return m_tooltipBackground; }
@@ -113,6 +117,7 @@ private:
     QColor m_tooltipBackground;
     QColor m_tooltipForeground;
     QColor m_folderFill;
+    QVariantMap m_labelColors;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QString m_hyprctl;

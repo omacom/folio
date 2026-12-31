@@ -23,6 +23,10 @@ Item {
     required property bool selected
     required property int depth
     required property bool expanded
+    property string labelColor: ""
+
+    readonly property bool hasLabel: labelColor.length > 0 && theme.labelColors[labelColor] !== undefined
+    readonly property color resolvedLabelColor: hasLabel ? (theme.labelColors[labelColor] ?? "transparent") : "transparent"
 
     property bool current: false
     // The keyboard's cursor on an item that isn't selected (moved there with
@@ -60,8 +64,9 @@ Item {
     }
 
     readonly property int metaWidth: Math.round(96 * theme.textScale)
+    readonly property int dotSize: Math.round(9 * theme.textScale)
     readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
-    readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12
+    readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12 + (row.hasLabel ? row.dotSize + 8 : 0)
     readonly property int minWidthForSize: leadingWidth + 120 + (12 + metaWidth) + 14
     readonly property int minWidthForDate: minWidthForSize + (24 + metaWidth)
 
@@ -192,6 +197,20 @@ Item {
             text: row.name
             color: row.cut ? theme.secondaryForeground : row.current ? theme.accent : theme.foreground
             elide: Text.ElideMiddle
+        }
+        Rectangle {
+            id: labelDot
+            objectName: "labelDot"
+            visible: row.hasLabel
+            opacity: row.cut ? 0.4 : 1
+            Layout.alignment: Qt.AlignVCenter
+            Layout.leftMargin: -4
+            implicitWidth: row.dotSize
+            implicitHeight: row.dotSize
+            radius: row.dotSize / 2
+            color: row.resolvedLabelColor
+            border.width: 1
+            border.color: Qt.alpha(theme.foreground, 0.22)
         }
         // The size and date columns grow with the text, so the system's text
         // size doesn't push them into the name.

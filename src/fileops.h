@@ -95,6 +95,8 @@ public:
         // What an undo or redo stopped partway had moved of an item, put
         // back (`back`) before the item goes again, and never redone.
         bool back = false;
+        // Label a removed folder carried before a merge emptied it, restored on undo.
+        QString label;
     };
     // What undo names: the kind of change, and the item or how many.
     enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Compressing, Extracting, Trashing };

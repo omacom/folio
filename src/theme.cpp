@@ -241,6 +241,17 @@ void Theme::recomputeColors() {
     // A folder card's fill: the lighter background, raised to surfaceFloor so the
     // card stands off the pane on themes where the two nearly match (#24).
     m_folderFill = ensureRatio(m_lighterBackground, bg, surfaceFloor);
+    // Semantic file/folder label palette derived from the active Omarchy theme,
+    // staying crisp in both light and dark themes.
+    m_labelColors = {
+        {QStringLiteral("red"), red()},
+        {QStringLiteral("orange"), orange()},
+        {QStringLiteral("yellow"), yellow()},
+        {QStringLiteral("green"), green()},
+        {QStringLiteral("blue"), blue()},
+        {QStringLiteral("purple"), magenta()},
+        {QStringLiteral("gray"), m_secondaryForeground},
+    };
 }
 
 void Theme::reload() {

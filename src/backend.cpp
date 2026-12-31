@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "fileops.h"
+#include "labels.h"
 #include "previewer.h"
 
 #include <QClipboard>
@@ -616,6 +617,30 @@ void Backend::showNotice(const QString &notice) {
 
 void Backend::dismissMessage() {
     setMessage({});
+}
+
+QVariantList Backend::availableLabels() const {
+    return Labels::availableLabels();
+}
+
+QString Backend::labelFor(const QString &path) const {
+    return Labels::instance()->labelFor(path);
+}
+
+QString Backend::commonLabel(const QStringList &paths) const {
+    return Labels::instance()->commonLabel(paths);
+}
+
+bool Backend::hasAnyLabel(const QStringList &paths) const {
+    return Labels::instance()->hasAnyLabel(paths);
+}
+
+void Backend::setLabel(const QStringList &paths, const QString &label) {
+    Labels::instance()->setLabel(paths, label);
+}
+
+void Backend::clearLabel(const QStringList &paths) {
+    Labels::instance()->clearLabel(paths);
 }
 
 void Backend::clearRecents() {
