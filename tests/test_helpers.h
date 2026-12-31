@@ -136,11 +136,31 @@ public:
     bool canFormat(const QString &type) override { return !missing.contains(type); }
     // Mount paths returned by mount() for each filesystem object path.
     QHash<QString, QString> mountPoints;
+    // Locked encrypted volumes -> cleartext object path.
+    QHash<QString, QString> cleartextFor;
+    QSet<QString> encryptedVolumes;
+    QString unlock(const QString &encrypted, const QString &passphrase, QString *cleartext = nullptr) override {
+        Q_UNUSED(passphrase);
+        const QString error = made("unlock " + encrypted, "unlock");
+        if (error.isEmpty() && cleartext)
+            *cleartext = cleartextFor.value(encrypted);
+        return error;
+    }
     QString mount(const QString &filesystem, QString *mountPoint = nullptr) override {
         const QString error = made("mount " + filesystem, "mount");
-        if (error.isEmpty() && mountPoint)
+        if (!error.isEmpty())
+            return error;
+        if (encryptedVolumes.contains(filesystem)) {
+            QString cleartext;
+            if (const QString e = unlock(filesystem, QString(), &cleartext); !e.isEmpty())
+                return e;
+            if (cleartext.isEmpty())
+                return QStringLiteral("The drive couldn't be unlocked.");
+            return mount(cleartext, mountPoint);
+        }
+        if (mountPoint)
             *mountPoint = mountPoints.value(filesystem);
-        return error;
+        return {};
     }
     QString open(const Disk &disk, int *descriptor) override {
         if (const QString error = made("open " + disk.block, "open"); !error.isEmpty())

@@ -34,6 +34,11 @@ FolioMenu {
         text: menu.drive.release === "eject" ? qsTr("Eject") : qsTr("Unmount")
         onTriggered: places.eject(menu.drive.path, menu.drive.identity)
     }
+    FolioMenuItem {
+        shown: menu.drive.encrypted === true && menu.drive.locked !== true
+        text: qsTr("Lock")
+        onTriggered: places.lock(menu.drive.path || "", menu.drive.identity || "", menu.drive.filesystem || "", menu.drive.volume || "", menu.drive.volumeKey || "")
+    }
     MenuLine { shown: menu.disk.id !== undefined }
     FolioMenuItem {
         shown: menu.disk.id !== undefined

@@ -139,12 +139,39 @@ public:
         return available;
     }
 
+    QString unlock(const QString &encrypted, const QString &passphrase, QString *cleartext = nullptr) override {
+        const QDBusMessage reply = call(encrypted, prefix + "Encrypted", "Unlock", {passphrase, QVariantMap()});
+        if (reply.type() != QDBusMessage::ErrorMessage) {
+            if (cleartext)
+                *cleartext = reply.arguments().value(0).value<QDBusObjectPath>().path();
+            return {};
+        }
+        // Unlocked meanwhile is what was wanted.
+        if (reply.errorName() == "org.freedesktop.UDisks2.Error.AlreadyUnlocked") {
+            if (cleartext) {
+                const QDBusMessage prop = call(encrypted, "org.freedesktop.DBus.Properties", "Get",
+                                               {prefix + "Encrypted", QStringLiteral("CleartextDevice")}, 5000);
+                if (prop.type() != QDBusMessage::ErrorMessage && !prop.arguments().isEmpty())
+                    *cleartext = plain(prop.arguments().constFirst().value<QDBusVariant>().variant()).toString();
+            }
+            return {};
+        }
+        return failure(reply);
+    }
+
     QString mount(const QString &filesystem, QString *mountPoint = nullptr) override {
         const QDBusMessage reply = call(filesystem, prefix + "Filesystem", "Mount", {QVariantMap()});
         if (reply.type() != QDBusMessage::ErrorMessage) {
             if (mountPoint)
                 *mountPoint = reply.arguments().value(0).toString();
             return {};
+        }
+        // A locked encrypted volume: unlocking requires a passphrase, which
+        // is provided via the explicit unlock() flow (Places.unlockAndMount).
+        if (reply.errorName() == "org.freedesktop.DBus.Error.UnknownInterface"
+            || reply.errorName() == "org.freedesktop.DBus.Error.UnknownMethod"
+            || reply.errorName() == "org.freedesktop.DBus.Error.InvalidArgs") {
+            return tr("This drive is encrypted. Unlock it to mount it.");
         }
         // Mounted meanwhile (an automounter got there first) is what was wanted.
         if (reply.errorName() == "org.freedesktop.UDisks2.Error.AlreadyMounted") {
@@ -453,13 +480,46 @@ QList<Disk> Disks::parse(const Objects &objects) {
                     ancestor = ancestorBlock.value("CryptoBackingDevice").toString();
                 }
                 const QString cryptoBacking = (!backing.isEmpty() && backing != "/") ? backing : QString();
-                disk->volumes << Disk::Volume{it.key(), block.value("Device").toString(), block.value("IdType").toString(),
-                                              block.value("IdLabel").toString(), block.value("IdUUID").toString(), mounts,
-                                              ignored, cryptoBacking};
+                Disk::Volume volume;
+                volume.block = it.key();
+                volume.device = block.value("Device").toString();
+                volume.type = block.value("IdType").toString();
+                volume.label = block.value("IdLabel").toString();
+                volume.uuid = block.value("IdUUID").toString();
+                volume.mounts = mounts;
+                volume.hintIgnore = ignored;
+                volume.cryptoBacking = cryptoBacking;
+                volume.size = block.value("Size").toLongLong();
+                disk->volumes << volume;
             }
             if (!mounts.isEmpty()) {
                 disk->mounts << mounts;
                 disk->filesystems << it.key();
+            }
+        } else if (it.value().contains("Encrypted")) {
+            const bool unlocked = std::any_of(objects.cbegin(), objects.cend(), [&](const auto &obj) {
+                return obj.value("Block").value("CryptoBackingDevice").toString() == it.key();
+            });
+            const QString usage = block.value("IdUsage").toString();
+            const bool hasSize = !block.contains("Size") || block.value("Size").toLongLong() > 0;
+            if (!unlocked && hasSize && !it.value().contains("PartitionTable")
+                && (usage.isEmpty() || usage == "crypto")) {
+                bool ignored = block.value("HintIgnore").toBool();
+                if (!ignored) {
+                    const QStringList dirs = block.value("Configuration").toStringList();
+                    ignored = std::any_of(dirs.begin(), dirs.end(), [](const QString &d) {
+                        return !d.isEmpty() && isSystemMount(QDir::cleanPath(d));
+                    });
+                }
+                Disk::Volume volume;
+                volume.block = it.key();
+                volume.device = block.value("Device").toString();
+                volume.type = block.value("IdType").toString();
+                volume.label = block.value("IdLabel").toString();
+                volume.uuid = block.value("IdUUID").toString();
+                volume.hintIgnore = ignored;
+                volume.size = block.value("Size").toLongLong();
+                disk->volumes << volume;
             }
         }
     }
