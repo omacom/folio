@@ -59,7 +59,8 @@ private slots:
                          "command": ["./send"], "busy": "Sending to %1…"},
                         {"id": "link", "label": "Link", "command": ["./link"], "under": ["~/Dropbox/"],
                          "types": ["image/png", "application/pdf"], "single": true, "detach": true}],
-            "details": {"command": ["./status"], "under": ["~/Dropbox/"], "types": ["text/plain"]}})", &error);
+            "details": {"command": ["./status"], "under": ["~/Dropbox/"], "types": ["text/plain"]},
+            )" "\"preview\": {\"command\": [\"./view\", \"--3d\"], \"under\": [\"~/Models/\"], \"types\": [\"model/stl\", \"model/*\"]}}", &error);
         QVERIFY2(manifest, qPrintable(error));
         QCOMPARE(manifest->required, QStringList({"tailscale"}));
         QCOMPARE(manifest->poll, QStringList({"./machines", "--all"}));
@@ -83,6 +84,16 @@ private slots:
         QCOMPARE(manifest->details, QStringList({"./status"}));
         QCOMPARE(manifest->detailsUnder, QStringList({"~/Dropbox/"}));
         QCOMPARE(manifest->detailsTypes, QStringList({"text/plain"}));
+        QCOMPARE(manifest->preview, QStringList({"./view", "--3d"}));
+        QCOMPARE(manifest->previewUnder, QStringList({"~/Models/"}));
+        QCOMPARE(manifest->previewTypes, QStringList({"model/stl", "model/*"}));
+
+        const auto previewOnly = Plugins::parseManifest(
+            R"({"folio": 1, "preview": {"command": ["./view"], "types": ["model/stl"]}})", &error);
+        QVERIFY2(previewOnly, qPrintable(error));
+        QCOMPARE(previewOnly->preview, QStringList({"./view"}));
+        QVERIFY(previewOnly->previewUnder.isEmpty());
+        QCOMPARE(previewOnly->previewTypes, QStringList({"model/stl"}));
 
         // Nor less often than once a day, which a timer can still count.
         QCOMPARE(Plugins::parseManifest(R"({"folio": 1, "poll": {"command": ["./x"], "every": 5000000}})", &error)->every,
@@ -116,7 +127,16 @@ private slots:
                                    R"({"folio": 1, "actions": [{"id": "a", "label": "A", "command": ["x"], "targets": [{"id": "t", "name": "T"}, {"id": "t", "name": "U"}]}]})",
                                    R"({"folio": 1, "actions": {"id": "a", "label": "A", "command": ["x"]}})",
                                    R"({"folio": 1, "details": {"under": ["~/Dropbox/"]}})",
-                                   R"({"folio": 1, "details": {"command": ["./x"], "types": [""]}})"}) {
+                                   R"({"folio": 1, "details": {"command": ["./x"], "types": [""]}})",
+                                   R"({"folio": 1, "preview": "./view"})",
+                                   R"({"folio": 1, "preview": []})",
+                                   R"({"folio": 1, "preview": {"types": ["model/stl"]}})",
+                                   R"({"folio": 1, "preview": {"command": [], "types": ["model/stl"]}})",
+                                   R"({"folio": 1, "preview": {"command": ["./view"]}})",
+                                   R"({"folio": 1, "preview": {"command": ["./view"], "types": []}})",
+                                   R"({"folio": 1, "preview": {"command": ["./view"], "types": [""]}})",
+                                   R"({"folio": 1, "preview": {"command": ["./view"], "types": ["model/stl"], "under": "~/Models/"}})",
+                                   R"({"folio": 1, "preview": {"command": ["./view"], "types": ["model/stl"], "under": [""]}})"}) {
             error.clear();
             QVERIFY2(!Plugins::parseManifest(broken, &error), broken);
             QVERIFY2(!error.isEmpty(), broken);
@@ -1814,6 +1834,253 @@ private slots:
         backend.navigate(emptyDir);
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
+    }
+
+    void pluginPreparePreviewMatchesTypesScopeAndTrust()
+    {
+        QTemporaryDir folder, files;
+        QVERIFY(folder.isValid() && files.isValid());
+        QVERIFY(QDir(files.path()).mkpath("models"));
+        QVERIFY(QDir(files.path()).mkpath("other"));
+
+        const QString modelStl = files.filePath("models/part.stl");
+        const QString otherStl = files.filePath("other/part.stl");
+        const QString otherWrl = files.filePath("other/scene.wrl");
+        const QString sourceC = files.filePath("other/main.c");
+        const QString photoPng = files.filePath("other/photo.png");
+        const QString docPdf = files.filePath("other/doc.pdf");
+        const QString brokenLink = files.filePath("models/dangling.stl");
+        write(modelStl, "solid\n");
+        write(otherStl, "solid\n");
+        write(otherWrl, "#VRML V2.0 utf8\n");
+        write(sourceC, "int main() { return 0; }\n");
+        write(photoPng, "png");
+        write(docPdf, "%PDF-1.4\n");
+        QVERIFY(QFile::link(files.filePath("models/missing-target.stl"), brokenLink));
+        QVERIFY(QFileInfo(brokenLink).isSymLink() && !QFileInfo(brokenLink).exists());
+
+        const QByteArray modelsUnder = files.filePath("models").toUtf8() + "/";
+        // First in id order for model/stl, but group-writable so preparePreview
+        // must skip it and fall through to the next matching plugin.
+        writePlugin(folder.path(), "p1-untrusted",
+                    R"({"folio": 1, "preview": {"command": ["./view"], "types": ["model/stl"]}})",
+                    {{"view", "#!/bin/sh\nexit 0\n"}});
+        QVERIFY(QFile::setPermissions(
+            folder.filePath("p1-untrusted/view"),
+            QFile::permissions(folder.filePath("p1-untrusted/view")) | QFileDevice::WriteGroup));
+
+        writePlugin(folder.path(), "p2-exact",
+                    "{\"folio\": 1, \"preview\": {\"command\": [\"./view-p2\", \"--exact\"], \"under\": [\""
+                        + modelsUnder + "\"], \"types\": [\"model/stl\"]}}",
+                    {{"view-p2", "#!/bin/sh\nexit 0\n"}});
+        writePlugin(folder.path(), "p3-stl",
+                    R"({"folio": 1, "preview": {"command": ["./view-p3"], "types": ["model/stl"]}})",
+                    {{"view-p3", "#!/bin/sh\nexit 0\n"}});
+        writePlugin(folder.path(), "p4-glob",
+                    "{\"folio\": 1, \"preview\": {\"command\": [\"./view-p4\"], \"types\": [\"model/*\"]}}",
+                    {{"view-p4", "#!/bin/sh\nexit 0\n"}});
+        writePlugin(folder.path(), "p5-text",
+                    R"({"folio": 1, "preview": {"command": ["./view-p5"], "types": ["text/plain"]}})",
+                    {{"view-p5", "#!/bin/sh\nexit 0\n"}});
+        writePlugin(folder.path(), "p6-untrusted",
+                    R"({"folio": 1, "preview": {"command": ["./view"], "types": ["application/pdf"]}})",
+                    {{"view", "#!/bin/sh\nexit 0\n"}});
+        QVERIFY(QFile::setPermissions(
+            folder.filePath("p6-untrusted/view"),
+            QFile::permissions(folder.filePath("p6-untrusted/view")) | QFileDevice::WriteGroup));
+
+        Plugins plugins("da", {folder.path()}, files.filePath("folio.conf"));
+        QSignalSpy ready(&plugins, &Plugins::detailsChanged);
+        QVERIFY(ready.wait(5000));
+
+        // Exact MIME match with `under` scoping: untrusted p1 is skipped and
+        // p2 wins over p3 and p4 by plugin id order.
+        QProcess proc;
+        QVERIFY(plugins.preparePreview(proc, modelStl));
+        QCOMPARE(proc.program(), folder.filePath("p2-exact/view-p2"));
+        QCOMPARE(proc.arguments(), QStringList({"--exact", modelStl}));
+        QCOMPARE(proc.workingDirectory(), folder.filePath("p2-exact"));
+        QCOMPARE(proc.processEnvironment().value("FOLIO_PLUGIN_DIR"), folder.filePath("p2-exact"));
+        QCOMPARE(proc.processEnvironment().value("FOLIO_LANGUAGE"), QString("da"));
+
+        // Outside p2's `under` folder, p3 wins over p4 by plugin id order.
+        QProcess outsideProc;
+        QVERIFY(plugins.preparePreview(outsideProc, otherStl));
+        QCOMPARE(outsideProc.program(), folder.filePath("p3-stl/view-p3"));
+        QCOMPARE(outsideProc.arguments(), QStringList({otherStl}));
+
+        // Glob matching: model/* matches model/vrml.
+        QProcess globProc;
+        QVERIFY(plugins.preparePreview(globProc, otherWrl));
+        QCOMPARE(globProc.program(), folder.filePath("p4-glob/view-p4"));
+        QCOMPARE(globProc.arguments(), QStringList({otherWrl}));
+
+        // MIME ancestor matching: text/plain matches text/x-csrc (.c).
+        QProcess ancestorProc;
+        QVERIFY(plugins.preparePreview(ancestorProc, sourceC));
+        QCOMPARE(ancestorProc.program(), folder.filePath("p5-text/view-p5"));
+        QCOMPARE(ancestorProc.arguments(), QStringList({sourceC}));
+
+        // Unmatched types, missing paths, empty paths, broken symlinks, and
+        // types whose only matching plugin is untrusted all return false.
+        QProcess unused;
+        QVERIFY(!plugins.preparePreview(unused, photoPng));
+        QVERIFY(!plugins.preparePreview(unused, files.filePath("models/no-such-file.stl")));
+        QVERIFY(!plugins.preparePreview(unused, QString()));
+        QVERIFY(!plugins.preparePreview(unused, brokenLink));
+        QVERIFY(!plugins.preparePreview(unused, docPdf));
+    }
+
+    void backendTogglePreviewRunsPluginPreviewer()
+    {
+        QTemporaryDir folder, home;
+        QVERIFY(folder.isValid() && home.isValid());
+        const QString stlPath = home.filePath("part.stl");
+        const QString otherStlPath = home.filePath("other.stl");
+        const QString wrlPath = home.filePath("scene.wrl");
+        const QString pdfPath = home.filePath("bad.pdf");
+        const QString txtPath = home.filePath("note.txt");
+        write(stlPath, "solid\n");
+        write(otherStlPath, "solid\n");
+        write(wrlPath, "#VRML V2.0 utf8\n");
+        write(pdfPath, "%PDF-1.4\n");
+        write(txtPath, "hello\n");
+
+        const QString infoPath = home.filePath("preview-info");
+        const QString quickInfoPath = home.filePath("quick-info");
+
+        writePlugin(folder.path(), "viewer",
+                    R"({"folio": 1, "preview": {"command": ["./preview", "--flag"], "types": ["model/stl"]}})",
+                    {{"preview",
+                      "#!/bin/sh\n"
+                      "stdin_bytes=$(wc -c)\n"
+                      "printf 'step 1\\n%s\\n' \"" + otherStlPath.toUtf8() + "\"\n"
+                      "{\n"
+                      "  printf '%s\\n' \"$$\"\n"
+                      "  printf '%s\\n' \"$PWD\"\n"
+                      "  printf '%s\\n' \"$FOLIO_PLUGIN_DIR\"\n"
+                      "  printf '%s\\n' \"$FOLIO_LANGUAGE\"\n"
+                      "  printf '%s\\n' \"$stdin_bytes\"\n"
+                      "  printf '%s\\n' \"$#\"\n"
+                      "  for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done\n"
+                      "} > \"" + infoPath.toUtf8() + ".tmp\"\n"
+                      "mv \"" + infoPath.toUtf8() + ".tmp\" \"" + infoPath.toUtf8() + "\"\n"
+                      "exec sleep 30\n"}});
+
+        writePlugin(folder.path(), "missing-bin",
+                    R"({"folio": 1, "preview": {"command": ["folio-no-such-previewer"], "types": ["model/vrml"]}})");
+
+        writePlugin(folder.path(), "failing",
+                    R"({"folio": 1, "preview": {"command": ["./fail"], "types": ["application/pdf"]}})",
+                    {{"fail", "#!/bin/sh\nexit 1\n"}});
+
+        writePlugin(folder.path(), "quick",
+                    R"({"folio": 1, "preview": {"command": ["./quick", "--once"], "types": ["text/plain"]}})",
+                    {{"quick",
+                      "#!/bin/sh\n"
+                      "printf '%s\\n%s\\n%s\\n' \"$PWD\" \"$1\" \"$2\" > \"" + quickInfoPath.toUtf8() + ".tmp\"\n"
+                      "mv \"" + quickInfoPath.toUtf8() + ".tmp\" \"" + quickInfoPath.toUtf8() + "\"\n"}});
+
+        Plugins plugins("da", {folder.path()}, home.filePath("folio.conf"));
+        QSignalSpy ready(&plugins, &Plugins::detailsChanged);
+        QVERIFY(ready.wait(5000));
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        backend.navigate(home.path());
+        QTRY_VERIFY(!backend.folder()->loading());
+
+        QSignalSpy previewingSpy(&backend, &Backend::previewingChanged);
+        QSignalSpy selectSpy(&backend, &Backend::selectPathRequested);
+        QSignalSpy stepSpy(&backend, &Backend::stepRequested);
+
+        // Launching a matching plugin previewer passes command + path, env, and cwd.
+        backend.togglePreview(stlPath);
+        QTRY_VERIFY(backend.previewing());
+        QVERIFY(previewingSpy.count() >= 1);
+        QTRY_VERIFY(QFileInfo::exists(infoPath));
+
+        const QStringList lines = QString::fromUtf8(contents(infoPath)).split('\n', Qt::KeepEmptyParts);
+        QVERIFY2(lines.size() >= 8, qPrintable(QString::fromUtf8(contents(infoPath))));
+        const pid_t firstPid = lines[0].toInt();
+        QVERIFY(firstPid > 0);
+        QCOMPARE(QFileInfo(lines[1]).canonicalFilePath(), QFileInfo(folder.filePath("viewer")).canonicalFilePath());
+        QCOMPARE(lines[2], folder.filePath("viewer"));
+        QCOMPARE(lines[3], QString("da"));
+        QCOMPARE(lines[4].trimmed(), QString("0"));
+        QCOMPARE(lines[5], QString("2"));
+        QCOMPARE(lines[6], QString("--flag"));
+        QCOMPARE(lines[7], stlPath);
+
+        // followSelection() must not send stdin or update m_previewed, and
+        // stdout printed by the external previewer must not drive Folio.
+        backend.followSelection(otherStlPath);
+        QTest::qWait(150);
+        QVERIFY(selectSpy.isEmpty());
+        QVERIFY(stepSpy.isEmpty());
+
+        // Pressing Space (togglePreview) again terminates it cleanly without an error banner.
+        backend.togglePreview(stlPath);
+        QTRY_VERIFY(!backend.previewing());
+        QTRY_VERIFY(ended(firstPid));
+        QVERIFY(backend.message().isEmpty());
+        QVERIFY(selectSpy.isEmpty());
+        QVERIFY(stepSpy.isEmpty());
+
+        // An unexpected crash (SIGKILL) reports the previewed file (not otherStlPath from followSelection).
+        QVERIFY(QFile::remove(infoPath));
+        backend.togglePreview(stlPath);
+        QTRY_VERIFY(backend.previewing());
+        QTRY_VERIFY(QFileInfo::exists(infoPath));
+        const pid_t crashPid = QString::fromUtf8(contents(infoPath)).section('\n', 0, 0).toInt();
+        QVERIFY(crashPid > 0);
+        backend.followSelection(otherStlPath);
+        QCOMPARE(::kill(crashPid, SIGKILL), 0);
+        QTRY_VERIFY(!backend.previewing());
+        QTRY_COMPARE(backend.message(), QStringLiteral("The preview closed unexpectedly on part.stl."));
+
+        // FailedToStart sets the startup error message.
+        backend.dismissMessage();
+        backend.togglePreview(wrlPath);
+        QTRY_VERIFY(!backend.previewing());
+        const QString prefix = QStringLiteral("Preview couldn't be started: ");
+        QTRY_VERIFY2(backend.message().startsWith(prefix) && backend.message().size() > prefix.size(),
+                     qPrintable(backend.message()));
+
+        // A non-zero exit from an external previewer reports the previewed file.
+        backend.dismissMessage();
+        backend.togglePreview(pdfPath);
+        QTRY_COMPARE(backend.message(), QStringLiteral("The preview closed unexpectedly on bad.pdf."));
+        QTRY_VERIFY(!backend.previewing());
+
+        // After an external previewer finishes or fails, resetPreview() gives a
+        // fresh QProcess with no leftover working directory, arguments, or error state;
+        // a clean exit (0) leaves message() empty.
+        backend.dismissMessage();
+        backend.togglePreview(txtPath);
+        QTRY_VERIFY(QFileInfo::exists(quickInfoPath));
+        QTRY_VERIFY(!backend.previewing());
+        QCoreApplication::processEvents();
+        QVERIFY(backend.message().isEmpty());
+        const QStringList quickLines = QString::fromUtf8(contents(quickInfoPath)).split('\n', Qt::KeepEmptyParts);
+        QVERIFY(quickLines.size() >= 3);
+        QCOMPARE(QFileInfo(quickLines[0]).canonicalFilePath(), QFileInfo(folder.filePath("quick")).canonicalFilePath());
+        QCOMPARE(quickLines[1], QString("--once"));
+        QCOMPARE(quickLines[2], txtPath);
+
+        // Destroying Backend terminates a running external previewer cleanly.
+        QVERIFY(QFile::remove(infoPath));
+        pid_t closingPid = 0;
+        {
+            Backend ephemeral(home.path());
+            ephemeral.setPlugins(&plugins);
+            ephemeral.togglePreview(stlPath);
+            QTRY_VERIFY(ephemeral.previewing());
+            QTRY_VERIFY(QFileInfo::exists(infoPath));
+            closingPid = QString::fromUtf8(contents(infoPath)).section('\n', 0, 0).toInt();
+            QVERIFY(closingPid > 0);
+        }
+        QTRY_VERIFY(ended(closingPid));
     }
 };
 

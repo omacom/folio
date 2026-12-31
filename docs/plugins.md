@@ -2,7 +2,7 @@
 
 A plugin adds something Folio doesn't know about on its own: a section in the
 sidebar, a status on one of its rows, entries in the right-click menu, rows
-in the details column, or a view in the main pane. Tailscale, Dropbox, LocalSend and Transcode come with
+in the details column, a previewer for a file type, or a view in the main pane. Tailscale, Dropbox, LocalSend and Transcode come with
 Folio as plugins, and they use nothing that isn't described here, so a plugin
 you write sits on equal footing with them.
 
@@ -233,6 +233,7 @@ Unknown keys are ignored, so a manifest written for a later Folio still loads.
 | `view` | A view of all the plugin's items in the main pane (see [The view](#the-view)). |
 | `actions` | Entries in the right-click menu, in the menu itself or under Share (see [Actions](#actions)). |
 | `details` | Rows in the details column about a file (see [Details](#details)). |
+| `preview` | A previewer for matching file types, opened with Space or Preview (see [Preview](#preview)). |
 
 ## Running commands
 
@@ -271,6 +272,9 @@ How long a command may take depends on what it's for:
   waits until the first is done. Closing Folio ends it.
 - An action with `"detach": true` is started and forgotten, for programs
   that open a window of their own.
+- A **preview** command runs until you close it, press Space again, or close
+  Folio. It prints nothing for Folio to parse, so its standard output and error
+  go straight through.
 
 ### Text
 
@@ -494,6 +498,33 @@ of rows shows nothing for the file, and Folio writes why to its standard
 error, once each time the plugin goes from working to failing. Moving on to
 another item before a command's turn comes means it isn't run at all; an
 answer that comes after the selection has moved on is kept, but not shown.
+
+## Preview
+
+```json
+"preview": { "command": ["./preview"], "types": ["model/stl", "model/*"] }
+```
+
+Pressing Space, or choosing Preview in the right-click menu, checks plugins
+for a `preview` hook before opening Folio's built-in previewer.
+
+| Key | Meaning |
+| --- | --- |
+| `command` | Required. The program and any fixed arguments; Folio appends the file's path as the last argument. |
+| `types` | Required, non-empty list of MIME types or globs (`model/stl`, `model/*`). A type matches subtypes too, so `text/plain` matches source files, and a folder is `inode/directory`. Folio tells a file's type by its name. |
+| `under` | Optional list of folders the file must be inside; `~` works. |
+
+Folio checks plugins in plugin id order and runs the first one that matches.
+Missing files and broken links are skipped so they fall back to the built-in
+previewer; if a plugin's command isn't trusted or can't be prepared, Folio
+writes why to standard error and tries the remaining plugins before falling
+back.
+
+The previewer runs in the plugin's folder, with no standard input and with
+`FOLIO_PLUGIN_DIR` and `FOLIO_LANGUAGE` set. Pressing Space again while it is
+open terminates it, and closing the Folio window closes it too. Unlike the
+built-in previewer, a plugin previewer does not follow selection changes in
+Folio.
 
 ## Icons
 

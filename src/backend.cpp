@@ -53,19 +53,6 @@ Backend::Backend(const QString &home, QObject *parent)
         if (!error.isEmpty())
             setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, error));
     });
-    // The preview reports each file it steps to, and the grid follows.
-    connect(&m_preview, &QProcess::readyReadStandardOutput, this, [this] {
-        while (m_preview.canReadLine())
-            previewSaid(QString::fromUtf8(m_preview.readLine()).trimmed());
-    });
-    connect(&m_preview, &QProcess::stateChanged, this, &Backend::previewingChanged);
-    connect(&m_preview, &QProcess::finished, this, [this](int, QProcess::ExitStatus status) {
-        // A decoder that crashed took down the preview, not Folio; say so
-        // rather than letting the window just vanish. Closing it from here
-        // ends it with SIGTERM, which QProcess also reports as a crash.
-        if (status == QProcess::CrashExit && !m_closingPreview)
-            setMessage(tr("The preview closed unexpectedly on %1.").arg(QFileInfo(m_previewed).fileName()));
-    });
 }
 
 QString Backend::gvfsRoot() {
@@ -309,11 +296,11 @@ void Backend::chooseSort(const QString &sort) {
 
 void Backend::syncFoldersFirst(bool foldersFirst, Backend *skip) {
     for (Backend *b : liveBackends()) {
-        const bool notifyPreview = b->previewing() && b->m_folder.foldersFirst() != foldersFirst;
+        const bool notifyPreview = b->previewing() && !b->m_externalPreview && b->m_folder.foldersFirst() != foldersFirst;
         if (b != skip)
             b->m_folder.setFoldersFirst(foldersFirst);
         if (notifyPreview)
-            b->m_preview.write(foldersFirst ? "folders-first 1\n" : "folders-first 0\n");
+            b->m_preview->write(foldersFirst ? "folders-first 1\n" : "folders-first 0\n");
     }
 }
 
@@ -370,10 +357,10 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
         }
     });
     const bool ff = foldersFirstDefault();
-    const bool previewChanged = previewing() && m_folder.foldersFirst() != ff;
+    const bool previewChanged = previewing() && !m_externalPreview && m_folder.foldersFirst() != ff;
     m_folder.setPath(clean, sortFor(clean), ff);
     if (previewChanged)
-        m_preview.write(ff ? "folders-first 1\n" : "folders-first 0\n");
+        m_preview->write(ff ? "folders-first 1\n" : "folders-first 0\n");
     syncFoldersFirst(ff, this);
     if (s_working == this)
         moveWorkingDirectory();
@@ -904,8 +891,9 @@ Backend::~Backend() {
         s_working = nullptr;
     // The preview follows this window; it closes with it.
     if (previewing()) {
-        m_preview.terminate();
-        m_preview.waitForFinished(1000);
+        m_closingPreview = true;
+        m_preview->terminate();
+        m_preview->waitForFinished(1000);
     }
 }
 
@@ -1001,31 +989,62 @@ void Backend::newWindow() {
     emit newWindowRequested(FolderModel::isView(path()) ? m_home : path());
 }
 
+void Backend::resetPreview() {
+    m_preview = std::make_unique<QProcess>();
+    // The preview reports each file it steps to, and the grid follows.
+    connect(m_preview.get(), &QProcess::readyReadStandardOutput, this, [this] {
+        if (m_externalPreview || !m_preview)
+            return;
+        while (m_preview->canReadLine())
+            previewSaid(QString::fromUtf8(m_preview->readLine()).trimmed());
+    });
+    connect(m_preview.get(), &QProcess::stateChanged, this, &Backend::previewingChanged);
+    connect(m_preview.get(), &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
+        // A decoder that crashed took down the preview, not Folio; say so
+        // rather than letting the window just vanish. Closing it from here
+        // ends it with SIGTERM, which QProcess also reports as a crash.
+        if (!m_closingPreview && (status == QProcess::CrashExit || (m_externalPreview && exitCode != 0)))
+            setMessage(tr("The preview closed unexpectedly on %1.").arg(QFileInfo(m_previewed).fileName()));
+    });
+    connect(m_preview.get(), &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && m_externalPreview && !m_closingPreview)
+            setMessage(tr("%1 couldn't be started: %2").arg(tr("Preview"), m_preview->errorString()));
+    });
+}
+
 void Backend::togglePreview(const QString &path) {
     if (previewing()) {
         m_closingPreview = true;
-        m_preview.terminate();
+        m_preview->terminate();
         return;
     }
     if (path.isEmpty())
         return;
+    resetPreview();
+    m_previewed = path;
+    m_closingPreview = false;
+    if (m_plugins && m_plugins->preparePreview(*m_preview, path)) {
+        m_externalPreview = true;
+        m_preview->setProcessChannelMode(QProcess::ForwardedChannels);
+        m_preview->start();
+        return;
+    }
+    m_externalPreview = false;
     QStringList args{"preview", "--follow", "--sort", m_folder.sortMode()};
     if (m_folder.foldersFirst())
         args << "--folders-first";
     if (m_folder.showHidden())
         args << "--hidden";
     args << "--" << path;
-    m_previewed = path;
-    m_preview.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    m_closingPreview = false;
-    m_preview.start(QCoreApplication::applicationFilePath(), args);
+    m_preview->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    m_preview->start(QCoreApplication::applicationFilePath(), args);
 }
 
 void Backend::followSelection(const QString &path) {
-    if (!previewing() || path.isEmpty() || path == m_previewed)
+    if (!previewing() || m_externalPreview || path.isEmpty() || path == m_previewed)
         return;
     m_previewed = path;
-    m_preview.write(path.toUtf8() + '\n');
+    m_preview->write(path.toUtf8() + '\n');
 }
 
 void Backend::showFolder(const QString &path) {
@@ -1078,8 +1097,8 @@ void Backend::previewSaid(const QString &shown) {
         // the first or last row); "stepped" after it lets the preview take
         // the arrows that came meanwhile.
         emit stepRequested(shown.mid(5).toInt() < 0 ? -1 : 1);
-        if (previewing())
-            m_preview.write("stepped\n");
+        if (previewing() && !m_externalPreview)
+            m_preview->write("stepped\n");
         return;
     }
     m_previewed = shown;

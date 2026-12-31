@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 
+class QProcess;
 class QTimer;
 
 // Plugins: folders holding a manifest.json and commands that print JSON
@@ -68,6 +69,8 @@ public:
         // The command giving rows for the details column, and the files and
         // folders it's run for.
         QStringList details, detailsUnder, detailsTypes;
+        // The command previewing matching files, and the files it's run for.
+        QStringList preview, previewUnder, previewTypes;
         // The plugin's catalog for the language Folio shows.
         QHash<QString, QPair<QString, QJsonValue>> strings;
     };
@@ -147,6 +150,9 @@ public:
                   const std::function<bool()> &wanted, const std::function<void()> &done);
     // Runs an item's run command, the same way.
     void run(const QString &itemPath, const Done &done);
+    // Sets `process` up to run the first matching plugin's preview command
+    // for `path`, in plugin id order; false when none applies or can run.
+    bool preparePreview(QProcess &process, const QString &path) const;
 
     // The item a plugin:<id>/<item> path names, if its plugin lists it.
     std::optional<Item> item(const QString &itemPath) const;

@@ -329,6 +329,20 @@ std::optional<Plugins::Manifest> Plugins::parseManifest(const QByteArray &json, 
         m.detailsUnder = *under;
         m.detailsTypes = *types;
     }
+
+    if (root.contains("preview")) {
+        if (!root.value("preview").isObject())
+            return fail("\"preview\" isn't an object");
+        const QJsonObject preview = root.value("preview").toObject();
+        const auto command = commandOf(preview.value("command"));
+        const auto under = stringList(preview.value("under"));
+        const auto types = stringList(preview.value("types"));
+        if (!command || !under || !types || types->isEmpty())
+            return fail("\"preview\" needs a command and types");
+        m.preview = *command;
+        m.previewUnder = *under;
+        m.previewTypes = *types;
+    }
     return m;
 }
 
@@ -979,6 +993,23 @@ void Plugins::run(const QString &itemPath, const Done &done) {
         finish(done, {});
     else
         act(*m, itemPath, found->name, *command, environment(*m), false, done);
+}
+
+bool Plugins::preparePreview(QProcess &process, const QString &path) const {
+    if (path.isEmpty())
+        return false;
+    const QFileInfo info(path);
+    if (!info.exists())
+        return false;
+    const QString mime = info.isDir() ? QStringLiteral("inode/directory")
+                                      : QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchExtension).name();
+    for (const Manifest &m : m_manifests) {
+        if (m.preview.isEmpty() || !fits(m.previewUnder, m.previewTypes, path, mime))
+            continue;
+        if (prepare(process, m, m.preview + QStringList{path}, environment(m)))
+            return true;
+    }
+    return false;
 }
 
 void Plugins::finish(const Done &done, const Result &result) {

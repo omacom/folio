@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <memory>
 
 #include "foldermodel.h"
 #include "mounter.h"
@@ -89,7 +90,7 @@ public:
     QString notice() const { return m_notice; }
     // Mounting, or else the latest plugin action still running.
     QString busy() const { return m_busy.isEmpty() && !m_runs.isEmpty() ? m_runs.last().second : m_busy; }
-    bool previewing() const { return m_preview.state() != QProcess::NotRunning; }
+    bool previewing() const { return m_preview && m_preview->state() != QProcess::NotRunning; }
 
     Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
     Q_INVOKABLE void open(const QString &path);
@@ -228,6 +229,7 @@ private:
     // A GVfs mount's name on screen: its plugin item's name, or its host.
     QString mountName(const QString &mount) const;
     QString driveName(const QString &root) const;
+    void resetPreview();
 
     QString m_home;
     FolderModel m_folder;
@@ -253,10 +255,11 @@ private:
     // The plugin actions running, each with its busy text, oldest first.
     QList<std::pair<int, QString>> m_runs;
     int m_lastRun = 0;
-    QProcess m_preview;
     // Set while Folio closes the preview itself, which isn't a crash.
     bool m_closingPreview = false;
+    bool m_externalPreview = false;
     QString m_previewed;
+    std::unique_ptr<QProcess> m_preview;
     QVariantMap m_details;
     QCache<QString, QVariantMap> m_detailsCache{64};
     bool m_describingNow = false;
