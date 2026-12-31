@@ -302,6 +302,11 @@ bool ChooserDialog::closeFor(const QString &sender) {
     return true;
 }
 
+void ChooserDialog::setOpenFolders(OpenFolders *folders) {
+    m_openFolders = folders;
+    folders->setParent(this);
+}
+
 void ChooserDialog::Close(const QDBusMessage &message) {
     if (closeFor(message.service()))
         return;
@@ -361,6 +366,7 @@ void Chooser::open(ChooserRequest::Mode mode, const QDBusObjectPath &handle, con
     auto *dialog = new ChooserDialog(request, message.service(), [bus, message](uint response, const QVariantMap &results) mutable {
         bus.send(message.createReply(QVariantList{response, results}));
     });
+    dialog->setOpenFolders(new OpenFolders(bus));
     Windows *windows = m_windows();
     Backend *backend = windows && bus.registerObject(handle.path(), dialog, QDBusConnection::ExportScriptableSlots)
                            ? windows->open(request.folder, {}, dialog, parentWindow)

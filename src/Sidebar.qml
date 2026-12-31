@@ -31,6 +31,13 @@ Rectangle {
             pane.startAt(path)
         target.navigate(path)
     }
+    // As go(), for a folder nobody has checked is still there.
+    function visit(path) {
+        cancelPending(target)
+        if (pane)
+            pane.startAt(path)
+        target.visit(path)
+    }
     function finish() {
         if (pane)
             pane.focusView()
@@ -83,11 +90,20 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
+    // The folders open in other windows and in terminals come last, so they
+    // arrive without moving any row there already.
+    readonly property var openFolders: typeof chooser !== "undefined" && chooser ? chooser.openFolders ?? null
+                                     : typeof openElsewhere !== "undefined" ? openElsewhere : null
+    readonly property var openRows: openFolders ? openFolders.folders : []
+    // With some of it turned off and nothing to list, a row to turn it back
+    // on from, which the keyboard can reach as the label can't be.
+    readonly property bool openChoice: !!openFolders && openFolders.sources.length < 2 && openRows.length === 0
+    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows, openRows, openChoice ? [{ choice: true }] : [])
     readonly property int pinnedAt: places.places.length
     readonly property int viewsAt: pinnedAt + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
+    readonly property int openAt: pluginsAt + pluginRows.length
     // Where a plugin section's rows start in `rows`.
     function sectionAt(index) {
         let at = pluginsAt
@@ -104,17 +120,28 @@ Rectangle {
     function focusSidebar() {
         // Start on the row for where we are (a plugin's item for anywhere
         // in what it opens), or the top.
-        let at = 0
-        for (let i = 0; i < rows.length; ++i)
+        // A folder that's also open elsewhere is found in its own place, not
+        // again at the foot.
+        let at = -1
+        for (let i = 0; i < rows.length && (i < openAt || at < 0); ++i)
             if (rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
                 at = i
-        cursor = at
+        cursor = Math.max(0, at)
         forceActiveFocus()
     }
     function activate(i) {
         const row = rows[i]
         if (!row)
             return
+        if (row.choice) {
+            showOpenFoldersMenu(openChoiceRow)
+            return
+        }
+        if (i >= openAt) {
+            visit(row.path)
+            finish()
+            return
+        }
         if (row.root !== undefined)
             sidebar.target.open(row.path)
         else
@@ -148,6 +175,9 @@ Rectangle {
     }
     // Rows taken away under the keyboard leave it on the last one.
     onRowsChanged: cursor = Math.max(0, Math.min(cursor, rows.length - 1))
+    // Asked for as the window opens, and again on coming back to it.
+    Component.onCompleted: if (openFolders) openFolders.refresh()
+    Window.onActiveChanged: if (Window.active && openFolders) openFolders.refresh()
 
     // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned, or
     // Recents opens its menu beside it; the files' menu stands aside for it.
@@ -159,13 +189,16 @@ Rectangle {
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
+    // Looked up as the key arrives: these rows change as the list is asked
+    // for again, and a binding would go on holding the old one.
+    function keyedOpen() { return activeFocus && cursor >= openAt ? openRepeater.itemAt(cursor - openAt) ?? openChoiceRow : null }
     function menuKey(event) {
         return ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier))
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
         (keyedDrive !== null || keyedPlace !== null ||
-         (keyedView !== null && keyedView.modelData.icon === "recent"))
+         keyedOpen() !== null || (keyedView !== null && keyedView.modelData.icon === "recent"))
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
@@ -186,9 +219,16 @@ Rectangle {
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
             showRecentMenu(keyedView)
+        else if (keyedOpen())
+            showOpenFoldersMenu(keyedOpen())
         else
             return false
         return true
+    }
+    function showOpenFoldersMenu(near, at) {
+        openFoldersMenuLoader.active = true
+        openFoldersMenuLoader.item.openFolders = openFolders
+        openFoldersMenuLoader.item.show(near, at)
     }
     function showRecentMenu(near, at) {
         recentMenuLoader.active = true
@@ -242,6 +282,13 @@ Rectangle {
     Connections {
         target: recentMenuLoader.item
         function onClearRequested() { sidebar.target.clearRecents() }
+    }
+
+    Loader {
+        id: openFoldersMenuLoader
+        active: false
+        visible: false
+        source: "OpenFoldersMenu.qml"
     }
 
     Loader {
@@ -354,6 +401,7 @@ Rectangle {
         // A quiet second line under the name, for what's too long to sit
         // beside it in the narrow sidebar.
         property string detail
+        property int detailElide: Text.ElideRight
         // Room at the row's far end (its left, when mirrored), for the dismiss
         // button over it. Padding isn't mirrored by itself.
         readonly property real endPadding: dismiss.visible ? dismiss.implicitWidth + 6 : 14
@@ -414,7 +462,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignLeft
                     visible: row.detail.length > 0
                     text: row.detail
-                    elide: Text.ElideRight
+                    elide: row.detailElide
                     color: theme.secondaryForeground
                     size: 11
                 }
@@ -731,6 +779,50 @@ Rectangle {
                         onClicked: sidebar.go(section.modelData.view.path)
                     }
                 }
+            }
+
+            // The folders open in other windows and in terminals: what's
+            // being worked on, opened or saved is often in one of them.
+            // Right-clicked, it has a menu of where they're from.
+            SectionLabel {
+                objectName: "openFoldersLabel"
+                text: qsTr("Open Folders")
+                visible: sidebar.openRows.length > 0 || sidebar.openChoice
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (point) => sidebar.showOpenFoldersMenu(null, point.scenePosition)
+                }
+            }
+            Repeater {
+                id: openRepeater
+                model: sidebar.openRows
+                PlaceRow {
+                    required property var modelData
+                    required property int index
+                    rowIndex: sidebar.openAt + index
+                    dropPath: modelData.path
+                    text: modelData.name
+                    detail: modelData.detail
+                    // A path's end is what tells two of the same name apart.
+                    detailElide: Text.ElideLeft
+                    glyph: modelData.icon
+                    active: sidebar.target.path === modelData.path
+                    onClicked: sidebar.visit(modelData.path)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => sidebar.showOpenFoldersMenu(null, point.scenePosition)
+                    }
+                }
+            }
+            PlaceRow {
+                id: openChoiceRow
+                objectName: "openFoldersChoice"
+                visible: sidebar.openChoice
+                rowIndex: sidebar.openAt
+                text: qsTr("Choose what to list…")
+                glyph: "folder"
+                dimmed: true
+                onClicked: sidebar.showOpenFoldersMenu(openChoiceRow)
             }
         }
     }

@@ -116,9 +116,9 @@ QString Backend::title() const {
         return tr("Computer");
     if (QFileInfo(p).absolutePath() == gvfsRoot())
         return mountName(p);
-    if (driveRoot(p) == p)
-        return driveName(p);
-    return QFileInfo(p).fileName();
+    // A drive by its name, as listed: nothing is asked of the disk, which
+    // may not be answering, as other windows ask for this too.
+    return driveName(p);
 }
 
 QVariantList Backend::crumbs() const {
@@ -329,7 +329,34 @@ void Backend::navigate(const QString &path, bool selectFirst) {
     go(path, true, selectFirst ? Arrival::First : Arrival::Unselected);
 }
 
+void Backend::visit(const QString &path) {
+    const QString top = gvfsRoot() + '/';
+    if (!path.startsWith(top) || m_mounter.busy()) {
+        navigate(path);
+        return;
+    }
+    if (m_visiting == path)
+        return;
+    const QString name = mountName(top + path.mid(top.size()).section('/', 0, 0));
+    m_visiting = path;
+    setBusy(tr("Connecting to %1…").arg(name));
+    Mounter::look(path, this, [this, path, name, visit = ++m_visits](int problem) {
+        if (m_visiting != path || visit != m_visits)
+            return;
+        if (!Mounter::isSilence(problem)) {
+            navigate(path);
+            return;
+        }
+        m_visiting.clear();
+        setBusy({});
+        setMessage(tr("Couldn't connect to %1: %2").arg(name, qt_error_string(ETIMEDOUT)));
+    });
+}
+
 bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
+    // Going anywhere gives up on a folder that's still looked for.
+    if (!std::exchange(m_visiting, {}).isEmpty())
+        setBusy({});
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
@@ -511,6 +538,10 @@ void Backend::openItem(const QString &path) {
 void Backend::mount(const QString &url, const QString &name, bool verified) {
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
+    // A folder still looked for is given up on: what's said from now on is
+    // about this one.
+    if (!std::exchange(m_visiting, {}).isEmpty())
+        setBusy({});
     // Mounted already (by Folio or another app): straight there.
     const QString folder = Mounter::destinationFor(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {
