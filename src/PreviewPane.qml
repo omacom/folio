@@ -35,11 +35,23 @@ Rectangle {
                 return d
         return null
     }
+    // Recents gathers files from everywhere, so there the details say which
+    // folder a file is in, and go to it.
+    readonly property bool located: hasItem && !!folderPane && folderPane.paneBackend.path === "recent:"
     // Tab reaches the details after the panes while there's an app to pick
-    // for the file, and Escape hands the keyboard back to the files.
-    readonly property bool takesKeyboard: opensWith.visible
-    readonly property bool hasKeyboard: opensWith.activeFocus
-    function focusKeyboard() { opensWith.forceActiveFocus(Qt.TabFocusReason) }
+    // for the file or a folder to go to, one button at a time, and Escape hands
+    // the keyboard back to the files.
+    readonly property var buttons: [opensWith, folderButton].filter(button => button.visible)
+    readonly property bool takesKeyboard: buttons.length > 0
+    readonly property bool hasKeyboard: opensWith.activeFocus || folderButton.activeFocus
+    function focusKeyboard(step) { buttons[step < 0 ? buttons.length - 1 : 0].forceActiveFocus(Qt.TabFocusReason) }
+    // On to the next button, or false when there's none that way.
+    function moveKeyboard(step) {
+        const next = buttons[buttons.findIndex(button => button.activeFocus) + step]
+        if (next)
+            next.forceActiveFocus(Qt.TabFocusReason)
+        return !!next
+    }
     signal finished()
     function homeless(path) { return Format.homeless(path, places.home) }
     // A picture's size or a text's opening lines once they've been read off
@@ -86,7 +98,9 @@ Rectangle {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 120
+            // Recents' extra row and button come out of the picture, not off
+            // the bottom of a short pane.
+            Layout.minimumHeight: pane.located ? Math.max(0, 120 - Math.round(80 * theme.textScale)) : 120
             Layout.preferredHeight: Math.round(Math.min(width * 0.75, pane.height * 0.55))
             Layout.maximumHeight: Math.round(Math.min(width * 0.75, pane.height * 0.55))
 
@@ -273,7 +287,7 @@ Rectangle {
                 visible: pane.hasItem && !pane.listed
                          && (!big.shown || (big.failed && quick.status !== Image.Ready))
                 name: Format.itemGlyph(pane.item, pane.kind)
-                size: 72
+                size: Math.min(72, Math.max(0, parent.height))
                 scaled: false
                 stroke: 1.2
                 color: pane.isDir ? theme.accent : theme.secondaryForeground
@@ -331,6 +345,20 @@ Rectangle {
             rowSpacing: 12
             columnSpacing: 16
 
+            //: The folder a file is in.
+            FactLabel { visible: pane.located; text: qsTr("Location") }
+            FactValue {
+                objectName: "location"
+                visible: pane.located
+                text: pane.located ? pane.homeless(pane.item.path.replace(/\/[^\/]*$/, "") || "/") : ""
+                elide: Text.ElideMiddle
+                // The whole path, when it's too long for the row.
+                HoverHandler { id: locationHover }
+                FolioToolTip {
+                    visible: locationHover.hovered && parent.truncated
+                    text: parent.text
+                }
+            }
             FactLabel { visible: pane.trashed; text: qsTr("Original location") }
             FactValue {
                 visible: pane.trashed
@@ -465,6 +493,26 @@ Rectangle {
         }
 
         Item { Layout.fillHeight: true }
+
+        // Above Open, which stays where it is in every folder.
+        PlainButton {
+            id: folderButton
+            objectName: "folderButton"
+            visible: pane.located
+            Layout.fillWidth: true
+            // Closer to Open than the column's spacing: the two are a pair.
+            Layout.bottomMargin: openButton.visible ? -12 : 0
+            Layout.maximumWidth: pane.textWidth
+            Layout.alignment: Qt.AlignHCenter
+            leftPadding: 14
+            rightPadding: 14
+            implicitHeight: Math.max(Math.round(40 * theme.textScale), Math.ceil(implicitContentHeight) + 12)
+            text: qsTr("Open folder")
+            contentItem: FolioText { text: folderButton.text; elide: Text.ElideRight; color: theme.foreground; horizontalAlignment: Text.AlignLeft; verticalAlignment: Text.AlignVCenter }
+            onClicked: pane.folderPane.paneBackend.showItem(pane.item.path)
+            Keys.onEscapePressed: pane.finished()
+            onVisibleChanged: if (!visible && activeFocus) pane.finished()
+        }
 
         AbstractButton {
             id: openButton
