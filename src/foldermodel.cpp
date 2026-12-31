@@ -1031,7 +1031,7 @@ QVector<FolderModel::Entry> FolderModel::listTrash(const QStringList &trashDirs,
         entries += query.isEmpty() ? list(dir + "/files", showHidden, sort, nullptr, stop, locale, foldersFirst)
                                    : search(dir + "/files", query, showHidden, sort, stop, limit - entries.size(), locale, filter, {}, foldersFirst);
     }
-    sortEntries(entries, sort, locale, foldersFirst);
+    sortEntries(entries, sort, locale, foldersFirst, query);
     return entries;
 }
 
@@ -1216,7 +1216,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
         ::closedir(dir);
     }
     tell(true);
-    sortEntries(entries, sort, locale, foldersFirst);
+    sortEntries(entries, sort, locale, foldersFirst, query);
     return entries;
 }
 
@@ -1233,17 +1233,41 @@ static QCollator collatorFor(const QLocale &locale) {
     return collator;
 }
 
+// Relevance of a search hit to the query's text, computed from its path
+// relative to the search root (`entry.name`):
+//   tier 0: exact basename match (ignoring case)
+//   tier 1: basename starts with the query text (ignoring case)
+//   tier 2: basename contains the query text elsewhere
+// Along with path depth relative to the search root (number of '/').
+struct SearchRank {
+    int tier = 2;
+    qsizetype depth = 0;
+
+    static SearchRank of(const FolderModel::Entry &entry, const QString &text) {
+        const qsizetype slash = entry.name.lastIndexOf(QLatin1Char('/'));
+        const QStringView base = slash >= 0 ? QStringView(entry.name).mid(slash + 1) : QStringView(entry.name);
+        int tier = 2;
+        if (base.compare(text, Qt::CaseInsensitive) == 0)
+            tier = 0;
+        else if (base.startsWith(text, Qt::CaseInsensitive))
+            tier = 1;
+        const qsizetype depth = slash >= 0 ? entry.name.count(QLatin1Char('/')) : 0;
+        return {tier, depth};
+    }
+};
+
 // The order a sort mode names, read once rather than on every compare.
 struct Order {
-    explicit Order(const QString &sort, bool foldersFirst = false)
+    explicit Order(const QString &sort, bool foldersFirst = false, const QString &query = {})
         : newest(sort == "modified"), oldest(sort == "oldest"), size(sort == "size"), kind(sort == "kind"),
-          foldersFirst(foldersFirst) {}
+          foldersFirst(foldersFirst), searchText(query.isEmpty() ? QString() : SearchFilter(query).text) {}
     bool newest, oldest, size, kind, foldersFirst;
+    QString searchText;
 
-    // Whether `a` comes before `b`, `collate` comparing their names (or,
-    // given true, their extensions) as a collator does.
+    // Whether `a` comes before `b` under the folder's sort order alone,
+    // `collate` comparing their names (or, given true, their extensions).
     template <typename Collate>
-    bool operator()(const FolderModel::Entry &a, const FolderModel::Entry &b, const Collate &collate) const {
+    bool compareOrder(const FolderModel::Entry &a, const FolderModel::Entry &b, const Collate &collate) const {
         if (foldersFirst && a.isDir != b.isDir)
             return a.isDir;
         if (newest && a.modified != b.modified)
@@ -1266,27 +1290,57 @@ struct Order {
         }
         return collate(false) < 0;
     }
+
+    template <typename Collate>
+    bool compareRanked(const FolderModel::Entry &a, const SearchRank &ra,
+                       const FolderModel::Entry &b, const SearchRank &rb,
+                       const Collate &collate) const {
+        if (ra.tier != rb.tier)
+            return ra.tier < rb.tier;
+        if (ra.depth != rb.depth)
+            return ra.depth < rb.depth;
+        if (a.isDir != b.isDir)
+            return a.isDir;
+        return compareOrder(a, b, collate);
+    }
+
+    // Whether `a` comes before `b`, `collate` comparing their names (or,
+    // given true, their extensions) as a collator does.
+    template <typename Collate>
+    bool operator()(const FolderModel::Entry &a, const FolderModel::Entry &b, const Collate &collate) const {
+        if (!searchText.isEmpty())
+            return compareRanked(a, SearchRank::of(a, searchText), b, SearchRank::of(b, searchText), collate);
+        return compareOrder(a, b, collate);
+    }
 };
 
-void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale, bool foldersFirst) {
+void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale, bool foldersFirst,
+                              const QString &query) {
     if (entries.size() <= 1)
         return;
     // The C locale's keys keep the case its compare ignores.
     if (locale.language() == QLocale::C) {
-        std::stable_sort(entries.begin(), entries.end(), before(sort, locale, foldersFirst));
+        std::stable_sort(entries.begin(), entries.end(), before(sort, locale, foldersFirst, query));
         return;
     }
     const QCollator collator = collatorFor(locale);
-    const Order comesBefore(sort, foldersFirst);
-    const bool byNameOnly = !comesBefore.newest && !comesBefore.oldest && !comesBefore.size && !comesBefore.kind;
-    // By name, every entry's key is needed up front. By date, size or kind,
-    // compute name keys lazily on ties so sorting a large folder by date or
-    // size skips generating thousands of unused ICU sort keys, while still
+    const Order comesBefore(sort, foldersFirst, query);
+    const bool byNameOnly = !comesBefore.newest && !comesBefore.oldest && !comesBefore.size && !comesBefore.kind
+                            && comesBefore.searchText.isEmpty();
+    // By name, every entry's key is needed up front. By date, size, kind or
+    // search rank, compute name keys lazily on ties so sorting a large folder
+    // skips generating thousands of unused ICU sort keys, while still
     // computing each key at most once when many entries tie.
     std::vector<std::optional<QCollatorSortKey>> names(entries.size());
     if (byNameOnly) {
         for (qsizetype i = 0; i < entries.size(); ++i)
             names[i].emplace(collator.sortKey(entries.at(i).name));
+    }
+    std::vector<SearchRank> ranks;
+    if (!comesBefore.searchText.isEmpty()) {
+        ranks.reserve(entries.size());
+        for (const Entry &e : std::as_const(entries))
+            ranks.push_back(SearchRank::of(e, comesBefore.searchText));
     }
     QHash<QString, QCollatorSortKey> extKeys;
     if (comesBefore.kind) {
@@ -1302,10 +1356,13 @@ void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, cons
     std::vector<qsizetype> order(entries.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](qsizetype i, qsizetype j) {
-        return comesBefore(entries.at(i), entries.at(j), [&](bool extension) {
+        const auto collate = [&](bool extension) {
             return extension ? extKeys.find(entries.at(i).extension)->compare(*extKeys.find(entries.at(j).extension))
                              : nameKey(i).compare(nameKey(j));
-        });
+        };
+        return !ranks.empty()
+            ? comesBefore.compareRanked(entries.at(i), ranks[i], entries.at(j), ranks[j], collate)
+            : comesBefore.compareOrder(entries.at(i), entries.at(j), collate);
     });
     QVector<Entry> sorted;
     sorted.reserve(entries.size());
@@ -1314,9 +1371,9 @@ void FolderModel::sortEntries(QVector<Entry> &entries, const QString &sort, cons
     entries = std::move(sorted);
 }
 
-std::function<bool(const FolderModel::Entry &, const FolderModel::Entry &)> FolderModel::before(const QString &sort, const QLocale &locale, bool foldersFirst) {
+std::function<bool(const FolderModel::Entry &, const FolderModel::Entry &)> FolderModel::before(const QString &sort, const QLocale &locale, bool foldersFirst, const QString &query) {
     auto collator = std::make_shared<QCollator>(collatorFor(locale));
-    return [collator, order = Order(sort, foldersFirst)](const Entry &a, const Entry &b) {
+    return [collator, order = Order(sort, foldersFirst, query)](const Entry &a, const Entry &b) {
         return order(a, b, [&](bool extension) {
             return extension ? collator->compare(a.extension, b.extension) : collator->compare(a.name, b.name);
         });
@@ -2356,7 +2413,7 @@ void FolderModel::searchHere(quint64 generation) {
             QVector<Entry> all;
             for (const QVector<Entry> &found : watcher->future().results())
                 all += found;
-            sortEntries(all, m_sort, QLocale(), m_foldersFirst);
+            sortEntries(all, m_sort, QLocale(), m_foldersFirst, m_query);
             if (!sameListing(m_entries, all))
                 setEntries(all);
             // What was selected and is no longer found isn't selected.
@@ -2377,7 +2434,7 @@ void FolderModel::insertFound(const QVector<Entry> &found) {
         return;
     if (m_entries.isEmpty()) {
         QVector<Entry> sorted = found;
-        sortEntries(sorted, m_sort, QLocale(), m_foldersFirst);
+        sortEntries(sorted, m_sort, QLocale(), m_foldersFirst, m_query);
         beginInsertRows({}, 0, int(sorted.size()) - 1);
         m_entries = std::move(sorted);
         m_pathIndexDirty = true;
@@ -2385,7 +2442,7 @@ void FolderModel::insertFound(const QVector<Entry> &found) {
         emit countChanged();
         return;
     }
-    const auto order = before(m_sort, QLocale(), m_foldersFirst);
+    const auto order = before(m_sort, QLocale(), m_foldersFirst, m_query);
     for (const Entry &e : found) {
         const int row = int(std::upper_bound(m_entries.begin(), m_entries.end(), e, order) - m_entries.begin());
         beginInsertRows({}, row, row);

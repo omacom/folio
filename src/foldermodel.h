@@ -175,11 +175,14 @@ public:
     // it's -1 (unknown).
     static int itemCount(const QString &folder, bool showHidden, const std::function<bool()> &stop = {});
     static QStringList sortModes();
+    // When `query` has search text, exact basename matches come first, then
+    // prefixes, then substrings; within a tier, shallower paths and then
+    // folders come first, with `sort` breaking ties.
     static void sortEntries(QVector<Entry> &entries, const QString &sort, const QLocale &locale = QLocale(),
-                            bool foldersFirst = false);
+                            bool foldersFirst = false, const QString &query = {});
     // The order sortEntries() sorts by: whether `a` comes before `b`.
     static std::function<bool(const Entry &, const Entry &)> before(const QString &sort, const QLocale &locale = QLocale(),
-                                                                    bool foldersFirst = false);
+                                                                    bool foldersFirst = false, const QString &query = {});
     // The Recents view: a path that isn't a folder, listing recently used files.
     static QString recentPath() { return QStringLiteral("recent:"); }
     static QString recentFile();
@@ -259,6 +262,7 @@ signals:
     void expandFailed(const QString &message);
 
 private:
+    friend class FileOpsTests;
     void setLoading(bool loading);
     void loadPath();
     // A search of the folder and below, its matches shown as they're found.
