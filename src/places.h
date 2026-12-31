@@ -28,7 +28,16 @@ class Places : public QObject {
     Q_PROPERTY(QVariantList pinned READ pinned NOTIFY changed)
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    // The system's own drive, at the root of the filesystem: {path, icon,
+    // free}, its free space -1 until it's been read. The drives above leave
+    // it out, and Home is a folder on it, so the sidebar gives it a row of
+    // its own.
+    Q_PROPERTY(QVariantMap system READ system NOTIFY changed)
     Q_PROPERTY(QVariantMap mounting READ mounting NOTIFY mountingChanged)
+    // Whether Home's folders show under its label, or it's folded to the
+    // label alone. Open unless folded; kept as ~/.config/folio/home-folded,
+    // there while it's folded.
+    Q_PROPERTY(bool homeOpen READ homeOpen WRITE setHomeOpen NOTIFY homeOpenChanged)
 
 public:
     // `home` is overridable for tests; the real home also consults the XDG
@@ -40,7 +49,10 @@ public:
     QVariantList pinned() const { return m_pinned; }
     QVariantList views() const { return m_views; }
     QVariantList devices() const { return m_devices; }
+    QVariantMap system() const { return m_system; }
     QVariantMap mounting() const;
+    bool homeOpen() const { return m_homeOpen; }
+    void setHomeOpen(bool open);
 
     Q_INVOKABLE void refresh();
 
@@ -94,6 +106,9 @@ public:
         bool canEject = false;
         bool canUnmount = false;
         qint64 free = -1;
+        // The root of the filesystem, read with the drives for its free
+        // space, and kept apart from them (see system()).
+        bool system = false;
         QString identity;
         QString disk;
         QString filesystem;
@@ -119,6 +134,7 @@ signals:
     void releasing(const QString &root);
     void failed(const QString &message);
     void mountingChanged();
+    void homeOpenChanged();
     // The drive on `volume` (with `identity` and `volumeKey`) finished mounting:
     // `root` is where it landed, or empty if mounting didn't complete with a mount point.
     void mounted(const QString &volume, const QString &root, const QString &identity,
@@ -138,6 +154,7 @@ private:
     QString legacyBookmarksPath() const;
     QString configPath() const;
     QString hiddenPath() const;
+    QString foldedPath() const;
     QStringList readHidden() const;
     bool writeHidden(const QStringList &names);
     QList<FolioBookmark> readBookmarks(bool *ok = nullptr, bool *fromLegacy = nullptr) const;
@@ -147,9 +164,11 @@ private:
     QString m_home;
     bool m_realHome;
     QVariantList m_places, m_pinned, m_views, m_devices;
+    QVariantMap m_system{{"path", QStringLiteral("/")}, {"icon", QStringLiteral("drive")}, {"free", qint64(-1)}};
     bool m_bookmarkImportFailureReported = false;
     // The names of home's folders left out of its section.
     QStringList m_hidden;
+    bool m_homeOpen = true;
     QTimer m_poll;
     QFutureWatcher<QList<Mount>> m_mounts;
     // Another refresh was asked for while one was reading.

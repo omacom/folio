@@ -2484,6 +2484,7 @@ private slots:
                 }
                 property QtObject places: QtObject {
                     property string home: "/"
+                    property var system: ({ path: "/", icon: "drive", free: -1 })
                     property var devices: []
                     signal releasing(string root)
                     function refresh() {}
