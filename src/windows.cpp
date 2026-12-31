@@ -11,6 +11,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "foreignparent.h"
+#include "places.h"
 
 static void initQmlCache() {
     Q_INIT_RESOURCE(qmlcache_folio_core);
@@ -89,6 +90,10 @@ Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, Q
 }
 
 Backend *Windows::open(const QString &folder, const QString &select, QObject *chooser, const QString &parentWindow) {
+    // Another Folio (a file chooser, say) may have folded or opened Home
+    // since the last poll: the new window starts as it was left.
+    if (m_places)
+        m_places->rereadHomeOpen();
     Pane main = makePane(m_component, m_engine->rootContext(), chooser);
     auto *window = qobject_cast<QQuickWindow *>(main.item);
     if (!window) {

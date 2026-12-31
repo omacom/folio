@@ -29,6 +29,7 @@ class Places : public QObject {
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(QVariantMap mounting READ mounting NOTIFY mountingChanged)
+    Q_PROPERTY(bool homeOpen READ homeOpen WRITE setHomeOpen NOTIFY changed)
 
 public:
     // `home` is overridable for tests; the real home also consults the XDG
@@ -41,6 +42,15 @@ public:
     QVariantList views() const { return m_views; }
     QVariantList devices() const { return m_devices; }
     QVariantMap mounting() const;
+
+    // Whether Home's section lists its folders, or folds them away under its
+    // label. Folded, they're pinned like any other folder, so the ones kept
+    // at hand stay one click away. Kept in folio.conf and read at each
+    // refresh, so every window and the file chooser agree.
+    bool homeOpen() const { return m_homeOpen; }
+    void setHomeOpen(bool open);
+    // Reads the choice again, for a window about to open.
+    void rereadHomeOpen();
 
     Q_INVOKABLE void refresh();
 
@@ -138,6 +148,8 @@ private:
     QString legacyBookmarksPath() const;
     QString configPath() const;
     QString hiddenPath() const;
+    QString settingsPath() const;
+    bool readHomeOpen() const;
     QStringList readHidden() const;
     bool writeHidden(const QStringList &names);
     QList<FolioBookmark> readBookmarks(bool *ok = nullptr, bool *fromLegacy = nullptr) const;
@@ -150,6 +162,7 @@ private:
     bool m_bookmarkImportFailureReported = false;
     // The names of home's folders left out of its section.
     QStringList m_hidden;
+    bool m_homeOpen = true;
     QTimer m_poll;
     QFutureWatcher<QList<Mount>> m_mounts;
     // Another refresh was asked for while one was reading.

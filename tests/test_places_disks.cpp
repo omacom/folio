@@ -382,6 +382,88 @@ private slots:
         QCOMPARE(places.pinned().size(), 1);
     }
 
+    void placesPinHomeFoldersWhileHomeIsFolded()
+    {
+        QTemporaryDir home;
+        for (const char *dir : {"Downloads", "Work/folio", "notes", "omarchy"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        // Omarchy seeds Downloads as a bookmark for the file dialogs.
+        const QString bookmarks = home.filePath(".config/gtk-3.0/bookmarks");
+        QVERIFY(QDir().mkpath(QFileInfo(bookmarks).absolutePath()));
+        write(bookmarks, QUrl::fromLocalFile(home.filePath("Downloads")).toEncoded() + " Downloads\n");
+        const auto pinnedPaths = [](const Places &places) {
+            QStringList paths;
+            for (const QVariant &pin : places.pinned())
+                paths << pin.toMap().value("path").toString();
+            return paths;
+        };
+        const auto pinAt = [](const Places &places, const QString &path) {
+            for (const QVariant &pin : places.pinned())
+                if (pin.toMap().value("path").toString() == path)
+                    return pin.toMap();
+            return QVariantMap();
+        };
+        const QString downloads = home.filePath("Downloads"), work = home.filePath("Work");
+        const QString notes = home.filePath("notes"), omarchy = home.filePath("omarchy");
+        const QString conf = home.filePath(".config/folio/folio.conf");
+
+        Places places(home.path());
+        QVERIFY(places.homeOpen());
+        QVERIFY(places.pinned().isEmpty());
+        QVERIFY(!places.pin(work).isEmpty()); // already under Home
+
+        // Folded, Home's folders are pinned like any other: the seeded
+        // Downloads shows, and Work is pinned and moved above it.
+        QSignalSpy changed(&places, &Places::changed);
+        places.setHomeOpen(false);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(!places.homeOpen());
+        QCOMPARE(pinnedPaths(places), QStringList{downloads});
+        QCOMPARE(places.pin(work), QString());
+        QVERIFY(places.movePin(work, downloads));
+        QCOMPARE(pinnedPaths(places), (QStringList{work, downloads}));
+        // Home itself still isn't a pin: its label goes there.
+        QVERIFY(!places.pin(home.path()).isEmpty());
+
+        // Pinned, Home's folders keep the names and glyphs their rows there have.
+        QCOMPARE(places.pin(notes), QString());
+        QCOMPARE(places.pin(omarchy), QString());
+        QCOMPARE(pinAt(places, downloads).value("icon").toString(), QString("downloads"));
+        QCOMPARE(pinAt(places, notes).value("name").toString(), QString("Notes"));
+        QCOMPARE(pinAt(places, notes).value("icon").toString(), QString("folder"));
+        QCOMPARE(pinAt(places, omarchy).value("icon").toString(), QString(":/omarchy.svg"));
+        places.unpin(notes);
+        places.unpin(omarchy);
+
+        // Kept in folio.conf, so the next launch folds Home too.
+        QVERIFY(!QSettings(conf, QSettings::IniFormat).value("sidebarHomeOpen", true).toBool());
+        Places other(home.path());
+        QVERIFY(!other.homeOpen());
+        QCOMPARE(pinnedPaths(other), (QStringList{work, downloads}));
+
+        // Open again, Home lists them and Pinned doesn't repeat them, but
+        // the pins are kept for the next time it folds.
+        places.setHomeOpen(true);
+        QVERIFY(places.pinned().isEmpty());
+        QVERIFY(!places.movePin(downloads, work));
+        places.setHomeOpen(false);
+        QCOMPARE(pinnedPaths(places), (QStringList{work, downloads}));
+
+        // Another Folio (a file chooser) changing folio.conf is followed at
+        // the next refresh, and when a window is about to open.
+        write(conf, "[General]\nsidebarHomeOpen=true\n");
+        QSignalSpy otherChanged(&other, &Places::changed);
+        other.refresh();
+        QCOMPARE(otherChanged.count(), 1);
+        QVERIFY(other.homeOpen());
+        QVERIFY(other.pinned().isEmpty());
+        write(conf, "[General]\nsidebarHomeOpen=false\n");
+        other.rereadHomeOpen();
+        QCOMPARE(otherChanged.count(), 2);
+        QVERIFY(!other.homeOpen());
+        QCOMPARE(pinnedPaths(other), (QStringList{work, downloads}));
+    }
+
     void placesReorderPinsInFolioBookmarks()
     {
         QTemporaryDir home;
@@ -886,6 +968,7 @@ private slots:
             import QtQuick
             QtObject {
                 property string home: "/tmp/home"
+                property bool homeOpen: true
                 property var places: []
                 property var pinned: []
                 property var views: []
@@ -2485,6 +2568,7 @@ private slots:
                         signal failed(string message)
                         signal mounted(string volume, string root, string identity, string volumeKey)
                         property string home: "/tmp"
+                        property bool homeOpen: true
                         property var places: [{ name: "Docs", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: []
@@ -2632,6 +2716,7 @@ private slots:
                         signal failed(string message)
                         signal mounted(string volume, string root, string identity, string volumeKey)
                         property string home: "/tmp"
+                        property bool homeOpen: true
                         property var places: [{ name: "Documents", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: [{ name: "Trash", path: "trash:", icon: "trash" }]
@@ -2785,6 +2870,7 @@ private slots:
             import QtQuick
             QtObject {
                 property string home: "/tmp/home"
+                property bool homeOpen: true
                 property var places: [{ name: "Documents", path: "/tmp/home/Documents", icon: "folder" }]
                 property var pinned: []
                 property var views: [
@@ -3537,6 +3623,7 @@ private slots:
                     signal mounted(string volume, string root, string identity, string volumeKey)
                     property var mounting: ({})
                     property string home: "/tmp/home"
+                    property bool homeOpen: true
                     property var places: [
                         { name: "Documents", path: "/tmp/home/Documents", icon: "folder" }
                     ]

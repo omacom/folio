@@ -223,6 +223,7 @@
   "Files can't be pasted here.": "Files can't be pasted here.",
   "First or last item": "First or last item",
   "Fit to the window": "Fit to the window",
+  "Fold Home": "Fold Home",
   "Folder": "Folder",
   "Folder · %Ln items": {
     "one": "Folder · %Ln item",
@@ -507,6 +508,7 @@
     "other": "Undoing %L1 of %Ln items…"
   },
   "Undoing…": "Undoing…",
+  "Unfold Home": "Unfold Home",
   "Unmount": "Unmount",
   "Unpin": "Unpin",
   "Unpin from the sidebar": "Unpin from the sidebar",

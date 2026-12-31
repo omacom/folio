@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QSettings>
 #include <QUrl>
 #include <QFileInfo>
 #include <QStandardPaths>
@@ -28,11 +29,13 @@ bool inHome(const QString &path, const QString &home) {
 }
 
 // Home's own folders, all but the dot-hidden ones and those hidden from
-// Home (as refreshPlaces lists them), are already under Home.
-bool listedUnderHome(const QString &path, const QString &home, const QStringList &hidden) {
+// Home (as refreshPlaces lists them), are already under Home while its
+// section is open. Folded away, they're pinned like any other folder.
+bool listedUnderHome(const QString &path, const QString &home, const QStringList &hidden, bool homeOpen) {
     const QString clean = QDir::cleanPath(home);
     const QFileInfo info(path);
-    return path == clean || (inHome(path, home) && !info.isHidden() && !hidden.contains(info.fileName()));
+    return path == clean
+           || (homeOpen && inHome(path, home) && !info.isHidden() && !hidden.contains(info.fileName()));
 }
 
 // Home's folders read capitalized there, as the XDG ones are: go as Go,
@@ -66,21 +69,33 @@ FolioBookmark parseBookmarkLine(const QString &line) {
 
 // Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
 // retained for plugins, but only local folders can be shown as pins today.
-QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
+// One of Home's own folders, pinned while Home is folded, keeps the name and
+// glyph its row in Home (`homeFolders`) has.
+QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden,
+                            bool homeOpen, const QVariantList &homeFolders) {
+    QHash<QString, QVariantMap> homeRows;
+    if (!homeOpen)
+        for (const QVariant &row : homeFolders)
+            homeRows.insert(row.toMap().value("path").toString(), row.toMap());
     QVariantList pinned;
     QStringList seen;
     for (const FolioBookmark &entry : bookmarks) {
         if (entry.localPath.isEmpty())
             continue;
         // Home's visible folders are already under Home; Omarchy also seeds
-        // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
+        // a few of those as bookmarks for the file dialogs, which show once
+        // Home is folded.
+        if (listedUnderHome(entry.localPath, home, hidden, homeOpen) || seen.contains(entry.localPath)
             || !QFileInfo(entry.localPath).isDir())
             continue;
         seen << entry.localPath;
         const QString label = entry.label.trimmed();
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
-                              {"path", entry.localPath}, {"icon", "folder"}};
+        const QVariantMap row = homeRows.value(entry.localPath);
+        const QString name = !label.isEmpty() ? label
+                             : !row.isEmpty() ? row.value("name").toString()
+                                              : displayName(QFileInfo(entry.localPath).fileName());
+        pinned << QVariantMap{{"name", name}, {"path", entry.localPath},
+                              {"icon", row.value("icon", QStringLiteral("folder"))}};
     }
     return pinned;
 }
@@ -154,11 +169,46 @@ void Places::refresh() {
     // Told only when a list changed: each time it's told, the sidebar
     // makes all its rows again, and the poll mostly finds nothing new.
     const QVariantList places = m_places, pinned = m_pinned, views = m_views;
+    const bool homeOpen = m_homeOpen;
+    // Another Folio (a file chooser, say) may have folded or opened Home.
+    m_homeOpen = readHomeOpen();
     refreshPlaces();
     refreshPinned();
     refreshDevices();
-    if (m_places != places || m_pinned != pinned || m_views != views)
+    if (m_places != places || m_pinned != pinned || m_views != views || m_homeOpen != homeOpen)
         emit changed();
+}
+
+QString Places::settingsPath() const {
+    // Folio's folio.conf, where the chosen view and sorts are kept too.
+    return configPath() + "/folio/folio.conf";
+}
+
+bool Places::readHomeOpen() const {
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.sync();
+    return settings.value("sidebarHomeOpen", true).toBool();
+}
+
+void Places::rereadHomeOpen() {
+    const bool open = readHomeOpen();
+    if (open == m_homeOpen)
+        return;
+    m_homeOpen = open;
+    refreshPinned();
+    emit changed();
+}
+
+void Places::setHomeOpen(bool open) {
+    if (open == m_homeOpen)
+        return;
+    QDir().mkpath(QFileInfo(settingsPath()).absolutePath());
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.setValue("sidebarHomeOpen", open);
+    settings.sync();
+    m_homeOpen = open;
+    refreshPinned();
+    emit changed();
 }
 
 QString Places::userDirectory(int location, const QString &fallback) const {
@@ -443,7 +493,7 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden, m_homeOpen, m_places);
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -459,7 +509,7 @@ QString Places::pin(const QString &path) {
     const QFileInfo info(clean);
     if (!info.isDir())
         return tr("Only folders can be pinned.");
-    if (listedUnderHome(clean, m_home, m_hidden))
+    if (listedUnderHome(clean, m_home, m_hidden, m_homeOpen))
         return tr("%1 is already under Home.").arg(displayName(info.fileName()));
     if (isPinned(clean))
         return {};
@@ -501,7 +551,7 @@ bool Places::movePin(const QString &path, const QString &destination) {
     const QString fromPath = QDir::cleanPath(path);
     const QString toPath = QDir::cleanPath(destination);
     auto isPin = [&](const QString &candidate) {
-        return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
+        return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden, m_homeOpen)
                && QFileInfo(candidate).isDir();
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))

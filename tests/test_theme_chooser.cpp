@@ -2484,6 +2484,7 @@ private slots:
                 }
                 property QtObject places: QtObject {
                     property string home: "/"
+                    property bool homeOpen: true
                     property var devices: []
                     signal releasing(string root)
                     function refresh() {}
