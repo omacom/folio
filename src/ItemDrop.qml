@@ -44,14 +44,15 @@ DropArea {
     // What a drop here would do is said in the window while it's held
     // here: copy or move, as Ctrl and Shift choose.
     onEntered: (drag) => {
-        drag.accepted = trashes ? drag.hasUrls : ops.canDrop(drag.urls, folder)
+        const urls = trashes ? [] : drag.urls
+        drag.accepted = trashes ? drag.hasUrls : ops.canDrop(urls, folder)
         if (drag.accepted && !trashes) {
             if (hovering.length > 0 && (hovering !== folder || hoveringOps !== ops))
                 unhover()
             hovering = folder
             hoveringOps = ops
-            hoveringUrls = drag.urls
-            ops.hoverDrop(drag.urls, folder)
+            hoveringUrls = urls
+            ops.hoverDrop(urls, folder)
         } else {
             unhover()
         }
@@ -82,8 +83,6 @@ DropArea {
             ops.trash(ops.localPaths(drop.urls))
             action = Qt.MoveAction
         } else {
-            if (!ops.canDrop(drop.urls, folder))
-                return
             action = ops.dropInto(drop.urls, folder)
         }
         if (action === Qt.IgnoreAction) {

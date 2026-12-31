@@ -21,10 +21,6 @@ DropArea {
         return !(item && item.isDir)
     }
 
-    function takes(drag) {
-        return !!drag && overEmptySpace(drag.x, drag.y) && fileOps.canDrop(drag.urls, folder)
-    }
-
     // Exclude folder items from hit-testing so Qt leaves this backdrop cleanly
     // over a refusing subfolder (clearing containsDrag and showing a forbidden
     // cursor) without putting the backdrop on its drag ignore list when the
@@ -66,17 +62,28 @@ DropArea {
         hovering = ""
     }
     function hover(drag, entered) {
-        drag.accepted = takes(drag)
+        if (!overEmptySpace(drag.x, drag.y)) {
+            drag.accepted = false
+            unhover()
+            return
+        }
+        // Motion within the same accepted area needs neither another URI
+        // request from the source nor another trip to the drive. dropInto
+        // validates the actual paths again on release.
+        if (!entered && hovering.length > 0 && hovering === folder && fileOps.dropHint) {
+            drag.accepted = true
+            return
+        }
+        const urls = drag.urls
+        drag.accepted = fileOps.canDrop(urls, folder)
         if (!drag.accepted) {
             unhover()
             return
         }
-        if (entered || hovering !== folder || !fileOps.dropHint) {
-            if (hovering.length > 0 && hovering !== folder)
-                fileOps.leaveDrop(hovering)
-            hovering = folder
-            fileOps.hoverDrop(drag.urls, folder)
-        }
+        if (hovering.length > 0 && hovering !== folder)
+            fileOps.leaveDrop(hovering)
+        hovering = folder
+        fileOps.hoverDrop(urls, folder)
     }
     onEntered: (drag) => hover(drag, true)
     onPositionChanged: (drag) => hover(drag, false)
@@ -89,8 +96,10 @@ DropArea {
     Component.onDestruction: unhover()
     onDropped: (drop) => {
         unhover()
-        if (!takes(drop))
+        if (!overEmptySpace(drop.x, drop.y)) {
+            drop.accepted = false
             return
+        }
         const action = fileOps.dropInto(drop.urls, folder)
         if (action === Qt.IgnoreAction) {
             drop.accepted = false

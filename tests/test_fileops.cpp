@@ -2448,6 +2448,32 @@ private slots:
         QCOMPARE(ops.localPaths({QUrl("https://example.com/a"), QUrl::fromLocalFile("/tmp/x")}), QStringList({"/tmp/x"}));
     }
 
+    void dropBatchesKeepLinksOnTheirOwnDrive()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("src/sub/deep"));
+        QVERIFY(QDir(dir.path()).mkdir("dst"));
+        QVERIFY(QFile::link(dir.filePath("src"), dir.filePath("alias")));
+        QVERIFY(QFile::link(dir.filePath("src/sub/deep"), dir.filePath("deep")));
+        QVERIFY(QFile::link("/proc/version", dir.filePath("src/link")));
+        write(dir.filePath("src/file"), "data");
+        const auto url = [&](const QString &name) { return QUrl::fromLocalFile(dir.filePath(name)); };
+        const QList<QUrl> batch{url("alias/file"), url("alias/link")};
+        FileOps ops;
+        QVERIFY(!ops.canDrop(batch, dir.filePath("src")));
+        QVERIFY(ops.canDrop(batch, dir.filePath("dst")));
+        QVERIFY(!ops.canDrop(batch + QList<QUrl>{url("alias/sub")}, dir.filePath("deep")));
+        QVERIFY(!ops.canDrop(batch + QList<QUrl>{QUrl::fromLocalFile("/")}, dir.filePath("dst")));
+
+        ops.hoverDrop(batch, dir.filePath("dst"));
+        QCOMPARE(ops.dropHint(), QString("Move to dst"));
+        // A mount point can be on a different drive from its siblings.
+        if (!FileOps::sameDrive("/proc", "/") && FileOps::sameDrive("/etc", "/")) {
+            ops.hoverDrop({QUrl::fromLocalFile("/etc"), QUrl::fromLocalFile("/proc")}, "/");
+            QCOMPARE(ops.dropHint(), QString("Move some and copy others to /"));
+        }
+    }
+
     void fileOpsGuardDropsRenamesAndNames()
     {
         QTemporaryDir dir;
@@ -2462,6 +2488,9 @@ private slots:
         // is, not onto or into itself, and not onto a file.
         QVERIFY(ops.canDrop(urls("a.txt"), dir.filePath("album")));
         QVERIFY(!ops.canDrop(urls("a.txt"), dir.path()));
+        QVERIFY(!ops.canDrop(urls("a.txt") + urls("b.txt"), dir.path()));
+        QVERIFY(ops.canDrop(urls("a.txt") + urls("album/inner"), dir.path()));
+        QVERIFY(!ops.canDrop(urls("a.txt") + urls("album"), dir.filePath("album/inner")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("album")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("album/inner")));
         QVERIFY(!ops.canDrop(urls("album"), dir.filePath("a.txt")));
