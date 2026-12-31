@@ -13,6 +13,10 @@ Rectangle {
     property bool editing: false
     // The right pane of a split has a close button (Ctrl+W).
     property bool closable: false
+    property bool sidebarToggle: false
+    property bool sidebarOpen: false
+    signal toggleSidebar()
+    signal revealSidebar()
     // Hide back/forward when a narrow pane at large text scale needs the room
     // for the path and close button; Alt+← / Alt+→ still work.
     readonly property bool showNav: width >= Math.round((closable ? 180 : 120) * theme.textScale)
@@ -117,13 +121,36 @@ Rectangle {
     // Transparent: the window draws one bar across the whole top, so the
     // path bars of one or two panes read as part of it.
     color: "transparent"
-    implicitHeight: Math.round(60 * theme.textScale)
+    // Reserve the same room for breadcrumbs, search and path editing in each pane.
+    implicitHeight: Math.max(Math.round(44 * theme.textScale),
+                             Math.ceil(fieldMetrics.height) + pathField.topPadding + pathField.bottomPadding + 6)
+    FontMetrics { id: fieldMetrics; font: pathField.font }
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 26
+        anchors.leftMargin: bar.sidebarToggle ? 10 : 26
         anchors.rightMargin: 14
         spacing: 4
+
+        IconButton {
+            objectName: "sidebarButton"
+            visible: bar.sidebarToggle
+            glyph: "sidebar"
+            active: bar.sidebarOpen
+            text: active ? qsTr("Hide sidebar") : qsTr("Show sidebar")
+            onClicked: bar.toggleSidebar()
+
+            DropArea {
+                anchors.fill: parent
+                keys: ["text/uri-list"]
+                onEntered: (drag) => {
+                    drag.accepted = drag.hasUrls
+                    if (drag.accepted)
+                        bar.revealSidebar()
+                }
+                onDropped: (drop) => drop.accepted = false
+            }
+        }
 
         PlainField {
             id: pathField

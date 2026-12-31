@@ -80,6 +80,7 @@ Item {
         // Machines joined to one another: a network of them.
         case "tailnet": return circle(12, 5, 2.5) + circle(5, 18, 2.5) + circle(19, 18, 2.5) + "M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"
         case "folder": return folderBox()
+        case "sidebar": return box(3, 4, 18, 16, r) + "M9 4v16"
         case "back": return "M15 6l-6 6 6 6"
         case "forward": return "M9 6l6 6-6 6"
         case "filter": return "M4 5h16l-6 7v6l-4 2v-8z"
