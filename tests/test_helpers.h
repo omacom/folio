@@ -7,6 +7,7 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QLocale>
+#include <QPointF>
 #include <QPointer>
 #include <QProcess>
 #include <QQmlComponent>
@@ -43,6 +44,15 @@
 #include "thumbnails.h"
 #include "translator.h"
 #include "windows.h"
+
+inline auto dragEventPosition(QPointF position)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    return position;
+#else
+    return position.toPoint();
+#endif
+}
 
 // Temporarily sets environment variable `name` to `value` (or unsets it when
 // `value` is null) and restores its prior state when the returned guard exits.
