@@ -5,23 +5,32 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QThreadPool>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QPointer>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QStorageInfo>
 #include <QUrl>
 #include <QtConcurrent>
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
+#include <functional>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 QList<Backend *> &liveBackends() {
@@ -661,6 +670,158 @@ void Backend::setDescribing(bool describing) {
     emit describingChanged();
 }
 
+// How long ffprobe may spend on one file. A header is quick; the cap is
+// what keeps a mount that stopped answering from holding a reader.
+static constexpr int videoProbeMs = 8000;
+
+// What one ffprobe run came to. Stopped means the selection moved on or the
+// cap ran out, so it must not be tried again. Failed means it exited with
+// an error, which may be the query rather than the file.
+enum class ProbeEnd { Ok, Failed, Stopped };
+struct ProbeRun {
+    ProbeEnd end = ProbeEnd::Stopped;
+    QByteArray out;
+    QByteArray err;
+};
+
+// Runs ffprobe to its end. Its own process group, so that past `patience`
+// milliseconds — or as soon as `stop` says the selection moved on — it is
+// killed with whatever it started. A file that never answers can't pin a reader.
+static ProbeRun runProbe(const QString &program, const QStringList &args, int patience,
+                         const std::function<bool()> &stop) {
+    ProbeRun run;
+    if (stop && stop())
+        return run;
+    QProcess process;
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.setChildProcessModifier([] { ::setpgid(0, 0); });
+    process.start(program, args);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (true) {
+        if (stop && stop()) {
+            if (process.processId() > 0)
+                ::kill(-pid_t(process.processId()), SIGKILL);
+            process.waitForFinished(1000);
+            return run;
+        }
+        const qint64 left = qint64(patience) - elapsed.elapsed();
+        if (left <= 0) {
+            if (process.processId() > 0)
+                ::kill(-pid_t(process.processId()), SIGKILL);
+            process.waitForFinished(1000);
+            return run;
+        }
+        if (process.waitForFinished(int(qMin<qint64>(50, left))))
+            break;
+        if (process.state() == QProcess::NotRunning)
+            return run;
+    }
+    run.out = process.readAllStandardOutput();
+    run.err = process.readAllStandardError();
+    run.end = process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0 ? ProbeEnd::Ok
+                                                                                       : ProbeEnd::Failed;
+    return run;
+}
+
+// ffprobe before 5.1 has no stream_side_data section. It rejects the whole
+// query with "No match for section 'stream_side_data'" and never reads the
+// file, so the frame size has to be asked for again without that section.
+static bool sideDataRejected(const QByteArray &err) {
+    return err.contains("stream_side_data");
+}
+
+// The frame as a player shows it: the stored width and height, widened when
+// the pixels aren't square, then turned when the display matrix (or a
+// rotate tag) puts the picture on its side.
+static QSize displayedFrame(const QJsonObject &stream) {
+    int width = stream.value(QStringLiteral("width")).toInt();
+    int height = stream.value(QStringLiteral("height")).toInt();
+    if (width <= 0 || height <= 0)
+        return {};
+    const QString sar = stream.value(QStringLiteral("sample_aspect_ratio")).toString();
+    const int colon = sar.indexOf(QLatin1Char(':'));
+    if (colon > 0) {
+        bool okN = false, okD = false;
+        const int n = sar.left(colon).toInt(&okN);
+        const int d = sar.mid(colon + 1).toInt(&okD);
+        if (okN && okD && n > 0 && d > 0 && n != d)
+            width = qRound(double(width) * double(n) / double(d));
+    }
+    double rotation = 0;
+    bool haveRotation = false;
+    for (const QJsonValue &entry : stream.value(QStringLiteral("side_data_list")).toArray()) {
+        const QJsonObject side = entry.toObject();
+        if (!side.contains(QStringLiteral("rotation")))
+            continue;
+        const QJsonValue value = side.value(QStringLiteral("rotation"));
+        if (value.isDouble()) {
+            rotation = value.toDouble();
+            haveRotation = true;
+        } else if (value.isString()) {
+            bool ok = false;
+            rotation = value.toString().toDouble(&ok);
+            haveRotation = ok;
+        }
+        break;
+    }
+    if (!haveRotation) {
+        const QJsonValue tag = stream.value(QStringLiteral("tags")).toObject().value(QStringLiteral("rotate"));
+        bool ok = false;
+        const double parsed = tag.isDouble() ? tag.toDouble() : tag.toString().toDouble(&ok);
+        if (tag.isDouble() || ok) {
+            rotation = parsed;
+            haveRotation = true;
+        }
+    }
+    if (width <= 0 || height <= 0)
+        return {};
+    if (haveRotation && qAbs(qRound(rotation)) % 180 == 90)
+        std::swap(width, height);
+    return QSize(width, height);
+}
+
+static QStringList probeArguments(const QString &path, bool sideData) {
+    // Width, height, pixel aspect and the legacy rotate tag are read by
+    // every ffprobe that speaks -show_entries. The display matrix is a
+    // stream_side_data section, which arrived in 5.1.
+    QString entries = QStringLiteral("stream=width,height,sample_aspect_ratio:stream_tags=rotate");
+    if (sideData)
+        entries += QStringLiteral(":stream_side_data=rotation");
+    return {QStringLiteral("-v"), QStringLiteral("error"),
+            QStringLiteral("-select_streams"), QStringLiteral("v:0"),
+            QStringLiteral("-show_entries"), entries,
+            QStringLiteral("-of"), QStringLiteral("json"), path};
+}
+
+static QSize frameFromProbe(const QByteArray &json) {
+    const QJsonArray streams = QJsonDocument::fromJson(json).object().value(QStringLiteral("streams")).toArray();
+    if (streams.isEmpty())
+        return {};
+    return displayedFrame(streams.at(0).toObject());
+}
+
+// A video's displayed frame, from ffprobe reading the header. Nothing, when
+// ffprobe isn't installed, the file isn't a video, or it doesn't answer in
+// time: the details then omit Dimensions, as they do for a picture whose
+// size can't be read.
+static QSize videoFrameSize(const QString &path, const std::function<bool()> &stop) {
+    const QString program = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    if (program.isEmpty())
+        return {};
+    const ProbeRun full = runProbe(program, probeArguments(path, true), videoProbeMs, stop);
+    if (full.end == ProbeEnd::Stopped)
+        return {};
+    if (full.end == ProbeEnd::Ok)
+        return frameFromProbe(full.out);
+    if (!sideDataRejected(full.err) || (stop && stop()))
+        return {};
+    const ProbeRun plain = runProbe(program, probeArguments(path, false), videoProbeMs, stop);
+    if (plain.end != ProbeEnd::Ok)
+        return {};
+    return frameFromProbe(plain.out);
+}
+
 void Backend::describe(const QVariantMap &item, bool inTrash) {
     const QString path = item.value("path").toString();
     const QString kind = item.value("kind").toString();
@@ -851,6 +1012,14 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             if (size.isValid()) {
                 read.insert("width", size.width());
                 read.insert("height", size.height());
+            }
+        } else if (resolvedKind == "video") {
+            const QSize frame = videoFrameSize(path, [&] { return *latest != generation; });
+            // Numbers, not text, as a picture's size is: the pane writes
+            // them in the language's digits.
+            if (frame.isValid()) {
+                read.insert("width", frame.width());
+                read.insert("height", frame.height());
             }
         } else if (Previewer::readsAsText(resolvedKind, resolvedMime)) {
             // Enough of the top of the file to recognize it, never the whole

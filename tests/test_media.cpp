@@ -1,6 +1,7 @@
 #include "test_helpers.h"
 
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QFile>
 #include <QImageReader>
@@ -12,7 +13,10 @@
 #include <QPageSize>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QThread>
 
 #include <sys/stat.h>
@@ -3563,6 +3567,173 @@ private slots:
         QTRY_COMPARE(openButton->property("text").toString(), QStringLiteral("Open with Archive Manager"));
         QCOMPARE(host->property("canExtractCalls").toInt(), 0);
         QCOMPARE(host->property("inTrashCalls").toInt(), 0);
+    }
+
+    void describeReportsAVideoFrame()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()
+            || QStandardPaths::findExecutable(QStringLiteral("ffprobe")).isEmpty())
+            QSKIP("ffmpeg and ffprobe are required to read a video's frame size");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString plain = dir.filePath("clip.mp4");
+        const QString turned = dir.filePath("turned.mp4");
+        const QString garbage = dir.filePath("notes.mp4");
+        // mpeg4 is built into libavcodec. libx264 is optional, so a build
+        // without it can still write the clip the probe is checked against.
+        const auto encode = [](const QString &path, const QString &codec, const QStringList &extra) {
+            QStringList args{QStringLiteral("-y"), QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"),
+                             QStringLiteral("error"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+                             QStringLiteral("-i"), QStringLiteral("color=c=red:s=320x240:d=0.04"),
+                             QStringLiteral("-c:v"), codec};
+            args += extra;
+            args << path;
+            return QProcess::execute(QStringLiteral("ffmpeg"), args) == 0 && QFileInfo(path).size() > 0;
+        };
+        if (!encode(plain, QStringLiteral("mpeg4"), {QStringLiteral("-q:v"), QStringLiteral("2")})) {
+            QFile::remove(plain);
+            if (!encode(plain, QStringLiteral("libx264"), {QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p")}))
+                QSKIP("ffmpeg cannot write a test clip (no mpeg4 or libx264 encoder)");
+        }
+        // -display_rotation records the display matrix and leaves the stored
+        // 320×240 frame as it is. FFmpeg 5.1 has no such option, so the
+        // matrix is checked only when the option exists. The stored frame
+        // is checked on the clip either way.
+        const bool turnedOk = QProcess::execute(
+                                  QStringLiteral("ffmpeg"),
+                                  {QStringLiteral("-y"), QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"),
+                                   QStringLiteral("error"), QStringLiteral("-display_rotation"), QStringLiteral("90"),
+                                   QStringLiteral("-i"), plain, QStringLiteral("-c"), QStringLiteral("copy"), turned})
+                              == 0;
+        write(garbage, "not a video");
+
+        const auto item = [](const QString &path, const QString &kind, const QString &mime) {
+            const QFileInfo info(path);
+            return QVariantMap{{"path", path}, {"name", info.fileName()}, {"isDir", false}, {"kind", kind},
+                               {"mime", mime}, {"size", info.size()}, {"modified", info.lastModified()}};
+        };
+
+        Backend backend(dir.path());
+        backend.describe(item(plain, QStringLiteral("video"), QStringLiteral("video/mp4")));
+        QTRY_COMPARE(backend.details().value("width").toInt(), 320);
+        QCOMPARE(backend.details().value("height").toInt(), 240);
+        QVERIFY(!backend.describing());
+
+        if (turnedOk) {
+            backend.describe(item(turned, QStringLiteral("video"), QStringLiteral("video/mp4")));
+            QTRY_COMPARE(backend.details().value("width").toInt(), 240);
+            QCOMPARE(backend.details().value("height").toInt(), 320);
+        }
+
+        // ffprobe before 5.1 rejects stream_side_data and exits before it
+        // reads the file. A stand-in does that, then answers the plain query
+        // with a rotate tag, and the frame comes back on its side.
+        const QString legacy = dir.filePath("legacy.mp4");
+        QVERIFY(QFile::copy(plain, legacy));
+        const QString fakeBin = dir.filePath("bin");
+        QVERIFY(QDir().mkpath(fakeBin));
+        const QString fakeProbe = fakeBin + QStringLiteral("/ffprobe");
+        write(fakeProbe,
+              "#!/bin/sh\n"
+              "for arg in \"$@\"; do\n"
+              "  case \"$arg\" in\n"
+              "    *stream_side_data*)\n"
+              "      echo \"No match for section 'stream_side_data'\" >&2\n"
+              "      echo \"Failed to set value '$arg' for option 'show_entries': Invalid argument\" >&2\n"
+              "      exit 1\n"
+              "      ;;\n"
+              "  esac\n"
+              "done\n"
+              "cat <<'EOF'\n"
+              "{\"streams\":[{\"width\":640,\"height\":360,\"sample_aspect_ratio\":\"1:1\",\"tags\":{\"rotate\":\"90\"}}]}\n"
+              "EOF\n");
+        QVERIFY(QFile::setPermissions(fakeProbe, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        {
+            const QByteArray oldPath = qgetenv("PATH");
+            qputenv("PATH", QFile::encodeName(fakeBin + QLatin1Char(':') + QString::fromLocal8Bit(oldPath)));
+            const auto restorePath = qScopeGuard([&] { qputenv("PATH", oldPath); });
+            backend.describe(item(legacy, QStringLiteral("video"), QStringLiteral("video/mp4")));
+            QTRY_COMPARE(backend.details().value("width").toInt(), 360);
+            QCOMPARE(backend.details().value("height").toInt(), 640);
+        }
+
+        // A file that only wears a video name contributes no size, and the
+        // probe gives up at once rather than holding the reader.
+        QElapsedTimer garbageTimer;
+        garbageTimer.start();
+        backend.describe(item(garbage, QStringLiteral("video"), QStringLiteral("video/mp4")));
+        QTRY_VERIFY(!backend.describing());
+        QVERIFY2(garbageTimer.elapsed() < 3000,
+                 qPrintable(QString("garbage probe took %1 ms").arg(garbageTimer.elapsed())));
+        QVERIFY(!backend.details().contains(QStringLiteral("width")));
+        QCOMPARE(backend.details().value("path").toString(), garbage);
+
+        Theme theme(dir.filePath("theme"));
+        Thumbnails thumbnails(dir.filePath("cache"));
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QQmlComponent hostComp(&engine);
+        hostComp.setData(R"(
+            import QtQuick
+            Window {
+                id: win
+                width: 480; height: 680; visible: true
+                property var currentItem: ({})
+                QtObject {
+                    id: mockPane
+                    property var current: win.currentItem
+                    property bool inTrash: false
+                    property int currentIndex: 0
+                    property var paneBackend: backend
+                    property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [] }
+                        function defaultAppName() { return "" }
+                    }
+                }
+                Loader {
+                    id: loader
+                    objectName: "loader"
+                    anchors.fill: parent
+                    source: "qrc:/FolioUI/PreviewPane.qml"
+                    onLoaded: item.folderPane = mockPane
+                }
+            }
+        )", QUrl("file:///PreviewPaneVideoSizeTest.qml"));
+        QVERIFY2(hostComp.isReady(), qPrintable(hostComp.errorString()));
+        std::unique_ptr<QObject> root(hostComp.create());
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *loader = window->findChild<QQuickItem *>("loader");
+        QVERIFY(loader);
+        auto *pane = loader->property("item").value<QQuickItem *>();
+        QVERIFY(pane);
+
+        const auto shows = [](QQuickItem *pane, const QString &text) {
+            for (QQuickItem *child : pane->findChildren<QQuickItem *>()) {
+                if (child->isVisible() && child->property("text").toString() == text)
+                    return true;
+            }
+            return false;
+        };
+
+        root->setProperty("currentItem", item(plain, QStringLiteral("video"), QStringLiteral("video/mp4")));
+        QTRY_VERIFY(shows(pane, QStringLiteral("Dimensions")));
+        QTRY_VERIFY(shows(pane, QStringLiteral("320 × 240")));
+
+        const QString notes = dir.filePath("notes.txt");
+        write(notes, "hello\n");
+        root->setProperty("currentItem", item(notes, QStringLiteral("text"), QStringLiteral("text/plain")));
+        QTRY_VERIFY(!backend.describing());
+        QTRY_VERIFY(!shows(pane, QStringLiteral("Dimensions")));
     }
 };
 

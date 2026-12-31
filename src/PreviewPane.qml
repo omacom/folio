@@ -436,7 +436,10 @@ Rectangle {
                     }
                 }
             }
-            readonly property bool dimensionsShown: !!pane.info.width || (backend.describing && pane.hasItem && pane.kind === "image")
+            // A picture's frame, or a video's as it's shown. The row keeps its
+            // place while the size is read, so the rows below don't jump.
+            readonly property bool dimensionsShown: !!pane.info.width
+                || (backend.describing && pane.hasItem && (pane.kind === "image" || pane.kind === "video"))
             FactLabel { visible: facts.dimensionsShown; text: qsTr("Dimensions") }
             FactValue {
                 visible: facts.dimensionsShown
