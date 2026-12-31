@@ -19,6 +19,8 @@ class Mounter : public QObject {
     Q_PROPERTY(bool asking READ asking NOTIFY askingChanged)
     Q_PROPERTY(QString prompt READ prompt NOTIFY askingChanged)
     Q_PROPERTY(QString user READ user NOTIFY askingChanged)
+    // Asked again after a password was given: the sign-in didn't take.
+    Q_PROPERTY(bool retrying READ retrying NOTIFY askingChanged)
     Q_PROPERTY(bool needsDomain READ needsDomain NOTIFY askingChanged)
     Q_PROPERTY(QString domain READ domain NOTIFY askingChanged)
     Q_PROPERTY(bool guestAllowed READ guestAllowed NOTIFY askingChanged)
@@ -34,6 +36,7 @@ public:
     bool asking() const { return m_asking; }
     QString prompt() const { return m_prompt; }
     QString user() const { return m_user; }
+    bool retrying() const { return m_retrying; }
     bool needsDomain() const { return m_needsDomain; }
     QString domain() const { return m_domain; }
     bool guestAllowed() const { return m_guestAllowed; }
@@ -84,6 +87,12 @@ private:
     bool m_asking = false;
     QString m_prompt;
     QString m_user;
+    // The user typed at the last password request of this mount.
+    QString m_typedUser;
+    // A password was given in this connection, and whether the request
+    // now is GVfs asking again after it.
+    bool m_answered = false;
+    bool m_retrying = false;
     bool m_needsDomain = false;
     QString m_domain;
     bool m_guestAllowed = false;
