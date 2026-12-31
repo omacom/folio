@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "chooser.h"
+#include "cli.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
 #include "foldermodel.h"
@@ -78,6 +79,7 @@ static bool isQtPass2Valued(const char *name) {
 struct PreQtArgs {
     int helpExit = -1;
     bool chooser = false;
+    bool cliCommand = false;
     std::vector<char *> chooserArgv;
 };
 
@@ -135,10 +137,13 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
             hasSubcommand = true;
             isPreview = qstrcmp(pass2[i], "preview") == 0;
             result.chooser = qstrcmp(pass2[i], "chooser") == 0;
+            result.cliCommand = isCliCommand(QString::fromLocal8Bit(pass2[i]));
             if (isPreview || result.chooser)
                 continue;
         }
         if (qstrcmp(pass2[i], "-h") == 0 || qstrcmp(pass2[i], "--help") == 0) {
+            if (result.cliCommand)
+                continue;
             isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
             result.helpExit = 0;
             return result;
@@ -323,6 +328,18 @@ int main(int argc, char *argv[]) {
         preQt.chooserArgv.push_back(nullptr);
         appArgv = preQt.chooserArgv.data();
     }
+
+    // Headless commands need no display and no windows: list, info, thumbnail,
+    // trash, restore, skill. Run them before the GUI starts.
+    {
+        QStringList preAppArgs;
+        preAppArgs << QString::fromLocal8Bit(argv[0]);
+        for (int i = 1; i < argc; ++i)
+            preAppArgs << QString::fromLocal8Bit(argv[i]);
+        if (preAppArgs.size() > 1 && isCliCommand(preAppArgs.value(1)))
+            return runCli(preAppArgs);
+    }
+
     QGuiApplication app(appArgc, appArgv);
     // Apps opened from Folio keep the session's Qt settings.
     if (preQt.chooser) {

@@ -177,11 +177,19 @@ ApplicationWindow {
                 Loader {
                     id: inlineView
                     anchors.fill: parent
-                    active: !win.external
+                    active: !win.external && win.viewer !== "fonts"
                     sourceComponent: win.viewer === "image" || win.viewer === "animated" ? imageView
                                    : win.viewer === "text" || win.viewer === "markdown" || win.viewer === "archive" ? textView
                                    : win.viewer === "folder" ? folderView
                                    : otherView
+                }
+
+                // A font file: a sample sheet of the face at several sizes.
+                Loader {
+                    id: fontViewLoader
+                    anchors.fill: parent
+                    active: !win.external && win.viewer === "fonts"
+                    source: "qrc:/FolioUI/FontPreview.qml"
                 }
 
                 // Media and PDFs come from optional Qt modules; if one is

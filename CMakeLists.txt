@@ -81,7 +81,7 @@ file(GLOB folio_i18n_files CONFIGURE_DEPENDS src/i18n/*.json)
 qt_add_resources(folio_core "folio_assets"
   PREFIX "/"
   BASE src
-  FILES src/omarchy.svg ${folio_i18n_files}
+  FILES src/omarchy.svg src/skill.md ${folio_i18n_files}
 )
 
 add_executable(folio src/main.cpp)

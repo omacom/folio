@@ -60,6 +60,9 @@ QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &ext
         return "archive";
     if (mime == "text/markdown")
         return "markdown";
+    if (mime.startsWith("font/") || mime == "application/vnd.ms-fontobject"
+        || mime.startsWith("application/font-") || mime.startsWith("application/x-font-"))
+        return "fonts";
     if (readsAsText(FolderModel::kindForMime(mime, extension), mime))
         return "text";
     return "other";
