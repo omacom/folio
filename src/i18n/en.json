@@ -257,6 +257,7 @@
   "Make Executable": "Make Executable",
   "Make Not Executable": "Make Not Executable",
   "Making a preview…": "Making a preview…",
+  "Media on %1": "Media on %1",
   "Merge": "Merge",
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.",
   "Modified": "Modified",
@@ -534,6 +535,7 @@
   "right-click": "right-click",
   "type a name": "type a name",
   "unknown error": "unknown error",
+  "unlock it, tap Trust if it asks, and try again": "unlock it, tap Trust if it asks, and try again",
   "unsupported security scheme": "unsupported security scheme",
   "“%1” already exists in %2.": "“%1” already exists in %2."
 }
