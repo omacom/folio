@@ -4293,6 +4293,74 @@ private slots:
         QCOMPARE(everything(dir.path()), QStringList({"album", "photos.tar.gz"}));
     }
 
+    /** @brief Fixed compressed versions of "hello\n", independent of local encoder settings. */
+    void extractStandaloneStream_data()
+    {
+        QTest::addColumn<QByteArray>("hex");
+        QTest::newRow("bz2") << QByteArray("425a6839314159265359c1c080e2000001410000100244a00030cd00c3462997177245385090c1c080e2");
+        QTest::newRow("gz") << QByteArray("1f8b0800000000000003cb48cdc9c9e7020020303a3606000000");
+        QTest::newRow("xz") << QByteArray("fd377a585a000004e6d6b44604c00a06210116000000000000000000aa308ea601000568656c6c6f0a000000a56097f194f6fde0000126063a933b0a1fb6f37d010000000004595a");
+        QTest::newRow("lzma") << QByteArray("5d00008000ffffffffffffffff00341949ee8ddd3d3adfffffdd120000");
+        QTest::newRow("lz") << QByteArray("4c5a4950011400341949ee8ddd3d3adfffffdd12000020303a3606000000000000002a00000000000000");
+        QTest::newRow("lz4") << QByteArray("04224d186440a70600008068656c6c6f0a00000000f95b6b94");
+        QTest::newRow("zst") << QByteArray("28b52ffd045831000068656c6c6f0a5388bd91");
+        QTest::newRow("zstd") << QByteArray("28b52ffd045831000068656c6c6f0a5388bd91");
+        QTest::newRow("br") << QByteArray("8f028068656c6c6f0a03");
+    }
+
+    /** @brief Keep the inner suffix and the compressed original. */
+    void extractStandaloneStream()
+    {
+        QFETCH(QByteArray, hex);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("sample log.txt." + QString::fromLatin1(QTest::currentDataTag()));
+        const QByteArray compressed = QByteArray::fromHex(hex);
+        write(path, compressed);
+        FileOps ops;
+        QVERIFY(ops.canExtract({path}));
+        QVERIFY(QDir(dir.path()).mkdir("folder.bz2"));
+        QVERIFY(!ops.canExtract({dir.filePath("folder.bz2")}));
+        QSignalSpy done(&ops, &FileOps::done), failed(&ops, &FileOps::failed);
+        ops.extract({path});
+        QVERIFY(done.wait(5000));
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(contents(dir.filePath("sample log.txt")), QByteArray("hello\n"));
+        QCOMPARE(contents(path), compressed);
+    }
+
+    /** @brief Report a missing decoder without leaving a partial destination. */
+    void missingStreamDecoder()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto search = pathAt(dir.path());
+        const QString path = dir.filePath("sample.br");
+        write(path, QByteArray::fromHex("8f028068656c6c6f0a03"));
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        ops.extract({path});
+        QVERIFY(failed.wait(5000));
+        QVERIFY(failed.first().first().toString().contains("brotli"));
+        QTRY_COMPARE(everything(dir.path()), QStringList({"sample.br"}));
+    }
+
+    /** @brief A truncated stream must never publish incomplete output. */
+    void rejectTruncatedBzip2()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("broken.BZ2");
+        write(path, QByteArray::fromHex("425a6839314159265359c1c080e200000141"));
+        FileOps ops;
+        QVERIFY(ops.canExtract({path}));
+        QSignalSpy failed(&ops, &FileOps::failed);
+        ops.extract({path});
+        QVERIFY(failed.wait(5000));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QTRY_COMPARE(everything(dir.path()), QStringList({"broken.BZ2"}));
+    }
+
     void extractManyItemsIntoAFolder()
     {
         // Several items go into a new folder named after the archive,
@@ -4313,15 +4381,15 @@ private slots:
         QCOMPARE(contents(dir.filePath("notes/b.txt")), QByteArray("b"));
         QCOMPARE(contents(dir.filePath("more/b.txt")), QByteArray("b"));
         QCOMPARE(everything(dir.path()), QStringList({"more", "more.zip", "notes", "notes.tar.xz"}));
-        // Only archives are offered: not a lone compressed file, a disk
-        // image (that's for burning), a document, nor a folder.
+        // Archives and compressed streams can be extracted together.
         write(dir.filePath("single.txt.gz"), "x");
         write(dir.filePath("installer.iso"), QByteArray(64 * 1024, '\0'));
         write(dir.filePath("notes.txt"), "text");
         QVERIFY(!ops.canExtract({dir.filePath("installer.iso")}));
         QVERIFY(!ops.canExtract({dir.filePath("notes.txt")}));
         QVERIFY(ops.canExtract({dir.filePath("notes.tar.xz"), dir.filePath("more.zip")}));
-        QVERIFY(!ops.canExtract({dir.filePath("notes.tar.xz"), dir.filePath("single.txt.gz")}));
+        QVERIFY(ops.canExtract({dir.filePath("notes.tar.xz"), dir.filePath("single.txt.gz")}));
+        QVERIFY(!ops.canExtract({dir.filePath("notes.tar.xz"), dir.filePath("notes.txt")}));
         QVERIFY(!ops.canExtract({dir.filePath("notes")}));
         QVERIFY(!ops.canExtract({}));
     }

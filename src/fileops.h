@@ -136,8 +136,7 @@ public:
     Q_INVOKABLE void duplicate(const QString &path);
     // Packs the items into a .zip beside them (bsdtar, from libarchive).
     Q_INVOKABLE void compress(const QStringList &paths);
-    // Whether these are all archives bsdtar can unpack (zip, tar and its
-    // compressed forms, 7z, rar), never a disk image, which is for burning.
+    // Archives bsdtar can unpack or individual compressed streams. Disk images are for burning.
     Q_INVOKABLE bool canExtract(const QStringList &paths) const;
     // Pure extension-only archive check (no filesystem stat): matches the
     // archive types canExtract() unpacks.
