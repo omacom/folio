@@ -48,6 +48,13 @@ public:
     // Read a fresh thumbnail from any standard bucket, smallest first.
     QImage cached(const QString &path) const;
 
+    // Whether a picture of `path` may be made by reading it. Not for a file
+    // on a network mount (NetworkMounts), where an open the server never
+    // answers hangs the thread for good: browsing there shows only what is
+    // already in the cache. The preview, opened on purpose, reads them.
+    bool mayRead(const QString &path) const;
+    void setReadsNetworkFiles(bool reads) { m_readsNetworkFiles = reads; }
+
     // Fast disk-cache probe for sharp previews (~/.cache/folio/sharp).
     QImage sharpCached(const QString &path, int pixels) const;
     // A picture at `pixels` on its longest side, as sharp as the details
@@ -86,6 +93,8 @@ private:
                           const std::function<bool()> &stop = {}) const;
     static QImage pdfPage(const QString &path, int pixels, int patience,
                           const std::function<bool()> &stop = {});
+    // The largest fresh thumbnail in the cache, no larger than `pixels`.
+    QImage cachedUpTo(const QString &path, int pixels) const;
     bool failedBefore(const QString &key, const QDateTime &modified) const;
     void save(QImage image, const QString &target, const QString &path, const QDateTime &modified) const;
     static bool madeFor(const QImage &image, const QDateTime &modified);
@@ -99,6 +108,7 @@ private:
     QString m_sharpRoot;
     QString m_remoteRoot;
     int m_patience;
+    bool m_readsNetworkFiles = false;
     QStringList m_thumbnailerDirs;
     mutable std::once_flag m_thumbnailersOnce;
     mutable QHash<QString, QString> m_thumbnailers;

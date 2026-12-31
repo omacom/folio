@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "filemanager1.h"
+#include "networkmounts.h"
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -611,6 +612,34 @@ private slots:
         QVERIFY(loaded.wait(3000));
         QTRY_COMPARE(model.get(0).value("itemCount").toInt(), 0);
         QTRY_COMPARE(model.get(1).value("itemCount").toInt(), 1);
+    }
+
+    void folderModelLeavesFoldersOnNetworkMountsUncounted()
+    {
+        // Counting would open each folder on the server.
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("share/Photos");
+        write(dir.filePath("share/Photos/a.jpg"), "x");
+        write(dir.filePath("mountinfo"), "1 0 0:32 / / rw - ext4 /dev/sda1 rw\n2 1 0:40 / "
+                                             + dir.filePath("share").toUtf8() + " rw - fuse.sshfs host:/ rw\n");
+        NetworkMounts::useTable(dir.filePath("mountinfo"));
+        const auto restore = qScopeGuard([] { NetworkMounts::useTable({}); });
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(dir.filePath("share"));
+        QVERIFY(loaded.wait(3000));
+        QTest::qWait(300);
+        QCOMPARE(model.get(0).value("itemCount").toInt(), -1);
+
+        // Nor a link to a share's folder inside a local one, which counts.
+        QDir(dir.path()).mkpath("local/Here");
+        write(dir.filePath("local/Here/b.txt"), "x");
+        QVERIFY(QFile::link(dir.filePath("share/Photos"), dir.filePath("local/There")));
+        model.setPath(dir.filePath("local"));
+        QVERIFY(loaded.wait(3000));
+        QTRY_COMPARE(model.get(model.indexOf("Here")).value("itemCount").toInt(), 1);
+        QTest::qWait(300);
+        QCOMPARE(model.get(model.indexOf("There")).value("itemCount").toInt(), -1);
     }
 
     void folderModelStreamsSmallFolderCountsAheadOfLargeFolders()

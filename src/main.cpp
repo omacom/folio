@@ -249,7 +249,10 @@ static int preview(QGuiApplication &app) {
     // The system's fixed-width font (Omarchy's pick) and its size, followed
     // live: Folio's own font.
     theme.followSystemFont();
+    // The preview is opened on purpose, so it reads files on network mounts
+    // that browsing leaves alone.
     Thumbnails thumbnails;
+    thumbnails.setReadsNetworkFiles(true);
     Previewer previewer;
     previewer.start(path, showHidden, sort, foldersFirst);
     if (follow)
