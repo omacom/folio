@@ -31,6 +31,10 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 pkg_check_modules(WAYLAND_CLIENT IMPORTED_TARGET wayland-client)
+# Qt ships no AVIF decoder, and a system's thumbnailer may not either.
+# libavif reads it in-process when the build finds it; without it, ffmpeg and
+# avifdec still read it, just slower.
+pkg_check_modules(AVIF IMPORTED_TARGET libavif)
 find_package(ZLIB REQUIRED)
 
 # Everything but main.cpp, shared by the app and the tests, so a new source
@@ -50,6 +54,13 @@ elseif(WAYLAND_CLIENT_FOUND)
   message(WARNING "wayland-client found but Qt6::GuiPrivate missing; Wayland xdg-foreign-v2 transient parents disabled")
 else()
   message(STATUS "Wayland xdg-foreign-v2 transient-parent support: disabled")
+endif()
+if(AVIF_FOUND)
+  target_link_libraries(folio_core PUBLIC PkgConfig::AVIF)
+  target_compile_definitions(folio_core PRIVATE FOLIO_AVIF=1)
+  message(STATUS "AVIF pictures: read in-process (libavif ${AVIF_VERSION})")
+else()
+  message(STATUS "AVIF pictures: read with ffmpeg or avifdec (libavif not found)")
 endif()
 target_compile_options(folio_core PUBLIC -Wall -Wextra)
 

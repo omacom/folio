@@ -31,6 +31,10 @@ class Previewer : public QObject {
     Q_PROPERTY(QVariantMap item READ item NOTIFY changed)
     Q_PROPERTY(QString viewer READ viewer NOTIFY changed)
     Q_PROPERTY(QString url READ url NOTIFY changed)
+    // Whether Qt itself reads the shown picture: the preview window loads
+    // those straight from the file, and the rest (AVIF) through Folio's own
+    // reader at the size the window shows.
+    Q_PROPERTY(bool nativeImage READ nativeImage NOTIFY changed)
     Q_PROPERTY(QString text READ text NOTIFY changed)
     // A text's opening part, or the type of a file its name gave none, is
     // still being read: until it's in, whether it's a long text (whether ↑
@@ -66,6 +70,7 @@ public:
     QVariantMap item() const;
     QString viewer() const { return m_viewer; }
     QString url() const;
+    bool nativeImage() const;
     QString text() const { return m_text; }
     bool readingText() const { return m_readingText; }
     QString type() const;

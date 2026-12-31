@@ -1,5 +1,6 @@
 #include "previewer.h"
 
+#include "avif.h"
 #include "fileops.h"
 #include <QDeadlineTimer>
 #include <QDir>
@@ -13,6 +14,7 @@
 #include <QQuickWindow>
 #include <QMimeDatabase>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QtConcurrent>
@@ -31,6 +33,26 @@ Previewer::~Previewer() {
     *m_reading = 0;
 }
 
+// Whether Qt itself reads this picture type: the preview window loads those
+// straight from the file, and the rest through Folio's own reader.
+static bool qtReadsPicture(const QString &mime) {
+    static const QSet<QByteArray> supported = [] {
+        const auto list = QImageReader::supportedMimeTypes();
+        return QSet<QByteArray>(list.cbegin(), list.cend());
+    }();
+    return supported.contains(mime.toLatin1());
+}
+
+// Whether an outside reader is there for a picture Qt can't read: libavif or
+// ffmpeg for AVIF, ffmpeg for HEIC and JPEG XL.
+static bool readsPicture(const QString &mime) {
+    static const bool ffmpeg = !QStandardPaths::findExecutable("ffmpeg").isEmpty();
+    static const bool avifdec = !QStandardPaths::findExecutable("avifdec").isEmpty();
+    if (mime == "image/avif")
+        return Avif::available() || ffmpeg || avifdec;
+    return ffmpeg && (mime == "image/heic" || mime == "image/heif" || mime == "image/jxl");
+}
+
 QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &extension) {
     if (isDir)
         return "folder";
@@ -45,14 +67,10 @@ QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &ext
         // still ones just as well.
         if (mime == "image/gif" || mime == "image/webp" || mime == "image/apng")
             return "animated";
-        // Qt decodes the common formats at full size; the rest (HEIC, JPEG
-        // XL, raw camera files) go through the installed thumbnailers at the
-        // largest size the cache spec has.
-        static const QSet<QByteArray> supported = [] {
-            const auto list = QImageReader::supportedMimeTypes();
-            return QSet<QByteArray>(list.cbegin(), list.cend());
-        }();
-        if (supported.contains(mime.toLatin1()))
+        // Qt decodes the common formats at full size; AVIF, HEIC, JPEG XL
+        // and raw camera files go through libavif, ffmpeg or the installed
+        // thumbnailers at the largest size the cache spec has.
+        if (qtReadsPicture(mime) || readsPicture(mime))
             return "image";
         return "thumbnail";
     }
@@ -345,6 +363,12 @@ QString Previewer::type() const {
     if (m_index < 0 || m_index >= m_entries.size())
         return {};
     return FolderModel::typeName(m_readType.isEmpty() ? m_entries.at(m_index).mime : m_readType);
+}
+
+bool Previewer::nativeImage() const {
+    if (m_index < 0 || m_index >= m_entries.size())
+        return true;
+    return qtReadsPicture(m_readType.isEmpty() ? m_entries.at(m_index).mime : m_readType);
 }
 
 void Previewer::next() { move(Move::Next); }
