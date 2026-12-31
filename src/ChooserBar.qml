@@ -25,6 +25,18 @@ Item {
     // Something else in the window is asking a question: the bar waits
     // for it, rather than answering the app from under it.
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
+    // Existing names in the folder shown that match the name being typed,
+    // the folder they were read from, the request asking for them, whether
+    // a folder reload still needs a fresh read, and whether Escape hid them
+    // until the next edit.
+    property var suggestions: []
+    property string suggestionsFolder: ""
+    property int suggestionRequest: 0
+    // True while the next names are being read: the old list stays up but
+    // its rows can't be highlighted or picked until the answer replaces it.
+    property bool suggestionsPending: false
+    property bool folderRefreshPending: false
+    property bool suggestionsDismissed: true
     // The selection, or (outside directory mode) the item under the cursor.
     function picked() {
         if (!pane || pane.loadedPath !== pane.paneBackend.folder.path)
@@ -49,11 +61,20 @@ Item {
                 const here = backend.path + "/" + name
                 if (!name.includes("/") && !name.startsWith("~")) {
                     if (chooser.folders([here]).length > 0) {
-                        backend.navigate(here)
+                        root.suggestionsDismissed = true
+                        root.cancelSuggestions()
                         nameField.text = ""
+                        backend.navigate(here)
                     }
-                } else if (backend.goTyped(name)) {
-                    nameField.text = ""
+                } else {
+                    root.suggestionsDismissed = true
+                    root.cancelSuggestions()
+                    if (backend.goTyped(name))
+                        nameField.text = ""
+                    else {
+                        root.suggestionsDismissed = false
+                        root.refreshSuggestions()
+                    }
                 }
             } else if (pane.current.isDir) {
                 backend.open(pane.current.path)
@@ -93,6 +114,47 @@ Item {
         nameField.select(0, dot > 0 ? dot : nameField.text.length)
     }
 
+    function cancelSuggestions() {
+        root.suggestionRequest = 0
+        root.suggestions = []
+        root.suggestionsFolder = ""
+        root.suggestionsPending = false
+        fileOps.cancelNameSuggestions()
+    }
+    function refreshSuggestions(force) {
+        if (force === true)
+            root.folderRefreshPending = true
+        if (!root.naming || !root.pane || !root.pane.paneBackend || !nameField.activeFocus
+                || root.suggestionsDismissed) {
+            root.cancelSuggestions()
+            return
+        }
+        const folder = root.pane.paneBackend.path
+        if (folder !== root.suggestionsFolder) {
+            root.suggestions = []
+            root.suggestionsFolder = folder
+        }
+        // Keep the list up while the next answer is read, so typing doesn't
+        // make it blink, but drop the highlight and block picking since it
+        // may not match what's typed now.
+        root.suggestionsPending = true
+        root.suggestionRequest = fileOps.requestNameSuggestions(folder, nameField.text,
+                                                                 root.folderRefreshPending)
+    }
+    function applySuggestion(name) {
+        if (name.length === 0)
+            return
+        // The list stays hidden until the next edit, so the picked name is
+        // what gets saved, or what the next keystroke replaces.
+        suggestionsDismissed = true
+        root.cancelSuggestions()
+        nameField.text = name
+        nameField.forceActiveFocus()
+        const dot = fileOps.extensionStart(name, false)
+        nameField.select(0, dot > 0 ? dot : name.length)
+    }
+    onPaneChanged: root.refreshSuggestions(true)
+
     // Saving starts in the name, once the window has given the files the
     // keyboard.
     Connections {
@@ -109,6 +171,8 @@ Item {
         target: root.pane ? root.pane.paneBackend : null
         function onChosen(path) {
             if (root.naming) {
+                root.suggestionsDismissed = true
+                root.cancelSuggestions()
                 nameField.text = path.slice(path.lastIndexOf("/") + 1)
                 root.focusName()
             } else if (chooser.mode === "open") {
@@ -116,6 +180,24 @@ Item {
                 root.answer(items.includes(path) ? [path].concat(items.filter(p => p !== path)) : [path])
             }
         }
+    }
+    Connections {
+        target: fileOps
+        function onNameSuggestionsReady(request, names) {
+            if (request !== root.suggestionRequest)
+                return
+            root.suggestions = names
+            root.suggestionsFolder = root.pane && root.pane.paneBackend ? root.pane.paneBackend.path : ""
+            root.suggestionsPending = false
+            root.folderRefreshPending = false
+        }
+    }
+    Connections {
+        target: root.pane && root.pane.paneBackend ? root.pane.paneBackend.folder : null
+        // The folder's listing changed, or it was loaded again: list it
+        // afresh so both lists agree.
+        function onPathChanged() { root.refreshSuggestions(true) }
+        function onLoaded() { root.refreshSuggestions(true) }
     }
     Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: !root.waiting; onActivated: root.answer(root.picked()) }
 
@@ -143,11 +225,59 @@ Item {
                 Layout.fillWidth: true
                 text: chooser.name
                 placeholderText: qsTr("Name")
-                onAccepted: root.answer(root.picked())
+                onTextEdited: {
+                    root.suggestionsDismissed = false
+                    root.refreshSuggestions()
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        root.refreshSuggestions()
+                    else
+                        root.cancelSuggestions()
+                }
+                onAccepted: {
+                    if (completion.highlighted) {
+                        completion.pickCurrent()
+                        return
+                    }
+                    root.answer(root.picked())
+                }
                 // The field keeps the window's Tab from moving on while it
-                // types, so it moves on itself.
-                Keys.onTabPressed: root.host.moveKeyboard(1)
+                // types, so it moves on itself; a highlighted suggestion is
+                // taken instead.
+                Keys.onTabPressed: (event) => {
+                    if (completion.highlighted) {
+                        completion.pickCurrent()
+                        event.accepted = true
+                    } else {
+                        root.host.moveKeyboard(1)
+                    }
+                }
                 Keys.onBacktabPressed: root.host.moveKeyboard(-1)
+                Keys.onDownPressed: (event) => {
+                    if (completion.visible) {
+                        completion.move(1)
+                        event.accepted = true
+                    }
+                }
+                Keys.onUpPressed: (event) => {
+                    if (completion.visible) {
+                        completion.move(-1)
+                        event.accepted = true
+                    }
+                }
+                // Escape closes the list first; with no list it cancels the
+                // dialog as before.
+                Keys.onEscapePressed: (event) => {
+                    if (completion.visible) {
+                        root.suggestionsDismissed = true
+                        root.cancelSuggestions()
+                        completion.currentIndex = -1
+                        event.accepted = true
+                    } else {
+                        event.accepted = false
+                    }
+                }
             }
             Item { visible: !root.naming; Layout.fillWidth: true }
             PlainButton {
@@ -163,6 +293,29 @@ Item {
                 onClicked: root.answer(root.picked())
             }
         }
+    }
+
+    NameCompletion {
+        id: completion
+        objectName: "nameCompletion"
+        z: 1
+        x: {
+            // Read the field's geometry so moving or resizing the bar moves
+            // the list with it, in either writing direction.
+            nameField.width
+            root.width
+            return nameField.mapToItem(root, 0, 0).x
+        }
+        width: nameField.width
+        y: bar.y - height - 8
+        // Leave the top bar visible: what doesn't fit above the save bar
+        // scrolls instead of going off the window.
+        maxHeight: Math.max(0, bar.y - Math.round(60 * theme.textScale) - 16)
+        pending: root.suggestionsPending
+        names: root.suggestions
+        visible: root.naming && root.suggestions.length > 0 && nameField.activeFocus
+                 && !root.suggestionsDismissed && !root.waiting
+        onPicked: (name) => root.applySuggestion(name)
     }
 
     ConfirmDialog {
