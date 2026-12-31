@@ -75,6 +75,33 @@ class ThemeChooserTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    // Scroll bars stay up while the desktop's overlay scrolling is off, as
+    // GTK apps keep theirs, and follow it when it changes.
+    void themeFollowsOverlayScrolling()
+    {
+        GSettings *settings = memoryInterfaceSettings();
+        if (!settings)
+            QSKIP("GNOME's org.gnome.desktop.interface schema isn't installed");
+        const auto unref = qScopeGuard([&] {
+            g_settings_reset(settings, "overlay-scrolling");
+            g_object_unref(settings);
+        });
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QVERIFY(!theme.scrollBarsShown());
+
+        g_settings_set_boolean(settings, "overlay-scrolling", FALSE);
+        theme.followSystemScrolling();
+        QVERIFY(theme.scrollBarsShown());
+
+        QSignalSpy spy(&theme, &Theme::scrollingChanged);
+        g_settings_set_boolean(settings, "overlay-scrolling", TRUE);
+        QTRY_VERIFY(!theme.scrollBarsShown());
+        QCOMPARE(spy.count(), 1);
+        g_settings_set_boolean(settings, "overlay-scrolling", FALSE);
+        QTRY_VERIFY(theme.scrollBarsShown());
+    }
+
     void themeFallsBack()
     {
         QTemporaryDir dir;

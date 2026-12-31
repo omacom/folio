@@ -44,6 +44,24 @@
 #include "translator.h"
 #include "windows.h"
 
+// GNOME's interface settings, kept in memory for the test rather than in the
+// user's dconf, or null where the schema isn't installed.
+#undef signals
+#include <gio/gio.h>
+#define signals Q_SIGNALS
+[[maybe_unused]] static GSettings *memoryInterfaceSettings()
+{
+    qputenv("GSETTINGS_BACKEND", "memory");
+    GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+    GSettingsSchema *schema = source ? g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE)
+                                     : nullptr;
+    if (!schema)
+        return nullptr;
+    const bool known = g_settings_schema_has_key(schema, "overlay-scrolling");
+    g_settings_schema_unref(schema);
+    return known ? g_settings_new("org.gnome.desktop.interface") : nullptr;
+}
+
 // Temporarily sets environment variable `name` to `value` (or unsets it when
 // `value` is null) and restores its prior state when the returned guard exits.
 [[nodiscard]] inline auto envGuard(const char *name, const QByteArray &value)

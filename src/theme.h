@@ -43,6 +43,12 @@ class Theme : public QObject {
     // the application's font at its own size.
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY fontChanged)
     Q_PROPERTY(qreal textScale READ textScale NOTIFY fontChanged)
+    // Whether scroll bars stay up wherever there's more to scroll, rather than
+    // showing only while scrolling: the desktop's choice, made in GNOME's
+    // org.gnome.desktop.interface overlay-scrolling (false keeps them up),
+    // which GTK apps follow too. Followed live once followSystemScrolling()
+    // is called; until then, false.
+    Q_PROPERTY(bool scrollBarsShown READ scrollBarsShown NOTIFY scrollingChanged)
 
 public:
     // `events` is Hyprland's event socket; with neither it nor `hyprctl`
@@ -73,6 +79,7 @@ public:
     QColor folderFill() const { return m_folderFill; }
     QString fontFamily() const { return m_fontFamily; }
     qreal textScale() const { return m_textScale; }
+    bool scrollBarsShown() const { return m_scrollBarsShown; }
 
     // Follows the system's fixed-width font from now on, as the application's
     // font and through fontFamily and textScale: when the platform theme says
@@ -80,6 +87,10 @@ public:
     // does (omarchy-font-set rewrites ~/.config/fontconfig/fonts.conf), when
     // Omarchy's display text size changes (~/.config/omarchy/shell.toml).
     void followSystemFont();
+    // Follows the desktop's overlay-scrolling setting from now on, through
+    // scrollBarsShown. Does nothing where GNOME's interface schema isn't
+    // installed.
+    void followSystemScrolling();
     // How much to scale text drawn for Omarchy's default size (11pt) to show
     // it at `points`, kept to what Folio's layout holds.
     static qreal textScaleFor(qreal points);
@@ -93,6 +104,7 @@ public:
 signals:
     void changed();
     void fontChanged();
+    void scrollingChanged();
 
 private:
     QColor color(const QString &key) const;
@@ -129,4 +141,7 @@ private:
     bool m_reloadFontconfig = false;
     QFileSystemWatcher m_fontWatcher;
     QTimer m_fontDebounce;
+    bool m_scrollBarsShown = false;
+    // GSettings for org.gnome.desktop.interface, once followed.
+    void *m_interfaceSettings = nullptr;
 };
