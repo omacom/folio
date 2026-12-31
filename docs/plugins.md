@@ -535,16 +535,17 @@ failed or timed out, or output that wasn't JSON.
 They're in the `plugins/` folder of Folio's repository and install to
 `/usr/share/folio/plugins/`.
 
-**tailscale** lists the online machines that can hold files, opens them over
-SFTP, keeps the ones you've opened in the sidebar, and sends files with
-Taildrop.
+**tailscale** lists all eligible online machines in the sidebar, opens them
+over SFTP, and sends files with Taildrop. SFTP uses the peer's Tailscale IP
+when available so it works without MagicDNS. SSH settings specific to a
+hostname need to match that address as well.
 
 ```json
 {
   "folio": 1,
   "requires": ["tailscale", "jq"],
   "poll": { "command": ["./machines"] },
-  "section": { "title": "Tailnet", "rows": "opened" },
+  "section": { "title": "Tailnet", "rows": "all" },
   "view": { "title": "Tailnet", "label": "Machines", "icon": "tailnet",
             "empty": "No machines are online" },
   "actions": [
