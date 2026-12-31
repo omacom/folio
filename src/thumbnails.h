@@ -121,5 +121,9 @@ private:
     // and previews never stall behind running video/PDF/RAW generators.
     QThreadPool m_cachePool;
     QThreadPool m_pool;
+    // Tiles of files on a slow mount (a cloud drive) are made a couple at a
+    // time on threads of their own: each one fetches its whole file, and a
+    // folder's worth at once would hold up the picture of the file selected.
+    QThreadPool m_slowPool;
     std::shared_ptr<std::atomic_bool> m_stopping = std::make_shared<std::atomic_bool>(false);
 };

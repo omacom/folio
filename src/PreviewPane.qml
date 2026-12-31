@@ -143,8 +143,13 @@ Rectangle {
                 // The file the cursor last rested on, and those read ahead.
                 property string rested: ""
                 property var ahead: []
+                property var besides: []
                 function rest() {
                     rested = pane.hasItem ? pane.item.path : ""
+                    // Those beside it are read once its own picture is in:
+                    // on a cloud drive, fetching them at the same time
+                    // would slow down the one being looked at.
+                    ahead = []
                     const folder = pane.folderPane ? pane.folderPane.paneBackend.folder : null
                     const at = pane.folderPane ? pane.folderPane.currentIndex : -1
                     const near = []
@@ -155,8 +160,15 @@ Rectangle {
                                 if (!item.isDir && (item.kind === "image" || item.kind === "video" || item.kind === "pdf"))
                                     near.push(item)
                             }
-                    ahead = near
+                    besides = near
+                    readAhead()
                 }
+                readonly property bool settled: !shown || alreadyLoaded || failed
+                function readAhead() {
+                    if (settled && rested === (pane.hasItem ? pane.item.path : ""))
+                        ahead = besides
+                }
+                onSettledChanged: readAhead()
                 readonly property url wantedSource: shown ? sourceFor(pane.item, pane.kind, pane.type) : ""
                 readonly property bool alreadyLoaded: wantedSource != ""
                     && ((slot0.source == wantedSource && slot0.status === Image.Ready)
@@ -253,6 +265,10 @@ Rectangle {
                 border.width: 1
                 border.color: Qt.alpha(theme.foreground, 0.12)
                 clip: true
+                LoadingNotice {
+                    anchors.centerIn: parent
+                    active: pane.listed && (pane.info.path !== pane.item.path || !!pane.info.listingArchive)
+                }
                 FolioText {
                     anchors.fill: parent
                     anchors.margins: 14
@@ -262,6 +278,13 @@ Rectangle {
                     wrapMode: Text.WrapAnywhere
                     elide: Text.ElideRight
                 }
+            }
+
+            // A picture still on its way after a moment (a cloud drive
+            // fetching it) says so, rather than leaving the space empty.
+            LoadingNotice {
+                anchors.centerIn: parent
+                active: big.shown && !big.showing && !big.failed && quick.status !== Image.Ready
             }
 
             // Only for what has no picture: while one's on its way (moving

@@ -37,6 +37,11 @@ class Previewer : public QObject {
     // and ↓ scroll it or step past it) isn't known.
     Q_PROPERTY(bool readingText READ readingText NOTIFY changed)
     Q_PROPERTY(QString type READ type NOTIFY changed)
+    // A picture on a slow mount (a cloud drive) is read through before it's
+    // shown, so the window can say how far it's got: `url` stays empty until
+    // it's in, and `fetched` counts the bytes read meanwhile.
+    Q_PROPERTY(bool fetching READ fetching NOTIFY fetchedChanged)
+    Q_PROPERTY(qint64 fetched READ fetched NOTIFY fetchedChanged)
     Q_PROPERTY(QString home READ home CONSTANT)
 
 public:
@@ -68,6 +73,8 @@ public:
     QString url() const;
     QString text() const { return m_text; }
     bool readingText() const { return m_readingText; }
+    bool fetching() const { return m_fetching; }
+    qint64 fetched() const { return m_fetched; }
     QString type() const;
     QString home() const;
 
@@ -110,6 +117,7 @@ public:
 signals:
     void changed();
     void listed();
+    void fetchedChanged();
     // The item was handed to its app, and the preview has done its part.
     void opened();
     // A line for Folio: the path stepped to, or "step -1" / "step 1".
@@ -133,6 +141,8 @@ private:
     // Where an invalid symlink points, shown in the preview window.
     QString m_linkTarget;
     bool m_readingText = false;
+    bool m_fetching = false;
+    qint64 m_fetched = 0;
     bool m_showHidden = false;
     QString m_sort = "name";
     bool m_foldersFirst = false;

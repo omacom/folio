@@ -36,6 +36,139 @@ class FileOpsTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    void readThroughCountsAndStopsWhenAsked()
+    {
+        // How a file on a slow mount is fetched before it's shown or opened,
+        // counting as it goes.
+        QTemporaryDir dir;
+        const QString path = dir.filePath("big.bin");
+        write(path, QByteArray(700 * 1024, 'x'));
+        QList<qint64> counts;
+        QVERIFY(FileOps::readThrough(path, [&](qint64 read) { counts << read; return true; }));
+        QVERIFY(counts.size() >= 3);
+        QCOMPARE(counts.last(), qint64(700 * 1024));
+        QVERIFY(std::is_sorted(counts.cbegin(), counts.cend()));
+
+        // Told to stop, it stops, with nothing to say about why.
+        QString error = "stale";
+        int calls = 0;
+        QVERIFY(!FileOps::readThrough(path, [&](qint64) { return ++calls < 2; }, &error));
+        QCOMPARE(calls, 2);
+        QVERIFY(error.isEmpty());
+
+        // One that can't be read says so.
+        QVERIFY(!FileOps::readThrough(dir.filePath("gone.bin"), [](qint64) { return true; }, &error));
+        QVERIFY(!error.isEmpty());
+
+        // A local disk is never a slow mount.
+        QVERIFY(!FileOps::onSlowMount(path));
+    }
+
+    void slowMountFollowsLinksInThePath()
+    {
+        QTemporaryDir dir;
+        const QString mount = dir.filePath("cloud drive");
+        QVERIFY(QDir().mkpath(mount + "/photos"));
+        const QString picture = mount + "/photos/a.png";
+        write(picture, "picture");
+        QVERIFY(QFile::link(mount, dir.filePath("Drive")));
+        QVERIFY(QFile::link(picture, dir.filePath("picture")));
+        QVERIFY(FileOps::onMount(dir.filePath("Drive/photos/a.png"), {mount}));
+        QVERIFY(FileOps::onMount(dir.filePath("picture"), {mount}));
+        write(dir.filePath("cloud drive copy"), "local");
+        QVERIFY(!FileOps::onMount(dir.filePath("cloud drive copy"), {mount}));
+    }
+
+    void openingReservesTheFileAndItsParents()
+    {
+        QTemporaryDir dir, data;
+        const auto home = dataHomeAt(data.path());
+        QVERIFY(QDir(dir.path()).mkdir("folder"));
+        const QString path = dir.filePath("folder/file");
+        write(path, "data");
+        FileOps ops, other;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        QSignalSpy refused(&other, &FileOps::failed);
+        FileOps::everyMountSlow = true;
+        const auto restore = qScopeGuard([] { FileOps::everyMountSlow = false; });
+        QVERIFY(ops.openWhenRead(path));
+        ops.trash({path});
+        other.trash({dir.filePath("folder")});
+        ops.cancel();
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(refused.count(), 1);
+        QTRY_VERIFY(ops.busy().isEmpty());
+        QVERIFY(QFileInfo::exists(path));
+    }
+
+    void openingAnotherFileStillChecksTheOtherPane()
+    {
+        QTemporaryDir data;
+        const auto home = dataHomeAt(data.path());
+        const QString first = data.filePath("a.bin"), second = data.filePath("b.bin");
+        write(first, "one");
+        write(second, "two");
+        FileOps ops, other;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        FileOps::everyMountSlow = true;
+        const auto restore = qScopeGuard([] { FileOps::everyMountSlow = false; });
+        QVERIFY(ops.openWhenRead(first));
+        other.trash({second});
+        // Both paths stay reserved until the event loop delivers completion,
+        // even if the worker has already moved the second file.
+        const bool handled = ops.openWhenRead(second);
+        const bool stillOpening = ops.opening();
+        ops.cancel();
+        QTRY_VERIFY(ops.busy().isEmpty() && other.busy().isEmpty());
+        FileOps::forgetHistory();
+        QVERIFY(handled);
+        QVERIFY(stillOpening);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().first().toString(), QString("Try again once the work under way is done."));
+        QVERIFY(QFile::exists(first));
+        QVERIFY(!QFile::exists(second));
+    }
+
+    void openingFromASlowMountFetchesTheFileFirst()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("a.bin");
+        write(path, QByteArray(2 * 1024 * 1024, 'x'));
+        write(dir.filePath("free.bin"), "free");
+        write(dir.filePath("empty.bin"), {});
+        FileOps ops;
+        QSignalSpy notice(&ops, &FileOps::notice);
+        QSignalSpy failed(&ops, &FileOps::failed);
+
+        // FolderPane clears any old error on asked(), so it can't hide
+        // the new progress and its Cancel button.
+        QSignalSpy asked(&ops, &FileOps::asked);
+        // From a local disk it's opened at once, as ever.
+        QVERIFY(!ops.openWhenRead(path));
+        QVERIFY(ops.busy().isEmpty());
+
+        FileOps::everyMountSlow = true;
+        const auto restore = qScopeGuard([] { FileOps::everyMountSlow = false; });
+        // Nothing to wait for in an empty file.
+        QVERIFY(!ops.openWhenRead(dir.filePath("empty.bin")));
+        QCOMPARE(asked.count(), 0);
+        QVERIFY(ops.openWhenRead(path));
+        QCOMPARE(asked.count(), 1);
+        QVERIFY(ops.opening());
+        QVERIFY(ops.busy().startsWith("Opening a.bin"));
+        // A different file with no work under way opens at once.
+        QVERIFY(!ops.openWhenRead(dir.filePath("free.bin")));
+        QVERIFY(ops.opening());
+        QCOMPARE(asked.count(), 1);
+        // Stopped, it says so and opens nothing.
+        ops.cancel();
+        QTRY_COMPARE(notice.count(), 1);
+        QCOMPARE(notice.first().first().toString(), QString("Stopped opening a.bin."));
+        QVERIFY(failed.isEmpty());
+        QVERIFY(!ops.opening());
+        QVERIFY(ops.busy().isEmpty());
+    }
+
     void foldersRememberTheirOrderAndPassItDown()
     {
         QTemporaryDir home;
@@ -6140,6 +6273,11 @@ private slots:
         QCOMPARE(otherFailed.count(), 1);
         QCOMPARE(otherFailed.last().first().toString(), QString("Try again once the work under way is done."));
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
+        FileOps::everyMountSlow = true;
+        const auto restoreMount = qScopeGuard([] { FileOps::everyMountSlow = false; });
+        QVERIFY(otherPane.openWhenRead(clashFrom.filePath("dup.txt")));
+        QCOMPARE(otherFailed.count(), 2);
+        QVERIFY(!otherPane.opening());
         ops.dropClash();
     }
 };

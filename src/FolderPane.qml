@@ -517,6 +517,9 @@ FocusScope {
                 if (working) {
                     queueGap.stop()
                     last = working
+                    // A file being fetched to open it is said sooner: the
+                    // double click must be seen to have done something.
+                    interval = fileOps.opening ? 300 : 1000
                     if (!shown && !running)
                         start()
                 } else if (queued === 0 || clashing) {
@@ -813,6 +816,13 @@ FocusScope {
                     : plugins.views[backend.path] && plugins.views[backend.path].empty
                       ? plugins.views[backend.path].empty : qsTr("This folder is empty")
                 color: theme.secondaryForeground
+            }
+
+            // A folder slow to list (a cloud mount) shows it's working.
+            LoadingNotice {
+                anchors.centerIn: parent
+                active: pane.viewMode !== "columns" && backend.folder.count === 0 && backend.folder.loading
+                        && backend.folder.query.length === 0 && backend.folder.error.length === 0
             }
 
             // The order just chosen from the keyboard (a sort order, or

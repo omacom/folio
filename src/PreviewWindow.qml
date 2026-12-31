@@ -368,6 +368,30 @@ ApplicationWindow {
                 color: theme.foreground
             }
 
+            // A picture on a slow mount (a cloud drive) takes a while to
+            // arrive: rather than a dark window, how far it's got, over the
+            // small thumbnail when there's one already.
+            Rectangle {
+                anchors.centerIn: parent
+                objectName: "pictureProgress"
+                visible: loading.active && loading.due
+                width: loading.implicitWidth + 28
+                height: loading.implicitHeight + 16
+                radius: Math.min(6, theme.radius)
+                color: Qt.alpha(theme.background, 0.85)
+                LoadingNotice {
+                    id: loading
+                    anchors.centerIn: parent
+                    active: previewer.fetching || flick.source.status === Image.Loading
+                    text: {
+                        translator.language
+                        return previewer.fetching && previewer.fetched > 0 && win.item.size > 0
+                            ? qsTr("Loading… %1 of %2").arg(Format.size(Math.min(previewer.fetched, win.item.size))).arg(Format.size(win.item.size))
+                            : qsTr("Loading…")
+                    }
+                }
+            }
+
             ScrollBar.vertical: FolioScrollBar { }
             ScrollBar.horizontal: FolioScrollBar { }
         }
@@ -410,6 +434,11 @@ ApplicationWindow {
                 selectedTextColor: theme.accentForeground
                 font.family: theme.fontFamily
                 font.pixelSize: Math.round(13 * theme.textScale)
+            }
+
+            LoadingNotice {
+                anchors.centerIn: parent
+                active: previewer.readingText
             }
 
             ScrollBar.vertical: FolioScrollBar { }

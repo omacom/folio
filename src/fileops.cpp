@@ -6,6 +6,7 @@
 
 #include <QClipboard>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -23,13 +24,17 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <linux/openat2.h>
+#include <mutex>
 #include <optional>
 #include <poll.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
@@ -231,6 +236,111 @@ QString FileOps::freeName(const QString &folder, const QString &name) {
                                          : QObject::tr("%1 (copy %2)%3").arg(base, QString::number(n), ext);
         if (!taken(dir.filePath(candidate)))
             return candidate;
+    }
+}
+
+// The FUSE mounts in /proc/self/mountinfo, read again at most every few
+// seconds: a drive mounted or let go shows up soon enough, and stepping
+// through files doesn't read the list each time.
+static QStringList fuseMounts() {
+    static std::mutex mutex;
+    static QStringList mounts;
+    static QElapsedTimer age;
+    std::lock_guard lock(mutex);
+    if (age.isValid() && age.elapsed() < 5000)
+        return mounts;
+    age.start();
+    mounts.clear();
+    QFile file("/proc/self/mountinfo");
+    if (!file.open(QIODevice::ReadOnly))
+        return mounts;
+    // "36 35 98:0 /root /mount/point options - fstype source options", the
+    // mount point with spaces and the like written as \040.
+    for (const QByteArray &line : file.readAll().split('\n')) {
+        const QList<QByteArray> fields = line.split(' ');
+        const int dash = fields.indexOf("-");
+        if (dash < 5 || dash + 1 >= fields.size())
+            continue;
+        const QByteArray &type = fields.at(dash + 1);
+        // fuseblk is a local disk's filesystem (NTFS, exFAT) run through FUSE.
+        if (type != "fuse" && !type.startsWith("fuse."))
+            continue;
+        QByteArray point = fields.at(4);
+        for (qsizetype at = point.indexOf('\\'); at >= 0 && at + 3 < point.size(); at = point.indexOf('\\', at + 1))
+            point.replace(at, 4, QByteArray(1, char(point.mid(at + 1, 3).toInt(nullptr, 8))));
+        mounts << QFile::decodeName(point);
+    }
+    return mounts;
+}
+
+bool FileOps::onSlowMount(const QString &path) {
+    return everyMountSlow || onMount(path, fuseMounts());
+}
+
+bool FileOps::onMount(const QString &path, const QStringList &mounts) {
+    if (mounts.isEmpty())
+        return false;
+    const auto matches = [&mounts](const QString &name) {
+        for (const QString &mount : mounts)
+            if (name == mount || name.startsWith(mount == "/" ? mount : mount + '/'))
+                return true;
+        return false;
+    };
+    if (matches(QDir::cleanPath(path)))
+        return true;
+
+    // A folder anywhere along the way may link into a cloud drive.
+    // Ask only the kernel's path cache, never the drive, on the UI
+    // thread. If the lookup would need I/O, take the slow lane too.
+    struct open_how how{};
+    how.flags = O_PATH | O_CLOEXEC;
+    how.resolve = RESOLVE_CACHED;
+    const int fd = ::syscall(SYS_openat2, AT_FDCWD, QFile::encodeName(path).constData(), &how, sizeof how);
+    if (fd < 0)
+        return errno == EAGAIN;
+    const QByteArray link = "/proc/self/fd/" + QByteArray::number(fd);
+    char target[PATH_MAX];
+    const ssize_t length = ::readlink(link.constData(), target, sizeof target);
+    ::close(fd);
+    return length == sizeof target || (length > 0 && matches(QFile::decodeName(QByteArray(target, length))));
+}
+
+void FileOps::fetchHead(const QString &path) {
+    if (!onSlowMount(path))
+        return;
+    // More than any reader peeks at, and one request to the mount.
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+        char head[64 * 1024];
+        file.read(head, sizeof head);
+    }
+}
+
+bool FileOps::readThrough(const QString &path, const std::function<bool(qint64)> &read, QString *error) {
+    if (error)
+        error->clear();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    // A quarter of a megabyte at a time: a mount hands it over in a moment
+    // once it's arriving, so the count moves and a stop is heard soon.
+    QByteArray buffer(256 * 1024, Qt::Uninitialized);
+    qint64 total = 0;
+    for (;;) {
+        const qint64 n = file.read(buffer.data(), buffer.size());
+        if (n < 0) {
+            if (error)
+                *error = file.errorString();
+            return false;
+        }
+        if (n == 0)
+            return true;
+        total += n;
+        if (!read(total))
+            return false;
     }
 }
 
@@ -2758,6 +2868,52 @@ QString FileOps::openInDefaultApp(const QString &path) {
     if (id.isEmpty())
         return missing;
     return launchDesktopApp(path, id, missing);
+}
+
+bool FileOps::openWhenRead(const QString &path) {
+    // False tells the backend to open immediately. Check for conflicts
+    // even if we're fetching another file or the path has just moved.
+    if (overlapsActiveWork({path})) {
+        emit failed(tr("Try again once the work under way is done."));
+        return true;
+    }
+    if (m_opening || !m_busy.isEmpty() || m_pending || !canStart(Lane::Files) || !onSlowMount(path))
+        return false;
+    const QFileInfo info(path);
+    const qint64 size = info.size();
+    if (!info.isFile() || size <= 0 || size > openWhenReadLimit)
+        return false;
+    const QString name = info.fileName();
+    emit asked();
+    m_opening = true;
+    inBackground(
+        [name](const Job &job) {
+            const auto bytes = [](qint64 n) { return QLocale().formattedDataSize(n, 1, QLocale::DataSizeSIFormat); };
+            const qint64 total = job.totalBytes.load();
+            const qint64 read = job.bytes.load();
+            return total > 0 && read > 0 ? tr("Opening %1: %2 of %3…").arg(name, bytes(qMin(read, total)), bytes(total))
+                                         : tr("Opening %1…").arg(name);
+        },
+        [path, size](Job &job) {
+            job.totalBytes = size;
+            QString error;
+            readThrough(path, [&job](qint64 read) {
+                job.bytes = read;
+                return !job.cancelled;
+            }, &error);
+            return error;
+        },
+        [this, path, name](const QString &error, const Job &job) {
+            m_opening = false;
+            if (job.cancelled)
+                emit notice(tr("Stopped opening %1.").arg(name));
+            else if (!error.isEmpty())
+                emit failed(tr("Couldn't open %1: %2").arg(name, error));
+            else if (const QString problem = openInDefaultApp(path); !problem.isEmpty())
+                emit failed(problem);
+        },
+        Lane::Files, {path});
+    return true;
 }
 
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
