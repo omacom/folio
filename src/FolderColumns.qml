@@ -285,8 +285,10 @@ FocusScope {
     function revealIfNeeded() { reveal(false, true) }
     LayoutMirroring.onEnabledChanged: Qt.callLater(view.revealEnd, true)
     function enter() {
-        if (view.selected.isDir && (insideFolder.loading || insideFolder.count > 0 || insideFolder.error.length > 0))
+        if (view.selected.isDir) {
             backend.navigate(view.selected.path)
+            here.forceActiveFocus()
+        }
     }
     // Remembers an item just clicked in an ancestor or preview column so a
     // second tap at the same spot within the double-click interval still opens
@@ -603,12 +605,35 @@ FocusScope {
                     onActivated: backend.open(path)
                 }
 
+                // Subtle focus cue when keyboard focus rests in an empty active
+                // column so it visibly reads as focused rather than the sidebar.
+                Rectangle {
+                    id: emptyFocus
+                    objectName: "emptyColumnFocus"
+                    readonly property bool active: backend.folder.count === 0 && !backend.folder.loading
+                                                && backend.folder.error.length === 0 && here.activeFocus
+                    visible: active
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 4
+                    anchors.rightMargin: 4
+                    y: 0
+                    height: hereEmpty.implicitHeight > 0 ? hereEmpty.y + hereEmpty.implicitHeight + 8 : view.rowHeight
+                    radius: Math.min(4, theme.radius)
+                    color: Qt.alpha(theme.accent, 0.10)
+                    border.width: 1
+                    border.color: theme.accent
+                }
+
                 ColumnEmpty {
+                    id: hereEmpty
+                    objectName: "hereEmpty"
                     readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
                     visible: here.count === 0 && (!backend.folder.loading || searching) && backend.folder.error.length === 0
                     text: searching ? qsTr("Searching…")
                         : backend.folder.query || backend.folder.narrow ? qsTr("No matches")
                         : plugins.views[backend.path] && plugins.views[backend.path].empty ? plugins.views[backend.path].empty : qsTr("Empty")
+                    color: emptyFocus.active ? theme.foreground : theme.secondaryForeground
                 }
             }
             Separator { }

@@ -8306,6 +8306,105 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    // Pressing Right Arrow on an empty folder in Columns view enters it,
+    // keeps keyboard focus on the empty column with a visible focus cue,
+    // supports Left Arrow back out and Ctrl+V paste into it.
+    void columnsRightArrowEntersEmptyFolderWithFocusIndicator()
+    {
+        const auto clearClipboard = qScopeGuard([] { QGuiApplication::clipboard()->clear(); });
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("Work/empty"));
+        const QString work = home.filePath("Work");
+        const QString emptyPath = home.filePath("Work/empty");
+        const QString notesPath = home.filePath("Work/notes.txt");
+        write(notesPath, "hello");
+
+        FolioWindowFixture f(home.path(), work, QStringLiteral("columns"), QSize(1100, 640), 2);
+        QVERIFY(f.ready);
+
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList({emptyPath}));
+
+        auto findInsideModel = [&]() -> FolderModel * {
+            for (auto *m : f.pane->findChildren<FolderModel *>()) {
+                if (m != f.backend->folder() && m->path() == emptyPath)
+                    return m;
+            }
+            return nullptr;
+        };
+        FolderModel *insideModel = nullptr;
+        QTRY_VERIFY((insideModel = findInsideModel()) != nullptr
+                    && !insideModel->loading() && insideModel->count() == 0
+                    && insideModel->error().isEmpty());
+
+        QQuickItem *emptyFocus = f.pane->findChild<QQuickItem *>("emptyColumnFocus");
+        QQuickItem *hereEmpty = f.pane->findChild<QQuickItem *>("hereEmpty");
+        QVERIFY(emptyFocus && hereEmpty);
+        QQuickItem *here = emptyFocus->parentItem();
+        QVERIFY(here);
+        QVERIFY(here->hasActiveFocus());
+        QVERIFY(!emptyFocus->isVisible());
+
+        // Right Arrow enters the empty folder and keeps keyboard focus in `here`
+        // (not the sidebar) with the empty column focus indicator active.
+        QTest::keyClick(f.window, Qt::Key_Right);
+        QTRY_COMPARE(f.backend->path(), emptyPath);
+        QTRY_VERIFY(!f.backend->folder()->loading());
+        QCOMPARE(f.backend->folder()->count(), 0);
+        QVERIFY(here->hasActiveFocus());
+        QVERIFY(!f.sidebar->hasActiveFocus());
+        QVERIFY(emptyFocus->isVisible());
+        QVERIFY(emptyFocus->property("active").toBool());
+        QVERIFY(hereEmpty->isVisible());
+        QCOMPARE(hereEmpty->property("text").toString(), QStringLiteral("Empty"));
+        QCOMPARE(hereEmpty->property("color").value<QColor>().rgba(), f.theme.foreground().rgba());
+
+        // Moving keyboard focus to the sidebar clears the empty column focus cue,
+        // and moving focus back restores it.
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(f.sidebar->hasActiveFocus());
+        QVERIFY(!here->hasActiveFocus());
+        QVERIFY(!emptyFocus->isVisible());
+        QVERIFY(!emptyFocus->property("active").toBool());
+        QCOMPARE(hereEmpty->property("color").value<QColor>().rgba(), f.theme.secondaryForeground().rgba());
+
+        QTest::keyClick(f.window, Qt::Key_Tab);
+        QTRY_VERIFY(here->hasActiveFocus());
+        QVERIFY(!f.sidebar->hasActiveFocus());
+        QVERIFY(emptyFocus->isVisible());
+        QVERIFY(emptyFocus->property("active").toBool());
+        QCOMPARE(hereEmpty->property("color").value<QColor>().rgba(), f.theme.foreground().rgba());
+
+        // Left Arrow navigates back to the parent folder with the empty folder still selected.
+        QTest::keyClick(f.window, Qt::Key_Left);
+        QTRY_COMPARE(f.backend->path(), work);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList({emptyPath}));
+        QVERIFY(here->hasActiveFocus());
+        QVERIFY(!emptyFocus->isVisible());
+
+        // Entering the empty folder via Right Arrow also allows pasting straight into it.
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList({notesPath}));
+        QTest::keyClick(f.window, Qt::Key_C, Qt::ControlModifier);
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList({emptyPath}));
+        QTRY_VERIFY((insideModel = findInsideModel()) != nullptr
+                    && !insideModel->loading() && insideModel->count() == 0);
+
+        QTest::keyClick(f.window, Qt::Key_Right);
+        QTRY_COMPARE(f.backend->path(), emptyPath);
+        QTRY_VERIFY(!f.backend->folder()->loading());
+        QVERIFY(here->hasActiveFocus());
+        QVERIFY(emptyFocus->isVisible());
+
+        QTest::keyClick(f.window, Qt::Key_V, Qt::ControlModifier);
+        QTRY_VERIFY(QFile::exists(emptyPath + "/notes.txt"));
+        QTRY_COMPARE(f.backend->folder()->count(), 1);
+        auto *ops = f.pane->property("paneFileOps").value<FileOps *>();
+        QVERIFY(ops);
+        QTRY_VERIFY(ops->busy().isEmpty());
+        QVERIFY(!emptyFocus->isVisible());
+    }
 };
 
 QTEST_MAIN(UiTests)
