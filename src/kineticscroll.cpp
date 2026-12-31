@@ -1,5 +1,6 @@
 #include "kineticscroll.h"
 
+#include <QInputDevice>
 #include <QMetaObject>
 #include <QWheelEvent>
 #include <QtMath>
@@ -13,6 +14,22 @@ constexpr int kWheelDurationMs = 110;
 
 qreal propReal(const QObject *obj, const char *name) {
     return obj ? obj->property(name).toReal() : 0.0;
+}
+
+// True for wheel events that represent continuous/pixel scrolling (touchpads,
+// touchscreens, system-synthesized continuous sources like Wayland TrackPoint,
+// or pixel-only events without an angleDelta) rather than a physical mouse
+// wheel. On Wayland, Qt populates pixelDelta() even for wl_pointer
+// axis_source_wheel events (both standard and high-resolution wheels), so
+// pixelDelta() alone cannot distinguish touchpads from mouse wheels.
+bool isTouchpadOrPixelScroll(const QWheelEvent *we) {
+    const QInputDevice::DeviceType devType = we->deviceType();
+    if (devType == QInputDevice::DeviceType::TouchPad
+        || devType == QInputDevice::DeviceType::TouchScreen)
+        return true;
+    if (we->source() != Qt::MouseEventNotSynthesized)
+        return true;
+    return we->angleDelta().isNull();
 }
 
 } // namespace
@@ -132,7 +149,8 @@ bool KineticScroll::handleDiscreteWheel(const QPoint &angleDelta) {
     const qreal remaining = m_wheelTarget - current;
     const bool sameDirection = (remaining > 0 && step > 0) || (remaining < 0 && step < 0);
     const bool continuing = m_wheelAnim.state() == QAbstractAnimation::Running
-                            && m_animatingHorizontal == horiz && sameDirection;
+                            && m_animatingHorizontal == horiz && sameDirection
+                            && qAbs(current - m_lastAnimatedValue) <= 1.5;
     const qreal base = continuing ? m_wheelTarget : current;
     const qreal target = qBound(origin, base + step, maxPos);
 
@@ -140,6 +158,8 @@ bool KineticScroll::handleDiscreteWheel(const QPoint &angleDelta) {
     if (qFuzzyCompare(target + 1.0, current + 1.0) && !continuing)
         return false;
 
+    m_coasting = false;
+    m_samples.clear();
     QMetaObject::invokeMethod(m_target, "cancelFlick");
     m_animatingHorizontal = horiz;
     m_wheelTarget = target;
@@ -195,7 +215,9 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
         return false;
     }
 
-    if (phase == Qt::ScrollUpdate || (phase == Qt::NoScrollPhase && !we->pixelDelta().isNull())) {
+    const bool pixelScroll = isTouchpadOrPixelScroll(we);
+
+    if (phase == Qt::ScrollUpdate || (phase == Qt::NoScrollPhase && pixelScroll)) {
         stopWheelAnimation();
         if (m_coasting) {
             m_coasting = false;
@@ -236,8 +258,8 @@ bool KineticScroll::eventFilter(QObject *watched, QEvent *event) {
         return false;
     }
 
-    // Discrete mouse wheel (no phase, no pixelDelta): smooth ease-out scroll.
-    if (phase == Qt::NoScrollPhase && we->pixelDelta().isNull() && !we->angleDelta().isNull()) {
+    // Mouse wheel (discrete or high-resolution, no phase): smooth ease-out scroll.
+    if (phase == Qt::NoScrollPhase && !pixelScroll && !we->angleDelta().isNull()) {
         if (handleDiscreteWheel(we->angleDelta())) {
             we->accept();
             return true;
