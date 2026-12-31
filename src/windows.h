@@ -5,6 +5,8 @@
 #include <QPointer>
 #include <QQmlComponent>
 
+#include "shortcuts.h"
+
 class Backend;
 class FileOps;
 class Places;
@@ -66,6 +68,8 @@ private:
     QQmlEngine *m_engine;
     Plugins *m_plugins;
     Places *m_places;
+    // Every window's keys, read once, so the panes of a split always agree.
+    Shortcuts m_shortcuts;
     QQmlComponent m_component;
     QQmlComponent m_pane;
     // Most recently used first.

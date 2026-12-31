@@ -745,6 +745,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("places", &places);
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", QVariantMap{
             {"sections", QVariantList{}},
@@ -874,6 +875,7 @@ private slots:
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", QVariantMap{
             {"sections", QVariantList{}},
@@ -2373,6 +2375,7 @@ private slots:
         Translator translator(dir.filePath("language"), dir.path());
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("translator", &translator);
 
         QQmlComponent component(&engine);
@@ -2583,6 +2586,7 @@ private slots:
             Translator translator(dir.filePath("language"), dir.path());
             QQmlEngine engine;
             engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
             engine.rootContext()->setContextProperty("translator", &translator);
             engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
 
@@ -2773,6 +2777,7 @@ private slots:
         FileOps fileOps;
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", QVariantMap{
             {"sections", QVariantList{}},
@@ -3512,6 +3517,7 @@ private slots:
         Translator translator(dir.filePath("language"), dir.path());
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shortcuts", &builtInShortcuts);
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
 
