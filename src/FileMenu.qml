@@ -1,14 +1,15 @@
 import QtQuick
 
-// The right-click menu. On an item: Open, Open With (each app that can, and
-// any other that takes a file or a folder), Preview, Rename, Duplicate,
-// Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
-// Executable (for one's own files), Burn (for disk images), plugins' own
-// actions for it, Share (whatever plugins offer for it), Pin, Terminal,
-// Trash. On empty space: Undo, Paste, New Folder,
-// Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
-// Delete…, without the entries that change files or plugins' actions. On a
-// plugin's item: Open, and nothing for files. Entries show their keys, so
+// The right-click menu. On an item: a row of glyphs across the top for
+// Rename, Copy, Cut and Copy Path, then Open, Open With (each app that can,
+// and any other that takes a file or a folder), Preview, Duplicate, Paste
+// Into, Compress, Extract (for archives), Make Executable (for one's own
+// files), Burn (for disk images), plugins' own actions for it, Share
+// (whatever plugins offer for it), Pin, Terminal, Trash. On empty space:
+// Undo, Paste, New Folder, Copy Path, Terminal, hidden files. In the trash:
+// Restore, Empty Trash and Delete…, without the entries that change files
+// or plugins' actions. On a plugin's item: Open, and nothing for files.
+// Entries show their keys, and the row's glyphs say theirs when lit, so
 // the menu also teaches the shortcuts.
 FolioMenu {
     id: fileMenu
@@ -104,6 +105,38 @@ FolioMenu {
         openAt(near, at)
     }
 
+    // What's done most to an item, as glyphs in one row rather than four
+    // entries, so the menu is shorter. Each acts as its entry did.
+    MenuButtons {
+        MenuButton {
+            shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
+            glyph: "rename"
+            text: qsTr("Rename…")
+            keys: "F2"
+            onTriggered: fileMenu.renameRequested(fileMenu.target)
+        }
+        MenuButton {
+            shown: fileMenu.forItem && fileMenu.forFiles
+            glyph: "copy"
+            text: qsTr("Copy")
+            keys: "Ctrl+C"
+            onTriggered: fileOps.copy(fileMenu.paths)
+        }
+        MenuButton {
+            shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
+            glyph: "cut"
+            text: qsTr("Cut")
+            keys: "Ctrl+X"
+            onTriggered: fileOps.cut(fileMenu.paths)
+        }
+        MenuButton {
+            shown: fileMenu.forItem && fileMenu.forFiles
+            glyph: "copy-path"
+            text: qsTr("Copy Path")
+            keys: "Ctrl+Shift+C"
+            onTriggered: fileOps.yank(fileMenu.paths)
+        }
+    }
     // Names the change it undoes ("Undo Rename"), whichever window made it.
     FolioMenuItem {
         shown: !fileMenu.forItem && fileOps.undoName.length > 0
@@ -174,30 +207,13 @@ FolioMenu {
         text: qsTr("Show in Home")
         onTriggered: places.showInHome(fileMenu.target.path)
     }
-    MenuLine { shown: fileMenu.forItem && fileMenu.forFiles }
-    FolioMenuItem {
-        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
-        text: qsTr("Rename…")
-        keys: "F2"
-        onTriggered: fileMenu.renameRequested(fileMenu.target)
-    }
+    // No line in the trash, where an item gets neither Duplicate nor Paste Into.
+    MenuLine { shown: fileMenu.forItem && fileMenu.forFiles && !fileMenu.trashView }
     FolioMenuItem {
         shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Duplicate")
         keys: "Ctrl+Shift+D"
         onTriggered: fileOps.duplicate(fileMenu.target.path)
-    }
-    FolioMenuItem {
-        shown: fileMenu.forItem && fileMenu.forFiles
-        text: qsTr("Copy")
-        keys: "Ctrl+C"
-        onTriggered: fileOps.copy(fileMenu.paths)
-    }
-    FolioMenuItem {
-        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
-        text: qsTr("Cut")
-        keys: "Ctrl+X"
-        onTriggered: fileOps.cut(fileMenu.paths)
     }
     FolioMenuItem {
         shown: !fileMenu.trashView && (!fileMenu.forItem || fileMenu.forFolder)
@@ -206,11 +222,12 @@ FolioMenu {
         enabled: fileOps.canPaste
         onTriggered: fileOps.paste(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
     }
+    // On empty space, the folder's own; an item's is in the row at the top.
     FolioMenuItem {
-        shown: fileMenu.forFiles
+        shown: fileMenu.forFiles && !fileMenu.forItem
         text: qsTr("Copy Path")
         keys: "Ctrl+Shift+C"
-        onTriggered: fileOps.yank(fileMenu.forItem ? fileMenu.paths : [fileMenu.folder])
+        onTriggered: fileOps.yank([fileMenu.folder])
     }
     FolioMenuItem {
         shown: !fileMenu.forItem && !fileMenu.trashView
