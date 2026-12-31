@@ -5784,6 +5784,7 @@ private slots:
         QVERIFY(QDir(dir.path()).mkdir("aaa"));
         QVERIFY(QDir(dir.path()).mkdir("sub"));
         write(dir.filePath("sub/file.txt"), "hi");
+        write(dir.filePath("share 50%20 #1.txt"), "x");
 
         Translator translator;
         Theme theme(dir.filePath("theme"));
@@ -5869,6 +5870,12 @@ private slots:
         QCOMPARE(opened().size(), 7);
         QVERIFY(windows.latest()->folder()->showHidden());
         QTRY_COMPARE(windows.latest()->folder()->selectedPaths(), QStringList{dir.filePath(".secret")});
+
+        // Some apps send a plain path instead of a URI, whose `#` and `%` are
+        // part of the name.
+        fm.ShowItems({dir.filePath("share 50%20 #1.txt")}, {});
+        QCOMPARE(opened().size(), 8);
+        QTRY_COMPARE(windows.latest()->folder()->selectedPaths(), QStringList{dir.filePath("share 50%20 #1.txt")});
 
         // Cold `--file-manager-service` startup exits non-zero without opening
         // a Home window when the session bus is unavailable.

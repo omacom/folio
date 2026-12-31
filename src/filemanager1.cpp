@@ -28,10 +28,14 @@ bool FileManager1::registerOn(Windows *windows) {
 // Folio shows one place at a time: the first local file or folder asked for.
 // Strip trailing slashes (preserving root `/`) so folder URIs like
 // `file:///tmp/foo/` resolve to parent `/tmp` + item `foo` in ShowItems.
+// Some apps, WeChat among them, send a plain path instead of a URI. Its `#`
+// and `%` are part of the name.
 static QString firstLocalPath(const QStringList &uris) {
-    for (const QString &uri : uris)
-        if (const QString path = QUrl(uri).toLocalFile(); !path.isEmpty())
+    for (const QString &uri : uris) {
+        const QString path = uri.startsWith(QLatin1Char('/')) ? uri : QUrl(uri).toLocalFile();
+        if (!path.isEmpty())
             return QDir::cleanPath(path);
+    }
     return {};
 }
 
