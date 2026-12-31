@@ -1,8 +1,9 @@
 import QtQuick
 
 // The menu of a folder in the sidebar's Home or Pinned section: Rename…,
-// Hide (taking it out of Home, until Show in Home in its own menu puts it
-// back) or Unpin, and Trash, which with Shift held becomes Delete… (for
+// Open in Split View, Hide (taking it out of Home, until Show in Home in
+// its own menu puts it back) or Unpin, and Trash, which with Shift held
+// becomes Delete… (for
 // good, after asking).
 FolioMenu {
     id: menu
@@ -14,6 +15,7 @@ FolioMenu {
     property bool pinned: false
     readonly property int pinIndex: pinned ? places.pinned.findIndex(pin => pin.path === place.path) : -1
 
+    signal openInSplitRequested(string path)
     signal renameRequested(string path)
     signal trashRequested(string path)
     signal deleteRequested(string path)
@@ -34,6 +36,12 @@ FolioMenu {
     FolioMenuItem {
         text: qsTr("Rename…")
         onTriggered: menu.renameRequested(menu.place.path)
+    }
+    // No keys said: Ctrl+Alt+Return works in the files, not from here.
+    FolioMenuItem {
+        shown: !chooser
+        text: qsTr("Open in Split View")
+        onTriggered: menu.openInSplitRequested(menu.place.path)
     }
     FolioMenuItem {
         text: menu.pinned ? qsTr("Unpin") : qsTr("Hide")

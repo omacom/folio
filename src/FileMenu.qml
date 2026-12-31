@@ -1,6 +1,7 @@
 import QtQuick
 
-// The right-click menu. On an item: Open, Open With (each app that can, and
+// The right-click menu. On an item: Open, Open in Split View (for a
+// folder), Open With (each app that can, and
 // any other that takes a file or a folder), Preview, Rename, Duplicate,
 // Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
 // Executable (for one's own files), Burn (for disk images), plugins' own
@@ -24,6 +25,8 @@ FolioMenu {
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
     signal pinRequested(string path)
+    // The folder in the other pane of a split (Main.openInOtherPane).
+    signal openInSplitRequested(string path)
     // A file, and its type (empty when the menu didn't read one), to open
     // in an app other than those that say they can.
     signal openWithRequested(string path, string mime)
@@ -133,6 +136,14 @@ FolioMenu {
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
+    }
+    // A folder only, and only the one clicked: a selection stands for
+    // itself in the entries below, not for a pane to open.
+    FolioMenuItem {
+        shown: fileMenu.forFolder && fileMenu.forFiles && !fileMenu.forSelection && !fileMenu.trashView && !chooser
+        text: qsTr("Open in Split View")
+        keys: "Ctrl+Alt+⏎"
+        onTriggered: fileMenu.openInSplitRequested(fileMenu.target.path)
     }
     // Every app that says it can open this type, the default first.
     FolioMenu {

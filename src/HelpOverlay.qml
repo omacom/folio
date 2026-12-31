@@ -85,6 +85,7 @@ Rectangle {
         { title: qsTr("Window"), shortcuts: [
             [qsTr("New window"), [["Ctrl", "N"]]],
             [qsTr("Split into two panes"), [["Ctrl", "Alt", "N"]]],
+            [qsTr("Open a folder in the other pane"), [["Ctrl", "Alt", "⏎"]]],
             [qsTr("Close the right pane"), [["Ctrl", "W"]]],
             [qsTr("Unpin from the sidebar"), [["Delete"]]],
             [qsTr("Show these shortcuts"), [["?"]]]

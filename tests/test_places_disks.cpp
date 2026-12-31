@@ -840,6 +840,8 @@ private slots:
         sidebar->setProperty("cursor", pinnedAt);
         for (const bool down : {true, false}) {
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
+            // Past Rename… and Open in Split View to the move entry.
+            QTest::keyClick(window, Qt::Key_Down);
             QTest::keyClick(window, Qt::Key_Down);
             QTest::keyClick(window, Qt::Key_Down);
             QTest::keyClick(window, Qt::Key_Return);

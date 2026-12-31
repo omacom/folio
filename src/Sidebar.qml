@@ -203,6 +203,7 @@ Rectangle {
     }
     Connections {
         target: placeMenuLoader.item
+        function onOpenInSplitRequested(path) { if (sidebar.pane) sidebar.pane.openInOtherPane(path) }
         function onRenameRequested(path) { if (sidebar.pane) sidebar.pane.renameFolder(path) }
         function onDeleteRequested(path) { if (sidebar.pane) sidebar.pane.confirmDelete([path]) }
         function onTrashRequested(path) { sidebar.targetFileOps.trash([path]) }

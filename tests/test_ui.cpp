@@ -1521,6 +1521,218 @@ private slots:
         }
     }
 
+    void splitViewEntriesInFileAndPlaceMenus()
+    {
+        QTemporaryDir data, home;
+        const auto restore = dataHomeAt(data.path());
+        QVERIFY(QDir().mkpath(data.filePath("Trash/files/folder")));
+        QVERIFY(QDir().mkpath(data.filePath("Trash/info")));
+        QVERIFY(QDir(home.path()).mkdir("sub"));
+        write(home.filePath("notes.txt"), "x");
+        Plugins plugins("en", {}, home.filePath("folio.conf"));
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        Places places(home.path());
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        const char *hostData = R"(
+            import QtQuick
+            Window {
+                id: root
+                width: 800; height: 600; visible: true
+                property string asked: ""
+                property string askedPlace: ""
+                FileMenu {
+                    id: menu
+                    onOpenInSplitRequested: function(path) { root.asked = path }
+                }
+                PlaceMenu {
+                    id: placeMenu
+                    onOpenInSplitRequested: function(path) { root.askedPlace = path }
+                }
+                function texts(menu) {
+                    const shown = []
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry && entry.visible && entry.text) shown.push(entry.text)
+                    }
+                    return shown
+                }
+                function entries(target, folder) {
+                    menu.show(target, folder)
+                    const shown = texts(menu)
+                    menu.close()
+                    return shown
+                }
+                function triggerSplit(target, folder) {
+                    menu.show(target, folder)
+                    let found = false
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry && entry.visible && entry.text === "Open in Split View") {
+                            entry.triggered()
+                            found = true
+                        }
+                    }
+                    menu.close()
+                    return found
+                }
+                function placeEntries(path) {
+                    placeMenu.show({ name: path.split('/').pop(), path: path }, false)
+                    const shown = texts(placeMenu)
+                    placeMenu.close()
+                    return shown
+                }
+                function triggerPlace(path) {
+                    placeMenu.show({ name: path.split('/').pop(), path: path }, false)
+                    let found = false
+                    for (let i = 0; i < placeMenu.count; ++i) {
+                        const entry = placeMenu.itemAt(i)
+                        if (entry && entry.visible && entry.text === "Open in Split View") {
+                            entry.triggered()
+                            found = true
+                        }
+                    }
+                    placeMenu.close()
+                    return found
+                }
+            }
+        )";
+        QQmlComponent component(&engine);
+        component.setData(hostData, QUrl::fromLocalFile(sourceFolder() + "/SplitViewMenuTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        const auto target = [](const QString &path, bool isDir) {
+            return QVariantMap{{"path", path},
+                               {"name", path.mid(path.lastIndexOf('/') + 1)},
+                               {"isDir", isDir}};
+        };
+        const auto entries = [&](const QString &path, bool isDir, const QString &folder) {
+            QVariant shown;
+            QMetaObject::invokeMethod(window.get(), "entries", Q_RETURN_ARG(QVariant, shown),
+                                      Q_ARG(QVariant, target(path, isDir)), Q_ARG(QVariant, folder));
+            return shown.toStringList();
+        };
+        // A folder offers it, a file doesn't, and neither does a folder in the trash.
+        QVERIFY(entries(home.filePath("sub"), true, home.path()).contains("Open in Split View"));
+        QVERIFY(!entries(home.filePath("notes.txt"), false, home.path()).contains("Open in Split View"));
+        const QString trash = data.filePath("Trash/files");
+        QVERIFY(!entries(trash + "/folder", true, trash).contains("Open in Split View"));
+
+        // Triggering it asks for the clicked folder, in both menus.
+        QVariant found;
+        QMetaObject::invokeMethod(window.get(), "triggerSplit", Q_RETURN_ARG(QVariant, found),
+                                  Q_ARG(QVariant, target(home.filePath("sub"), true)),
+                                  Q_ARG(QVariant, home.path()));
+        QVERIFY(found.toBool());
+        QCOMPARE(window->property("asked").toString(), home.filePath("sub"));
+
+        QMetaObject::invokeMethod(window.get(), "placeEntries", Q_RETURN_ARG(QVariant, found),
+                                  Q_ARG(QVariant, home.filePath("sub")));
+        QVERIFY(found.toStringList().contains("Open in Split View"));
+        QMetaObject::invokeMethod(window.get(), "triggerPlace", Q_RETURN_ARG(QVariant, found),
+                                  Q_ARG(QVariant, home.filePath("sub")));
+        QVERIFY(found.toBool());
+        QCOMPARE(window->property("askedPlace").toString(), home.filePath("sub"));
+
+        // In a file chooser neither menu offers it: the chooser's sidebar
+        // is the same one, but a chooser has no second pane to open into.
+        QObject chooserObject;
+        QQmlEngine chooserEngine;
+        chooserEngine.rootContext()->setContextProperty("backend", &backend);
+        chooserEngine.rootContext()->setContextProperty("chooser", &chooserObject);
+        chooserEngine.rootContext()->setContextProperty("theme", &theme);
+        chooserEngine.rootContext()->setContextProperty("fileOps", &fileOps);
+        chooserEngine.rootContext()->setContextProperty("plugins", &plugins);
+        chooserEngine.rootContext()->setContextProperty("places", &places);
+        chooserEngine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        QQmlComponent chooserComponent(&chooserEngine);
+        chooserComponent.setData(hostData, QUrl::fromLocalFile(sourceFolder() + "/SplitViewChooserMenuTest.qml"));
+        std::unique_ptr<QObject> chooserWindow(chooserComponent.create());
+        QVERIFY2(chooserWindow, qPrintable(chooserComponent.errorString()));
+
+        QVariant shown;
+        QMetaObject::invokeMethod(chooserWindow.get(), "placeEntries", Q_RETURN_ARG(QVariant, shown),
+                                  Q_ARG(QVariant, home.filePath("sub")));
+        QVERIFY(!shown.toStringList().contains("Open in Split View"));
+        QMetaObject::invokeMethod(chooserWindow.get(), "entries", Q_RETURN_ARG(QVariant, shown),
+                                  Q_ARG(QVariant, target(home.filePath("sub"), true)),
+                                  Q_ARG(QVariant, home.path()));
+        QVERIFY(!shown.toStringList().contains("Open in Split View"));
+        QMetaObject::invokeMethod(chooserWindow.get(), "triggerPlace", Q_RETURN_ARG(QVariant, found),
+                                  Q_ARG(QVariant, home.filePath("sub")));
+        QVERIFY(!found.toBool());
+        QVERIFY(chooserWindow->property("askedPlace").toString().isEmpty());
+    }
+
+    void openFolderInSplitView()
+    {
+        QTemporaryDir home, dir;
+        write(dir.filePath("alpha.txt"), "a");
+        write(dir.filePath("zeta.txt"), "z");
+        QVERIFY(QDir().mkpath(dir.filePath("sub/nested")));
+        write(dir.filePath("sub/nested/deep.txt"), "d");
+        write(dir.filePath("sub/subfile.txt"), "s");
+
+        FolioWindowFixture f(home.path(), dir.path(), QStringLiteral("list"), QSize(1200, 640), 3);
+        QVERIFY(f.ready);
+        QVERIFY(!f.window->property("split").toBool());
+
+        const auto currentPath = [](QQuickItem *pane) {
+            return pane->property("current").toMap().value("path").toString();
+        };
+        // With a file and the folder both selected, ending on the folder,
+        // Ctrl+Alt+Return does nothing: a selection has no pane to open.
+        QMetaObject::invokeMethod(f.leftPane, "focusView");
+        QTRY_COMPARE(currentPath(f.leftPane), dir.filePath("alpha.txt"));
+        QTest::keyClick(f.window, Qt::Key_Down, Qt::ShiftModifier);
+        QTRY_COMPARE(currentPath(f.leftPane), dir.filePath("sub"));
+        QTRY_COMPARE(f.leftBackend->folder()->selectedCount(), 2);
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::ControlModifier | Qt::AltModifier);
+        QTest::qWait(100);
+        QVERIFY(!f.window->property("split").toBool());
+        QCOMPARE(f.leftBackend->path(), dir.path());
+        // Escape narrows the selection back to the cursor alone.
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_COMPARE(f.leftBackend->folder()->selectedCount(), 1);
+        QTRY_COMPARE(currentPath(f.leftPane), dir.filePath("sub"));
+
+        // Unsplit: Ctrl+Alt+Return on sub opens it in a new right pane.
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(f.window->property("split").toBool());
+        auto *rightPane = f.window->property("rightPane").value<QQuickItem *>();
+        QVERIFY(rightPane);
+        Backend *rightBackend = rightPane->property("paneBackend").value<Backend *>();
+        QVERIFY(rightBackend);
+        QTRY_COMPARE(rightBackend->path(), dir.filePath("sub"));
+        QCOMPARE(f.leftBackend->path(), dir.path());
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), rightPane);
+
+        // Split, from the right pane: nested opens in the left pane instead.
+        QTRY_COMPARE(currentPath(rightPane), dir.filePath("sub/nested"));
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_COMPARE(f.leftBackend->path(), dir.filePath("sub/nested"));
+        QCOMPARE(rightBackend->path(), dir.filePath("sub"));
+        QTRY_COMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+
+        // On a file it does nothing: no pane moves.
+        QTRY_COMPARE(currentPath(f.leftPane), dir.filePath("sub/nested/deep.txt"));
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::ControlModifier | Qt::AltModifier);
+        QTest::qWait(100);
+        QCOMPARE(f.leftBackend->path(), dir.filePath("sub/nested"));
+        QCOMPARE(rightBackend->path(), dir.filePath("sub"));
+        QCOMPARE(f.window->property("activePane").value<QQuickItem *>(), f.leftPane);
+    }
+
     void fileMenuPutsPluginActionsBeforeShare()
     {
         QTemporaryDir home, folder;

@@ -95,21 +95,44 @@ ApplicationWindow {
         property alias zoom: win.zoom
     }
 
+    // A second pane on the right, starting at `folder`, taking its view
+    // and zoom from `source`. False when the pane couldn't be made.
+    function makeSplit(folder, source) {
+        if (rightPane)
+            return true
+        rightPane = windows.openSplit(win, folder)
+        if (!rightPane)
+            return false
+        rightPane.parent = splitHost
+        rightPane.anchors.fill = splitHost
+        rightPane.closable = true
+        rightPane.viewMode = (source || activePane).viewMode
+        rightPane.zoom = (source || activePane).zoom
+        rightPane.closeRequested.connect(closeSplit)
+        return true
+    }
     // Ctrl+Alt+N: a second pane on the right, starting where the active
     // one is. Pressed again, it moves the keyboard there.
     function openSplit() {
+        if (makeSplit(activePane.paneBackend.path, activePane))
+            rightPane.focusView()
+    }
+    // Ctrl+Alt+Return (and "Open in Split View"): `folder` in the pane
+    // other than `sourcePane` — a new right pane when unsplit, the right
+    // pane from the left, the left pane from the right — with the
+    // keyboard following it there.
+    function openInOtherPane(folder, sourcePane) {
+        if (!folder)
+            return
         if (!rightPane) {
-            rightPane = windows.openSplit(win, activePane.paneBackend.path)
-            if (!rightPane)
-                return
-            rightPane.parent = splitHost
-            rightPane.anchors.fill = splitHost
-            rightPane.closable = true
-            rightPane.viewMode = activePane.viewMode
-            rightPane.zoom = activePane.zoom
-            rightPane.closeRequested.connect(closeSplit)
+            if (makeSplit(folder, sourcePane))
+                rightPane.focusView()
+            return
         }
-        rightPane.focusView()
+        const other = sourcePane === rightPane ? leftPane : rightPane
+        if (other.paneBackend.path !== folder)
+            other.paneBackend.navigate(folder)
+        other.focusView()
     }
     function closeSplit() {
         if (!rightPane)

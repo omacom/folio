@@ -197,6 +197,8 @@ FocusScope {
     function focusView() { if (view.item) view.item.focusView() }
     // Rename… in a sidebar folder's menu.
     function renameFolder(path) { openRename({ path: path, isDir: true }) }
+    // A folder in the pane other than this one (see Main.openInOtherPane).
+    function openInOtherPane(path) { if (host && path && !chooser) host.openInOtherPane(path, pane) }
     // A place picked in the sidebar: the columns start at it.
     function startAt(path) { if (view.item && view.item.startAt) view.item.startAt(path) }
 
@@ -271,6 +273,8 @@ FocusScope {
     Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.viewKeys; onActivated: pane.zoomBy(-1) }
     Shortcut { sequence: "Ctrl+0"; enabled: pane.viewKeys; onActivated: pane.zoom = 1 }
     Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path) }
+    // The folder under the cursor in the other pane, not this one.
+    Shortcut { sequences: ["Ctrl+Alt+Return", "Ctrl+Alt+Enter"]; enabled: pane.keys && pane.current.isDir === true && backend.folder.selectedCount <= 1 && !pane.inTrash && !pane.inView && !chooser; onActivated: pane.openInOtherPane(pane.current.path) }
     Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: pane.keys; onActivated: backend.goUp() }
     Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
@@ -481,6 +485,7 @@ FocusScope {
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }
+        function onOpenInSplitRequested(path) { pane.openInOtherPane(path) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
     }
