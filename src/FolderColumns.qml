@@ -525,6 +525,7 @@ FocusScope {
                         }
                         onHeightChanged: if (!revealed) revealNext()
                         ColumnDrop { items: column; folder: ancestor.path }
+                        OrderDrop { view: column; folder: ancestor.path }
                         ColumnEmptyClick { items: column; folder: ancestor.path }
                         TapHandler {
                             acceptedButtons: Qt.RightButton
@@ -573,6 +574,7 @@ FocusScope {
                 }
                 Band { view: here; rowHeight: view.rowHeight }
                 ColumnDrop { items: here; folder: backend.path }
+                OrderDrop { view: here; folder: backend.path }
 
                 Keys.onPressed: (event) => selecting.handleKey(event)
                 // Into a folder is the way the columns grow: leftward, when
@@ -647,6 +649,7 @@ FocusScope {
                     onFinished: (paths) => view.pickItems(insideFolder.path, paths)
                 }
                 ColumnDrop { items: inside; folder: view.selected.path ?? "" }
+                OrderDrop { view: inside; folder: view.selected.path ?? "" }
                 delegate: FileRow {
                     width: inside.width
                     zoom: view.zoom

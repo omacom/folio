@@ -38,6 +38,8 @@ GridView {
         }
     }
 
+    OrderDrop { view: grid; grid: true; folder: backend.path }
+
     // Right-click on an item (selecting it) or on empty space.
     signal contextMenu(var item, string folder, point at)
     TapHandler {

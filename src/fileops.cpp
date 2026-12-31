@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include "folderorder.h"
 #include "disks.h"
 #include "foldermodel.h"
 #include "notifications.h"
@@ -928,12 +929,25 @@ FileOps::Mode FileOps::dropMode(Qt::KeyboardModifiers modifiers) {
 // Dropped, files move within a drive and are copied to another, as in
 // other file managers; Ctrl held copies either way, and Shift moves.
 int FileOps::dropInto(const QList<QUrl> &urls, const QString &folder) {
+    return drop(urls, folder, {});
+}
+
+int FileOps::dropAt(const QList<QUrl> &urls, const QString &folder, const QStringList &shown, const QString &anchor,
+                    bool after, bool foldersFirst) {
+    return drop(urls, folder, [=, this](const QStringList &made) {
+        const QString unplaced = FolderOrder::insert(folder, shown, made, anchor, after, foldersFirst);
+        if (!unplaced.isEmpty())
+            emit failed(unplaced);
+    });
+}
+
+int FileOps::drop(const QList<QUrl> &urls, const QString &folder, const Arrived &arrived) {
     if (!canDrop(urls, folder))
         return Qt::IgnoreAction;
     const QStringList paths = localPaths(urls);
     const Mode mode = dropMode(QGuiApplication::queryKeyboardModifiers());
     const DropAction action = dropAction(paths, folder, mode);
-    const bool started = transferOrQueue(paths, folder, mode, false);
+    const bool started = transferOrQueue(paths, folder, mode, false, arrived);
     // Only tell a drag source its files moved when the move starts right
     // away: a queued drop may wait or be taken out of the queue, so an
     // external source must not remove originals on acknowledgement.
@@ -1164,13 +1178,14 @@ static QStringList transferPaths(const QStringList &paths, const QString &folder
     return active;
 }
 
-void FileOps::transferInBackground(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard) {
+void FileOps::transferInBackground(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard,
+                                   const Arrived &arrived) {
     // Each name that's taken is asked about before anything moves; the
     // last answer starts it.
     const QStringList clashing = clashes(paths, folder);
     if (!clashing.isEmpty()) {
         Pending pending{{}, {}, [=, this](const QHash<QString, Choice> &choices) {
-                            startTransfer(paths, folder, mode, releaseClipboard, choices);
+                            startTransfer(paths, folder, mode, releaseClipboard, choices, false, arrived);
                         }, transferPaths(paths, folder)};
         for (const QString &path : clashing)
             pending.clashing << std::pair{path, folder};
@@ -1178,7 +1193,7 @@ void FileOps::transferInBackground(const QStringList &paths, const QString &fold
         emit clashChanged();
         return;
     }
-    startTransfer(paths, folder, mode, releaseClipboard);
+    startTransfer(paths, folder, mode, releaseClipboard, {}, false, arrived);
 }
 
 bool FileOps::canStartTransfer(const QStringList &paths, const QString &folder) const {
@@ -1203,12 +1218,13 @@ void FileOps::wakeQueues() {
 // as in other file managers, rather than being refused: four files for
 // four folders are dropped one after the other, not one each time the
 // last has finished.
-bool FileOps::transferOrQueue(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard) {
+bool FileOps::transferOrQueue(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard,
+                              const Arrived &arrived) {
     if (paths.isEmpty())
         return false;
     emit asked();
     if (m_queue.isEmpty() && canStartTransfer(paths, folder)) {
-        transferInBackground(paths, folder, mode, releaseClipboard);
+        transferInBackground(paths, folder, mode, releaseClipboard, arrived);
         return true;
     }
     const bool moving = mode == Move || (mode == Drop && sameDrive(paths.first(), folder));
@@ -1218,7 +1234,7 @@ bool FileOps::transferOrQueue(const QStringList &paths, const QString &folder, M
     const QString label = count == 1 ? (moving ? tr("Move %1 to %2") : tr("Copy %1 to %2")).arg(name, into)
                           : moving   ? tr("Move %Ln items to %1", "", count).arg(into)
                                      : tr("Copy %Ln items to %1", "", count).arg(into);
-    m_queue << Queued{paths, folder, mode, releaseClipboard, label};
+    m_queue << Queued{paths, folder, mode, releaseClipboard, label, arrived};
     syncQueueLock();
     emit queuedChanged();
     return false;
@@ -1230,7 +1246,7 @@ void FileOps::startQueued() {
         // has the work to show by the time nothing waits, and the new job's
         // event-loop locker is held before the queue's is released.
         const Queued next = m_queue.takeFirst();
-        transferInBackground(next.paths, next.folder, next.mode, next.releaseClipboard);
+        transferInBackground(next.paths, next.folder, next.mode, next.releaseClipboard, next.arrived);
         syncQueueLock();
         emit queuedChanged();
     }
@@ -1313,7 +1329,7 @@ struct Outcome {
 }
 
 void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard,
-                            const QHash<QString, Choice> &choices, bool duplicating) {
+                            const QHash<QString, Choice> &choices, bool duplicating, const Arrived &arrived) {
     // A drop says what its first item does; each is moved or copied by its
     // own drive.
     const bool moving = mode == Move || (mode == Drop && sameDrive(paths.first(), folder));
@@ -1347,7 +1363,7 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
             result.made = transfer(paths, folder, mode, &result.error, choices, &job, &result.steps);
             return result;
         },
-        [this, paths, folder, releaseClipboard, duplicating, moving, name](const Outcome &result, const Job &job) {
+        [this, paths, folder, releaseClipboard, duplicating, moving, name, arrived](const Outcome &result, const Job &job) {
             // Only the cut that was pasted is let go of; something copied
             // while it moved stays on the clipboard.
             bool cut = false;
@@ -1361,8 +1377,11 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
                 emit failed(result.error);
             else if (job.cancelled)
                 sayStopped(job);
-            if (!result.made.isEmpty())
+            if (!result.made.isEmpty()) {
                 emit done(folder, result.made.first());
+                if (arrived)
+                    arrived(result.made);
+            }
         },
         Lane::Files, transferPaths(paths, folder));
 }
@@ -2206,8 +2225,11 @@ QString FileOps::rename(const QString &path, const QString &name) {
         return taken(destination) ? tr("%1 already exists here.").arg(clean)
                                   : tr("Couldn't rename %1.").arg(info.fileName());
     remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
+    const QString unplaced = FolderOrder::renamed(path, destination);
     emit renamed(path, destination);
     emit done(info.absolutePath(), clean);
+    if (!unplaced.isEmpty())
+        emit failed(unplaced);
     return {};
 }
 
@@ -2520,8 +2542,12 @@ void FileOps::step(bool undoing) {
             // each flipped step is now at `path`, from `other`.
             if (change.kind == Renaming)
                 for (const Step &step : result.steps.mid(result.left))
-                    if (!step.trash && !step.folder)
+                    if (!step.trash && !step.folder) {
+                        const QString unplaced = FolderOrder::renamed(step.other, step.path);
                         emit renamed(step.other, step.path);
+                        if (!unplaced.isEmpty())
+                            emit failed(unplaced);
+                    }
             // What's back in a folder is selected there, as after a paste.
             for (const Step &step : result.steps.mid(result.left))
                 if (!step.folder && (!step.trash || step.other.isEmpty())) {

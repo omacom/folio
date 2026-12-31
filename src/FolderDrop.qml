@@ -21,8 +21,26 @@ DropArea {
         return !(item && item.isDir)
     }
 
+    // In the "custom" order, a drag among the items of a folder opened in place
+    // looks like reordering them, which they don't have: it mustn't fall
+    // through here and move them out of that folder.
+    function amongOwn(drag) {
+        if (!items || !items.contentItem || typeof items.itemAt !== "function"
+                || !items.model || items.model.sortMode !== "custom")
+            return false
+        const at = area.mapToItem(items.contentItem, drag.x, drag.y)
+        const item = items.itemAt(at.x, at.y)
+        if (!item || !(item.depth > 0))
+            return false
+        const parent = item.path.slice(0, item.path.lastIndexOf("/"))
+        return drag.urls.some(url => {
+            const path = decodeURIComponent(url.toString().replace(/^file:\/\//, ""))
+            return path.slice(0, path.lastIndexOf("/")) === parent
+        })
+    }
+
     function takes(drag) {
-        return !!drag && overEmptySpace(drag.x, drag.y) && fileOps.canDrop(drag.urls, folder)
+        return !!drag && overEmptySpace(drag.x, drag.y) && !amongOwn(drag) && fileOps.canDrop(drag.urls, folder)
     }
 
     // Exclude folder items from hit-testing so Qt leaves this backdrop cleanly
