@@ -58,6 +58,7 @@ FolioDialog {
     PlainField {
         id: field
         Layout.fillWidth: true
+        spellChecker: typeof spellCheck !== "undefined" ? spellCheck : null
         onAccepted: dialog.submit()
     }
     // Aligned explicitly, so that it's mirrored: a problem that starts with

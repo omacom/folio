@@ -147,6 +147,7 @@ Rectangle {
             id: searchField
             Layout.fillWidth: true
             visible: bar.searching && !bar.editing
+            spellChecker: typeof spellCheck !== "undefined" ? spellCheck : null
             font.pixelSize: Math.round(14 * theme.textScale)
             // Room at the end for where it searches; padding isn't mirrored.
             readonly property int scopeRoom: scope.visible ? Math.ceil(scope.width) + 24 : 12

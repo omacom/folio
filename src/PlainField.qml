@@ -5,6 +5,12 @@ import QtQuick.Controls
 // and the hint inside it, where it stays (no floating label animation).
 TextField {
     id: field
+    // Optional spell check: a misspelling turns the field border red. The
+    // checker skips custom-dictionary words and whitelisted file extensions.
+    property var spellChecker: null
+    property var spellingMisses: []
+    onTextChanged: spellingMisses = spellChecker ? spellChecker.check(text) : []
+    onSpellCheckerChanged: spellingMisses = spellChecker ? spellChecker.check(text) : []
     font.family: theme.fontFamily
     font.pixelSize: Math.round(13 * theme.textScale)
     color: theme.brightForeground
@@ -21,7 +27,8 @@ TextField {
         implicitHeight: Math.round(38 * theme.textScale)
         color: theme.darkBackground
         border.width: 1
-        border.color: field.activeFocus ? theme.accent : Qt.alpha(theme.foreground, 0.18)
+        border.color: field.spellingMisses.length > 0 ? theme.red
+                        : field.activeFocus ? theme.accent : Qt.alpha(theme.foreground, 0.18)
         radius: Math.min(4, theme.radius)
     }
 
