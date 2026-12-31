@@ -422,12 +422,11 @@ FocusScope {
         // item. When that's gone (trashed, or moved away), the cursor stays
         // on its row, so Delete pressed again takes the next item, not the
         // first.
-        function onLoaded() {
+        function onLoaded(fromCache) {
             if (!view.item)
                 return
             const leftBehind = backend.leftBehind()
             const leaveUnselected = backend.leaveUnselected()
-            const pending = backend.takeSelection()
             const same = backend.folder.path === pane.loadedPath
             // A new search starts on its first result; ending one keeps the
             // cursor on what it found.
@@ -442,9 +441,20 @@ FocusScope {
             // contents beside it in the columns, while the answer is the
             // folder shown. An item picked to show is still shown.
             const answersHere = !!chooser && chooser.mode !== "open"
+            const pending = backend.pendingSelection()
             // Going up or back names the folder just left, whether or not it
             // had loaded; anything else pending was picked.
             const arrived = pending ? leftBehind : !same
+            // A remembered listing can predate a newly arrived item; keep the
+            // pending selection until the background re-read delivers it.
+            if (fromCache && pending && !(answersHere && leftBehind)
+                    && backend.folder.indexOf(pending) < 0) {
+                backend.folder.selectOnly(-1)
+                view.item.letGo()
+                pane.lastPath = ""
+                return
+            }
+            backend.takeSelection()
             if (pending || !same)
                 pane.cursorLetGo = false
             if ((answersHere || leaveUnselected) && arrived) {

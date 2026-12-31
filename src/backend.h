@@ -125,6 +125,9 @@ public:
     Q_INVOKABLE static bool readsAsText(const QString &kind, const QString &mime) {
         return Previewer::readsAsText(kind, mime);
     }
+    // The item waiting to be selected once the folder has loaded, without
+    // consuming it (so a stale cached listing can leave it for the re-read).
+    Q_INVOKABLE QString pendingSelection() const { return m_pendingSelection; }
     // The item to select once the folder has loaded (where we came from, or
     // what "Show in folder" asked for); empty means the first item.
     Q_INVOKABLE QString takeSelection();
