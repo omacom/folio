@@ -1,7 +1,8 @@
 import QtQuick
 
-// The right-click menu. On an item: Open, Open With (each app that can, and
-// any other that takes a file or a folder), Preview, Rename, Duplicate,
+// The right-click menu. On an item: Open, Open Containing Folder (in search
+// results), Open With (each app that can, and any other that takes a file or
+// a folder), Preview, Rename, Duplicate,
 // Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
 // Executable (for one's own files), Burn (for disk images), plugins' own
 // actions for it, Share (whatever plugins offer for it), Pin, Terminal,
@@ -19,6 +20,7 @@ FolioMenu {
     // The folder the click happened in.
     property string folder
 
+    signal openContainingFolderRequested(string path)
     signal renameRequested(var target)
     signal newFolderRequested(string folder)
     signal deleteRequested(var paths)
@@ -38,6 +40,8 @@ FolioMenu {
     // onFolder beside the folder property never updated.
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
+    // Keep the entry visible until the menu closes, even if it ends the search.
+    property bool forSearchResult: false
     // The item's type and its apps, resolved as the menu opens rather than on
     // a live binding to backend.details (so a closed menu never re-runs when
     // later selections change backend.details, and never falls back to
@@ -73,6 +77,7 @@ FolioMenu {
     function show(clicked, where, near, at, ignoreInitialShift) {
         target = clicked
         folder = where
+        forSearchResult = forItem && forFiles && !trashView && folder === backend.path && !!backend.folder.query
         targetMime = !forItem ? ""
                    : (backend.details.path === target.path && backend.details.mime)
                      || target.mime || (forFolder ? "inode/directory" : "application/octet-stream")
@@ -133,6 +138,11 @@ FolioMenu {
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
+    }
+    FolioMenuItem {
+        shown: fileMenu.forSearchResult
+        text: qsTr("Open Containing Folder")
+        onTriggered: fileMenu.openContainingFolderRequested(fileMenu.target.path)
     }
     // Every app that says it can open this type, the default first.
     FolioMenu {

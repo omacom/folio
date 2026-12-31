@@ -93,6 +93,7 @@ public:
 
     Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
     Q_INVOKABLE void open(const QString &path);
+    Q_INVOKABLE void openContainingFolder(const QString &path);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
     Q_INVOKABLE void forward();

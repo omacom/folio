@@ -476,6 +476,10 @@ FocusScope {
     }
     Connections {
         target: fileMenuLoader.item
+        function onOpenContainingFolderRequested(path) {
+            backend.openContainingFolder(path)
+            Qt.callLater(pane.focusView)
+        }
         function onRenameRequested(target) { pane.openRename(target) }
         function onNewFolderRequested(folder) { pane.openNewFolder(folder) }
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
