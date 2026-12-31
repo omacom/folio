@@ -13,7 +13,7 @@ ApplicationWindow {
     // A file chooser's window is a dialog, the size of GTK's.
     width: chooser ? 875 : 1280
     height: chooser ? 600 : 800
-    minimumWidth: 720
+    minimumWidth: 480
     minimumHeight: 460
     visible: true
     // The backend's title (Home, Trash) is translated in C++, which
@@ -184,8 +184,9 @@ ApplicationWindow {
             Sidebar {
                 id: sidebar
                 pane: win.activePane
+                compact: win.width < 700
                 Layout.topMargin: parent.parent.barHeight
-                Layout.preferredWidth: Math.round(190 * theme.textScale)
+                Layout.preferredWidth: sidebar.implicitWidth
                 Layout.fillHeight: true
             }
             Rectangle { Layout.topMargin: parent.parent.barHeight; Layout.fillHeight: true; implicitWidth: 1; color: Qt.alpha(theme.foreground, 0.12) }

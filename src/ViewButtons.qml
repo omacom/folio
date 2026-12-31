@@ -4,15 +4,17 @@ import QtQuick.Controls
 // The buttons for how a folder is shown, and the ? for the shortcuts: quiet
 // at the foot of the sidebar until the pointer is on one, and well clear of
 // the buttons of a titlebar above the window. They act on the pane used last.
-Row {
+Grid {
     id: buttons
 
     required property var pane
+    property bool compact: false
     readonly property var host: ApplicationWindow.window
 
     // Small, as well as grey: they're for the odd moment, not for show.
     readonly property int buttonSize: Math.round(26 * theme.textScale)
 
+    columns: compact ? 1 : 4
     spacing: 4
 
     // Opens one of the menus over its button, with the keyboard in it. A
