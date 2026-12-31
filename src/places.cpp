@@ -35,17 +35,6 @@ bool listedUnderHome(const QString &path, const QString &home, const QStringList
     return path == clean || (inHome(path, home) && !info.isHidden() && !hidden.contains(info.fileName()));
 }
 
-// Home's folders read capitalized there, as the XDG ones are: go as Go,
-// omarchy as Omarchy.
-QString homeName(const QString &name) {
-    return name.isEmpty() ? name : name.left(1).toUpper() + name.mid(1);
-}
-
-// Omarchy's own folder reads as the name it goes by.
-QString displayName(const QString &name) {
-    return name == "omarchy" ? QStringLiteral("Omarchy") : name;
-}
-
 FolioBookmark makeBookmark(const QString &uri, const QString &label) {
     const QUrl url(uri);
     if (!url.isValid() || url.scheme().isEmpty())
@@ -79,7 +68,7 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
             continue;
         seen << entry.localPath;
         const QString label = entry.label.trimmed();
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
+        pinned << QVariantMap{{"name", label.isEmpty() ? QFileInfo(entry.localPath).fileName() : label},
                               {"path", entry.localPath}, {"icon", "folder"}};
     }
     return pinned;
@@ -198,16 +187,10 @@ void Places::refreshPlaces() {
     });
     m_hidden = readHidden();
     names.removeIf([&](const QString &name) { return m_hidden.contains(name); });
-    // Capitalize home folders unless two visible ones would share a label
-    // (e.g. Work and work), in which case keep their exact names.
-    QHash<QString, int> labelCounts;
-    for (const QString &name : names)
-        ++labelCounts[homeName(name)];
+    // Keep sidebar labels consistent with the case-sensitive paths in the file list.
     for (const QString &name : names) {
         const QString path = m_home + "/" + name;
-        const QString label = homeName(name);
-        // Omarchy's own folder shows Omarchy's mark.
-        add(labelCounts.value(label) > 1 ? name : label, path,
+        add(name, path,
             icons.value(path, name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")));
     }
 
@@ -460,7 +443,7 @@ QString Places::pin(const QString &path) {
     if (!info.isDir())
         return tr("Only folders can be pinned.");
     if (listedUnderHome(clean, m_home, m_hidden))
-        return tr("%1 is already under Home.").arg(displayName(info.fileName()));
+        return tr("%1 is already under Home.").arg(info.fileName());
     if (isPinned(clean))
         return {};
     bool readable = false;
