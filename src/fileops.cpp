@@ -524,8 +524,11 @@ static void eachOutermost(const QStringList &paths, FileOps::Job &job, Each each
 // folder here, since it's copied as a link.
 static bool inside(const QString &folder, const QString &path) {
     const QFileInfo item(path);
-    const QString self = item.canonicalFilePath(), target = QFileInfo(folder).canonicalFilePath();
-    return item.isDir() && !item.isSymLink() && (target == self || target.startsWith(self + '/'));
+    if (item.isSymLink() || !item.isDir())
+        return false;
+    const QString self = item.canonicalFilePath();
+    const QString target = QFileInfo(folder).canonicalFilePath();
+    return !self.isEmpty() && (target == self || target.startsWith(self + '/'));
 }
 
 // A rename that never replaces what's there, failing with EEXIST when the
@@ -895,7 +898,123 @@ void FileOps::paste(const QString &folder) {
     transferOrQueue(paths, folder, cut ? Move : Copy, cut);
 }
 
+struct MountEntry {
+    QString mountPoint;
+    QByteArray device;
+};
+
+static QByteArray unescapeMountField(const QByteArray &raw) {
+    QByteArray out;
+    out.reserve(raw.size());
+    for (qsizetype i = 0; i < raw.size(); ++i) {
+        if (raw.at(i) == '\\' && i + 3 < raw.size()
+            && raw.at(i + 1) >= '0' && raw.at(i + 1) <= '7'
+            && raw.at(i + 2) >= '0' && raw.at(i + 2) <= '7'
+            && raw.at(i + 3) >= '0' && raw.at(i + 3) <= '7') {
+            const int value = (raw.at(i + 1) - '0') * 64 + (raw.at(i + 2) - '0') * 8 + (raw.at(i + 3) - '0');
+            out.append(char(value));
+            i += 3;
+        } else {
+            out.append(raw.at(i));
+        }
+    }
+    return out;
+}
+
+// Reads /proc/self/mountinfo once (local kernel procfs, zero FUSE RPCs) so
+// drive comparisons across dragged files never call statfs64() per file.
+static QList<MountEntry> readMountInfo() {
+    QFile file(QStringLiteral("/proc/self/mountinfo"));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QList<MountEntry> mounts;
+    const QByteArray data = file.readAll();
+    for (const QByteArray &line : data.split('\n')) {
+        if (line.isEmpty())
+            continue;
+        const QList<QByteArray> parts = line.split(' ');
+        if (parts.size() < 10)
+            continue;
+        const qsizetype sep = parts.indexOf(QByteArrayLiteral("-"), 6);
+        if (sep < 0 || sep + 2 >= parts.size())
+            continue;
+        MountEntry entry;
+        entry.mountPoint = QFile::decodeName(unescapeMountField(parts.at(4)));
+        entry.device = unescapeMountField(parts.at(sep + 2));
+        if (!entry.mountPoint.isEmpty())
+            mounts.append(std::move(entry));
+    }
+    return mounts;
+}
+
+static bool pathAtOrUnder(const QString &path, const QString &mountPoint) {
+    if (mountPoint == QLatin1Char('/'))
+        return path.startsWith(QLatin1Char('/'));
+    return path == mountPoint
+        || (path.size() > mountPoint.size() && path.startsWith(mountPoint) && path.at(mountPoint.size()) == QLatin1Char('/'));
+}
+
+static QByteArray deviceForCanonicalPath(const QString &canonicalPath, const QList<MountEntry> &mounts) {
+    qsizetype bestLen = -1;
+    QByteArray bestDevice;
+    for (const MountEntry &m : mounts) {
+        if (m.mountPoint.size() >= bestLen && pathAtOrUnder(canonicalPath, m.mountPoint)) {
+            bestLen = m.mountPoint.size();
+            bestDevice = m.device;
+        }
+    }
+    return bestDevice;
+}
+
+static std::pair<QString, QString> splitCleanPath(const QString &clean) {
+    if (clean == QLatin1Char('/'))
+        return {};
+    const qsizetype slash = clean.lastIndexOf(QLatin1Char('/'));
+    if (slash < 0)
+        return {};
+    return {slash == 0 ? QStringLiteral("/") : clean.left(slash), clean.mid(slash + 1)};
+}
+
+static QString joinCanonical(const QString &parent, const QString &name) {
+    return parent == QLatin1Char('/') ? QLatin1Char('/') + name : parent + QLatin1Char('/') + name;
+}
+
 bool FileOps::sameDrive(const QString &path, const QString &folder) {
+    const QList<MountEntry> mounts = readMountInfo();
+    if (!mounts.isEmpty()) {
+        const QString cleanPath = QDir::cleanPath(path);
+        const QString canonicalFolder = QFileInfo(folder).canonicalFilePath();
+        if (!canonicalFolder.isEmpty()) {
+            const QByteArray folderDevice = deviceForCanonicalPath(canonicalFolder, mounts);
+            if (!folderDevice.isEmpty()) {
+                if (cleanPath == QLatin1Char('/')) {
+                    const QByteArray rootDevice = deviceForCanonicalPath(QStringLiteral("/"), mounts);
+                    if (!rootDevice.isEmpty())
+                        return rootDevice == folderDevice;
+                } else {
+                    const auto [parent, name] = splitCleanPath(cleanPath);
+                    const QString canonicalParent = parent.isEmpty() ? QString() : QFileInfo(parent).canonicalFilePath();
+                    if (!canonicalParent.isEmpty()) {
+                        const QString candidate = joinCanonical(canonicalParent, name);
+                        bool isMountPoint = false;
+                        for (const MountEntry &m : mounts) {
+                            if (m.mountPoint == candidate) {
+                                isMountPoint = true;
+                                break;
+                            }
+                        }
+                        // A non-mount-point child (regular file, dir, or symlink) lives on its
+                        // parent's mount; symlinks live on their parent's drive wherever they lead.
+                        const QString resolved = (isMountPoint && !QFileInfo(cleanPath).isSymLink())
+                            ? candidate : canonicalParent;
+                        const QByteArray pathDevice = deviceForCanonicalPath(resolved, mounts);
+                        if (!pathDevice.isEmpty())
+                            return pathDevice == folderDevice;
+                    }
+                }
+            }
+        }
+    }
     // QStorageInfo follows a link, but a link is on the drive of the folder
     // it's in, wherever it leads.
     const QFileInfo item(path);
@@ -903,20 +1022,60 @@ bool FileOps::sameDrive(const QString &path, const QString &folder) {
 }
 
 bool FileOps::canDrop(const QList<QUrl> &urls, const QString &folder) const {
-    if (!QFileInfo(folder).isDir() || inTrash(folder))
+    if (urls.isEmpty() || folder.isEmpty() || inTrash(folder))
+        return false;
+    if (!QFileInfo(folder).isDir())
         return false;
     const QString target = QDir::cleanPath(folder);
+    QString canonicalTarget;
+    bool targetResolved = false;
+    auto resolvedTarget = [&]() -> const QString & {
+        if (!targetResolved) {
+            canonicalTarget = QFileInfo(target).canonicalFilePath();
+            targetResolved = true;
+        }
+        return canonicalTarget;
+    };
+    QHash<QString, QString> canonicalParents;
+    auto resolvedParent = [&](const QString &parent) -> const QString & {
+        auto it = canonicalParents.find(parent);
+        if (it == canonicalParents.end())
+            it = canonicalParents.insert(parent, QFileInfo(parent).canonicalFilePath());
+        return it.value();
+    };
+
     bool any = false;
     for (const QUrl &url : urls) {
         if (!url.isLocalFile())
             continue;
         const QString path = QDir::cleanPath(url.toLocalFile());
         // Not onto itself or inside itself.
-        if (path == target || inside(target, path))
+        if (path == target || path == QLatin1Char('/'))
             return false;
-        // Already there: nothing would happen.
-        if (!alreadyIn(path, target))
-            any = true;
+        const auto [parent, name] = splitCleanPath(path);
+        // Fast path: a direct child of `target` is already there and cannot contain `target`.
+        if (parent == target)
+            continue;
+        const QString &cTarget = resolvedTarget();
+        const QString &cParent = parent.isEmpty() ? QString() : resolvedParent(parent);
+        // A non-symlink directory `path` has canonical path `cParent/name`. Only when
+        // `cTarget` equals or descends from that exact path do we need to stat `path`
+        // to check whether it is a real directory rather than a file or symlink.
+        if (!cParent.isEmpty() && !cTarget.isEmpty()) {
+            const QString candidateSelf = joinCanonical(cParent, name);
+            if (cTarget == candidateSelf || cTarget.startsWith(candidateSelf + QLatin1Char('/'))) {
+                const QFileInfo item(path);
+                if (!item.isSymLink() && item.isDir())
+                    return false;
+            }
+            if (cParent != cTarget)
+                any = true;
+        } else {
+            if (inside(target, path))
+                return false;
+            if (!alreadyIn(path, target))
+                any = true;
+        }
     }
     return any;
 }
@@ -944,9 +1103,56 @@ FileOps::DropAction FileOps::dropAction(const QStringList &paths, const QString 
     if (mode != Drop)
         return mode == Move ? Moves : Copies;
     bool moves = false, copies = false;
-    for (const QString &path : paths)
+    const QList<MountEntry> mounts = readMountInfo();
+    const QString canonicalFolder = mounts.isEmpty() ? QString() : QFileInfo(folder).canonicalFilePath();
+    const QByteArray folderDevice = canonicalFolder.isEmpty()
+        ? QByteArray() : deviceForCanonicalPath(canonicalFolder, mounts);
+
+    if (!folderDevice.isEmpty()) {
+        QSet<QString> mountPoints;
+        mountPoints.reserve(mounts.size());
+        for (const MountEntry &m : mounts)
+            mountPoints.insert(m.mountPoint);
+        QHash<QString, QString> canonicalParents;
+        QHash<QString, QByteArray> parentDevices;
+
+        for (const QString &path : paths) {
+            const QString clean = QDir::cleanPath(path);
+            QByteArray pathDevice;
+            if (clean == QLatin1Char('/')) {
+                pathDevice = deviceForCanonicalPath(QStringLiteral("/"), mounts);
+            } else {
+                const auto [parent, name] = splitCleanPath(clean);
+                auto pit = canonicalParents.find(parent);
+                if (pit == canonicalParents.end())
+                    pit = canonicalParents.insert(parent, parent.isEmpty() ? QString() : QFileInfo(parent).canonicalFilePath());
+                const QString &cParent = pit.value();
+                if (!cParent.isEmpty()) {
+                    const QString candidate = joinCanonical(cParent, name);
+                    if (mountPoints.contains(candidate) && !QFileInfo(clean).isSymLink()) {
+                        pathDevice = deviceForCanonicalPath(candidate, mounts);
+                    } else {
+                        auto dit = parentDevices.find(cParent);
+                        if (dit == parentDevices.end())
+                            dit = parentDevices.insert(cParent, deviceForCanonicalPath(cParent, mounts));
+                        pathDevice = dit.value();
+                    }
+                }
+            }
+            const bool same = !pathDevice.isEmpty() ? (pathDevice == folderDevice) : sameDrive(path, folder);
+            (same ? moves : copies) = true;
+            if (moves && copies)
+                return MovesSomeCopiesOthers;
+        }
+        return moves ? Moves : Copies;
+    }
+
+    for (const QString &path : paths) {
         (sameDrive(path, folder) ? moves : copies) = true;
-    return moves && copies ? MovesSomeCopiesOthers : moves ? Moves : Copies;
+        if (moves && copies)
+            return MovesSomeCopiesOthers;
+    }
+    return moves ? Moves : Copies;
 }
 
 QString FileOps::dropHintFor(DropAction action, const QString &folder) {

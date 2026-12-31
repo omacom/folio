@@ -6142,6 +6142,58 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void fileOpsDropValidationAndDriveCheckHandleSymlinksAndBatches()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("src/sub/deep"));
+        QVERIFY(QDir(dir.path()).mkpath("dst"));
+
+        QList<QUrl> batch;
+        QStringList batchPaths;
+        for (int i = 0; i < 25; ++i) {
+            const QString p = dir.filePath(QStringLiteral("src/file_%1.txt").arg(i));
+            write(p, "data");
+            batch << QUrl::fromLocalFile(p);
+            batchPaths << p;
+        }
+        // Symlink to another drive still counts as living on its parent's drive.
+        const QString crossLink = dir.filePath("src/to_proc");
+        QVERIFY(QFile::link(QStringLiteral("/proc/version"), crossLink));
+        // Symlink to parent directory and symlink to nested directory.
+        const QString srcAlias = dir.filePath("src_link");
+        const QString deepAlias = dir.filePath("deep_link");
+        QVERIFY(QFile::link(dir.filePath("src"), srcAlias));
+        QVERIFY(QFile::link(dir.filePath("src/sub/deep"), deepAlias));
+
+        FileOps ops;
+        // Dropping a batch onto its own folder (directly or via symlink alias) is refused.
+        QVERIFY(!ops.canDrop(batch, dir.filePath("src")));
+        QVERIFY(!ops.canDrop(batch, srcAlias));
+        // Dropping a batch into a sibling folder or child folder is accepted.
+        QVERIFY(ops.canDrop(batch, dir.filePath("dst")));
+        QVERIFY(ops.canDrop(batch, dir.filePath("src/sub")));
+        // Dropping a folder onto itself, its child, or a symlink to its child is refused.
+        QVERIFY(!ops.canDrop({QUrl::fromLocalFile(dir.filePath("src/sub"))}, dir.filePath("src/sub")));
+        QVERIFY(!ops.canDrop({QUrl::fromLocalFile(dir.filePath("src/sub"))}, dir.filePath("src/sub/deep")));
+        QVERIFY(!ops.canDrop({QUrl::fromLocalFile(dir.filePath("src/sub"))}, deepAlias));
+        // Dropping a symlink into the folder it points to is allowed (moves the link itself).
+        QVERIFY(ops.canDrop({QUrl::fromLocalFile(deepAlias)}, dir.filePath("src/sub/deep")));
+        // Dropping root onto any folder is refused.
+        QVERIFY(!ops.canDrop({QUrl::fromLocalFile(QStringLiteral("/"))}, dir.filePath("dst")));
+
+        // Batch drive detection agrees for same-drive, cross-drive, symlink-to-other-drive, and mixed sets.
+        QCOMPARE(FileOps::dropAction(batchPaths, dir.filePath("dst"), FileOps::Drop), FileOps::Moves);
+        QCOMPARE(FileOps::dropAction({crossLink}, dir.filePath("dst"), FileOps::Drop), FileOps::Moves);
+        if (!FileOps::sameDrive(QStringLiteral("/proc/version"), dir.filePath("dst"))) {
+            QCOMPARE(FileOps::dropAction({QStringLiteral("/proc/version")}, dir.filePath("dst"), FileOps::Drop),
+                     FileOps::Copies);
+            QStringList mixed = batchPaths;
+            mixed << QStringLiteral("/proc/version");
+            QCOMPARE(FileOps::dropAction(mixed, dir.filePath("dst"), FileOps::Drop), FileOps::MovesSomeCopiesOthers);
+        }
+    }
 };
 
 QTEST_MAIN(FileOpsTests)
