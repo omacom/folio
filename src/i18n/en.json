@@ -525,6 +525,7 @@
     "one": "and %Ln more",
     "other": "and %Ln more"
   },
+  "at least %1": "at least %1",
   "click": "click",
   "data not yet available": "data not yet available",
   "drag on empty space": "drag on empty space",

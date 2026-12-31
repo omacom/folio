@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Folio
 import "Format.js" as Format
 
 // The large look at one file (Space in Folio, or `folio preview FILE`):
@@ -37,6 +38,12 @@ ApplicationWindow {
     readonly property bool rtl: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property var item: previewer.item
     readonly property bool invalidLink: !!item && !!item.invalidLink
+    // What a folder holds, added up in the background for the line under
+    // its name.
+    FolderSize {
+        id: folderSize
+        path: win.item && win.item.isDir && !win.invalidLink && String(win.item.path || "").startsWith("/") ? win.item.path : ""
+    }
     readonly property string viewer: previewer.viewer
     readonly property bool external: viewer === "video" || viewer === "audio" || viewer === "pdf"
     // Whatever is showing; zooming, scrolling and playback keys go to it when
@@ -128,7 +135,7 @@ ApplicationWindow {
                             horizontalAlignment: Text.AlignLeft
                             text: {
                                 translator.language // Re-read when the language (and so its units, digits, and type name) changes.
-                                return Format.summary(win.item, previewer.type)
+                                return Format.summary(win.item, previewer.type, "", folderSize.bytes, folderSize.counting, !folderSize.complete)
                             }
                             color: theme.secondaryForeground
                             size: 12
