@@ -78,7 +78,7 @@ FileListView {
     signal contextMenu(var item, string folder, point at)
     TapHandler {
         acceptedButtons: Qt.RightButton
-        onTapped: (point) => list.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+        onTapped: (point) => list.contextMenu(selecting.menuItem(list.menuIndexAt(point)), backend.path, point.scenePosition)
     }
 
     focus: true

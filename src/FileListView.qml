@@ -7,6 +7,12 @@ import Folio 1.0
 // Folio's scroll bar.
 ListView {
     id: view
+    function menuIndexAt(point) {
+        const p = point.position
+        const row = itemAt(p.x, p.y)
+        return row && p.x >= row.x + row.sideInset && p.x < row.x + row.width - row.sideInset ? row.index : -1
+    }
+
     clip: true
     acceptedButtons: Qt.NoButton
     boundsBehavior: Flickable.StopAtBounds
