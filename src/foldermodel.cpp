@@ -1995,9 +1995,17 @@ void FolderModel::reload() {
             setEntries(entries);
         pruneSelection();
         // Every drive's trash is watched while the trash is shown, as the home one is.
-        for (const QString &dir : trashDirs.mid(1))
-            if (!m_watcher.directories().contains(dir + "/files"))
-                m_watcher.addPath(dir + "/files");
+        if (isTrash(m_path)) {
+            QSet<QString> wanted{m_path};
+            for (const QString &dir : trashDirs.mid(1))
+                wanted.insert(dir + "/files");
+            for (const QString &watched : m_watcher.directories())
+                if (!wanted.contains(watched))
+                    m_watcher.removePath(watched);
+            for (const QString &dir : trashDirs.mid(1))
+                if (!m_watcher.directories().contains(dir + "/files"))
+                    m_watcher.addPath(dir + "/files");
+        }
         setError(error);
         setLoading(false);
         emit loaded();
