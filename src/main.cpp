@@ -1,5 +1,6 @@
 // folio — Omarchy's file manager: airy, keyboard-first, and following the theme.
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFileInfo>
@@ -9,6 +10,7 @@
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 #include <cstdio>
@@ -19,6 +21,7 @@
 #include "chooser.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
+#include "fileops.h"
 #include "foldermodel.h"
 #include "helddrag.h"
 #include "inputmode.h"
@@ -34,19 +37,36 @@
 static constexpr const char *kPreviewSynopsis =
     "folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE";
 
+static constexpr const char *kRestoreSynopsis =
+    "folio restore [--all | ITEM...]";
+
 static void printPreviewUsage(FILE *out) {
     fprintf(out, "usage: %s\n", kPreviewSynopsis);
+}
+
+static void printRestoreUsage(FILE *out) {
+    fprintf(out,
+            "usage: %s\n"
+            "\n"
+            "Restore items from Trash to their original paths without overwriting existing files.\n"
+            "Each ITEM may be a Trash entry name, an original path, or a trash:/// URI.\n"
+            "\n"
+            "Options:\n"
+            "  --all         Restore all items in Trash\n"
+            "  -h, --help    Show this help and exit\n",
+            kRestoreSynopsis);
 }
 
 static void printUsage(FILE *out) {
     fprintf(out,
             "usage: folio [PATH|URI]\n"
             "       %s\n"
+            "       %s\n"
             "       folio chooser\n"
             "\n"
             "Options:\n"
             "  -h, --help    Show this help and exit\n",
-            kPreviewSynopsis);
+            kPreviewSynopsis, kRestoreSynopsis);
 }
 
 static bool isOption(const QString &arg) {
@@ -78,19 +98,25 @@ static bool isQtPass2Valued(const char *name) {
 struct PreQtArgs {
     int helpExit = -1;
     bool chooser = false;
+    bool restore = false;
     std::vector<char *> chooserArgv;
+    std::vector<const char *> restoreArgs;
 };
 
 // Single pre-Qt scan mirroring Qt's Pass 1 (`createPlatformIntegration`) and
 // Pass 2 (`processCommandLine`): handles `-h`/`--help` before constructing
-// QGuiApplication (so help works without a display server) and detects
-// `folio chooser` while stripping explicit `-platformtheme` flags for it.
+// QGuiApplication (so help works without a display server), detects headless
+// `folio restore`, and detects `folio chooser` while stripping explicit
+// `-platformtheme` flags for it.
 static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
     PreQtArgs result;
     std::vector<char *> pass2;
+    std::vector<int> pass2Index;
     pass2.reserve(size_t(argc));
+    pass2Index.reserve(size_t(argc));
     result.chooserArgv.reserve(size_t(argc) + 1);
     pass2.push_back(argv[0]);
+    pass2Index.push_back(0);
     result.chooserArgv.push_back(argv[0]);
 
     // Pass 1 runs over all of argv, even after `--`. Strip all Pass-1 flags
@@ -112,6 +138,7 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
             }
         }
         pass2.push_back(argv[i]);
+        pass2Index.push_back(i);
         result.chooserArgv.push_back(argv[i]);
     }
 
@@ -133,6 +160,25 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
         if (!hasSubcommand) {
             hasSubcommand = true;
+            if (qstrcmp(pass2[i], "restore") == 0) {
+                result.restore = true;
+                bool endOfOptions = false;
+                // Keep every argument after `restore` verbatim (Pass 1 must not
+                // strip item names like `-platform` after `--`).
+                for (int j = pass2Index[i] + 1; j < argc; ++j) {
+                    if (!endOfOptions) {
+                        if (qstrcmp(argv[j], "--") == 0) {
+                            endOfOptions = true;
+                        } else if (qstrcmp(argv[j], "-h") == 0 || qstrcmp(argv[j], "--help") == 0) {
+                            printRestoreUsage(stdout);
+                            result.helpExit = 0;
+                            return result;
+                        }
+                    }
+                    result.restoreArgs.push_back(argv[j]);
+                }
+                return result;
+            }
             isPreview = qstrcmp(pass2[i], "preview") == 0;
             result.chooser = qstrcmp(pass2[i], "chooser") == 0;
             if (isPreview || result.chooser)
@@ -149,6 +195,87 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
     }
     return result;
+}
+
+// `folio restore [--all | ITEM...]`: restores trashed items headlessly to their
+// original paths in parent-before-child order without overwriting existing files.
+static int restore(const std::vector<const char *> &rawArgs) {
+    bool all = false;
+    bool endOfOptions = false;
+    QStringList items;
+    for (const char *raw : rawArgs) {
+        const QString arg = QString::fromLocal8Bit(raw);
+        if (!endOfOptions) {
+            if (arg == "--") {
+                endOfOptions = true;
+                continue;
+            }
+            if (isHelp(arg)) {
+                printRestoreUsage(stdout);
+                return 0;
+            }
+            if (arg == "--all") {
+                all = true;
+                continue;
+            }
+            if (isOption(arg)) {
+                fprintf(stderr, "folio: unknown option: %s\n", qPrintable(arg));
+                printRestoreUsage(stderr);
+                return 1;
+            }
+        }
+        items << arg;
+    }
+
+    if (all && !items.isEmpty()) {
+        fprintf(stderr, "folio: --all cannot be combined with item arguments\n");
+        printRestoreUsage(stderr);
+        return 1;
+    }
+    if (!all && items.isEmpty()) {
+        fprintf(stderr, "folio: specify --all or one or more items to restore\n");
+        printRestoreUsage(stderr);
+        return 1;
+    }
+
+    QStringList trashedPaths;
+    bool hadError = false;
+    if (all) {
+        trashedPaths = FileOps::trashedItems();
+        if (trashedPaths.isEmpty()) {
+            fprintf(stdout, "Trash is empty.\n");
+            return 0;
+        }
+    } else {
+        const QStringList dirs = FileOps::trashDirs();
+        QSet<QString> seen;
+        for (const QString &item : items) {
+            QString error;
+            const QString resolved = FileOps::resolveTrashedItem(item, &error, dirs);
+            if (resolved.isEmpty()) {
+                fprintf(stderr, "folio: %s: %s\n", qPrintable(item), qPrintable(error));
+                hadError = true;
+                continue;
+            }
+            if (!seen.contains(resolved)) {
+                seen.insert(resolved);
+                trashedPaths << resolved;
+            }
+        }
+    }
+
+    const QStringList ordered = FileOps::sortTrashedForRestore(trashedPaths);
+    for (const QString &trashedPath : ordered) {
+        QString error;
+        const QString restored = FileOps::restoreOne(trashedPath, &error, nullptr, false);
+        if (restored.isEmpty()) {
+            fprintf(stderr, "folio: %s: %s\n", qPrintable(QFileInfo(trashedPath).fileName()), qPrintable(error));
+            hadError = true;
+        } else {
+            fprintf(stdout, "Restored %s\n", qPrintable(restored));
+        }
+    }
+    return hadError ? 1 : 0;
 }
 
 static void setUp(QGuiApplication &app) {
@@ -305,6 +432,14 @@ int main(int argc, char *argv[]) {
     PreQtArgs preQt = parsePreQtArgs(argc, argv);
     if (preQt.helpExit >= 0)
         return preQt.helpExit;
+    if (preQt.restore) {
+        int coreArgc = 1;
+        char *coreArgv[] = {argv[0], nullptr};
+        QCoreApplication app(coreArgc, coreArgv);
+        app.setApplicationName("folio");
+        app.setOrganizationName("folio");
+        return restore(preQt.restoreArgs);
+    }
 
     // Folio sets its own style, fonts and colors; the session's platform theme
     // (qtengine on Omarchy) would only add KF6 libraries and a portal read.

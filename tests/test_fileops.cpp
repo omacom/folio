@@ -6142,6 +6142,288 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void trashResolvesListsSortsAndRestoresWithoutOverwriting()
+    {
+        QTemporaryDir home, other;
+        QVERIFY(home.isValid() && other.isValid());
+        const auto guard = dataHomeAt(home.path());
+        const QString trash = home.filePath("Trash");
+
+        // Empty / nonexistent trash lists nothing and resolves nothing.
+        QVERIFY(FileOps::trashedItems({trash}).isEmpty());
+        QString error;
+        QCOMPARE(FileOps::resolveTrashedItem("missing.txt", &error, {trash}), QString());
+        QVERIFY(!error.isEmpty());
+
+        QDir().mkpath(trash + "/files/project");
+        QDir().mkpath(trash + "/info");
+        QDir().mkpath(home.filePath("Work"));
+        auto makeTrashed = [&](const QString &name, const QString &orig, const QByteArray &data) {
+            write(trash + "/files/" + name, data);
+            write(trash + "/info/" + name + ".trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(orig, "/") + "\nDeletionDate=2026-11-10T12:00:00\n");
+        };
+        makeTrashed("notes 1.txt", home.filePath("Work/notes 1.txt"), "notes");
+        makeTrashed(".hidden", home.filePath("Work/.hidden"), "secret");
+        makeTrashed("hash#1.txt", home.filePath("Work/hash#1.txt"), "hash");
+        makeTrashed("child.txt", home.filePath("Work/project/sub/child.txt"), "child");
+        write(trash + "/files/project/keep.txt", "keep");
+        write(trash + "/info/project.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/project"), "/")
+                  + "\nDeletionDate=2026-11-10T12:01:00\n");
+        QVERIFY(QFile::link("/nonexistent/target", trash + "/files/dangling"));
+        write(trash + "/info/dangling.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/dangling"), "/")
+                  + "\nDeletionDate=2026-11-10T12:02:00\n");
+        write(trash + "/files/orphan.txt", "orphan");
+
+        // Listing includes dotfiles, folders, and broken symlinks in deterministic order.
+        const QStringList listed = FileOps::trashedItems({trash});
+        QCOMPARE(listed, QStringList({
+            trash + "/files/.hidden",
+            trash + "/files/child.txt",
+            trash + "/files/dangling",
+            trash + "/files/hash#1.txt",
+            trash + "/files/notes 1.txt",
+            trash + "/files/orphan.txt",
+            trash + "/files/project",
+        }));
+
+        // Resolution matches bare names, trash:/// URIs, full Trash/files paths, and file:// URIs.
+        QCOMPARE(FileOps::resolveTrashedItem("notes 1.txt", &error, {trash}), trash + "/files/notes 1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem(".hidden", &error, {trash}), trash + "/files/.hidden");
+        QCOMPARE(FileOps::resolveTrashedItem("project/", &error, {trash}), trash + "/files/project");
+        QCOMPARE(FileOps::resolveTrashedItem("trash:///notes%201.txt", &error, {trash}), trash + "/files/notes 1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem("trash:/notes%201.txt", &error, {trash}), trash + "/files/notes 1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem("trash:///project/", &error, {trash}), trash + "/files/project");
+        QCOMPARE(FileOps::resolveTrashedItem("trash:///hash%231.txt", &error, {trash}), trash + "/files/hash#1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem("trash:///hash#1.txt", &error, {trash}), trash + "/files/hash#1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem(trash + "/files/notes 1.txt", &error, {trash}), trash + "/files/notes 1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem(trash + "/files/project/", &error, {trash}), trash + "/files/project");
+        QCOMPARE(FileOps::resolveTrashedItem(QUrl::fromLocalFile(trash + "/files/notes 1.txt").toString(QUrl::FullyEncoded),
+                                             &error, {trash}),
+                 trash + "/files/notes 1.txt");
+        QCOMPARE(FileOps::resolveTrashedItem(home.filePath("Work/notes 1.txt"), &error, {trash}),
+                 trash + "/files/notes 1.txt");
+
+        // Rejects missing, traversal, nested, empty, and untrashed out-of-trash paths.
+        for (const QString &bad : {QString(), QString("."), QString(".."), QString("/"),
+                                   QString("trash:///"), QString("trash:///.."), QString("trash:///project/keep.txt"),
+                                   QString("trash:///a%2Fb"), trash + "/files/project/keep.txt",
+                                   home.filePath("Work/untrashed.txt"), trash + "/files/missing.txt"}) {
+            error.clear();
+            QCOMPARE(FileOps::resolveTrashedItem(bad, &error, {trash}), QString());
+            QVERIFY2(!error.isEmpty(), qPrintable("expected error for: " + bad));
+        }
+
+        // Ambiguous entry name across two trash dirs fails with an ambiguity error.
+        const QString secondTrash = other.filePath("Trash");
+        QDir().mkpath(secondTrash + "/files");
+        write(secondTrash + "/files/notes 1.txt", "other");
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("notes 1.txt", &error, {trash, secondTrash}), QString());
+        QVERIFY2(error.contains("ambiguous"), qPrintable(error));
+        QCOMPARE(FileOps::resolveTrashedItem(secondTrash + "/files/notes 1.txt", &error, {trash, secondTrash}),
+                 secondTrash + "/files/notes 1.txt");
+
+        // Parent-before-child ordering places shallower ancestors before deeper descendants,
+        // preserving order for same-depth items and placing orphans last.
+        const QStringList unordered{
+            trash + "/files/orphan.txt",
+            trash + "/files/child.txt",
+            trash + "/files/notes 1.txt",
+            trash + "/files/project",
+        };
+        QCOMPARE(FileOps::sortTrashedForRestore(unordered), QStringList({
+            trash + "/files/notes 1.txt",
+            trash + "/files/project",
+            trash + "/files/child.txt",
+            trash + "/files/orphan.txt",
+        }));
+
+        // Restoring parent before child brings both back cleanly without clashing.
+        const QStringList family = FileOps::sortTrashedForRestore({trash + "/files/child.txt", trash + "/files/project"});
+        for (const QString &entry : family) {
+            error.clear();
+            QVERIFY2(!FileOps::restoreOne(entry, &error, nullptr, false).isEmpty(), qPrintable(error));
+        }
+        QCOMPARE(contents(home.filePath("Work/project/keep.txt")), QByteArray("keep"));
+        QCOMPARE(contents(home.filePath("Work/project/sub/child.txt")), QByteArray("child"));
+        QVERIFY(!QFileInfo::exists(trash + "/files/project"));
+        QVERIFY(!QFileInfo::exists(trash + "/files/child.txt"));
+
+        // Broken symlink restores as a symlink without following it.
+        error.clear();
+        QCOMPARE(FileOps::restoreOne(trash + "/files/dangling", &error, nullptr, false), home.filePath("Work/dangling"));
+        QVERIFY(QFileInfo(home.filePath("Work/dangling")).isSymLink());
+        QCOMPARE(QFileInfo(home.filePath("Work/dangling")).readSymLink(), QString("/nonexistent/target"));
+
+        // With renameOnClash=false, existing destination (file or dangling symlink) is refused and untouched.
+        write(home.filePath("Work/notes 1.txt"), "existing");
+        error.clear();
+        QCOMPARE(FileOps::restoreOne(trash + "/files/notes 1.txt", &error, nullptr, false), QString());
+        QVERIFY2(error.contains("already exists"), qPrintable(error));
+        QCOMPARE(contents(home.filePath("Work/notes 1.txt")), QByteArray("existing"));
+        QCOMPARE(contents(trash + "/files/notes 1.txt"), QByteArray("notes"));
+        QVERIFY(QFileInfo::exists(trash + "/info/notes 1.txt.trashinfo"));
+
+        QVERIFY(QFile::link("/nowhere", home.filePath("Work/.hidden")));
+        error.clear();
+        QCOMPARE(FileOps::restoreOne(trash + "/files/.hidden", &error, nullptr, false), QString());
+        QVERIFY2(error.contains("already exists"), qPrintable(error));
+        QVERIFY(QFileInfo(home.filePath("Work/.hidden")).isSymLink());
+        QVERIFY(QFileInfo::exists(trash + "/files/.hidden"));
+
+        // Missing file in Trash/files/ fails without creating destination parent folders.
+        write(trash + "/info/ghost.txt.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("NeverCreated/ghost.txt"), "/") + "\n");
+        error.clear();
+        QCOMPARE(FileOps::restoreOne(trash + "/files/ghost.txt", &error, nullptr, false), QString());
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!QFileInfo::exists(home.filePath("NeverCreated")));
+
+        // Empty Path= in .trashinfo is rejected cleanly.
+        write(trash + "/files/badinfo.txt", "bad");
+        write(trash + "/info/badinfo.txt.trashinfo", "[Trash Info]\nPath=\n");
+        QCOMPARE(FileOps::originalPath(trash + "/files/badinfo.txt"), QString());
+    }
+
+    void trashResolveRejectsSymlinkParentTraversal()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto guard = dataHomeAt(home.path());
+        const QString trash = home.filePath("Trash");
+        QVERIFY(QDir().mkpath(trash + "/files"));
+        QVERIFY(QDir().mkpath(trash + "/info"));
+        QVERIFY(QDir().mkpath(home.filePath("Work")));
+        QVERIFY(QDir().mkpath(home.filePath("target/sub")));
+
+        write(trash + "/files/foo.txt", "trashed");
+        write(trash + "/info/foo.txt.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/foo.txt"), "/")
+                  + "\nDeletionDate=2026-11-10T12:00:00\n");
+        write(home.filePath("target/foo.txt"), "outside");
+        QVERIFY(QFile::link(home.filePath("target/sub"), trash + "/files/alias"));
+        QVERIFY(QFile::link(home.filePath("nonexistent/sub"), trash + "/files/danglingAlias"));
+
+        // Traversing `..` through a symlink in Trash/files must resolve via the
+        // filesystem instead of lexically collapsing onto the unrelated trashed foo.txt.
+        const QString symlinkTraversal = trash + "/files/alias/../foo.txt";
+        for (const QString &bad : {symlinkTraversal,
+                                   QUrl::fromLocalFile(symlinkTraversal).toString(QUrl::FullyEncoded),
+                                   trash + "/files/danglingAlias/../foo.txt"}) {
+            QString error;
+            QCOMPARE(FileOps::resolveTrashedItem(bad, &error, {trash}), QString());
+            QVERIFY2(!error.isEmpty(), qPrintable("expected error for: " + bad));
+        }
+
+        // The unrelated trashed item stays in Trash and is not restored.
+        QVERIFY(QFileInfo::exists(trash + "/files/foo.txt"));
+        QVERIFY(!QFileInfo::exists(home.filePath("Work/foo.txt")));
+
+        // Normal dot-segment normalization inside Trash/files still resolves.
+        QString error;
+        QCOMPARE(FileOps::resolveTrashedItem(trash + "/files/./foo.txt", &error, {trash}),
+                 trash + "/files/foo.txt");
+    }
+
+    void trashHandlesDuplicateOriginsAndOriginalPathLookups()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto guard = dataHomeAt(home.path());
+        const QString trash = home.filePath("Trash");
+        QVERIFY(QDir().mkpath(trash + "/files"));
+        QVERIFY(QDir().mkpath(trash + "/info"));
+
+        auto makeTrashed = [&](const QString &name, const QString &orig, const QString &date, const QByteArray &data) {
+            write(trash + "/files/" + name, data);
+            QByteArray info = "[Trash Info]\nPath=" + QUrl::toPercentEncoding(orig, "/") + "\n";
+            if (!date.isEmpty())
+                info += "DeletionDate=" + date.toUtf8() + "\n";
+            write(trash + "/info/" + name + ".trashinfo", info);
+        };
+
+        const QString notesOrig = home.filePath("Work/notes.txt");
+        makeTrashed("notes.txt", notesOrig, "2026-12-01T10:00:00", "old");
+        makeTrashed("other.txt", home.filePath("Work/other.txt"), "2026-12-10T10:00:00", "other");
+        makeTrashed("notes.txt.2", notesOrig, "2026-12-20T15:30:00", "new");
+        makeTrashed("report.pdf.2", home.filePath("Work/report.pdf"), "2026-12-18T08:00:00", "pdf");
+        makeTrashed("nodate.txt", home.filePath("Work/nodate.txt"), {}, "nodate");
+        makeTrashed("nodate.txt.2", home.filePath("Work/nodate.txt"), "2026-12-05T08:00:00", "dated");
+        QVERIFY(QDir().mkpath(trash + "/files/proj"));
+        QVERIFY(QDir().mkpath(trash + "/files/proj.2"));
+        write(trash + "/info/proj.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/proj"), "/")
+                  + "\nDeletionDate=2026-12-02T09:00:00\n");
+        write(trash + "/info/proj.2.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(home.filePath("Work/proj"), "/")
+                  + "\nDeletionDate=2026-12-22T09:00:00\n");
+        makeTrashed("child.txt", home.filePath("Work/proj/sub/child.txt"), "2026-12-25T09:00:00", "child");
+
+        // sortTrashedForRestore orders newer equal-origin copies first while keeping parent-before-child order.
+        QCOMPARE(FileOps::sortTrashedForRestore({
+                     trash + "/files/notes.txt",
+                     trash + "/files/other.txt",
+                     trash + "/files/notes.txt.2",
+                     trash + "/files/child.txt",
+                     trash + "/files/proj",
+                     trash + "/files/proj.2",
+                     trash + "/files/nodate.txt",
+                     trash + "/files/nodate.txt.2",
+                 }),
+                 QStringList({
+                     trash + "/files/notes.txt.2",
+                     trash + "/files/notes.txt",
+                     trash + "/files/other.txt",
+                     trash + "/files/proj.2",
+                     trash + "/files/proj",
+                     trash + "/files/nodate.txt.2",
+                     trash + "/files/nodate.txt",
+                     trash + "/files/child.txt",
+                 }));
+
+        // Bare name matching multiple copies fails as ambiguous, naming both newest-first with dates.
+        QString error;
+        QCOMPARE(FileOps::resolveTrashedItem("notes.txt", &error, {trash}), QString());
+        QVERIFY2(error.contains("ambiguous"), qPrintable(error));
+        QVERIFY2(error.contains("notes.txt.2"), qPrintable(error));
+        QVERIFY2(error.contains("notes.txt ("), qPrintable(error));
+        QVERIFY2(error.contains("2026-12-20T15:30:00"), qPrintable(error));
+        QVERIFY2(error.contains("2026-12-01T10:00:00"), qPrintable(error));
+        QVERIFY2(error.indexOf("2026-12-20T15:30:00") < error.indexOf("2026-12-01T10:00:00"), qPrintable(error));
+
+        // Explicit suffixed entry name resolves the specific copy.
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("notes.txt.2", &error, {trash}), trash + "/files/notes.txt.2");
+
+        // Original bare name resolves the sole suffixed entry when only report.pdf.2 is in Trash.
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report.pdf", &error, {trash}), trash + "/files/report.pdf.2");
+
+        // Original path resolves to the newest copy.
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem(notesOrig, &error, {trash}), trash + "/files/notes.txt.2");
+
+        // An exact suffixed Trash entry name that also matches another item's original filename is ambiguous.
+        const QString docsReport = home.filePath("docs/report");
+        const QString docsReport2 = home.filePath("docs/report.2");
+        makeTrashed("report.2", docsReport, "2026-12-21T09:00:00", "r1");
+        makeTrashed("report.2.2", docsReport2, "2026-12-23T11:15:00", "r2");
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report.2", &error, {trash}), QString());
+        QCOMPARE(error,
+                 QStringLiteral("ambiguous item in Trash: report.2.2 (%1, 2026-12-23T11:15:00), report.2 (%2, 2026-12-21T09:00:00)")
+                     .arg(QDir::cleanPath(docsReport2), QDir::cleanPath(docsReport)));
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report", &error, {trash}), trash + "/files/report.2");
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("report.2.2", &error, {trash}), trash + "/files/report.2.2");
+        error.clear();
+        QCOMPARE(FileOps::resolveTrashedItem("notes.txt.2", &error, {trash}), trash + "/files/notes.txt.2");
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

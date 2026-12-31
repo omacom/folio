@@ -1439,8 +1439,48 @@ private slots:
             QVERIFY2(r.finished, qPrintable(flag + " hung or crashed"));
             QCOMPARE(r.code, 0);
             QVERIFY2(r.out.contains("usage: folio"), r.out.constData());
+            QVERIFY2(r.out.contains("folio restore"), r.out.constData());
             QVERIFY2(r.out.contains("--help"), r.out.constData());
             QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        // `folio restore --help` and `-h` work headlessly, including after leading Qt flags.
+        for (const QStringList &restoreHelp : {
+                 QStringList{"restore", "--help"},
+                 QStringList{"restore", "-h"},
+                 QStringList{"restore", "--all", "--help"},
+                 QStringList{"-platform", "offscreen", "restore", "--help"},
+                 QStringList{"-qwindowtitle", "--", "restore", "--help"},
+             }) {
+            const auto r = run(restoreHelp, true);
+            QVERIFY2(r.finished, qPrintable(restoreHelp.join(' ') + " hung or crashed"));
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.out.contains("usage: folio restore"), r.out.constData());
+            QVERIFY2(r.out.contains("--all"), r.out.constData());
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+        // `folio restore` flag validation works headlessly.
+        {
+            const auto r = run({"restore"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("usage: folio restore"), r.err.constData());
+        }
+        {
+            const auto r = run({"restore", "--unknown"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("unknown option: --unknown"), r.err.constData());
+            QVERIFY2(r.err.contains("usage: folio restore"), r.err.constData());
+        }
+        {
+            const auto r = run({"restore", "--all", "notes.txt"}, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("--all cannot be combined"), r.err.constData());
+            QVERIFY2(r.err.contains("usage: folio restore"), r.err.constData());
         }
 
         // Qt's own flags (like `-platform offscreen`) are stripped by QGuiApplication
@@ -3317,6 +3357,191 @@ private slots:
         QPointer<QQuickWindow> closingSingle(singleWin);
         singleWin->close();
         QTRY_VERIFY(!closingSingle);
+    }
+
+    void cliRestoreFromTrash()
+    {
+        const QString folio = QCoreApplication::applicationDirPath() + "/folio";
+        QVERIFY2(QFileInfo::exists(folio), qPrintable("missing binary: " + folio));
+
+        QTemporaryDir dataHome, work;
+        QVERIFY(dataHome.isValid() && work.isValid());
+        const QString trash = dataHome.filePath("Trash");
+
+        auto runRestore = [&](const QStringList &args) {
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.remove("DISPLAY");
+            env.remove("WAYLAND_DISPLAY");
+            env.remove("QT_QPA_PLATFORM");
+            env.insert("XDG_DATA_HOME", dataHome.path());
+            proc.setProcessEnvironment(env);
+            proc.start(folio, QStringList{"restore"} + args);
+            struct Result { bool finished; int code; QByteArray out; QByteArray err; };
+            if (!proc.waitForFinished(5000)) {
+                proc.kill();
+                proc.waitForFinished(2000);
+                return Result{false, -1, proc.readAllStandardOutput(), proc.readAllStandardError()};
+            }
+            return Result{proc.exitStatus() == QProcess::NormalExit, proc.exitCode(),
+                          proc.readAllStandardOutput(), proc.readAllStandardError()};
+        };
+
+        auto trashFile = [&](const QString &entryName, const QString &origPath, const QByteArray &data) {
+            QVERIFY(QDir().mkpath(trash + "/files"));
+            QVERIFY(QDir().mkpath(trash + "/info"));
+            write(trash + "/files/" + entryName, data);
+            write(trash + "/info/" + entryName + ".trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(origPath, "/")
+                      + "\nDeletionDate=2026-11-10T12:00:00\n");
+        };
+
+        // Guard `--all` subprocess tests against mutating non-empty external mount trashes on a developer machine.
+        bool hasExternalTrashItems = false;
+        {
+            const auto guard = dataHomeAt(dataHome.path());
+            for (const QString &dir : FileOps::trashDirs().mid(1)) {
+                if (!QDir(dir + "/files")
+                         .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)
+                         .isEmpty())
+                    hasExternalTrashItems = true;
+            }
+        }
+
+        // 1. Empty Trash behavior: `--all` exits 0 cleanly; naming a missing item exits 1 with stderr error.
+        if (!hasExternalTrashItems) {
+            const auto empty = runRestore({"--all"});
+            QVERIFY(empty.finished);
+            QCOMPARE(empty.code, 0);
+            QVERIFY2(empty.err.isEmpty(), empty.err.constData());
+        }
+        {
+            const auto missing = runRestore({"missing.txt"});
+            QVERIFY(missing.finished);
+            QCOMPARE(missing.code, 1);
+            QVERIFY2(missing.err.contains("missing.txt"), missing.err.constData());
+        }
+
+        // 2. Explicit items via entry name, trash:/// URI, full Trash/files path, and `--` dash-prefixed names.
+        trashFile("notes 1.txt", work.filePath("Docs/notes 1.txt"), "notes");
+        trashFile("photo 2.png", work.filePath("Pics/photo 2.png"), "png");
+        trashFile("report.txt", work.filePath("report.txt"), "rep");
+        trashFile("--help", work.filePath("dash/--help"), "dash-help");
+        trashFile("-platform", work.filePath("dash/-platform"), "dash-platform");
+        {
+            const auto r = runRestore({
+                "notes 1.txt",
+                "trash:///photo%202.png",
+                trash + "/files/report.txt",
+                "trash:///notes%201.txt", // duplicate specifier deduplicated
+                "--",
+                "--help",
+                "-platform",
+            });
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+            QCOMPARE(contents(work.filePath("Docs/notes 1.txt")), QByteArray("notes"));
+            QCOMPARE(contents(work.filePath("Pics/photo 2.png")), QByteArray("png"));
+            QCOMPARE(contents(work.filePath("report.txt")), QByteArray("rep"));
+            QCOMPARE(contents(work.filePath("dash/--help")), QByteArray("dash-help"));
+            QCOMPARE(contents(work.filePath("dash/-platform")), QByteArray("dash-platform"));
+            QVERIFY(QDir(trash + "/files").entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).isEmpty());
+            QVERIFY(QDir(trash + "/info").entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).isEmpty());
+        }
+
+        // 3. Parent-before-child ordering with explicit items passed child-first.
+        QVERIFY(QDir().mkpath(trash + "/files/parent_dir"));
+        write(trash + "/files/parent_dir/sibling.txt", "sibling");
+        write(trash + "/info/parent_dir.trashinfo",
+              "[Trash Info]\nPath=" + QUrl::toPercentEncoding(work.filePath("tree/parent_dir"), "/")
+                  + "\nDeletionDate=2026-11-10T12:01:00\n");
+        trashFile("child.txt", work.filePath("tree/parent_dir/sub/child.txt"), "child");
+        {
+            const auto r = runRestore({"child.txt", "parent_dir"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+            QCOMPARE(contents(work.filePath("tree/parent_dir/sibling.txt")), QByteArray("sibling"));
+            QCOMPARE(contents(work.filePath("tree/parent_dir/sub/child.txt")), QByteArray("child"));
+            QVERIFY(!QFileInfo::exists(trash + "/files/parent_dir"));
+            QVERIFY(!QFileInfo::exists(trash + "/files/child.txt"));
+        }
+
+        // 4. Refusal to overwrite existing destination + partial success + non-zero exit code.
+        trashFile("ok.txt", work.filePath("ok.txt"), "restored");
+        trashFile("clash.txt", work.filePath("clash.txt"), "from-trash");
+        write(work.filePath("clash.txt"), "keep-existing");
+        trashFile("linkclash.txt", work.filePath("linkclash.txt"), "from-trash-link");
+        QVERIFY(QFile::link("/nowhere", work.filePath("linkclash.txt")));
+        {
+            const auto r = runRestore({"ok.txt", "clash.txt", "linkclash.txt", "does-not-exist.txt"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QCOMPARE(contents(work.filePath("ok.txt")), QByteArray("restored"));
+            QVERIFY(!QFileInfo::exists(trash + "/files/ok.txt"));
+            QCOMPARE(contents(work.filePath("clash.txt")), QByteArray("keep-existing"));
+            QCOMPARE(contents(trash + "/files/clash.txt"), QByteArray("from-trash"));
+            QVERIFY(QFileInfo::exists(trash + "/info/clash.txt.trashinfo"));
+            QVERIFY(QFileInfo(work.filePath("linkclash.txt")).isSymLink());
+            QVERIFY(QFileInfo::exists(trash + "/files/linkclash.txt"));
+            QVERIFY2(r.err.contains("clash.txt"), r.err.constData());
+            QVERIFY2(r.err.contains("already exists"), r.err.constData());
+            QVERIFY2(r.err.contains("linkclash.txt"), r.err.constData());
+            QVERIFY2(r.err.contains("does-not-exist.txt"), r.err.constData());
+            QVERIFY2(r.out.contains(work.filePath("ok.txt").toUtf8()), r.out.constData());
+        }
+
+        // Clean up clashing leftovers and verify orphaned item without `.trashinfo` fails cleanly.
+        QVERIFY(QFile::remove(trash + "/files/clash.txt"));
+        QVERIFY(QFile::remove(trash + "/info/clash.txt.trashinfo"));
+        QVERIFY(QFile::remove(trash + "/files/linkclash.txt"));
+        QVERIFY(QFile::remove(trash + "/info/linkclash.txt.trashinfo"));
+
+        write(trash + "/files/orphan.txt", "no-meta");
+        {
+            const auto orphan = runRestore({"orphan.txt"});
+            QVERIFY(orphan.finished);
+            QCOMPARE(orphan.code, 1);
+            QVERIFY2(orphan.err.contains("orphan.txt"), orphan.err.constData());
+            QVERIFY(QFileInfo::exists(trash + "/files/orphan.txt"));
+        }
+        QVERIFY(QFile::remove(trash + "/files/orphan.txt"));
+
+        // 5. `folio restore --all` restores all items in parent-before-child order
+        //    (even when the child sorts alphabetically before its parent directory).
+        if (!hasExternalTrashItems) {
+            trashFile("a_child.txt", work.filePath("all_tree/z_parent/deep/a_child.txt"), "deep-child");
+            QVERIFY(QDir().mkpath(trash + "/files/z_parent"));
+            write(trash + "/files/z_parent/inside.txt", "inside");
+            write(trash + "/info/z_parent.trashinfo",
+                  "[Trash Info]\nPath=" + QUrl::toPercentEncoding(work.filePath("all_tree/z_parent"), "/")
+                      + "\nDeletionDate=2026-11-10T12:02:00\n");
+            trashFile(".dotfile", work.filePath("all_tree/.dotfile"), "dot");
+            const auto r = runRestore({"--all"});
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 0);
+            QVERIFY2(r.err.isEmpty(), r.err.constData());
+            QCOMPARE(contents(work.filePath("all_tree/z_parent/inside.txt")), QByteArray("inside"));
+            QCOMPARE(contents(work.filePath("all_tree/z_parent/deep/a_child.txt")), QByteArray("deep-child"));
+            QCOMPARE(contents(work.filePath("all_tree/.dotfile")), QByteArray("dot"));
+            QVERIFY(QDir(trash + "/files").entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).isEmpty());
+            QVERIFY(QDir(trash + "/info").entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).isEmpty());
+
+            // `--all` also restores non-conflicting items while reporting conflicts and exiting 1.
+            trashFile("free.txt", work.filePath("all_mix/free.txt"), "free");
+            trashFile("blocked.txt", work.filePath("all_mix/blocked.txt"), "trashed-blocked");
+            QVERIFY(QDir().mkpath(work.filePath("all_mix")));
+            write(work.filePath("all_mix/blocked.txt"), "existing-blocked");
+            const auto mix = runRestore({"--all"});
+            QVERIFY(mix.finished);
+            QCOMPARE(mix.code, 1);
+            QCOMPARE(contents(work.filePath("all_mix/free.txt")), QByteArray("free"));
+            QCOMPARE(contents(work.filePath("all_mix/blocked.txt")), QByteArray("existing-blocked"));
+            QVERIFY(QFileInfo::exists(trash + "/files/blocked.txt"));
+            QVERIFY2(mix.err.contains("blocked.txt"), mix.err.constData());
+            QVERIFY2(mix.err.contains("already exists"), mix.err.constData());
+        }
     }
 };
 

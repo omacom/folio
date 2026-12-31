@@ -297,8 +297,20 @@ public:
     // For an item directly in a trash's files folder: its note. Empty for
     // anything else, such as what's inside a trashed folder, which has none.
     static QString infoFileFor(const QString &trashedPath);
+    // Every top-level item in `dirs` (or trashDirs() when empty), as full
+    // paths under each trash's files/ directory.
+    static QStringList trashedItems(const QStringList &dirs = {});
+    // Resolves a CLI item specifier (entry or original name, original path,
+    // trash:/// URI, or path under a trash's files/ directory) to its path in
+    // Trash; returns empty with `error` set when missing or ambiguous.
+    static QString resolveTrashedItem(const QString &item, QString *error, const QStringList &dirs = {});
+    // Orders trashed paths so parent destinations come before child destinations,
+    // and newer copies before older copies for equal origins.
+    static QStringList sortTrashedForRestore(const QStringList &trashedPaths);
     // Restores one item; returns where it went, or empty with `error` set.
-    static QString restoreOne(const QString &trashedPath, QString *error, Job *job = nullptr);
+    // When `renameOnClash` is false, refuses to overwrite an existing destination.
+    static QString restoreOne(const QString &trashedPath, QString *error, Job *job = nullptr,
+                              bool renameOnClash = true);
     // Moves one item to the trash; returns where it is there, or empty with
     // `error` saying why, or with no error when it went but can't be found.
     static QString trashOne(const QString &path, QString *error);

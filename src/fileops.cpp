@@ -27,6 +27,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits>
 #include <optional>
 #include <poll.h>
 #include <sys/stat.h>
@@ -1988,6 +1989,8 @@ QString FileOps::originalPath(const QString &trashedPath) {
         if (!line.startsWith("Path="))
             continue;
         const QString path = QUrl::fromPercentEncoding(line.mid(5).trimmed());
+        if (path.isEmpty())
+            return {};
         if (path.startsWith('/'))
             return path;
         // A drive's own trash records paths from the top of that drive.
@@ -2009,38 +2012,313 @@ QDateTime FileOps::deletedAt(const QString &trashedPath) {
     return {};
 }
 
-QString FileOps::restoreOne(const QString &trashedPath, QString *error, Job *job) {
-    const QString original = originalPath(trashedPath);
-    if (original.isEmpty()) {
-        *error = tr("%1 has no record of where it came from.").arg(QFileInfo(trashedPath).fileName());
+QStringList FileOps::trashedItems(const QStringList &dirs) {
+    const QStringList roots = dirs.isEmpty() ? trashDirs() : dirs;
+    QStringList items;
+    for (const QString &dir : roots) {
+        const QString filesPath = QDir::cleanPath(dir) + QLatin1String("/files");
+        if (!QFileInfo(filesPath).isDir())
+            continue;
+        const QDir files(filesPath);
+        const QStringList names = files.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                                                  QDir::Name);
+        for (const QString &name : names)
+            items << files.filePath(name);
+    }
+    return items;
+}
+
+static bool isNewerDeletion(const QDateTime &a, const QDateTime &b) {
+    if (a.isValid() != b.isValid())
+        return a.isValid();
+    return a.isValid() && a > b;
+}
+
+QString FileOps::resolveTrashedItem(const QString &item, QString *error, const QStringList &dirs) {
+    const auto fail = [&](const QString &message) -> QString {
+        if (error)
+            *error = message;
+        return {};
+    };
+    if (item.isEmpty())
+        return fail(QStringLiteral("not found in Trash."));
+
+    const QStringList roots = dirs.isEmpty() ? trashDirs() : dirs;
+    const auto findExactEntries = [&](const QString &name) -> QStringList {
+        QStringList matches;
+        if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
+            || name.contains(QLatin1Char('/')))
+            return matches;
+        for (const QString &dir : roots) {
+            const QString candidate = QDir::cleanPath(dir) + QLatin1String("/files/") + name;
+            if (taken(candidate) && !matches.contains(candidate))
+                matches << candidate;
+        }
+        return matches;
+    };
+
+    if (item.startsWith(QLatin1String("trash:"), Qt::CaseInsensitive)) {
+        QString rest = item.mid(6);
+        if (rest.startsWith(QLatin1String("///")))
+            rest = rest.mid(3);
+        else if (rest.startsWith(QLatin1Char('/')) && !rest.startsWith(QLatin1String("//")))
+            rest = rest.mid(1);
+        else
+            return fail(QStringLiteral("not found in Trash."));
+        while (rest.endsWith(QLatin1Char('/')))
+            rest.chop(1);
+        const QStringList matches = findExactEntries(QUrl::fromPercentEncoding(rest.toUtf8()));
+        if (matches.isEmpty())
+            return fail(QStringLiteral("not found in Trash."));
+        if (matches.size() > 1)
+            return fail(QStringLiteral("ambiguous item in multiple Trash folders: %1")
+                            .arg(matches.join(QLatin1String(", "))));
+        return matches.first();
+    }
+
+    QString spec = item;
+    if (spec.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+        const QUrl url(spec);
+        if (!url.isLocalFile())
+            return fail(QStringLiteral("not found in Trash."));
+        spec = url.toLocalFile();
+    }
+
+    QString trimmed = spec;
+    while (trimmed.size() > 1 && trimmed.endsWith(QLatin1Char('/')))
+        trimmed.chop(1);
+    if (!trimmed.contains(QLatin1Char('/'))) {
+        if (trimmed.isEmpty() || trimmed == QLatin1String(".") || trimmed == QLatin1String(".."))
+            return fail(QStringLiteral("not found in Trash."));
+
+        const QStringList exactMatches = findExactEntries(trimmed);
+
+        struct Match {
+            QString path;
+            QString original;
+            QDateTime deleted;
+        };
+        QVector<Match> matches;
+        QSet<QString> seen;
+        QSet<QString> exactOriginals;
+        const auto addMatch = [&](const QString &candidate, const QString &cleanOrig) {
+            if (seen.contains(candidate))
+                return;
+            seen.insert(candidate);
+            matches.push_back({candidate, cleanOrig, deletedAt(candidate)});
+        };
+
+        for (const QString &exact : exactMatches) {
+            const QString orig = originalPath(exact);
+            const QString cleanOrig = orig.isEmpty() ? QString() : QDir::cleanPath(orig);
+            if (!cleanOrig.isEmpty() && QFileInfo(cleanOrig).fileName() == trimmed)
+                exactOriginals.insert(cleanOrig);
+            addMatch(exact, cleanOrig);
+        }
+        for (const QString &candidate : trashedItems(roots)) {
+            if (seen.contains(candidate))
+                continue;
+            const QString orig = originalPath(candidate);
+            if (orig.isEmpty())
+                continue;
+            const QString cleanOrig = QDir::cleanPath(orig);
+            if (QFileInfo(cleanOrig).fileName() == trimmed || exactOriginals.contains(cleanOrig))
+                addMatch(candidate, cleanOrig);
+        }
+
+        if (matches.isEmpty())
+            return fail(QStringLiteral("not found in Trash."));
+        if (matches.size() == 1)
+            return matches.first().path;
+
+        std::stable_sort(matches.begin(), matches.end(), [](const Match &a, const Match &b) {
+            if (isNewerDeletion(a.deleted, b.deleted))
+                return true;
+            if (isNewerDeletion(b.deleted, a.deleted))
+                return false;
+            return a.path < b.path;
+        });
+
+        QHash<QString, int> nameCounts;
+        for (const Match &m : matches)
+            ++nameCounts[QFileInfo(m.path).fileName()];
+
+        QStringList descriptions;
+        descriptions.reserve(matches.size());
+        for (const Match &m : matches) {
+            const QString entryName = QFileInfo(m.path).fileName();
+            const QString label = nameCounts.value(entryName) > 1 ? m.path : entryName;
+            QStringList meta;
+            if (!m.original.isEmpty())
+                meta << m.original;
+            if (m.deleted.isValid())
+                meta << m.deleted.toString(Qt::ISODate);
+            descriptions << (meta.isEmpty() ? label
+                                            : QStringLiteral("%1 (%2)").arg(label, meta.join(QLatin1String(", "))));
+        }
+        return fail(QStringLiteral("ambiguous item in Trash: %1").arg(descriptions.join(QLatin1String(", "))));
+    }
+
+    const qsizetype slash = trimmed.lastIndexOf(QLatin1Char('/'));
+    const QString rawParent = slash == 0 ? QStringLiteral("/") : trimmed.left(slash);
+    const QString entryName = trimmed.mid(slash + 1);
+    if (entryName.isEmpty() || entryName == QLatin1String(".") || entryName == QLatin1String(".."))
+        return fail(QStringLiteral("not found in Trash."));
+
+    // Resolve the raw parent via the filesystem before collapsing `..`, so a
+    // symlink followed by `..` cannot lexically alias back into Trash/files.
+    const QString canonicalParent = QFileInfo(rawParent).canonicalFilePath();
+    if (!canonicalParent.isEmpty()) {
+        for (const QString &dir : roots) {
+            const QString filesDir = QDir::cleanPath(dir) + QLatin1String("/files");
+            const QString canonicalFilesDir = QFileInfo(filesDir).canonicalFilePath();
+            if (canonicalFilesDir.isEmpty())
+                continue;
+            if (canonicalParent == canonicalFilesDir) {
+                const QString candidate = filesDir + QLatin1Char('/') + entryName;
+                if (taken(candidate))
+                    return candidate;
+                return fail(QStringLiteral("not found in Trash."));
+            }
+            if (canonicalParent.startsWith(canonicalFilesDir + QLatin1Char('/')))
+                return fail(QStringLiteral("not found in Trash."));
+        }
+    }
+
+    const bool hasDotDot = trimmed.split(QLatin1Char('/')).contains(QLatin1String(".."));
+    QString targetPath;
+    if (hasDotDot) {
+        if (canonicalParent.isEmpty())
+            return fail(QStringLiteral("not found in Trash."));
+        targetPath = canonicalParent == QLatin1String("/") ? QLatin1Char('/') + entryName
+                                                           : canonicalParent + QLatin1Char('/') + entryName;
+    } else {
+        targetPath = QDir::isAbsolutePath(trimmed) ? QDir::cleanPath(trimmed)
+                                                   : QDir::cleanPath(QDir::current().absoluteFilePath(trimmed));
+    }
+
+    QString bestMatch;
+    QDateTime bestDeleted;
+    for (const QString &candidate : trashedItems(roots)) {
+        const QString orig = originalPath(candidate);
+        if (orig.isEmpty() || QDir::cleanPath(orig) != targetPath)
+            continue;
+        const QDateTime when = deletedAt(candidate);
+        if (bestMatch.isEmpty() || isNewerDeletion(when, bestDeleted)
+            || (!isNewerDeletion(bestDeleted, when) && candidate < bestMatch)) {
+            bestMatch = candidate;
+            bestDeleted = when;
+        }
+    }
+    if (!bestMatch.isEmpty())
+        return bestMatch;
+    return fail(QStringLiteral("not found in Trash."));
+}
+
+QStringList FileOps::sortTrashedForRestore(const QStringList &trashedPaths) {
+    struct Item {
+        QString path;
+        QString cleanOriginalPath;
+        int depth;
+        qsizetype groupOrder;
+        QDateTime deleted;
+    };
+    QVector<Item> items;
+    items.reserve(trashedPaths.size());
+    QHash<QString, qsizetype> firstSeen;
+    for (qsizetype i = 0; i < trashedPaths.size(); ++i) {
+        const QString &path = trashedPaths.at(i);
+        const QString raw = originalPath(path);
+        const QString clean = raw.isEmpty() ? QString() : QDir::cleanPath(raw);
+        const int depth = clean.isEmpty()             ? std::numeric_limits<int>::max()
+                        : clean == QLatin1String("/") ? 0
+                                                      : int(clean.count(QLatin1Char('/')));
+        qsizetype groupOrder = i;
+        if (!clean.isEmpty()) {
+            const auto it = firstSeen.constFind(clean);
+            if (it != firstSeen.cend())
+                groupOrder = *it;
+            else
+                firstSeen.insert(clean, groupOrder);
+        }
+        items.push_back({path, clean, depth, groupOrder, deletedAt(path)});
+    }
+    std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+        if (a.depth != b.depth)
+            return a.depth < b.depth;
+        if (a.groupOrder != b.groupOrder)
+            return a.groupOrder < b.groupOrder;
+        if (!a.cleanOriginalPath.isEmpty() && a.cleanOriginalPath == b.cleanOriginalPath)
+            return isNewerDeletion(a.deleted, b.deleted);
+        return false;
+    });
+    QStringList ordered;
+    ordered.reserve(items.size());
+    for (const Item &item : items)
+        ordered << item.path;
+    return ordered;
+}
+
+QString FileOps::restoreOne(const QString &trashedPath, QString *error, Job *job, bool renameOnClash) {
+    if (!taken(trashedPath)) {
+        if (error)
+            *error = QStringLiteral("%1 is not in the trash.").arg(QFileInfo(trashedPath).fileName());
+        return {};
+    }
+    const QString rawOriginal = originalPath(trashedPath);
+    const QString original = rawOriginal.isEmpty() ? QString() : QDir::cleanPath(rawOriginal);
+    if (original.isEmpty() || original == QLatin1String("/")) {
+        if (error)
+            *error = tr("%1 has no record of where it came from.").arg(QFileInfo(trashedPath).fileName());
+        return {};
+    }
+    if (!renameOnClash && taken(original)) {
+        if (error)
+            *error = QStringLiteral("%1 already exists.").arg(original);
         return {};
     }
     const QString folder = QFileInfo(original).absolutePath();
     if (!QDir().mkpath(folder)) {
-        *error = tr("Couldn't recreate %1.").arg(folder);
+        if (error)
+            *error = tr("Couldn't recreate %1.").arg(folder);
         return {};
     }
-    const QString destination = QDir(folder).filePath(freeName(folder, QFileInfo(original).fileName()));
+    const QString destination = renameOnClash ? QDir(folder).filePath(freeName(folder, QFileInfo(original).fileName()))
+                                              : original;
     // A link is made again rather than renamed, which across drives would
     // copy what it leads to.
-    if (!QFileInfo(trashedPath).isSymLink() && QFile::rename(trashedPath, destination)) {
-        QFile::remove(infoFileFor(trashedPath));
-        return destination;
+    if (!QFileInfo(trashedPath).isSymLink()) {
+        if (renameNoReplace(trashedPath, destination)) {
+            QFile::remove(infoFileFor(trashedPath));
+            return destination;
+        }
+        if (!renameOnClash && (errno == EEXIST || taken(destination))) {
+            if (error)
+                *error = QStringLiteral("%1 already exists.").arg(destination);
+            return {};
+        }
     }
     // Across drives (rare: trash lives on the item's own drive), it moves
     // the way a move across drives does, each original removed once it's
     // copied. The note stays while anything of it is left in the trash.
-    if (!copyRecursively(trashedPath, destination, error, true, job)) {
+    bool made = false;
+    QString copyError;
+    if (!copyRecursively(trashedPath, destination, &copyError, true, job, &made)) {
         // What arrived is now the only copy of it, so where it went is said,
         // stopped when asked or not.
         const QString name = QFileInfo(trashedPath).fileName();
-        if (taken(destination))
-            *error = error->isEmpty() ? tr("Stopped partway: part of %1 is restored, to %2.").arg(name, destination)
-                                      : tr("Restored only part of %1, to %2: %3").arg(name, destination, *error);
+        if (error) {
+            if (made && taken(destination))
+                *error = copyError.isEmpty() ? tr("Stopped partway: part of %1 is restored, to %2.").arg(name, destination)
+                                             : tr("Restored only part of %1, to %2: %3").arg(name, destination, copyError);
+            else
+                *error = copyError;
+        }
         return {};
     }
     if (taken(trashedPath)) {
-        *error = tr("Restored %1, but couldn't remove it from the trash.").arg(QFileInfo(trashedPath).fileName());
+        if (error)
+            *error = tr("Restored %1, but couldn't remove it from the trash.").arg(QFileInfo(trashedPath).fileName());
         return {};
     }
     QFile::remove(infoFileFor(trashedPath));
