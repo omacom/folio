@@ -21,8 +21,41 @@ DropArea {
         return !(item && item.isDir)
     }
 
+    // Cached canDrop verdict for the active drag over this folder so pointer
+    // moves over empty space don't re-validate every URL on every pixel.
+    property bool dropChecked: false
+    property bool dropAllowed: false
+    property string dropCheckedFolder: ""
+    property var dropCheckedUrls: []
+
+    function sameUrls(a, b) {
+        if (!a || !b || a.length !== b.length)
+            return false
+        for (let i = 0; i < a.length; ++i)
+            if (a[i].toString() !== b[i].toString())
+                return false
+        return true
+    }
+
+    function clearDropCache() {
+        dropChecked = false
+        dropAllowed = false
+        dropCheckedFolder = ""
+        dropCheckedUrls = []
+    }
+
+    function canTakeUrls(urls) {
+        if (!dropChecked || dropCheckedFolder !== folder || !sameUrls(dropCheckedUrls, urls)) {
+            dropChecked = true
+            dropCheckedFolder = folder
+            dropCheckedUrls = urls ? Array.from(urls) : []
+            dropAllowed = fileOps.canDrop(urls, folder)
+        }
+        return dropAllowed
+    }
+
     function takes(drag) {
-        return !!drag && overEmptySpace(drag.x, drag.y) && fileOps.canDrop(drag.urls, folder)
+        return !!drag && overEmptySpace(drag.x, drag.y) && canTakeUrls(drag.urls)
     }
 
     // Exclude folder items from hit-testing so Qt leaves this backdrop cleanly
@@ -60,6 +93,7 @@ DropArea {
     // here: copy or move, as Ctrl and Shift choose.
     property string hovering: ""
     function unhover() {
+        clearDropCache()
         if (hovering.length === 0)
             return
         fileOps.leaveDrop(hovering)
