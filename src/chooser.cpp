@@ -5,6 +5,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QUrl>
 
 #include "backend.h"
@@ -79,11 +81,54 @@ static bool isBareName(const QString &name) {
     return !name.isEmpty() && !name.contains('/') && name != "." && name != "..";
 }
 
+struct ChooserConfig {
+    QString startFolder;
+    bool overrideAppFolder = false;
+};
+
+static QSettings chooserSettings() {
+    const QString file = Backend::settingsFile();
+    return file.isEmpty() ? QSettings() : QSettings(file, QSettings::IniFormat);
+}
+
+static QString resolveStartFolder(const QString &configured) {
+    const QString home = QDir::homePath();
+    const QString value = configured.trimmed();
+    if (value.isEmpty() || value.compare(QLatin1String("home"), Qt::CaseInsensitive) == 0)
+        return home;
+    QString path;
+    if (value.compare(QLatin1String("downloads"), Qt::CaseInsensitive) == 0) {
+        path = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    } else if (value == QLatin1String("~")) {
+        path = home;
+    } else if (value.startsWith(QLatin1String("~/"))) {
+        path = home + value.mid(1);
+    } else {
+        path = value;
+    }
+    if (!path.isEmpty() && QDir::isAbsolutePath(path) && QFileInfo(path).isDir())
+        return QDir::cleanPath(path);
+    return home;
+}
+
+static ChooserConfig readChooserConfig() {
+    QSettings settings = chooserSettings();
+    settings.beginGroup(QStringLiteral("Chooser"));
+    const QVariant rawStart = settings.value(QStringLiteral("startFolder"));
+    const QString configured = rawStart.metaType() == QMetaType::fromType<QStringList>()
+                                   ? rawStart.toStringList().join(QLatin1Char(','))
+                                   : rawStart.toString();
+    const bool overrideAppFolder = settings.value(QStringLiteral("overrideAppFolder"), false).toBool();
+    settings.endGroup();
+    return {resolveStartFolder(configured), overrideAppFolder};
+}
+
 ChooserRequest ChooserRequest::read(Mode mode, const QString &title, const QVariantMap &options, QString *error) {
     ChooserRequest request;
     request.mode = mode;
     request.title = title;
-    request.folder = QDir::homePath();
+    const ChooserConfig config = readChooserConfig();
+    request.folder = config.startFolder;
     error->clear();
     const auto get = [&](const char *key, const char *signature, auto *out) {
         const QVariant value = options.value(QLatin1String(key));
@@ -104,9 +149,13 @@ ChooserRequest ChooserRequest::read(Mode mode, const QString &title, const QVari
     }
     QByteArray folder;
     if (get("current_folder", "ay", &folder)) {
-        const QString path = fromBytes(folder);
-        if (QDir::isAbsolutePath(path) && QFileInfo(path).isDir())
-            request.folder = QDir::cleanPath(path);
+        // Still validate current_folder's type even when ignoring the app's
+        // folder for Open file dialogs.
+        if (!(config.overrideAppFolder && mode == Open && !request.directory)) {
+            const QString path = fromBytes(folder);
+            if (QDir::isAbsolutePath(path) && QFileInfo(path).isDir())
+                request.folder = QDir::cleanPath(path);
+        }
     }
     // Choosing a folder lists only folders, so the app's filters don't apply.
     if (mode != SaveFiles && !request.directory) {

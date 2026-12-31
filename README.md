@@ -51,6 +51,16 @@ Its windows have their own app id, `folio-chooser`, and open at 875×600, the si
 o.window("folio-chooser", { tag = "+floating-window" })
 ```
 
+By default, dialogs open in your home folder unless the app asks for a specific one. To start in Downloads or another folder instead, add a `[Chooser]` section to `~/.config/folio/folio.conf`:
+
+```ini
+[Chooser]
+startFolder=downloads
+overrideAppFolder=false
+```
+
+`startFolder` accepts `home` (the default), `downloads`, or a path (`~` and `~/...` work); missing or invalid paths fall back to your home folder. Setting `overrideAppFolder=true` ignores the folder an app asks for in Open file dialogs while still honoring it for Save and folder-picking dialogs.
+
 | Open | Save |
 | --- | --- |
 | ![Open, in Pictures with the app's Images filter](docs/chooser-open.png) | ![Save, with the name selected up to its extension](docs/chooser-save.png) |

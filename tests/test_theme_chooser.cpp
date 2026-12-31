@@ -522,6 +522,156 @@ private slots:
         QCOMPARE(many.files, QStringList({"b.txt", "a.txt", "é.txt"}));
     }
 
+    void chooserFollowsConfiguredStartFolder()
+    {
+        QTemporaryDir home, other, config;
+        QVERIFY(home.isValid() && other.isValid() && config.isValid());
+        const auto homeGuard = envGuard("HOME", home.path());
+        const QString downloads = home.filePath("MyDownloads");
+        const QString work = home.filePath("work");
+        const QString appFolder = other.filePath("app-folder");
+        const QString custom = other.filePath("custom");
+        QVERIFY(QDir().mkpath(downloads));
+        QVERIFY(QDir().mkpath(work));
+        QVERIFY(QDir().mkpath(appFolder));
+        QVERIFY(QDir().mkpath(custom));
+        write(other.filePath("regular.txt"), "x");
+
+        write(slotConfig->filePath("user-dirs.dirs"),
+              "XDG_DOWNLOAD_DIR=\"$HOME/MyDownloads\"\n");
+
+        const QString previousSettings = Backend::settingsFile();
+        const auto restoreSettings = qScopeGuard([&] { Backend::setSettingsFile(previousSettings); });
+        int confIndex = 0;
+        const auto useConf = [&](const QByteArray &contents) {
+            const QString file = config.filePath(QStringLiteral("folio-%1.conf").arg(++confIndex));
+            if (!contents.isNull())
+                write(file, contents);
+            Backend::setSettingsFile(file);
+        };
+
+        QString error;
+        const QByteArray appFolderBytes = QFile::encodeName(appFolder) + '\0';
+        const QByteArray saveFileBytes = QFile::encodeName(appFolder + "/draft.txt") + '\0';
+
+        // Default (unset): starts in home and honors current_folder.
+        useConf({});
+        ChooserRequest req = chooserRequest(ChooserRequest::Open, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, home.path());
+        req = chooserRequest(ChooserRequest::Open, {{"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+
+        // Explicit startFolder=home (case-insensitive).
+        useConf("[Chooser]\nstartFolder=Home\n");
+        req = chooserRequest(ChooserRequest::Open, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, home.path());
+        req = chooserRequest(ChooserRequest::Open, {{"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+
+        // startFolder=downloads (case-insensitive) resolves XDG_DOWNLOAD_DIR and
+        // still honors current_folder when overrideAppFolder is false/unset.
+        useConf("[Chooser]\nstartFolder=Downloads\n");
+        req = chooserRequest(ChooserRequest::Open, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, downloads);
+        req = chooserRequest(ChooserRequest::Open, {{"current_folder", QByteArray("/nowhere/at/all")}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, downloads);
+        req = chooserRequest(ChooserRequest::Open, {{"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+        req = chooserRequest(ChooserRequest::Save, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, downloads);
+        req = chooserRequest(ChooserRequest::SaveFiles, {{"files", QVariant::fromValue(QByteArrayList{"a.txt"})}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, downloads);
+        req = chooserRequest(ChooserRequest::Open, {{"directory", true}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, downloads);
+
+        // Missing downloads folder falls back safely to home.
+        write(slotConfig->filePath("user-dirs.dirs"),
+              "XDG_DOWNLOAD_DIR=\"$HOME/MissingDownloads\"\n");
+        useConf("[Chooser]\nstartFolder=downloads\n");
+        req = chooserRequest(ChooserRequest::Open, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, home.path());
+        write(slotConfig->filePath("user-dirs.dirs"),
+              "XDG_DOWNLOAD_DIR=\"$HOME/MyDownloads\"\n");
+
+        // Custom absolute path and ~ / ~/... paths.
+        useConf("[Chooser]\nstartFolder=" + QFile::encodeName(custom) + "/\n");
+        req = chooserRequest(ChooserRequest::Open, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, custom);
+        req = chooserRequest(ChooserRequest::Open, {{"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+
+        useConf("[Chooser]\nstartFolder=~/work\n");
+        req = chooserRequest(ChooserRequest::Open, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, work);
+
+        useConf("[Chooser]\nstartFolder=~\n");
+        req = chooserRequest(ChooserRequest::Open, {}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, home.path());
+
+        // Nonexistent, non-directory, or relative startFolder falls back to home.
+        for (const QByteArray &bad : {QFile::encodeName(other.filePath("missing")),
+                                      QByteArray("~/missing"),
+                                      QFile::encodeName(other.filePath("regular.txt")),
+                                      QByteArray("work")}) {
+            useConf("[Chooser]\nstartFolder=" + bad + "\n");
+            req = chooserRequest(ChooserRequest::Open, {}, &error);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(req.folder, home.path());
+        }
+
+        // overrideAppFolder=true ignores app-sent current_folder for Open file dialogs
+        // only, still validates current_folder's D-Bus type, and leaves Save,
+        // SaveFiles, and directory-picking dialogs honoring the app's folder.
+        useConf("[Chooser]\nstartFolder=downloads\noverrideAppFolder=true\n");
+        req = chooserRequest(ChooserRequest::Open, {{"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, downloads);
+
+        ChooserRequest::read(ChooserRequest::Open, "Pick", overDBus({{"current_folder", "/tmp"}}), &error);
+        QVERIFY2(error.startsWith("current_folder must be of type ay"), qPrintable(error));
+
+        req = chooserRequest(ChooserRequest::Open, {{"directory", true}, {"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+
+        req = chooserRequest(ChooserRequest::Save, {{"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+
+        req = chooserRequest(ChooserRequest::Save, {{"current_file", saveFileBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+        QCOMPARE(req.name, QString("draft.txt"));
+
+        req = chooserRequest(ChooserRequest::SaveFiles,
+                             {{"current_folder", appFolderBytes},
+                              {"files", QVariant::fromValue(QByteArrayList{"a.txt"})}},
+                             &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, appFolder);
+
+        // overrideAppFolder=true with unset startFolder still overrides to home.
+        useConf("[Chooser]\noverrideAppFolder=true\n");
+        req = chooserRequest(ChooserRequest::Open, {{"current_folder", appFolderBytes}}, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(req.folder, home.path());
+    }
+
     void chooserRefusesMalformedOptionsAndHostileNames()
     {
         // Any process on the session bus can call the chooser: an option of
