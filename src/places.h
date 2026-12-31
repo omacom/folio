@@ -126,14 +126,27 @@ signals:
 
 private:
     friend class PlacesDisksTests;
-    void refreshPlaces();
+    struct MountEntry {
+        QString root;
+        QString type;
+    };
+    // Current mounts from GIO/libmount without stat()/statfs() on any mount point.
+    // `tablePath` lets tests pass a fixture mountinfo file.
+    static QList<MountEntry> readMountEntries(const QString &tablePath = {});
+    static bool isUnprobedPath(const QString &path, const QList<MountEntry> &mounts, const QString &gvfsRoot);
+    static QStringList homeDirectoryNames(const QString &home, const QList<MountEntry> &mounts,
+                                          const QString &gvfsRoot);
+    static QVariantList pinnedBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home,
+                                        const QStringList &hidden, const QList<MountEntry> &mounts,
+                                        const QString &gvfsRoot);
+    void refreshPlaces(const QList<MountEntry> &mounts);
     void refreshDevices();
     // Every mount and its free space, read off the UI thread: reading them
     // asks each filesystem, and a network one (an NFS or SMB server that's
     // gone away) can take its time answering, or never answer.
     static QList<Mount> readMounts();
     void mountsRead();
-    void refreshPinned();
+    void refreshPinned(const QList<MountEntry> &mounts);
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;

@@ -2,6 +2,7 @@
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
+#include "mounter.h"
 
 #include <QCollator>
 #include <QDir>
@@ -12,13 +13,25 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QUrl>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QtConcurrent>
 #include <algorithm>
+#include <dirent.h>
 #include <memory>
+#include <optional>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// GIO's headers use `signals` as a struct member, which Qt defines as a
+// keyword.
+#undef signals
+#include <gio/gio.h>
+#include <gio/gunixmounts.h>
+#define signals Q_SIGNALS
 
 namespace {
 
@@ -31,8 +44,8 @@ bool inHome(const QString &path, const QString &home) {
 // Home (as refreshPlaces lists them), are already under Home.
 bool listedUnderHome(const QString &path, const QString &home, const QStringList &hidden) {
     const QString clean = QDir::cleanPath(home);
-    const QFileInfo info(path);
-    return path == clean || (inHome(path, home) && !info.isHidden() && !hidden.contains(info.fileName()));
+    const QString name = QFileInfo(path).fileName();
+    return path == clean || (inHome(path, home) && !name.startsWith(QLatin1Char('.')) && !hidden.contains(name));
 }
 
 // Home's folders read capitalized there, as the XDG ones are: go as Go,
@@ -64,25 +77,45 @@ FolioBookmark parseBookmarkLine(const QString &line) {
     return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
 }
 
-// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
-// retained for plugins, but only local folders can be shown as pins today.
-QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
-    QVariantList pinned;
-    QStringList seen;
-    for (const FolioBookmark &entry : bookmarks) {
-        if (entry.localPath.isEmpty())
-            continue;
-        // Home's visible folders are already under Home; Omarchy also seeds
-        // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
-            || !QFileInfo(entry.localPath).isDir())
-            continue;
-        seen << entry.localPath;
-        const QString label = entry.label.trimmed();
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
-                              {"path", entry.localPath}, {"icon", "folder"}};
+bool isUnder(const QString &path, const QString &root) {
+    if (root.isEmpty())
+        return false;
+    if (root == QLatin1String("/"))
+        return path.startsWith(QLatin1Char('/'));
+    return path == root || path.startsWith(root + QLatin1Char('/'));
+}
+
+// Network, FUSE, and autofs filesystems whose stat()/access() can stall the UI
+// thread or wake an idle automount. Local block FUSE mounts use "fuseblk".
+bool isUnprobedFsType(const QString &type) {
+    if (type.startsWith(QLatin1String("fuse.")) || type == QLatin1String("fuse"))
+        return true;
+    static const QStringList remoteTypes{
+        QStringLiteral("autofs"), QStringLiteral("cifs"), QStringLiteral("smb3"),
+        QStringLiteral("smbfs"), QStringLiteral("nfs"), QStringLiteral("nfs4"),
+        QStringLiteral("9p"), QStringLiteral("ceph"), QStringLiteral("afs"),
+        QStringLiteral("davfs"), QStringLiteral("glusterfs"), QStringLiteral("lustre"),
+        QStringLiteral("coda"), QStringLiteral("ncpfs"), QStringLiteral("sshfs"),
+    };
+    return remoteTypes.contains(type);
+}
+
+// Reads a symlink target without following it or probing its destination.
+std::optional<QString> readLinkTarget(const QString &path) {
+    const QByteArray encoded = QFile::encodeName(path);
+    QByteArray buf(256, Qt::Uninitialized);
+    while (true) {
+        const ssize_t n = ::readlink(encoded.constData(), buf.data(), size_t(buf.size()));
+        if (n < 0)
+            return std::nullopt;
+        if (n < buf.size()) {
+            buf.truncate(n);
+            return QFile::decodeName(buf);
+        }
+        if (buf.size() >= 65536)
+            return std::nullopt;
+        buf.resize(buf.size() * 2);
     }
-    return pinned;
 }
 
 // Whether `device` is a real block device (not loop, zram, or a USB bus node).
@@ -138,6 +171,186 @@ QString volumeKeyFor(const Disk::Volume &volume) {
 
 } // namespace
 
+QList<Places::MountEntry> Places::readMountEntries(const QString &tablePath) {
+    QList<MountEntry> entries;
+    auto append = [&](GUnixMountEntry *entry) {
+        if (!entry)
+            return;
+#if GLIB_CHECK_VERSION(2, 84, 0)
+        const char *path = g_unix_mount_entry_get_mount_path(entry);
+        const char *type = g_unix_mount_entry_get_fs_type(entry);
+#else
+        const char *path = g_unix_mount_get_mount_path(entry);
+        const char *type = g_unix_mount_get_fs_type(entry);
+#endif
+        if (path && *path && type && *type)
+            entries << MountEntry{QDir::cleanPath(QString::fromUtf8(path)), QString::fromUtf8(type)};
+    };
+    if (!tablePath.isEmpty()) {
+#if GLIB_CHECK_VERSION(2, 84, 0)
+        size_t count = 0;
+        GUnixMountEntry **raw = g_unix_mount_entries_get_from_file(QFile::encodeName(tablePath).constData(), nullptr, &count);
+        if (raw) {
+            for (size_t i = 0; i < count; ++i) {
+                append(raw[i]);
+                g_unix_mount_entry_free(raw[i]);
+            }
+            g_free(raw);
+        }
+#elif GLIB_CHECK_VERSION(2, 82, 0)
+        size_t count = 0;
+        GUnixMountEntry **raw = g_unix_mounts_get_from_file(QFile::encodeName(tablePath).constData(), nullptr, &count);
+        if (raw) {
+            for (size_t i = 0; i < count; ++i) {
+                append(raw[i]);
+                g_unix_mount_free(raw[i]);
+            }
+            g_free(raw);
+        }
+#else
+        Q_UNUSED(tablePath);
+#endif
+        return entries;
+    }
+#if GLIB_CHECK_VERSION(2, 84, 0)
+    GList *list = g_unix_mount_entries_get(nullptr);
+    for (GList *node = list; node; node = node->next)
+        append(static_cast<GUnixMountEntry *>(node->data));
+    g_list_free_full(list, +[](gpointer p) { g_unix_mount_entry_free(static_cast<GUnixMountEntry *>(p)); });
+#else
+    GList *list = g_unix_mounts_get(nullptr);
+    for (GList *node = list; node; node = node->next)
+        append(static_cast<GUnixMountEntry *>(node->data));
+    g_list_free_full(list, +[](gpointer p) { g_unix_mount_free(static_cast<GUnixMountEntry *>(p)); });
+#endif
+    return entries;
+}
+
+bool Places::isUnprobedPath(const QString &path, const QList<MountEntry> &mounts, const QString &gvfsRoot) {
+    const QString cleanGvfs = gvfsRoot.isEmpty() ? QString() : QDir::cleanPath(gvfsRoot);
+    auto isDirectlyUnprobed = [&](const QString &cleanPath) {
+        if (cleanPath.isEmpty())
+            return false;
+        if (!cleanGvfs.isEmpty() && isUnder(cleanPath, cleanGvfs))
+            return true;
+        // Deepest matching mount decides; when mounts stack on the same path,
+        // later entries cover earlier ones (e.g. local ext4 mounted over autofs).
+        qsizetype bestLength = -1;
+        bool unprobed = false;
+        for (const MountEntry &m : mounts) {
+            if (m.root.isEmpty() || !isUnder(cleanPath, m.root))
+                continue;
+            if (m.root.size() >= bestLength) {
+                bestLength = m.root.size();
+                unprobed = isUnprobedFsType(m.type);
+            }
+        }
+        return unprobed;
+    };
+
+    const QString clean = QDir::cleanPath(path);
+    if (clean.isEmpty() || !clean.startsWith(QLatin1Char('/')))
+        return false;
+    if (isDirectlyUnprobed(clean))
+        return true;
+
+    // Walk components from root, reading only symlinks on local filesystems.
+    // Never call readlink() or stat() on a path under an unprobed mount.
+    QStringList todo = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    std::reverse(todo.begin(), todo.end());
+    QString done;
+    int links = 0;
+    constexpr int maxLinks = 40;
+
+    while (!todo.isEmpty()) {
+        const QString part = todo.takeLast();
+        if (part == QLatin1String("."))
+            continue;
+        if (part == QLatin1String("..")) {
+            const qsizetype slash = done.lastIndexOf(QLatin1Char('/'));
+            done = slash > 0 ? done.left(slash) : QString();
+            continue;
+        }
+        const QString next = done + QLatin1Char('/') + part;
+        // Even a local mount beyond this point may require resolving a remote path.
+        if (isDirectlyUnprobed(next))
+            return true;
+        if (const auto target = readLinkTarget(next)) {
+            if (++links > maxLinks)
+                return false;
+            if (target->startsWith(QLatin1Char('/')))
+                done.clear();
+            const QStringList parts = target->split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            for (qsizetype i = parts.size() - 1; i >= 0; --i)
+                todo.append(parts.at(i));
+            continue;
+        }
+        done = next;
+    }
+    return isDirectlyUnprobed(done.isEmpty() ? QStringLiteral("/") : done);
+}
+
+QStringList Places::homeDirectoryNames(const QString &home, const QList<MountEntry> &mounts,
+                                       const QString &gvfsRoot) {
+    const QString cleanHome = QDir::cleanPath(home);
+    DIR *dir = ::opendir(QFile::encodeName(cleanHome).constData());
+    if (!dir)
+        return {};
+    const auto closeDir = qScopeGuard([dir] { ::closedir(dir); });
+    const int dfd = ::dirfd(dir);
+    const QString prefix = cleanHome == QLatin1String("/") ? cleanHome : cleanHome + QLatin1Char('/');
+
+    QStringList names;
+    while (dirent *ent = ::readdir(dir)) {
+        const char *raw = ent->d_name;
+        if (raw[0] == '.')
+            continue;
+        const QString name = QFile::decodeName(raw);
+        const unsigned char dtype = ent->d_type;
+        if (dtype == DT_DIR) {
+            // Trust d_type from the local home directory so a remote/FUSE/autofs
+            // mount directly under Home is never stat()ed on the UI thread.
+            names << name;
+            continue;
+        }
+        if (dtype != DT_LNK && dtype != DT_UNKNOWN)
+            continue;
+        if (isUnprobedPath(prefix + name, mounts, gvfsRoot)) {
+            names << name;
+            continue;
+        }
+        struct stat st{};
+        if (::fstatat(dfd, raw, &st, 0) == 0 && S_ISDIR(st.st_mode))
+            names << name;
+    }
+    return names;
+}
+
+// Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
+// retained for plugins, while local paths on known remote/FUSE/autofs mounts
+// stay navigable without probing them on the UI thread.
+QVariantList Places::pinnedBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home,
+                                     const QStringList &hidden, const QList<MountEntry> &mounts,
+                                     const QString &gvfsRoot) {
+    QVariantList pinned;
+    QStringList seen;
+    for (const FolioBookmark &entry : bookmarks) {
+        if (entry.localPath.isEmpty())
+            continue;
+        // Home's visible folders are already under Home; Omarchy also seeds
+        // a few of those as bookmarks for the file dialogs.
+        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath))
+            continue;
+        if (!isUnprobedPath(entry.localPath, mounts, gvfsRoot) && !QFileInfo(entry.localPath).isDir())
+            continue;
+        seen << entry.localPath;
+        const QString label = entry.label.trimmed();
+        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
+                              {"path", entry.localPath}, {"icon", "folder"}};
+    }
+    return pinned;
+}
+
 Places::Places(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home), m_realHome(home.isEmpty()) {
     // Drives get plugged in and folders come and go: a gentle poll keeps
@@ -154,8 +367,9 @@ void Places::refresh() {
     // Told only when a list changed: each time it's told, the sidebar
     // makes all its rows again, and the poll mostly finds nothing new.
     const QVariantList places = m_places, pinned = m_pinned, views = m_views;
-    refreshPlaces();
-    refreshPinned();
+    const QList<MountEntry> mounts = readMountEntries();
+    refreshPlaces(mounts);
+    refreshPinned(mounts);
     refreshDevices();
     if (m_places != places || m_pinned != pinned || m_views != views)
         emit changed();
@@ -174,7 +388,7 @@ QString Places::userDirectory(int location, const QString &fallback) const {
 // the way they appear in the home folder itself, so whatever someone keeps
 // at the top of their home (Work, omarchy, Dropbox) is one click away
 // without pinning it.
-void Places::refreshPlaces() {
+void Places::refreshPlaces(const QList<MountEntry> &mounts) {
     QVariantList places;
     auto add = [&](const QString &name, const QString &path, const QString &icon) {
         places << QVariantMap{{"name", name}, {"path", path}, {"icon", icon}};
@@ -188,7 +402,7 @@ void Places::refreshPlaces() {
         {userDirectory(QStandardPaths::MoviesLocation, "Videos"), "videos"},
     };
 
-    QStringList names = QDir(m_home).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort);
+    QStringList names = homeDirectoryNames(m_home, mounts, Mounter::root());
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -274,8 +488,9 @@ void Places::hideFromHome(const QString &path) {
         emit failed(tr("Couldn't save the hidden folders to %1.").arg(hiddenPath()));
         return;
     }
-    refreshPlaces();
-    refreshPinned();
+    const QList<MountEntry> mounts = readMountEntries();
+    refreshPlaces(mounts);
+    refreshPinned(mounts);
     emit changed();
 }
 
@@ -288,8 +503,9 @@ void Places::showInHome(const QString &path) {
         emit failed(tr("Couldn't save the hidden folders to %1.").arg(hiddenPath()));
         return;
     }
-    refreshPlaces();
-    refreshPinned();
+    const QList<MountEntry> mounts = readMountEntries();
+    refreshPlaces(mounts);
+    refreshPinned(mounts);
     emit changed();
 }
 
@@ -338,8 +554,9 @@ void Places::renamed(const QString &from, const QString &to) {
                 emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
         }
     }
-    refreshPlaces();
-    refreshPinned();
+    const QList<MountEntry> mounts = readMountEntries();
+    refreshPlaces(mounts);
+    refreshPinned(mounts);
     emit changed();
 }
 
@@ -418,7 +635,7 @@ bool Places::writeBookmarks(const QList<FolioBookmark> &bookmarks) {
     return file.commit();
 }
 
-void Places::refreshPinned() {
+void Places::refreshPinned(const QList<MountEntry> &mounts) {
     bool readable = false, imported = false;
     QList<FolioBookmark> bookmarks = readBookmarks(&readable, &imported);
     if (!readable)
@@ -443,7 +660,7 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    m_pinned = pinnedBookmarks(bookmarks, m_home, m_hidden, mounts, Mounter::root());
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -470,7 +687,7 @@ QString Places::pin(const QString &path) {
     bookmarks << FolioBookmark{QString::fromUtf8(QUrl::fromLocalFile(clean).toEncoded()), clean, {}};
     if (!writeBookmarks(bookmarks))
         return tr("Couldn't save the pin to %1.").arg(bookmarksPath());
-    refreshPinned();
+    refreshPinned(readMountEntries());
     emit changed();
     return {};
 }
@@ -493,16 +710,18 @@ void Places::unpin(const QString &path) {
         emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
         return;
     }
-    refreshPinned();
+    refreshPinned(readMountEntries());
     emit changed();
 }
 
 bool Places::movePin(const QString &path, const QString &destination) {
     const QString fromPath = QDir::cleanPath(path);
     const QString toPath = QDir::cleanPath(destination);
+    const QList<MountEntry> mounts = readMountEntries();
+    const QString gvfsRoot = Mounter::root();
     auto isPin = [&](const QString &candidate) {
         return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
+               && (isUnprobedPath(candidate, mounts, gvfsRoot) || QFileInfo(candidate).isDir());
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
@@ -548,7 +767,7 @@ bool Places::movePin(const QString &path, const QString &destination) {
         emit failed(tr("Couldn't save the pin order to %1.").arg(bookmarksPath()));
         return false;
     }
-    refreshPinned();
+    refreshPinned(mounts);
     emit changed();
     return true;
 }
