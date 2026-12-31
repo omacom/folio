@@ -1064,9 +1064,11 @@ FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatab
 }
 
 // What a search query asks for: a name containing some text, with one of
-// some extensions if it names them ("beach ext:jpg,png", "ext:pdf").
+// some extensions if it names them ("beach ext:jpg,png", "ext:pdf"). A space
+// also finds a dash or an underscore: "summer photos" is in summer-photos.
 struct SearchFilter {
     QString text;
+    bool spaced = false;
     QStringList extensions;
 
     explicit SearchFilter(const QString &query) {
@@ -1087,6 +1089,13 @@ struct SearchFilter {
             }
         }
         text = words.join(QLatin1Char(' ')).trimmed();
+        spaced = text.contains(QLatin1Char(' '));
+        if (spaced)
+            text = withSpaces(text);
+    }
+
+    static QString withSpaces(QString name) {
+        return name.replace(QLatin1Char('-'), QLatin1Char(' ')).replace(QLatin1Char('_'), QLatin1Char(' '));
     }
 
     bool matchesName(const QString &name, bool isDir) const {
@@ -1097,7 +1106,7 @@ struct SearchFilter {
             if (dot < 0 || !extensions.contains(name.mid(dot + 1).toLower()))
                 return false;
         }
-        return name.contains(text, Qt::CaseInsensitive);
+        return (spaced ? withSpaces(name) : name).contains(text, Qt::CaseInsensitive);
     }
 };
 
