@@ -257,6 +257,14 @@ Rectangle {
             onWidthChanged: revealEnd()
             LayoutMirroring.onEnabledChanged: revealEnd()
 
+            // Clicking the empty space beside the breadcrumbs opens the path for
+            // typing, just like Ctrl+L or clicking the current folder.
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.IBeamCursor
+                onClicked: bar.editPath()
+            }
+
             Row {
                 id: crumbs
                 // A Row isn't placed by its Flickable, so it's moved to the
