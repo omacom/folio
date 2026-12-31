@@ -30,6 +30,7 @@ public:
 signals:
     void targetChanged();
     void horizontalChanged();
+    void wheelScrolled();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

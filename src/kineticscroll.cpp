@@ -43,6 +43,7 @@ KineticScroll::KineticScroll(QObject *parent) : QObject(parent) {
         const qreal next = qBound(origin, raw, maxPos);
         m_lastAnimatedValue = next;
         m_target->setProperty(prop, next);
+        emit wheelScrolled();
         if (next != raw) {
             m_wheelTarget = next;
             m_wheelAnim.stop();
@@ -59,6 +60,8 @@ void KineticScroll::setTarget(QQuickItem *target) {
     if (m_target == target)
         return;
     stopWheelAnimation();
+    m_samples.clear();
+    m_coasting = false;
     if (m_target)
         m_target->removeEventFilter(this);
     m_target = target;

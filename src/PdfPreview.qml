@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Pdf
+import Folio 1.0
 import "Format.js" as Format
 
 // Every page, scrolling, fitted to a comfortable reading width. Loaded on
@@ -18,6 +19,8 @@ Item {
 
     property var activeSelection: null
     property int activeSelectionPage: -1
+    property var scrollTable: null
+    property var pageNavigator: null
     property bool fitted: false
     readonly property bool hasFitSize: width > 48 && height > 0
 
@@ -25,6 +28,9 @@ Item {
         const url = documentUrl
         if (url === loadedUrl && (viewLoader.item || url.length === 0))
             return
+        kineticScroll.target = null
+        scrollTable = null
+        pageNavigator = null
         viewLoader.sourceComponent = null
         loadedUrl = url
         fitted = false
@@ -32,6 +38,54 @@ Item {
         activeSelectionPage = -1
         if (url.length > 0)
             viewLoader.sourceComponent = pdfDocumentView
+    }
+    function attachKineticScroll() {
+        const table = innerTableView()
+        if (!table)
+            return
+        table.flickDeceleration = 1800
+        table.maximumFlickVelocity = 5000
+        scrollTable = table
+        pageNavigator = innerPageNavigator()
+        kineticScroll.target = table
+    }
+    function innerPageNavigator() {
+        if (!view)
+            return null
+        const objects = view.resources || []
+        for (let i = 0; i < objects.length; ++i) {
+            const child = objects[i]
+            if (child && typeof child.update === "function"
+                    && typeof child.jump === "function"
+                    && child.currentPage !== undefined)
+                return child
+        }
+        return null
+    }
+    // PdfMultiPageView only updates its PdfPageNavigator when its vertical
+    // ScrollBar deactivates, which leaves currentPage stale during KineticScroll
+    // wheel easing and offscreen/non-interactive scrollbar coasting.
+    function syncCurrentPage() {
+        const table = scrollTable
+        const nav = pageNavigator
+        if (!table || !nav || !view || !doc || doc.status !== PdfDocument.Ready)
+            return
+        if (nav.jumping || view.width <= 0 || view.height <= 0 || view.renderScale <= 0)
+            return
+        const cell = table.cellAtPos(view.width / 2, view.height / 2)
+        if (cell.y < 0 || cell.y === view.currentPage)
+            return
+        const currentItem = table.itemAtCell(cell)
+        const margin = table.jumpLocationMargin
+        const mx = margin ? margin.x : 0
+        const my = margin ? margin.y : 0
+        const currentLocation = currentItem
+            ? Qt.point((table.contentX - currentItem.x + mx) / view.renderScale,
+                       (table.contentY - currentItem.y + my) / view.renderScale)
+            : Qt.point(0, 0)
+        nav.update(cell.y, currentLocation, view.renderScale)
+        if (nav.previousPage !== undefined)
+            nav.previousPage = cell.y
     }
     function innerTableView() {
         function walk(item) {
@@ -70,6 +124,7 @@ Item {
     function onDocumentReady() {
         if (!view || !doc || doc.status !== PdfDocument.Ready)
             return
+        attachKineticScroll()
         if (!fitted)
             fit()
         trackSelections()
@@ -91,6 +146,8 @@ Item {
     function page(direction) {
         if (!view || !doc || doc.pageCount <= 0)
             return
+        if (scrollTable && scrollTable.flicking)
+            syncCurrentPage()
         view.goToPage(Math.max(0, Math.min(doc.pageCount - 1, view.currentPage + direction)))
     }
     function isVisibleInView(item) {
@@ -148,12 +205,30 @@ Item {
     onDocumentUrlChanged: if (componentReady) reloadDocument()
     onHasFitSizeChanged: if (hasFitSize && !fitted && doc && doc.status === PdfDocument.Ready) Qt.callLater(pdf.onDocumentReady)
 
+    KineticScroll {
+        id: kineticScroll
+        onWheelScrolled: pdf.syncCurrentPage()
+    }
+
+    Connections {
+        target: pdf.scrollTable
+        function onContentYChanged() {
+            if (pdf.scrollTable && pdf.scrollTable.flicking)
+                pdf.syncCurrentPage()
+        }
+        function onFlickingChanged() {
+            if (pdf.scrollTable && !pdf.scrollTable.flicking)
+                pdf.syncCurrentPage()
+        }
+    }
+
     // Recreating PdfDocument + PdfMultiPageView per document avoids Qt 6 keeping
     // the previous document's maxPageWidth and TableView scroll/layout state.
     Loader {
         id: viewLoader
         anchors.fill: parent
         onLoaded: {
+            pdf.attachKineticScroll()
             if (pdf.doc && pdf.doc.status === PdfDocument.Ready)
                 pdf.onDocumentReady()
             else
