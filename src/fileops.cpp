@@ -1362,7 +1362,7 @@ void FileOps::startTransfer(const QStringList &paths, const QString &folder, Mod
             else if (job.cancelled)
                 sayStopped(job);
             if (!result.made.isEmpty())
-                emit done(folder, result.made.first());
+                emit done(folder, result.made);
         },
         Lane::Files, transferPaths(paths, folder));
 }
@@ -1510,7 +1510,7 @@ void FileOps::compress(const QStringList &selected) {
                 emit notice(tr("Stopped compressing; no archive was made."));
             } else if (!result.made.isEmpty()) {
                 remember({Compressing, result.made.first(), 1, result.steps});
-                emit done(folder, result.made.first());
+                emit done(folder, result.made);
             }
         },
         Lane::Files, paths);
@@ -1786,7 +1786,7 @@ void FileOps::extract(const QStringList &archives) {
                             emit notice(count == 1 ? tr("Stopped extracting %1; only part of it was extracted.").arg(name)
                                                    : tr("Stopped extracting; only part was extracted."));
                         if (!result.made.isEmpty())
-                            emit done(result.made.first(), result.made.last());
+                            emit done(result.made.first(), {result.made.last()});
                     });
             };
             if (clashing.isEmpty()) {
@@ -2207,7 +2207,7 @@ QString FileOps::rename(const QString &path, const QString &name) {
                                   : tr("Couldn't rename %1.").arg(info.fileName());
     remember({Renaming, info.fileName(), 1, {identified({false, destination, path})}});
     emit renamed(path, destination);
-    emit done(info.absolutePath(), clean);
+    emit done(info.absolutePath(), {clean});
     return {};
 }
 
@@ -2237,7 +2237,7 @@ QString FileOps::createFolder(const QString &folder, const QString &name) {
         return taken(destination) ? tr("%1 already exists here.").arg(clean)
                                   : tr("Couldn't create a folder here.");
     remember({MakingFolder, clean, 1, {identified({true, destination, {}})}});
-    emit done(folder, clean);
+    emit done(folder, {clean});
     return {};
 }
 
@@ -2522,13 +2522,20 @@ void FileOps::step(bool undoing) {
                 for (const Step &step : result.steps.mid(result.left))
                     if (!step.trash && !step.folder)
                         emit renamed(step.other, step.path);
-            // What's back in a folder is selected there, as after a paste.
+            // What's back in a folder is selected there, as after a paste:
+            // the first one's folder, when they went back to several.
+            QString folder;
+            QStringList names;
             for (const Step &step : result.steps.mid(result.left))
                 if (!step.folder && (!step.trash || step.other.isEmpty())) {
                     const QFileInfo item(step.path);
-                    emit done(item.absolutePath(), item.fileName());
-                    break;
+                    if (names.isEmpty())
+                        folder = item.absolutePath();
+                    if (item.absolutePath() == folder)
+                        names << item.fileName();
                 }
+            if (!names.isEmpty())
+                emit done(folder, names);
         },
         Lane::History);
 }

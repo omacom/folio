@@ -107,9 +107,9 @@ public:
     // Good news that needs no answer ("Link copied"): shown for a few
     // seconds in the accent, unlike problems, which wait to be dismissed.
     Q_INVOKABLE void showNotice(const QString &notice);
-    // Selects `name` the next time the folder loads (after file work).
-    Q_INVOKABLE void expectSelection(const QString &name) {
-        m_pendingSelection = name;
+    // Selects `names` the next time the folder loads (after file work).
+    Q_INVOKABLE void expectSelection(const QStringList &names) {
+        m_pendingSelection = names;
         m_arrival = Arrival::Picked;
     }
     QVariantMap details() const;
@@ -128,6 +128,9 @@ public:
     // The item to select once the folder has loaded (where we came from, or
     // what "Show in folder" asked for); empty means the first item.
     Q_INVOKABLE QString takeSelection();
+    // Every item to select then, when file work made several; asked before
+    // takeSelection, which lets go of them.
+    Q_INVOKABLE QStringList pendingSelection() const { return m_pendingSelection; }
     // Whether that item is the folder just left, going up or back, rather
     // than one picked to be shown.
     Q_INVOKABLE bool leftBehind() const { return m_arrival == Arrival::LeftBehind; }
@@ -237,7 +240,7 @@ private:
     QString m_notice;
     QTimer m_noticeTimer;
     QString m_busy;
-    QString m_pendingSelection;
+    QStringList m_pendingSelection;
     Arrival m_arrival = Arrival::First;
     static QString s_settingsFile;
     int m_sortsRevision = 0;

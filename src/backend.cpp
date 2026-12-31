@@ -356,7 +356,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
         m_index = m_history.size() - 1;
         emit historyChanged();
     }
-    m_pendingSelection = selection;
+    m_pendingSelection = selection.isEmpty() ? QStringList() : QStringList{selection};
     m_arrival = arrival;
     const bool wasNavigating = m_navigating;
     if (!wasNavigating) {
@@ -636,7 +636,7 @@ void Backend::clearRecents() {
 }
 
 QString Backend::takeSelection() {
-    const QString name = m_pendingSelection;
+    const QString name = m_pendingSelection.value(0);
     m_pendingSelection.clear();
     m_arrival = Arrival::First;
     return name;
@@ -1047,7 +1047,7 @@ void Backend::showItem(const QString &path) {
             m_arrival = Arrival::First;
             emit selectRequested(name);
         } else {
-            m_pendingSelection = name;
+            m_pendingSelection = {name};
             m_arrival = Arrival::Picked;
             if (!m_folder.loading())
                 m_folder.reload();

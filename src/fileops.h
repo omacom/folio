@@ -358,8 +358,8 @@ signals:
     void releasing(const QString &root);
     // Drives were formatted, mounted or ejected.
     void drivesChanged();
-    // Work finished in `folder`, which now holds `name` (to select it).
-    void done(const QString &folder, const QString &name);
+    // Work finished in `folder`, which now holds `names` (to select them).
+    void done(const QString &folder, const QStringList &names);
     // An item renamed from `from` to `to`, by Rename or by undoing or
     // redoing one, for the sidebar's pins and hidden folders to follow.
     void renamed(const QString &from, const QString &to);

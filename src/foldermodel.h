@@ -146,7 +146,7 @@ public:
     // folder closes them all.
     bool expandable() const;
     Q_INVOKABLE void setExpanded(int row, bool expanded);
-    bool isExpanded(int row) const;
+    Q_INVOKABLE bool isExpanded(int row) const;
     Q_INVOKABLE void collapseAll();
     // The row of the folder `row` is listed under, or -1 at the top.
     Q_INVOKABLE int parentRow(int row) const;
