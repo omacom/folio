@@ -533,6 +533,17 @@ void Backend::arrive(const QString &folder) {
         showItem(target.filePath());
 }
 
+QString Backend::deviceAddress(const QString &text) {
+    const QString raw = text.trimmed();
+    if (!raw.startsWith("mtp://", Qt::CaseInsensitive) || raw.size() == 6)
+        return {};
+    QString address = QStringLiteral("mtp") + raw.mid(3);
+    if (!address.endsWith('/'))
+        address += '/';
+    // "mtp:///storage" names no device.
+    return QUrl(address).host().isEmpty() ? QString() : address;
+}
+
 QString Backend::serverAddress(const QString &text, QString *problem) {
     if (problem)
         problem->clear();
@@ -938,6 +949,13 @@ QString Backend::expandTyped(const QString &text, const QString &home, const QSt
 }
 
 bool Backend::goTyped(const QString &text) {
+    // A phone or camera is mounted through GVfs too, but its address is kept
+    // as typed: its host is the device's serial, which is case-sensitive.
+    if (const QString device = deviceAddress(text); !device.isEmpty()) {
+        if (!m_mounter.busy())
+            mount(device, QUrl(device).host(), false);
+        return true;
+    }
     // A server is mounted through GVfs, which also says where on the mount
     // the address's path is (a WebDAV address's path can be part of the
     // mount itself), and connecting goes there.
