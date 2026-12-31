@@ -728,6 +728,109 @@ private slots:
         QCOMPARE(Mounter::folderFor("smb://nas/share"), QString());
     }
 
+    void sidebarOpensTheSystemDriveFromAboveHome()
+    {
+        QTemporaryDir home;
+        QVERIFY(QDir(home.path()).mkpath("Documents"));
+        Places places(home.path());
+        QCOMPARE(places.system().value("path").toString(), QString("/"));
+        // Its free space is read with the drives', off the window's thread,
+        // and stays unsaid on a read-only root.
+        const QStorageInfo root = QStorageInfo::root();
+        if (root.isValid() && root.isReady() && !root.isReadOnly())
+            QTRY_VERIFY(places.system().value("free").toLongLong() >= 0);
+        // Never one of the drives below.
+        for (const QVariant &drive : places.devices())
+            QVERIFY(drive.toMap().value("path").toString() != "/");
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 650; height: 480; visible: true
+                Sidebar { id: sidebar; objectName: "sidebar"; width: 190; height: 480 }
+                function rowNamed(name) {
+                    const stack = [sidebar]
+                    while (stack.length > 0) {
+                        const item = stack.pop()
+                        if (item.text === name && item.clicked)
+                            return item
+                        stack.push(...item.children)
+                    }
+                    return null
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/SidebarSystemTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        auto *quickWindow = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(QTest::qWaitForWindowExposed(quickWindow));
+        auto *sidebar = window->findChild<QQuickItem *>("sidebar");
+        auto *system = window->findChild<QQuickItem *>("systemRow");
+        QVERIFY(sidebar && system);
+        auto rowNamed = [&](const QString &name) {
+            QVariant result;
+            QMetaObject::invokeMethod(window.get(), "rowNamed", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
+            return result.value<QQuickItem *>();
+        };
+        QTRY_VERIFY(rowNamed("Documents"));
+
+        // At the top, above Home and its folders, however many those are.
+        QCOMPARE(system->property("text").toString(), QString("System"));
+        QVERIFY(system->mapToScene(QPointF()).y() < rowNamed("Documents")->mapToScene(QPointF()).y());
+        if (places.system().value("free").toLongLong() >= 0)
+            QTRY_VERIFY(system->property("detail").toString().endsWith("free"));
+
+        // A click goes to the root, and the row is lit there.
+        QVERIFY(!system->property("active").toBool());
+        QTest::mouseClick(quickWindow, Qt::LeftButton, Qt::NoModifier,
+                          system->mapToScene(QPointF(50, system->height() / 2)).toPoint());
+        QTRY_COMPARE(backend.path(), QString("/"));
+        QTRY_VERIFY(system->property("active").toBool());
+
+        // The keyboard starts on it at the root; Home's label follows, and
+        // goes home, then Home's folders.
+        auto *homeLabel = window->findChild<QQuickItem *>("homeLabel");
+        QVERIFY(homeLabel);
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), 0);
+        // A key pressed on it, as anything keyed has been: Up, at the top,
+        // stays there.
+        QTest::keyClick(quickWindow, Qt::Key_Up);
+        QCOMPARE(sidebar->property("cursor").toInt(), 0);
+        QVERIFY(system->property("keyed").toBool());
+        QTest::keyClick(quickWindow, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeLabelAt").toInt());
+        QVERIFY(homeLabel->property("keyed").toBool());
+        QVERIFY(!system->property("keyed").toBool());
+        QTest::keyClick(quickWindow, Qt::Key_Return);
+        QTRY_COMPARE(backend.path(), home.path());
+
+        // At home, the keyboard starts on Home's label.
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeLabelAt").toInt());
+        QTest::keyClick(quickWindow, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("homeAt").toInt());
+        QTest::keyClick(quickWindow, Qt::Key_Return);
+        QTRY_COMPARE(backend.path(), places.places().first().toMap().value("path").toString());
+    }
+
     void sidebarReordersPinsWithMouseAndKeyboard()
     {
         QTemporaryDir home;
@@ -821,7 +924,7 @@ private slots:
 
         // Vertical pin drags still work when the sidebar is scrollable, and
         // drops inside the sidebar's horizontal margin still hit the pin.
-        root->setProperty("sidebarHeight", 220);
+        root->setProperty("sidebarHeight", 260);
         QTRY_VERIFY(flick->property("contentHeight").toReal() > flick->height());
         QTRY_VERIFY(position("First").y() < position("Third").y());
         const QPoint thirdMargin(4, position("Third").y());
@@ -889,6 +992,7 @@ private slots:
                 property var places: []
                 property var pinned: []
                 property var views: []
+                property var system: ({ path: "/", icon: "drive", free: -1 })
                 property var devices: []
                 signal failed(string message)
                 signal mounted(string volume, string root, string identity, string volumeKey)
@@ -1035,7 +1139,8 @@ private slots:
             // 1. Open PlaceMenu (Home & Pinned) and DriveMenu via keyboard (Alt+Return);
             //    verify neither reparents onto the Repeater delegate and both stay in bounds.
             QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
-            sidebar->setProperty("cursor", 0);
+            // The first of Home's folders, under the system's drive.
+            sidebar->setProperty("cursor", sidebar->property("homeAt").toInt());
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
             QTRY_VERIFY(placeLoader->property("active").toBool());
             QPointer<QObject> placeMenu = placeLoader->property("item").value<QObject *>();
@@ -1081,7 +1186,7 @@ private slots:
             QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
 
             // 3. Re-open both menus on the rebuilt rows via keyboard and right-click.
-            sidebar->setProperty("cursor", 0);
+            sidebar->setProperty("cursor", sidebar->property("homeAt").toInt());
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
             QTRY_VERIFY(placeMenu->property("visible").toBool());
             QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
@@ -2488,6 +2593,7 @@ private slots:
                         property var places: [{ name: "Docs", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: []
+                        property var system: ({ path: "/", icon: "drive", free: -1 })
                         property var devices: []
                         function unpin(p) {}
                         function hideFromHome(p) {}
@@ -2518,7 +2624,7 @@ private slots:
             auto *sidebar = sideWin->findChild<QQuickItem *>("sidebar");
             QVERIFY(sidebar);
             QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
-            sidebar->setProperty("cursor", 0);
+            sidebar->setProperty("cursor", sidebar->property("homeAt").toInt());
 
             // Shift is still physically held when Shift+F10 opens PlaceMenu.
             sideWin->setProperty("shiftDown", true);
@@ -2635,6 +2741,7 @@ private slots:
                         property var places: [{ name: "Documents", path: win.docsPath, icon: "folder" }]
                         property var pinned: []
                         property var views: [{ name: "Trash", path: "trash:", icon: "trash" }]
+                        property var system: ({ path: "/", icon: "drive", free: -1 })
                         property var devices: []
                         function mount(volume, identity, volumeKey) {}
                     }
@@ -2791,6 +2898,7 @@ private slots:
                     { path: "recent:", icon: "recent" },
                     { path: "/tmp/trash", icon: "trash" }
                 ]
+                property var system: ({ path: "/", icon: "drive", free: -1 })
                 property var devices: []
                 signal failed(string message)
                 signal mounted(string volume, string root, string identity, string volumeKey)
@@ -3542,6 +3650,7 @@ private slots:
                     ]
                     property var pinned: []
                     property var views: []
+                    property var system: ({ path: "/", icon: "drive", free: -1 })
                     property var devices: [
                         { name: "USB Drive", path: "/run/media/me/USB", icon: "drive", release: "eject", free: 2 * 1024 * 1024 * 1024, identity: "usb-1" },
                         { name: "Backup", path: "", icon: "drive", release: "", free: -1, identity: "disk-1", volume: "/org/freedesktop/UDisks2/block_devices/sda1" }
