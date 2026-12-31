@@ -13,6 +13,7 @@ import QtQuick
 FolioMenu {
     id: fileMenu
     trackShift: true
+    allowCtrlShiftNavigation: true
 
     // What was clicked ({path, name, isDir}), or null for empty space.
     property var target: null
@@ -82,7 +83,10 @@ FolioMenu {
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
         syncShift(ignoreInitialShift)
         // Not in the trash, where the menu is about getting things back.
-        actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
+        // Snapshot path/MIME-matching actions once per open; modifier changes
+        // filter this snapshot live without re-running MIME detection.
+        actionSnapshot = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
+        actions = actionSnapshot.filter(actionMatchesModifiers)
         // Empty space among a plugin's items has nothing to offer.
         if (!forItem && !forFiles)
             return
@@ -90,10 +94,15 @@ FolioMenu {
         burnTargets = canBurn ? fileOps.burnTargets(target.path) : []
         canRun = forItem && forFiles && !trashView && fileOps.canSetExecutable(paths)
         runs = canRun && fileOps.executable(paths)
-        // Submenus (Open With, Share, Burn) show only when they apply.
-        // Menu makes their entries itself, so they're set here rather than
-        // bound where they're declared. A plugin's own submenus are made
-        // only when they apply, so they always show.
+        syncSubMenus()
+        openAt(near, at)
+    }
+
+    // Submenus (Open With, Share, Burn) show only when they apply.
+    // Menu makes their entries itself, so they're set here rather than
+    // bound where they're declared. A plugin's own submenus are made
+    // only when they apply, so they always show.
+    function syncSubMenus() {
         for (let i = 0; i < count; ++i) {
             const entry = itemAt(i)
             if (entry && entry.subMenu)
@@ -101,7 +110,22 @@ FolioMenu {
                             : entry.subMenu === burnMenu ? canBurn
                             : entry.subMenu === openWithMenu ? canOpenWith : true
         }
-        openAt(near, at)
+        if (!canShare && shareMenu.visible)
+            shareMenu.close()
+    }
+
+    function syncShareMenu() {
+        for (let i = 0; i < count; ++i) {
+            const entry = itemAt(i)
+            if (entry && entry.subMenu === shareMenu) {
+                entry.shown = canShare
+                if (!canShare && currentIndex === i)
+                    currentIndex = -1
+                break
+            }
+        }
+        if (!canShare && shareMenu.visible)
+            shareMenu.close()
     }
 
     // Names the change it undoes ("Undo Rename"), whichever window made it.
@@ -262,8 +286,47 @@ FolioMenu {
     // own actions here, and under Share (a Dropbox link, Taildrop,
     // LocalSend). Each comes plain entries first, then submenus of a
     // plugin's items. With nothing to share, there's no Share.
+    property var actionSnapshot: []
     property var actions: []
     readonly property bool canShare: actions.some(action => action.menu === "share")
+    onCanShareChanged: syncShareMenu()
+
+    function modifierMask(modifiers) {
+        if (!modifiers || modifiers.length === 0)
+            return 0
+        let mask = 0
+        for (let i = 0; i < modifiers.length; ++i) {
+            if (modifiers[i] === "shift")
+                mask |= Qt.ShiftModifier
+            else if (modifiers[i] === "ctrl")
+                mask |= Qt.ControlModifier
+            else
+                return -1
+        }
+        return mask
+    }
+
+    function actionMatchesModifiers(action) {
+        const required = modifierMask(action.modifiers)
+        return required === 0 || (required > 0 && heldModifiers === required)
+    }
+
+    function sameActions(a, b) {
+        if (a.length !== b.length)
+            return false
+        for (let i = 0; i < a.length; ++i)
+            if (a[i] !== b[i])
+                return false
+        return true
+    }
+
+    onHeldModifiersChanged: {
+        if (!visible)
+            return
+        const next = actionSnapshot.filter(actionMatchesModifiers)
+        if (!sameActions(actions, next))
+            actions = next
+    }
     // Menu's entries are numbered; plugins' actions go after Burn's.
     function afterBurn() {
         for (let i = 0; i < count; ++i)
@@ -275,6 +338,7 @@ FolioMenu {
         id: targetsMenu
         required property var modelData
         title: modelData.label
+        allowCtrlShiftNavigation: true
         Repeater {
             model: targetsMenu.modelData.targets
             FolioMenuItem {
@@ -300,7 +364,11 @@ FolioMenu {
         delegate: ActionSubMenu { }
         // Submenus go after the plain entries, whichever are made first.
         onObjectAdded: (index, object) => fileMenu.insertMenu(fileMenu.afterBurn() + mainActions.count + index, object)
-        onObjectRemoved: (index, object) => fileMenu.removeMenu(object)
+        onObjectRemoved: (index, object) => {
+            if (object.visible)
+                object.close()
+            fileMenu.removeMenu(object)
+        }
     }
 
     // The entries are made only while they apply, rather than hidden:
@@ -309,20 +377,29 @@ FolioMenu {
     FolioMenu {
         id: shareMenu
         title: qsTr("Share")
-        Repeater {
+        allowCtrlShiftNavigation: true
+        Instantiator {
+            id: shareActions
             model: fileMenu.actions.filter(action => action.menu === "share" && !action.targets)
-            FolioMenuItem {
+            delegate: FolioMenuItem {
                 required property var modelData
                 text: modelData.label
                 onTriggered: backend.perform(modelData.plugin, modelData.id, fileMenu.paths)
             }
+            onObjectAdded: (index, object) => shareMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => shareMenu.removeItem(object)
         }
-    }
-    Instantiator {
-        model: fileMenu.actions.filter(action => action.menu === "share" && !!action.targets)
-        delegate: ActionSubMenu { }
-        onObjectAdded: (index, object) => shareMenu.addMenu(object)
-        onObjectRemoved: (index, object) => shareMenu.removeMenu(object)
+        Instantiator {
+            model: fileMenu.actions.filter(action => action.menu === "share" && !!action.targets)
+            delegate: ActionSubMenu { }
+            // Submenus go after the plain entries, whichever are made first.
+            onObjectAdded: (index, object) => shareMenu.insertMenu(shareActions.count + index, object)
+            onObjectRemoved: (index, object) => {
+                if (object.visible)
+                    object.close()
+                shareMenu.removeMenu(object)
+            }
+        }
     }
     // On empty space, only where the folder shown is one to work in.
     FolioMenuItem {

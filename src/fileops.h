@@ -108,8 +108,10 @@ public:
     // The clipboard holds files the way GNOME and KDE apps expect
     // (x-special/gnome-copied-files plus text/uri-list), and their paths as
     // plain text, so pasting into a terminal or editor gives the path.
-    // Whether Shift is held right now, for menus that change with it.
+    // Whether Shift is held right now, and which modifier keys are held, for
+    // menus that change with them.
     Q_INVOKABLE static bool shiftHeld();
+    Q_INVOKABLE static int heldModifiers();
     Q_INVOKABLE void copy(const QStringList &paths);
     Q_INVOKABLE void cut(const QStringList &paths);
     Q_INVOKABLE void yank(const QStringList &paths);

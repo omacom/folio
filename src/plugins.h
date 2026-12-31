@@ -51,7 +51,7 @@ public:
             QString id, name;
         };
         QString id, label, busy;
-        QStringList command, under, types;
+        QStringList command, under, types, modifiers;
         QList<Target> targets;
         bool share = false, toItems = false, files = false, single = false, detach = false;
     };
@@ -125,8 +125,8 @@ public:
 
     // The actions that apply to these paths: plain entries first, then
     // submenus, each in plugin id order. Each is {plugin, id, label, menu},
-    // `menu` being "main" or "share", and a submenu has `targets`:
-    // [{id, name}...].
+    // `menu` being "main" or "share", with optional `modifiers` (["shift"]
+    // or ["ctrl", "shift"]), and a submenu has `targets`: [{id, name}...].
     Q_INVOKABLE QVariantList actionsFor(const QStringList &paths) const;
     // Runs an action on the paths (sent to the item `target` for a
     // submenu), then hands `done` what it asks for. Returns what the status

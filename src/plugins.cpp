@@ -291,6 +291,25 @@ std::optional<Plugins::Manifest> Plugins::parseManifest(const QByteArray &json, 
         action.command = *command;
         action.under = *under;
         action.types = *types;
+        if (entry.contains("modifiers")) {
+            const auto modifiers = stringList(entry.value("modifiers"));
+            if (!modifiers || modifiers->isEmpty())
+                return fail("an action's modifiers are [\"shift\"] or [\"ctrl\", \"shift\"]");
+            bool ctrl = false, shift = false;
+            for (const QString &mod : *modifiers) {
+                if (mod == "ctrl" && !ctrl)
+                    ctrl = true;
+                else if (mod == "shift" && !shift)
+                    shift = true;
+                else
+                    return fail("an action's modifiers are [\"shift\"] or [\"ctrl\", \"shift\"]");
+            }
+            if (!shift)
+                return fail("an action's modifiers are [\"shift\"] or [\"ctrl\", \"shift\"]");
+            if (ctrl)
+                action.modifiers << QStringLiteral("ctrl");
+            action.modifiers << QStringLiteral("shift");
+        }
         action.toItems = entry.value("to").toString() == "items";
         if (entry.contains("targets")) {
             if (action.toItems)
@@ -801,6 +820,8 @@ QVariantList Plugins::actionsFor(const QStringList &paths) const {
                 continue;
             QVariantMap shown{{"plugin", m.id}, {"id", entry.id}, {"label", text(m, entry.label)},
                               {"menu", entry.share ? "share" : "main"}};
+            if (!entry.modifiers.isEmpty())
+                shown.insert("modifiers", entry.modifiers);
             if (!entry.toItems && entry.targets.isEmpty()) {
                 plain << shown;
                 continue;

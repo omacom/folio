@@ -22,10 +22,16 @@ Menu {
         hoverAnchor = Qt.point(-1, -1)
     }
 
+    // Allow exact Ctrl+Shift Up/Down stepping in menus that reveal entries
+    // while Ctrl+Shift is held (FileMenu, Share, and plugin target submenus).
+    property bool allowCtrlShiftNavigation: false
+
     // Move highlight up or down, wrapping around at the top and bottom and
     // skipping hidden, disabled, and separator entries.
     function step(event, delta) {
-        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) {
+        const mods = event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+        const ctrlShift = allowCtrlShiftNavigation && mods === (Qt.ControlModifier | Qt.ShiftModifier)
+        if (!ctrlShift && (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
             event.accepted = true
             return
         }
@@ -119,34 +125,46 @@ Menu {
         }
     }
 
-    // Opt-in Shift polling for menus with a Shift-modified action (Trash →
-    // Delete…). Shift can go down or up anywhere while the menu's open, so
-    // it's checked a few times a second rather than through key events. When
-    // opened via Shift+F10, ignore the Shift key that opened the menu until
-    // it is released and pressed again.
+    // Opt-in modifier polling for menus with modifier-dependent entries
+    // (Trash → Delete…, plugin actions with modifiers). Keys can go down or
+    // up anywhere while the menu's open, so they're checked a few times a
+    // second rather than through key events. When opened via Shift+F10,
+    // ignore the Shift key that opened the menu until it is released and
+    // pressed again.
     property bool trackShift: false
+    property int heldModifiers: Qt.NoModifier
     property bool shifted: false
     property bool waitingForShiftRelease: false
 
+    function readModifiers() {
+        const mask = Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+        if (typeof fileOps.heldModifiers === "function")
+            return fileOps.heldModifiers() & mask
+        return fileOps.shiftHeld() ? Qt.ShiftModifier : Qt.NoModifier
+    }
+
+    function applyModifiers(mods) {
+        const shiftDown = (mods & Qt.ShiftModifier) !== 0
+        if (waitingForShiftRelease) {
+            if (!shiftDown)
+                waitingForShiftRelease = false
+            else
+                mods &= ~Qt.ShiftModifier
+        }
+        heldModifiers = mods
+        shifted = (mods & Qt.ShiftModifier) !== 0
+    }
+
     function syncShift(ignoreInitial) {
-        const down = fileOps.shiftHeld()
-        waitingForShiftRelease = ignoreInitial === true && down
-        shifted = !waitingForShiftRelease && down
+        const mods = readModifiers()
+        waitingForShiftRelease = ignoreInitial === true && (mods & Qt.ShiftModifier) !== 0
+        applyModifiers(mods)
     }
 
     Timer {
         interval: 50
         repeat: true
         running: menu.trackShift && menu.visible
-        onTriggered: {
-            const down = fileOps.shiftHeld()
-            if (menu.waitingForShiftRelease) {
-                if (!down)
-                    menu.waitingForShiftRelease = false
-                menu.shifted = false
-            } else {
-                menu.shifted = down
-            }
-        }
+        onTriggered: menu.applyModifiers(menu.readModifiers())
     }
 }
