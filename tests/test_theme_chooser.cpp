@@ -3,6 +3,7 @@
 #include <QDBusConnection>
 #include <QDBusMetaType>
 #include <QDBusServer>
+#include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QImage>
 #include <QJsonArray>
@@ -1403,6 +1404,44 @@ private slots:
                      qPrintable(QString("openBtn w=%1 imp=%2 detailsW=%3")
                                     .arg(openBtnLabel->width()).arg(openBtnLabel->implicitWidth())
                                     .arg(detailsItem()->width())));
+    }
+
+    void previewDrawsTheTypeIconOfAFileWithNoViewer()
+    {
+        // `folio preview` is a process of its own, with image providers of its
+        // own. A package has no viewer, so its window draws the type icon,
+        // which the fileicon provider makes: without that provider Qt reports
+        // it invalid and the icon is blank.
+        const QString folio = QCoreApplication::applicationDirPath() + "/folio";
+        QVERIFY2(QFileInfo::exists(folio), qPrintable("missing binary: " + folio));
+        QTemporaryDir dir;
+        write(dir.filePath("demo.deb"), "!<arch>\n");
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.insert("QT_QPA_PLATFORMTHEME", "generic");
+        env.insert("QT_FORCE_STDERR_LOGGING", "1");
+        // Nothing the window makes goes into the real thumbnail cache.
+        env.insert("XDG_CACHE_HOME", dir.filePath("cache"));
+        proc.setProcessEnvironment(env);
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(folio, {"preview", dir.filePath("demo.deb")});
+        QVERIFY2(proc.waitForStarted(5000), qPrintable(proc.errorString()));
+
+        // The window asks for its icon as it opens, so a few seconds is ample;
+        // a window still running at the end is the passing case.
+        QByteArray output;
+        QElapsedTimer waited;
+        waited.start();
+        while (waited.elapsed() < 4000 && proc.state() == QProcess::Running && !output.contains("fileicon")) {
+            proc.waitForReadyRead(200);
+            output += proc.readAll();
+        }
+        proc.kill();
+        proc.waitForFinished(3000);
+        output += proc.readAll();
+        QVERIFY2(!output.contains("image://fileicon"), output.constData());
     }
 
     void cliHelpAndFlags()
