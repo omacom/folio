@@ -149,8 +149,9 @@ Rectangle {
     // Rows taken away under the keyboard leave it on the last one.
     onRowsChanged: cursor = Math.max(0, Math.min(cursor, rows.length - 1))
 
-    // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned, or
-    // Recents opens its menu beside it; the files' menu stands aside for it.
+    // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned,
+    // Recents or Trash opens its menu beside it; the files' menu stands aside
+    // for it.
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
@@ -159,13 +160,14 @@ Rectangle {
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
+    readonly property bool keyedViewMenu: keyedView !== null
+                                          && (keyedView.modelData.icon === "recent" || keyedView.modelData.icon === "trash")
     function menuKey(event) {
         return ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier))
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
-        (keyedDrive !== null || keyedPlace !== null ||
-         (keyedView !== null && keyedView.modelData.icon === "recent"))
+        (keyedDrive !== null || keyedPlace !== null || keyedViewMenu)
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
@@ -186,6 +188,8 @@ Rectangle {
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
             showRecentMenu(keyedView)
+        else if (keyedView && keyedView.modelData.icon === "trash")
+            showTrashMenu(keyedView)
         else
             return false
         return true
@@ -193,6 +197,10 @@ Rectangle {
     function showRecentMenu(near, at) {
         recentMenuLoader.active = true
         recentMenuLoader.item.show(near, at)
+    }
+    function showTrashMenu(near, at) {
+        trashMenuLoader.active = true
+        trashMenuLoader.item.show(near, at)
     }
 
     Loader {
@@ -242,6 +250,17 @@ Rectangle {
     Connections {
         target: recentMenuLoader.item
         function onClearRequested() { sidebar.target.clearRecents() }
+    }
+
+    Loader {
+        id: trashMenuLoader
+        active: false
+        visible: false
+        source: "TrashMenu.qml"
+    }
+    Connections {
+        target: trashMenuLoader.item
+        function onEmptyTrashRequested() { if (sidebar.pane) sidebar.pane.emptyTrash() }
     }
 
     Loader {
@@ -620,8 +639,9 @@ Rectangle {
                     onClicked: sidebar.go(modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        enabled: viewRow.modelData.icon === "recent"
-                        onTapped: (point) => sidebar.showRecentMenu(null, point.scenePosition)
+                        onTapped: (point) => viewRow.modelData.icon === "trash"
+                            ? sidebar.showTrashMenu(null, point.scenePosition)
+                            : sidebar.showRecentMenu(null, point.scenePosition)
                     }
                 }
             }
