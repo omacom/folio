@@ -204,6 +204,11 @@ Rectangle {
     Connections {
         target: placeMenuLoader.item
         function onRenameRequested(path) { if (sidebar.pane) sidebar.pane.renameFolder(path) }
+        function onNewTabRequested(path) {
+            const host = sidebar.pane ? sidebar.pane.host : null
+            if (host && host.newTab)
+                host.newTab(host.sideOf(sidebar.pane), path, sidebar.pane)
+        }
         function onDeleteRequested(path) { if (sidebar.pane) sidebar.pane.confirmDelete([path]) }
         function onTrashRequested(path) { sidebar.targetFileOps.trash([path]) }
         function onMovePinRequested(path, destination) { sidebar.movePin(path, destination) }

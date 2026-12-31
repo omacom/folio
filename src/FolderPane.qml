@@ -42,18 +42,23 @@ FocusScope {
     // How far this pane's path bar reaches left, over the sidebar, so the
     // first pane's path starts at the window's edge.
     property int barLeft: 0
+    // Room left under the path bar for the window's tab strip.
+    property int topInset: 0
     // The columns' details column, while it shows a file, for Tab to reach.
     readonly property var details: view.item && view.item.details ? view.item.details : null
 
     // Each pane has its own view. The window's own pane is the one
     // remembered between launches; the right pane of a split starts with
     // the view of the pane it was split from.
+    // Whether this pane's view is the one the window remembers: the
+    // window's own pane, not a split's or a tab's.
+    property bool keepsView: !closable
     property string viewMode: host ? host.viewMode : "columns"
-    onViewModeChanged: if (host && !closable) host.viewMode = viewMode
+    onViewModeChanged: if (host && keepsView) host.viewMode = viewMode
     // How big the grid's tiles are, in steps (Ctrl+= / Ctrl+- / Ctrl+0, or
     // Ctrl+scroll), shared and remembered the same way as the view.
     property real zoom: host ? host.zoom : 1
-    onZoomChanged: if (host && !closable) host.zoom = zoom
+    onZoomChanged: if (host && keepsView) host.zoom = zoom
     readonly property var zoomSteps: [0.75, 1, 1.25, 1.5, 2]
     function zoomBy(step) {
         const at = zoomSteps.indexOf(zoom)
@@ -481,6 +486,7 @@ FocusScope {
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }
+        function onNewTabRequested(path) { if (pane.host && pane.host.newTab) pane.host.newTab(pane.host.sideOf(pane), path, pane) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
     }
@@ -491,7 +497,7 @@ FocusScope {
 
         // Room for the path bar, which is drawn on top so it can reach over
         // the sidebar.
-        Item { Layout.fillWidth: true; implicitHeight: pathBar.implicitHeight }
+        Item { Layout.fillWidth: true; implicitHeight: pathBar.implicitHeight + pane.topInset }
         // Work that ends within a second, as most deletes and copies do,
         // never flashes the banner: what's under way shows once it has
         // taken a second. The timer starts when the work does, so progress

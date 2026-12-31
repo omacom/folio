@@ -15,6 +15,7 @@ FolioMenu {
     readonly property int pinIndex: pinned ? places.pinned.findIndex(pin => pin.path === place.path) : -1
 
     signal renameRequested(string path)
+    signal newTabRequested(string path)
     signal trashRequested(string path)
     signal deleteRequested(string path)
     signal movePinRequested(string path, string destination)
@@ -50,6 +51,11 @@ FolioMenu {
         enabled: menu.pinIndex >= 0 && menu.pinIndex < places.pinned.length - 1
         text: qsTr("Move Down")
         onTriggered: menu.movePinRequested(menu.place.path, places.pinned[menu.pinIndex + 1].path)
+    }
+    FolioMenuItem {
+        shown: typeof chooser === "undefined" || !chooser
+        text: qsTr("Open in New Tab")
+        onTriggered: menu.newTabRequested(menu.place.path)
     }
     MenuLine { }
     FolioMenuItem {

@@ -85,7 +85,10 @@ Rectangle {
         { title: qsTr("Window"), shortcuts: [
             [qsTr("New window"), [["Ctrl", "N"]]],
             [qsTr("Split into two panes"), [["Ctrl", "Alt", "N"]]],
-            [qsTr("Close the right pane"), [["Ctrl", "W"]]],
+            [qsTr("New tab, close tab"), [["Ctrl", "T"], ["Ctrl", "W"]]],
+            [qsTr("Next or previous tab"), [["Ctrl", "Tab"], ["Ctrl", "Shift", "Tab"]]],
+            [qsTr("Go to a tab"), [["Alt", "1"], ["Alt", "9"]]],
+            [qsTr("Move the tab along"), [["Ctrl", "Shift", "PgUp"], ["Ctrl", "Shift", "PgDn"]]],
             [qsTr("Unpin from the sidebar"), [["Delete"]]],
             [qsTr("Show these shortcuts"), [["?"]]]
         ]}
