@@ -118,6 +118,8 @@ if(BUILD_TESTING)
   folio_add_test(NAME test_theme_chooser SOURCES tests/test_theme_chooser.cpp)
   add_dependencies(test_theme_chooser folio)
   folio_add_test(NAME test_i18n SOURCES tests/test_i18n.cpp)
+  add_test(NAME test_chooser_activation COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chooser_activation.sh"
+           "${CMAKE_INSTALL_FULL_BINDIR}/folio")
 endif()
 
 # `cmake --install build` (with DESTDIR for a package) puts Folio where a
@@ -128,15 +130,17 @@ install(FILES share/folio.desktop share/folio-chooser.desktop DESTINATION ${CMAK
 # Other apps' Open and Save dialogs: `folio chooser` is an xdg-desktop-portal
 # FileChooser backend, which D-Bus starts on demand.
 install(FILES share/folio.portal DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal/portals)
-# D-Bus starts the chooser and FileManager1 by their full path, so it's the
-# one this install puts folio at, not the /usr/bin the source names.
-foreach(service org.freedesktop.impl.portal.desktop.folio.service org.omarchy.folio.FileManager1.service)
+# D-Bus and systemd must both start the binary under this install prefix.
+function(install_service service directory)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/share/${service}")
   file(READ "share/${service}" service_body)
   string(REPLACE "/usr/bin/folio" "${CMAKE_INSTALL_FULL_BINDIR}/folio" service_body "${service_body}")
   file(WRITE "${CMAKE_BINARY_DIR}/${service}" "${service_body}")
-  install(FILES "${CMAKE_BINARY_DIR}/${service}" DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
-endforeach()
+  install(FILES "${CMAKE_BINARY_DIR}/${service}" DESTINATION ${CMAKE_INSTALL_DATADIR}/${directory})
+endfunction()
+install_service(org.freedesktop.impl.portal.desktop.folio.service dbus-1/services)
+install_service(org.omarchy.folio.FileManager1.service dbus-1/services)
+install_service(folio-chooser.service systemd/user)
 install(FILES share/folio.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/folio)
 install(FILES README.md docs/plugins.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
