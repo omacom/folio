@@ -61,6 +61,7 @@ private:
     Pane makePane(QQmlComponent &component, QQmlContext *parent, QObject *chooser = nullptr);
     Window *find(QObject *window);
     void release(Pane &pane);
+    void showTransfer(FileOps *fileOps);
     void close(QObject *window);
 
     QQmlEngine *m_engine;
@@ -68,6 +69,7 @@ private:
     Places *m_places;
     QQmlComponent m_component;
     QQmlComponent m_pane;
+    QQmlComponent m_transfer;
     // Most recently used first.
     QList<Window> m_windows;
     // Panes queued for deleteLater(), tracked so ~Windows() can destroy any
