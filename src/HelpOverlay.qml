@@ -208,7 +208,7 @@ Rectangle {
             text: group.modelData.title
             color: theme.secondaryForeground
             size: 11
-            font.letterSpacing: 1.3
+            tracking: 1.3
             font.capitalization: Font.AllUppercase
             elide: Text.ElideRight
         }
