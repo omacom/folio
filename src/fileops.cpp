@@ -31,6 +31,7 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 // GIO's headers use `signals` as a struct member, which Qt defines as a
 // keyword.
@@ -2047,17 +2048,71 @@ QString FileOps::restoreOne(const QString &trashedPath, QString *error, Job *job
     return destination;
 }
 
+// A folder that's going for good gives up its contents before it goes, and
+// nothing can be taken out of a folder its owner can't write to. Trashing
+// only renames, so a read-only folder arrives in the trash read-only and
+// would sit there forever: give the folders back their owner's read, write
+// and execute, top down so each can be listed. What's not the owner's to
+// chmod stays as it is, and deleting it fails as it did.
+//
+// Each folder is opened once, without following links, and looked at and
+// changed through that handle: fchmod can't take an O_PATH handle, so its
+// /proc/self/fd link is changed, as setExecutable does. Another user who can
+// rename things in a shared folder being deleted could otherwise put a link
+// where a checked folder was, and a change by path would land on whatever
+// the link leads to, outside what's being deleted. Children are opened from
+// their parent's handle, so no name is ever resolved again.
+static void makeRemovable(const QString &path) {
+    const int top = ::open(QFile::encodeName(path).constData(), O_PATH | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+    if (top < 0)
+        return;
+    const std::function<void(int)> walk = [&walk](int dirFd) {
+        struct stat st;
+        if (::fstat(dirFd, &st) != 0 || !S_ISDIR(st.st_mode))
+            return;
+        const mode_t owner = S_IRUSR | S_IWUSR | S_IXUSR;
+        if ((st.st_mode & owner) != owner)
+            ::chmod(("/proc/self/fd/" + QByteArray::number(dirFd)).constData(), (st.st_mode | owner) & 07777);
+        const int readFd = ::openat(dirFd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (readFd < 0)
+            return;
+        DIR *dir = ::fdopendir(readFd);
+        if (!dir) {
+            ::close(readFd);
+            return;
+        }
+        QList<QByteArray> names;
+        while (const dirent *entry = ::readdir(dir)) {
+            const QByteArray name(entry->d_name);
+            if (name != "." && name != "..")
+                names << name;
+        }
+        ::closedir(dir);
+        for (const QByteArray &name : names) {
+            const int child = ::openat(dirFd, name.constData(), O_PATH | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+            if (child >= 0) {
+                walk(child);
+                ::close(child);
+            }
+        }
+    };
+    walk(top);
+    ::close(top);
+}
+
 bool FileOps::deleteTrashed(const QString &trashedPath) {
     const QFileInfo item(trashedPath);
-    const bool removed = item.isDir() && !item.isSymLink() ? QDir(trashedPath).removeRecursively()
-                                                           : QFile::remove(trashedPath);
+    const bool folder = item.isDir() && !item.isSymLink();
+    if (folder)
+        makeRemovable(trashedPath);
+    const bool removed = folder ? QDir(trashedPath).removeRecursively() : QFile::remove(trashedPath);
     // The note goes once its item is gone, so what's left can be restored.
     if (const QString note = infoFileFor(trashedPath); removed && !note.isEmpty())
         QFile::remove(note);
     return removed;
 }
 
-int FileOps::emptyTrashDir(const QString &trashDir, Job *job) {
+int FileOps::emptyTrashDir(const QString &trashDir, Job *job, int *failed) {
     int count = 0;
     const QDir files(trashDir + "/files");
     for (const QFileInfo &item : files.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)) {
@@ -2065,6 +2120,8 @@ int FileOps::emptyTrashDir(const QString &trashDir, Job *job) {
             break;
         if (deleteTrashed(item.absoluteFilePath()))
             ++count;
+        else if (failed)
+            ++*failed;
         if (job)
             ++job->done;
     }
@@ -2174,16 +2231,21 @@ void FileOps::emptyTrash() {
             for (const QString &dir : dirs)
                 total += QDir(dir + "/files").entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).size();
             job.total = total;
-            int count = 0;
+            // What's deleted and what couldn't be, counted as each item is
+            // tried: the total above is only the progress label's snapshot,
+            // and another pane may restore or trash something after it.
+            std::pair<int, int> result;
             for (const QString &dir : dirs)
-                count += emptyTrashDir(dir, &job);
-            return count;
+                result.first += emptyTrashDir(dir, &job, &result.second);
+            return result;
         },
-        [this](int count, const Job &job) {
+        [this](const std::pair<int, int> &result, const Job &job) {
             if (job.cancelled)
                 sayStopped(job);
+            else if (result.second > 0)
+                emit failed(tr("Couldn't delete %Ln items.", "", result.second));
             else
-                emit notice(tr("Emptied the trash: %Ln items deleted.", "", count));
+                emit notice(tr("Emptied the trash: %Ln items deleted.", "", result.first));
         });
 }
 

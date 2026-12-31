@@ -3329,6 +3329,80 @@ private slots:
         QCOMPARE(QDir(trash + "/info").entryList(QDir::Files), QStringList({"arriving.txt.trashinfo"}));
     }
 
+    void trashEmptiesReadOnlyFolders()
+    {
+        // Trashing only renames, so a folder its owner can't write to arrives
+        // read-only, and nothing can be emptied out of it. Emptying gives the
+        // folders their owner's write (and read and execute, to be listed at
+        // all) on the way out, without following links out of the trash.
+        QTemporaryDir data;
+        const auto restore = dataHomeAt(data.path());
+        const QString trash = data.filePath("Trash");
+        QDir().mkpath(trash + "/files/box/inner/deep");
+        QDir().mkpath(trash + "/info");
+        QDir().mkpath(data.filePath("outside"));
+        write(trash + "/files/box/x.txt", "x");
+        write(trash + "/files/box/inner/y.txt", "y");
+        write(trash + "/files/box/inner/deep/z.txt", "z");
+        write(data.filePath("outside/keep.txt"), "keep");
+        write(trash + "/info/box.trashinfo", "[Trash Info]\nPath=" + data.filePath("box").toUtf8() + "\n");
+        QVERIFY(QFile::link(data.filePath("outside"), trash + "/files/box/link"));
+        const auto readOnly = QFile::ReadOwner | QFile::ExeOwner;
+        const auto unlock = qScopeGuard([&] {
+            for (const QString &folder : {trash + "/files/box", trash + "/files/box/inner", trash + "/files/box/inner/deep", data.filePath("outside")})
+                QFile::setPermissions(folder, readOnly | QFile::WriteOwner);
+        });
+        // The target would gain owner write permission if the walk followed the link.
+        QVERIFY(QFile::setPermissions(data.filePath("outside"), readOnly));
+        QVERIFY(QFile::setPermissions(trash + "/files/box/inner/deep", QFile::Permissions()));
+        QVERIFY(QFile::setPermissions(trash + "/files/box/inner", readOnly));
+        QVERIFY(QFile::setPermissions(trash + "/files/box", readOnly));
+
+        int failed = 0;
+        QCOMPARE(FileOps::emptyTrashDir(trash, nullptr, &failed), 1);
+        QCOMPARE(failed, 0);
+        QVERIFY(QDir(trash + "/files").isEmpty());
+        QVERIFY(!QFile::exists(trash + "/info/box.trashinfo"));
+        QVERIFY(QFile::exists(data.filePath("outside/keep.txt")));
+        struct stat outsideMode;
+        QVERIFY(::stat(QFile::encodeName(data.filePath("outside")).constData(), &outsideMode) == 0);
+        QCOMPARE(outsideMode.st_mode & 0777, mode_t(0500));
+    }
+
+    void emptyTrashSaysWhatCouldntGo()
+    {
+        // Emptying used to say the trash was emptied however much was left:
+        // what couldn't be deleted is said, and left for another try.
+        QTemporaryDir data;
+        const auto restore = dataHomeAt(data.path());
+        const QString trash = data.filePath("Trash");
+        QDir().mkpath(trash + "/files/box");
+        QDir().mkpath(trash + "/files/crate");
+        QDir().mkpath(trash + "/info");
+        write(trash + "/files/box/x.txt", "x");
+        write(trash + "/files/crate/y.txt", "y");
+        write(trash + "/info/box.trashinfo", "[Trash Info]\nPath=" + data.filePath("box").toUtf8() + "\n");
+        write(trash + "/info/crate.trashinfo", "[Trash Info]\nPath=" + data.filePath("crate").toUtf8() + "\n");
+        const auto locked = QFile::ReadOwner | QFile::ExeOwner;
+        const auto unlock = qScopeGuard([&] { QFile::setPermissions(trash + "/files", locked | QFile::WriteOwner); });
+        QVERIFY(QFile::setPermissions(trash + "/files", locked));
+
+        // The failures are the items actually tried and kept, counted as
+        // they're tried: nothing is left to a snapshot taken beforehand.
+        int failedCount = 0;
+        QCOMPARE(FileOps::emptyTrashDir(trash, nullptr, &failedCount), 0);
+        QCOMPARE(failedCount, 2);
+
+        FileOps ops;
+        QSignalSpy notice(&ops, &FileOps::notice), failed(&ops, &FileOps::failed);
+        ops.emptyTrash();
+        QTRY_COMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().first().toString(), QString("Couldn't delete 2 items."));
+        QCOMPARE(notice.count(), 0);
+        QVERIFY(QFile::exists(trash + "/files/box"));
+        QVERIFY(QFile::exists(trash + "/info/box.trashinfo"));
+    }
+
     void trashKeepsTheNoteOfWhatStays()
     {
         // A note goes only once its item is gone, so what couldn't be
@@ -3343,15 +3417,19 @@ private slots:
         const auto other = elsewhere();
         const QString original = other ? other->filePath("box") : data.filePath("box");
         write(trash + "/info/box.trashinfo", "[Trash Info]\nPath=" + QUrl::toPercentEncoding(original, "/") + "\n");
-        // Nothing can be taken out of a folder that can't be written to.
+        // The trash's own files folder can't be written to, so the box in it
+        // can't be taken out of it however writable the box itself is.
         const auto locked = QFile::ReadOwner | QFile::ExeOwner;
-        QVERIFY(QFile::setPermissions(trash + "/files/box", locked));
+        QVERIFY(QFile::setPermissions(trash + "/files", locked));
         const auto unlock = qScopeGuard([&] {
-            for (const QString &box : {trash + "/files/box", original})
-                QFile::setPermissions(box, locked | QFile::WriteOwner);
+            for (const QString &folder : {trash + "/files", trash + "/files/box", original})
+                QFile::setPermissions(folder, locked | QFile::WriteOwner);
         });
         QVERIFY(!FileOps::deleteTrashed(trash + "/files/box"));
         QVERIFY(QFile::exists(trash + "/info/box.trashinfo"));
+        // What was taken out of the box before it couldn't leave is put
+        // back, for the restore below.
+        write(trash + "/files/box/x.txt", "x");
 
         if (!other)
             QSKIP("Needs a second drive.");
