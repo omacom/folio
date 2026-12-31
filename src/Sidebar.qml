@@ -483,6 +483,7 @@ Rectangle {
         clip: true
         acceptedButtons: Qt.NoButton
         boundsBehavior: Flickable.StopAtBounds
+        KineticScroll { target: flick }
 
         ColumnLayout {
             id: column

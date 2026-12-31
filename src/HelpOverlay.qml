@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Layouts
 import QtQuick.Controls
 
@@ -151,6 +152,7 @@ Rectangle {
             contentHeight: Math.ceil(content.implicitHeight)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            KineticScroll { target: flick }
             ScrollBar.vertical: FolioScrollBar { policy: ScrollBar.AlwaysOn }
 
             ColumnLayout {

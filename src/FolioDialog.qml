@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -104,6 +105,7 @@ FocusScope {
             clip: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
+            KineticScroll { target: flick }
             contentWidth: width
             contentHeight: Math.ceil(column.implicitHeight) + 54
             function clampScroll() {

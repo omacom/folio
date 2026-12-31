@@ -1,4 +1,5 @@
 import QtQuick
+import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -668,6 +669,7 @@ FocusScope {
             clip: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
+            KineticScroll { target: queueList }
             ScrollBar.vertical: FolioScrollBar { }
             model: open || !folds ? queue : queue.slice(0, 2)
             delegate: Rectangle {
