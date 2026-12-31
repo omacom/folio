@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "Format.js" as Format
 
 // The folder as a list, and a tree, as in the Finder: name, size and date
 // (the date, then the size, step aside in a narrow window), and an arrow on
@@ -25,6 +26,32 @@ FileListView {
     readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
     // The rows reflow, so bring the cursor's row back into view.
     onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
+
+    // Width of the Modified column: compact by default, or measured once for
+    // the active date locale and font when showing both date and time so
+    // localized stamps don't elide.
+    FontMetrics {
+        id: dateMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: Math.round(12 * theme.textScale)
+    }
+    readonly property int dateWidth: {
+        const compact = Math.round(96 * theme.textScale)
+        if (!backend.showDateTime)
+            return compact
+        // Re-read when the font, language, or date locale changes.
+        dateMetrics.font
+        translator.language
+        const locale = translator.dateLocale
+        let widest = compact
+        for (const sample of [new Date(2028, 8, 28, 10, 59, 59), new Date(2028, 11, 28, 22, 59, 59)]) {
+            const text = Format.stamp(sample, locale)
+            widest = Math.max(widest,
+                Math.ceil(Math.max(dateMetrics.advanceWidth(text), dateMetrics.boundingRect(text).width))
+                + Math.round(8 * theme.textScale))
+        }
+        return widest
+    }
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
     Keys.onPressed: (event) => selecting.handleKey(event)
@@ -94,6 +121,8 @@ FileListView {
         width: list.width
         zoom: list.zoom
         detailed: true
+        showDateTime: backend.showDateTime
+        dateWidth: list.dateWidth
         tree: backend.folder.expandable
         current: selected
         cursor: ListView.isCurrentItem && !selected

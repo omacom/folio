@@ -55,8 +55,10 @@ function when(date, localeName) {
     return spaced(today ? date.toLocaleTimeString(locale, QtQml.Locale.ShortFormat) : date.toLocaleDateString(locale, QtQml.Locale.ShortFormat))
 }
 
-// A date and time in the language's short form, as in the details.
+// A date and time in the language's short form, as in the details and the list.
 function stamp(date, localeName) {
+    if (!date || typeof date.getTime !== "function" || isNaN(date.getTime()))
+        return ""
     return spaced(date.toLocaleString(localeFor(localeName), QtQml.Locale.ShortFormat))
 }
 

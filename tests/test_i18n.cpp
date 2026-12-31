@@ -279,6 +279,60 @@ private slots:
         QCOMPARE(object->property("summary").toString(), QString("Texte ・ 1,5\u00a0Ko"));
     }
 
+    void formatStampHandlesInvalidDatesAndLocales()
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import "Format.js" as Format
+            QtObject {
+                property var invalidQtDate
+                readonly property var sample: new Date(2025, 0, 15, 14, 30)
+                readonly property var today: new Date()
+                readonly property string fromNull: Format.stamp(null, "en_US")
+                readonly property string fromUndefined: Format.stamp(undefined, "en_US")
+                readonly property string fromInvalid: Format.stamp(new Date(NaN), "en_US")
+                readonly property string fromEmpty: Format.stamp("", "en_US")
+                readonly property string fromInvalidQtDate: Format.stamp(invalidQtDate, "en_US")
+                readonly property string usStamp: Format.stamp(sample, "en_US")
+                readonly property string usWhen: Format.when(sample, "en_US")
+                readonly property string deStamp: Format.stamp(sample, "de_DE")
+                readonly property string todayStamp: Format.stamp(today, "en_US")
+                readonly property string todayWhen: Format.when(today, "en_US")
+            }
+        )", QUrl::fromLocalFile(QFINDTESTDATA("../src/Format.js")));
+        std::unique_ptr<QObject> object(component.createWithInitialProperties({{"invalidQtDate", QDateTime()}}));
+        QVERIFY2(object, qPrintable(component.errorString()));
+
+        QCOMPARE(object->property("fromNull").toString(), QString());
+        QCOMPARE(object->property("fromUndefined").toString(), QString());
+        QCOMPARE(object->property("fromInvalid").toString(), QString());
+        QCOMPARE(object->property("fromEmpty").toString(), QString());
+        QCOMPARE(object->property("fromInvalidQtDate").toString(), QString());
+
+        const auto spaced = [](QString text) {
+            return text.replace(QChar(0x00a0), QChar(' ')).replace(QChar(0x202f), QChar(' '));
+        };
+        const QDateTime sample(QDate(2025, 1, 15), QTime(14, 30));
+        const QString expectedUs = spaced(QLocale(QStringLiteral("en_US")).toString(sample, QLocale::ShortFormat));
+        const QString expectedDe = spaced(QLocale(QStringLiteral("de_DE")).toString(sample, QLocale::ShortFormat));
+
+        const QString usStamp = object->property("usStamp").toString();
+        const QString usWhen = object->property("usWhen").toString();
+        QCOMPARE(usStamp, expectedUs);
+        QVERIFY(!usStamp.contains(QChar(0x00a0)) && !usStamp.contains(QChar(0x202f)));
+        QVERIFY(usStamp.size() > usWhen.size());
+        QCOMPARE(object->property("deStamp").toString(), expectedDe);
+
+        // Today's stamp includes both date and time, whereas compact `when` shows only the time.
+        const QString todayStamp = object->property("todayStamp").toString();
+        const QString todayWhen = object->property("todayWhen").toString();
+        QVERIFY(!todayStamp.isEmpty());
+        QVERIFY(todayStamp.size() > todayWhen.size());
+        QVERIFY(todayStamp.contains(todayWhen));
+    }
+
     void englishCatalogMatchesTheSources()
     {
         // en.json is the source translators work from: every text the
