@@ -53,7 +53,7 @@ public:
         QString id, label, busy;
         QStringList command, under, types;
         QList<Target> targets;
-        bool share = false, toItems = false, files = false, single = false, detach = false;
+        bool share = false, toItems = false, files = false, single = false, empty = false, detach = false;
     };
     struct Manifest {
         QString id, dir;
@@ -123,11 +123,12 @@ public:
     // Folio's language changed: the plugins' text follows, without polling.
     void setLanguage(const QString &language);
 
-    // The actions that apply to these paths: plain entries first, then
-    // submenus, each in plugin id order. Each is {plugin, id, label, menu},
-    // `menu` being "main" or "share", and a submenu has `targets`:
-    // [{id, name}...].
-    Q_INVOKABLE QVariantList actionsFor(const QStringList &paths) const;
+    // The actions that apply to these paths (or to empty space in one folder
+    // when `empty` is true, requiring actions that opt in): plain entries
+    // first, then submenus, each in plugin id order. Each is {plugin, id,
+    // label, menu}, `menu` being "main" or "share", and a submenu has
+    // `targets`: [{id, name}...].
+    Q_INVOKABLE QVariantList actionsFor(const QStringList &paths, bool empty = false) const;
     // Runs an action on the paths (sent to the item `target` for a
     // submenu), then hands `done` what it asks for. Returns what the status
     // bar says meanwhile.

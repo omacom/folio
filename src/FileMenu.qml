@@ -5,8 +5,8 @@ import QtQuick
 // Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
 // Executable (for one's own files), Burn (for disk images), plugins' own
 // actions for it, Share (whatever plugins offer for it), Pin, Terminal,
-// Trash. On empty space: Undo, Paste, New Folder,
-// Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
+// Trash. On empty space: Undo, Paste, Copy Path, New Folder, plugins'
+// actions that opt in for empty space, Terminal, hidden files. In the trash: Restore, Empty Trash and
 // Delete…, without the entries that change files or plugins' actions. On a
 // plugin's item: Open, and nothing for files. Entries show their keys, so
 // the menu also teaches the shortcuts.
@@ -38,6 +38,12 @@ FolioMenu {
     // onFolder beside the folder property never updated.
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
+    // Empty space in a real folder (not the trash, Recents or a plugin's
+    // view), for plugin actions that opt in.
+    readonly property bool forEmptyFolder: !forItem && !trashView && folder.startsWith("/")
+    // What plugins' actions run on: the selected items, or the current folder
+    // when opened on empty space.
+    readonly property var actionPaths: forItem ? paths : [folder]
     // The item's type and its apps, resolved as the menu opens rather than on
     // a live binding to backend.details (so a closed menu never re-runs when
     // later selections change backend.details, and never falls back to
@@ -81,8 +87,10 @@ FolioMenu {
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
         syncShift(ignoreInitialShift)
-        // Not in the trash, where the menu is about getting things back.
-        actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
+        // Not in the trash, where the menu is about getting things back. On
+        // empty space, only in a real folder for actions that opt in.
+        actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths)
+                : forEmptyFolder ? plugins.actionsFor([folder], true) : []
         // Empty space among a plugin's items has nothing to offer.
         if (!forItem && !forFiles)
             return
@@ -280,7 +288,7 @@ FolioMenu {
             FolioMenuItem {
                 required property var modelData
                 text: modelData.name
-                onTriggered: backend.perform(targetsMenu.modelData.plugin, targetsMenu.modelData.id, fileMenu.paths, modelData.id)
+                onTriggered: backend.perform(targetsMenu.modelData.plugin, targetsMenu.modelData.id, fileMenu.actionPaths, modelData.id)
             }
         }
     }
@@ -290,7 +298,7 @@ FolioMenu {
         delegate: FolioMenuItem {
             required property var modelData
             text: modelData.label
-            onTriggered: backend.perform(modelData.plugin, modelData.id, fileMenu.paths)
+            onTriggered: backend.perform(modelData.plugin, modelData.id, fileMenu.actionPaths)
         }
         onObjectAdded: (index, object) => fileMenu.insertItem(fileMenu.afterBurn() + index, object)
         onObjectRemoved: (index, object) => fileMenu.removeItem(object)
@@ -314,7 +322,7 @@ FolioMenu {
             FolioMenuItem {
                 required property var modelData
                 text: modelData.label
-                onTriggered: backend.perform(modelData.plugin, modelData.id, fileMenu.paths)
+                onTriggered: backend.perform(modelData.plugin, modelData.id, fileMenu.actionPaths)
             }
         }
     }
