@@ -4,8 +4,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "Format.js" as Format
 
-// Home's folders, pinned folders, views, drives and plugins' sections. The one holding the current folder stays lit while you
-// dig into it, so you always know which root you're under.
+// The library, home's other folders, pinned folders, views, drives and plugins' sections. The one holding the current folder
+// stays lit while you dig into it, so you always know which root you're under.
 Rectangle {
     id: sidebar
 
@@ -83,8 +83,9 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
-    readonly property int pinnedAt: places.places.length
+    readonly property var rows: [].concat(places.library, places.places, places.pinned, places.views, places.devices, pluginRows)
+    readonly property int homeAt: places.library.length
+    readonly property int pinnedAt: homeAt + places.places.length
     readonly property int viewsAt: pinnedAt + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
@@ -149,12 +150,13 @@ Rectangle {
     // Rows taken away under the keyboard leave it on the last one.
     onRowsChanged: cursor = Math.max(0, Math.min(cursor, rows.length - 1))
 
-    // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned, or
-    // Recents opens its menu beside it; the files' menu stands aside for it.
+    // Alt+⏎ (or the Menu key) on a drive, a folder of Library, Home or Pinned,
+    // or Recents opens its menu beside it; the files' menu stands aside for it.
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
-                                    : cursor < pinnedAt ? homeRows.itemAt(cursor)
+                                    : cursor < homeAt ? libraryRows.itemAt(cursor)
+                                    : cursor < pinnedAt ? homeRows.itemAt(cursor - homeAt)
                                     : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
@@ -260,7 +262,7 @@ Rectangle {
     readonly property string activePath: {
         let best = ""
         const here = sidebar.target.path
-        for (const list of [places.places, places.pinned, places.views, places.devices,
+        for (const list of [places.library, places.places, places.pinned, places.views, places.devices,
                             plugins.sections.filter(section => section.view).map(section => section.view)]) {
             for (const p of list) {
                 if (p.path && p.path !== "/" && (here === p.path || here.startsWith(p.path + "/")) && p.path.length > best.length)
@@ -305,7 +307,9 @@ Rectangle {
     }
 
     component SectionLabel: FolioText {
-        Layout.topMargin: 21
+        // The first one shown starts at the top, without the gap between sections.
+        property bool first: false
+        Layout.topMargin: first ? 0 : 21
         Layout.leftMargin: 14
         Layout.bottomMargin: 6
         color: theme.secondaryForeground
@@ -441,6 +445,22 @@ Rectangle {
         }
     }
 
+    // One of home's own folders, in Library or in Home.
+    component HomeRow: PlaceRow {
+        id: homeRow
+        required property var modelData
+        required property int index
+        dropPath: modelData.path
+        text: modelData.name
+        glyph: modelData.icon
+        active: sidebar.activePath === modelData.path
+        onClicked: sidebar.go(modelData.path)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
+        }
+    }
+
     // Notices a drag over the sidebar, to show the pin box; rows and the
     // box take the drop itself.
     DropArea {
@@ -491,9 +511,19 @@ Rectangle {
             width: sidebar.width - 24
             spacing: 1
 
-            // The section's label is home itself: click it to go there.
+            // Library: home's Documents, Downloads, Music, Pictures and Videos,
+            // together where they're found at a glance.
+            SectionLabel { first: true; text: qsTr("Library"); visible: places.library.length > 0 }
+            Repeater {
+                id: libraryRows
+                model: places.library
+                HomeRow { rowIndex: index }
+            }
+
+            // Home's other folders. The section's label is home itself: click
+            // it to go there.
             SectionLabel {
-                Layout.topMargin: 0
+                first: places.library.length === 0
                 text: qsTr("Home")
                 color: sidebar.target.path === places.home ? theme.accent
                      : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
@@ -504,21 +534,7 @@ Rectangle {
             Repeater {
                 id: homeRows
                 model: places.places
-                PlaceRow {
-                    id: homeRow
-                    required property var modelData
-                    required property int index
-                    rowIndex: index
-                    dropPath: modelData.path
-                    text: modelData.name
-                    glyph: modelData.icon
-                    active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
-                    }
-                }
+                HomeRow { rowIndex: sidebar.homeAt + index }
             }
 
             // Pinned folders from anywhere, kept in Folio's bookmarks. While a

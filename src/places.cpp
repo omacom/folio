@@ -153,11 +153,11 @@ Places::Places(const QString &home, QObject *parent)
 void Places::refresh() {
     // Told only when a list changed: each time it's told, the sidebar
     // makes all its rows again, and the poll mostly finds nothing new.
-    const QVariantList places = m_places, pinned = m_pinned, views = m_views;
+    const QVariantList library = m_library, places = m_places, pinned = m_pinned, views = m_views;
     refreshPlaces();
     refreshPinned();
     refreshDevices();
-    if (m_places != places || m_pinned != pinned || m_views != views)
+    if (m_library != library || m_places != places || m_pinned != pinned || m_views != views)
         emit changed();
 }
 
@@ -173,12 +173,11 @@ QString Places::userDirectory(int location, const QString &fallback) const {
 // The sidebar's Home section is every folder in home but the hidden ones,
 // the way they appear in the home folder itself, so whatever someone keeps
 // at the top of their home (Work, omarchy, Dropbox) is one click away
-// without pinning it.
+// without pinning it. The XDG folders among them (Documents, Downloads,
+// Music, Pictures and Videos) are its Library instead, together above Home,
+// where a long home can't bury them.
 void Places::refreshPlaces() {
-    QVariantList places;
-    auto add = [&](const QString &name, const QString &path, const QString &icon) {
-        places << QVariantMap{{"name", name}, {"path", path}, {"icon", icon}};
-    };
+    QVariantList library, places;
     // The XDG folders keep their own glyphs, wherever user-dirs points.
     const QHash<QString, QString> icons{
         {userDirectory(QStandardPaths::DocumentsLocation, "Documents"), "documents"},
@@ -205,12 +204,17 @@ void Places::refreshPlaces() {
         ++labelCounts[homeName(name)];
     for (const QString &name : names) {
         const QString path = m_home + "/" + name;
-        const QString label = homeName(name);
+        const QString label = labelCounts.value(homeName(name)) > 1 ? name : homeName(name);
+        if (const QString glyph = icons.value(path); !glyph.isEmpty()) {
+            library << QVariantMap{{"name", label}, {"path", path}, {"icon", glyph}};
+            continue;
+        }
         // Omarchy's own folder shows Omarchy's mark.
-        add(labelCounts.value(label) > 1 ? name : label, path,
-            icons.value(path, name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")));
+        places << QVariantMap{{"name", label}, {"path", path},
+                              {"icon", name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")}};
     }
 
+    m_library = library;
     m_places = places;
 
     // Views: lists that aren't a folder of their own. The sidebar names
