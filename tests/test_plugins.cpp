@@ -424,6 +424,30 @@ private slots:
         QCOMPARE(polls.readAll(), before);
     }
 
+    void pluginItemsWithoutOpenArentRemembered()
+    {
+        QTemporaryDir folder, home;
+        writePlugin(folder.path(), "peers", R"({"folio": 1,
+            "poll": {"command": ["./peers"]},
+            "section": {"title": "Peers", "rows": "opened"},
+            "view": {"title": "Peers", "label": "All peers"}})",
+                    {{"peers", "#!/bin/sh\ncat <<EOF\n"
+                               "{\"items\": [{\"id\": \"desk\", \"name\": \"desk\", \"open\": {\"path\": \"" + home.path().toUtf8() + "\"}},"
+                               " {\"id\": \"phone\", \"name\": \"phone\"}]}\n"
+                               "EOF\n"}});
+        Plugins plugins("en", {folder.path()}, home.filePath("folio.conf"));
+        QTRY_COMPARE(plugins.views().value("plugin:peers").toMap().value("items").toList().size(), 2);
+
+        // Opening something with nowhere to go does nothing, so it isn't kept
+        // on the sidebar as a row that never opens.
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        backend.open("plugin:peers/phone");
+        QVERIFY(plugins.opened("peers").isEmpty());
+        backend.open("plugin:peers/desk");
+        QCOMPARE(plugins.opened("peers"), QStringList({"desk"}));
+    }
+
     void pluginSectionsRememberOpenedItems()
     {
         QTemporaryDir folder, home;
@@ -1077,12 +1101,18 @@ private slots:
         QVERIFY2(run.ok(), qPrintable(run.lastError));
         const auto output = Plugins::parseOutput(run.out);
         QVERIFY(output);
-        // Offline, expired, and sharee machines and phones are left out; the
-        // rest go by name, whatever their case.
+        // Offline, expired, and sharee machines are left out; the rest go by
+        // name, whatever their case. A phone can't be browsed, so it comes
+        // without a way to open it, only as somewhere Taildrop can send to,
+        // and only when Tailscale says it can take files.
         QStringList names;
         for (const auto &item : output->items)
             names << item.name;
-        QCOMPARE(names, QStringList({"build", "Conference-Room", "studio"}));
+        QCOMPARE(names, QStringList({"build", "Conference-Room", "phone", "studio"}));
+        const auto &phone = output->items.at(2);
+        QCOMPARE(phone.id, QString("phone.example.ts.net"));
+        QCOMPARE(phone.subtitle.toString(), QString("Android"));
+        QVERIFY(phone.open.isEmpty());
         const auto &build = output->items.at(0);
         QCOMPARE(build.id, QString("build.example.ts.net"));
         QCOMPARE(build.icon, QString("peer"));
@@ -1166,9 +1196,10 @@ private slots:
             return names;
         };
 
-        // Running, online tailnet: offline, expired, sharee, and phone peers
-        // are excluded from both the Tailnet view and Share -> Taildrop.
-        const QStringList expected{"build", "Conference-Room", "studio"};
+        // Running, online tailnet: offline, expired and sharee peers are
+        // excluded from both the Tailnet view and Share -> Taildrop, and so is
+        // a phone that can't take files.
+        const QStringList expected{"build", "Conference-Room", "phone", "studio"};
         QTRY_COMPARE(viewNames(), expected);
         QCOMPARE(taildropTargets(), expected);
 
