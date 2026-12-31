@@ -5448,6 +5448,55 @@ private slots:
         QCOMPARE(backend.takeSelection(), QString("fresh.txt"));
     }
 
+    void opensExecutableProgramsButNotLibrariesOrTrash()
+    {
+        // GIO caches desktop handlers, so the launch runs in a child that has none.
+        if (!qEnvironmentVariableIsSet("FOLIO_TEST_PROGRAM_CHILD")) {
+            QTemporaryDir root;
+            QVERIFY(root.isValid());
+            QVERIFY(QDir().mkpath(root.filePath("share/Trash/files")));
+            QVERIFY(QDir().mkpath(root.filePath("empty")));
+            QVERIFY(QFile::link("/usr/share/mime", root.filePath("empty/mime"))); // the types, and no apps
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", root.path());
+            env.insert("XDG_DATA_HOME", root.filePath("share"));
+            env.insert("XDG_DATA_DIRS", root.filePath("empty"));
+            env.insert("XDG_CONFIG_DIRS", root.filePath("empty"));
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            env.insert("QT_QPA_PLATFORMTHEME", "generic");
+            env.insert("FOLIO_TEST_PROGRAM_CHILD", "1");
+            QProcess child;
+            child.setProcessEnvironment(env);
+            child.start(QCoreApplication::applicationFilePath(), {QTest::currentTestFunction()});
+            QVERIFY(child.waitForFinished(15000));
+            const QByteArray output = child.readAllStandardOutput() + child.readAllStandardError();
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, output.constData());
+            return;
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto copy = [](const QString &path) {
+            return QFile::copy("/usr/bin/true", path)
+                && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        // A program needs no extension: an installer unpacked from an archive has none.
+        const QString program = dir.filePath("Install Something");
+        QVERIFY(copy(program));
+        QVERIFY(FileOps::defaultAppFor(program).isEmpty());
+        QCOMPARE(FileOps::openInDefaultApp(program), QString());
+        QVERIFY(QFile::setPermissions(program, QFile::ReadOwner));
+        QVERIFY(!FileOps::openInDefaultApp(program).isEmpty());
+
+        const QString library = dir.filePath("libthing.so.1");
+        QVERIFY(copy(library));
+        QVERIFY(!FileOps::openInDefaultApp(library).isEmpty());
+
+        const QString trashed = FileOps::homeTrash() + "/files/Install Something";
+        QVERIFY(copy(trashed));
+        QVERIFY(!FileOps::openInDefaultApp(trashed).isEmpty());
+    }
+
     void openingBrokenSymlinksAndLoopsReportsTheLinkError()
     {
         QTemporaryDir dir;
