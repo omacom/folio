@@ -74,6 +74,10 @@ public:
     // Whether `path` names an entry the preview window can open (including
     // dangling symlinks and symlink loops, which show their link status).
     static bool canPreview(const QString &path);
+    // Sibling order for `folio preview`: explicit CLI flags win; standalone
+    // preview reads Folio's saved settings (after QSettings app identity is set).
+    static QPair<QString, bool> resolveOrder(const QString &path, const QString &explicitSort,
+                                             bool explicitFoldersFirst, bool follow = false);
 
     Q_INVOKABLE void next();
     Q_INVOKABLE void previous();

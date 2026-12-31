@@ -1077,6 +1077,116 @@ private slots:
         QVERIFY(changed.count() > 0);
     }
 
+    void previewerResolvesSettingsAndCliPrecedence()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QVERIFY(QDir(root.path()).mkpath("sub"));
+        const QString sub = root.filePath("sub");
+        QVERIFY(QDir(sub).mkdir("zeta"));
+        const QString alpha = sub + "/alpha.txt";
+        const QString beta = sub + "/beta.txt";
+        const QString gamma = sub + "/gamma.txt";
+        write(alpha, "a");
+        write(beta, QByteArray(100, 'b'));
+        write(gamma, QByteArray(20, 'c'));
+
+        // Distinct mtimes so oldest/modified orders differ from name and size:
+        // alpha (oldest, 1B), gamma (middle, 20B), beta (newest, 100B), zeta (folder).
+        auto setTime = [](const QString &path, qint64 secs) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.setFileTime(QDateTime::fromSecsSinceEpoch(secs), QFileDevice::FileModificationTime));
+        };
+        setTime(alpha, 1700000100);
+        setTime(gamma, 1700000200);
+        setTime(beta, 1700000300);
+
+        const QString conf = slotConfig->filePath("folio.conf");
+
+        // Omitted settings default to name and foldersFirst=false.
+        QCOMPARE(Previewer::resolveOrder(alpha, {}, false, false), qMakePair(QString("name"), false));
+
+        // Global defaultSort and foldersFirst apply to standalone preview.
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            s.setValue("defaultSort", "size");
+            s.setValue("foldersFirst", true);
+            s.sync();
+        }
+        const auto [standaloneSort, standaloneFF] = Previewer::resolveOrder(alpha, {}, false, false);
+        QCOMPARE(standaloneSort, QString("size"));
+        QVERIFY(standaloneFF);
+
+        // Verify Previewer lists siblings in that resolved order:
+        // zeta (folder first), beta (100B), gamma (20B), alpha (1B).
+        Previewer sized;
+        sized.start(alpha, false, standaloneSort, standaloneFF);
+        QTRY_COMPARE(sized.count(), 4);
+        QCOMPARE(sized.index(), 3);
+        sized.previous();
+        QCOMPARE(sized.item().value("name").toString(), QString("gamma.txt"));
+        sized.previous();
+        QCOMPARE(sized.item().value("name").toString(), QString("beta.txt"));
+        sized.previous();
+        QCOMPARE(sized.item().value("name").toString(), QString("zeta"));
+
+        // Per-folder ancestor override beats defaultSort in standalone preview.
+        Backend::rememberSort(root.path(), "oldest");
+        QCOMPARE(Previewer::resolveOrder(alpha, {}, false, false), qMakePair(QString("oldest"), true));
+
+        // Explicit CLI --sort wins over per-folder override and defaultSort.
+        QCOMPARE(Previewer::resolveOrder(alpha, "name", false, false), qMakePair(QString("name"), true));
+
+        // Explicit CLI --folders-first wins even when settings omit or disable it.
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            s.setValue("foldersFirst", false);
+            s.sync();
+        }
+        QCOMPARE(Previewer::resolveOrder(alpha, {}, false, false), qMakePair(QString("oldest"), false));
+        QCOMPARE(Previewer::resolveOrder(alpha, {}, true, false), qMakePair(QString("oldest"), true));
+        QCOMPARE(Previewer::resolveOrder(alpha, "modified", true, false), qMakePair(QString("modified"), true));
+
+        // --follow mode keeps explicit foldersFirst=false instead of pulling
+        // foldersFirst=true from settings, matching Backend::togglePreview().
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            s.setValue("foldersFirst", true);
+            s.sync();
+        }
+        QCOMPARE(Previewer::resolveOrder(alpha, "name", false, true), qMakePair(QString("name"), false));
+        QCOMPARE(Previewer::resolveOrder(alpha, "name", true, true), qMakePair(QString("name"), true));
+
+        // Default QSettings() path follows QCoreApplication org/app identity
+        // (mirrors main.cpp calling setUp(app) before Previewer::resolveOrder).
+        QTemporaryDir xdgDir;
+        QVERIFY(xdgDir.isValid());
+        QVERIFY(QDir(xdgDir.path()).mkpath("folio"));
+        write(xdgDir.filePath("folio/folio.conf"), "[General]\ndefaultSort=oldest\nfoldersFirst=true\n");
+
+        const QString prevApp = QCoreApplication::applicationName();
+        const QString prevOrg = QCoreApplication::organizationName();
+        const QString prevSlotPath = slotConfig->path();
+        const QString prevSettingsFile = conf;
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::setApplicationName(prevApp);
+            QCoreApplication::setOrganizationName(prevOrg);
+            setUserSettingsDir(prevSlotPath);
+            Backend::setSettingsFile(prevSettingsFile);
+        });
+
+        setUserSettingsDir(xdgDir.path());
+        Backend::setSettingsFile({});
+        // Before identity is initialized to ("folio", "folio"), folio/folio.conf is not read.
+        QCOMPARE(Previewer::resolveOrder(alpha, {}, false, false), qMakePair(QString("name"), false));
+
+        QCoreApplication::setApplicationName(QStringLiteral("folio"));
+        QCoreApplication::setOrganizationName(QStringLiteral("folio"));
+        QCOMPARE(Previewer::resolveOrder(alpha, {}, false, false), qMakePair(QString("oldest"), true));
+        QCOMPARE(Previewer::resolveOrder(alpha, "name", false, false), qMakePair(QString("name"), true));
+    }
+
     void previewerReadsOffTheUiThread()
     {
         // A big folder, or any file on a slow mount, would hold up the

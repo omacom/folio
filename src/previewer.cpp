@@ -1,5 +1,6 @@
 #include "previewer.h"
 
+#include "backend.h"
 #include "fileops.h"
 #include <QDeadlineTimer>
 #include <QDir>
@@ -311,6 +312,14 @@ bool Previewer::canPreview(const QString &path) {
         return false;
     const QFileInfo info(path);
     return info.exists() || info.isSymLink();
+}
+
+QPair<QString, bool> Previewer::resolveOrder(const QString &path, const QString &explicitSort,
+                                             bool explicitFoldersFirst, bool follow) {
+    const QString folder = QDir::cleanPath(QFileInfo(QFileInfo(path).absoluteFilePath()).absolutePath());
+    const QString sort = explicitSort.isEmpty() ? Backend::sortFor(folder) : explicitSort;
+    const bool foldersFirst = explicitFoldersFirst || (!follow && Backend::foldersFirstDefault());
+    return {sort, foldersFirst};
 }
 
 QString Previewer::home() const {

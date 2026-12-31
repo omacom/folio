@@ -33,6 +33,7 @@ QList<Backend *> &liveBackends() {
 Backend::Backend(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home) {
     liveBackends().append(this);
+    m_folder.setSortMode(defaultSort());
     m_folder.setFoldersFirst(foldersFirstDefault());
     m_noticeTimer.setSingleShot(true);
     m_noticeTimer.setInterval(4000);
@@ -164,6 +165,11 @@ QSettings sortSettings(const QString &file) {
     return file.isEmpty() ? QSettings() : QSettings(file, QSettings::IniFormat);
 }
 
+QString readDefaultSort(QSettings &settings) {
+    const QString sort = settings.value("defaultSort").toString().trimmed();
+    return FolderModel::sortModes().contains(sort) ? sort : QStringLiteral("name");
+}
+
 // The folders with an order of their own, by path.
 QHash<QString, QString> readSorts(QSettings &settings) {
     QHash<QString, QString> sorts;
@@ -176,17 +182,17 @@ QHash<QString, QString> readSorts(QSettings &settings) {
     return sorts;
 }
 
-// What `path` takes from the folders above it. Views (Recents, plugins')
-// have nothing above them.
-QString inherited(const QHash<QString, QString> &sorts, QString path) {
+// What `path` takes from the folders above it, or `fallback` when none has an
+// order of its own. Views (Recents, plugins') have nothing above them.
+QString inherited(const QHash<QString, QString> &sorts, QString path, const QString &fallback) {
     if (FolderModel::isView(path) || !path.startsWith('/'))
-        return "name";
+        return fallback;
     while (path != "/") {
         path = QFileInfo(path).path();
         if (sorts.contains(path))
             return sorts.value(path);
     }
-    return "name";
+    return fallback;
 }
 // Cached per settings file and its on-disk stat, so sortFor() doesn't
 // reopen and parse folio.conf on every column or navigation while still
@@ -196,16 +202,19 @@ struct FileStamp {
     qint64 mtimeSec = 0;
     qint64 mtimeNsec = 0;
     qint64 size = 0;
+    qint64 ino = 0;
 
     static FileStamp of(const QString &path) {
         struct stat st{};
         if (::stat(QFile::encodeName(path).constData(), &st) != 0)
             return {};
-        return {true, st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_size};
+        return {true, st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_size, qint64(st.st_ino)};
     }
     bool operator==(const FileStamp &other) const {
         return existed == other.existed
-               && (!existed || (mtimeSec == other.mtimeSec && mtimeNsec == other.mtimeNsec && size == other.size));
+               && (!existed
+                   || (mtimeSec == other.mtimeSec && mtimeNsec == other.mtimeNsec
+                       && size == other.size && ino == other.ino));
     }
 };
 
@@ -213,6 +222,7 @@ struct SortsCache {
     QString file;
     FileStamp stamp;
     QHash<QString, QString> sorts;
+    QString defaultSort = QStringLiteral("name");
     bool foldersFirst = false;
 };
 
@@ -221,9 +231,31 @@ SortsCache &sortsCache() {
     return cache;
 }
 
+struct DefaultPathCache {
+    QString org;
+    QString app;
+    QString path;
+};
+
+DefaultPathCache &defaultPathCache() {
+    static DefaultPathCache cache;
+    return cache;
+}
+
+QString defaultSettingsPath() {
+    auto &cache = defaultPathCache();
+    const QString org = QCoreApplication::organizationName();
+    const QString app = QCoreApplication::applicationName();
+    if (cache.path.isEmpty() || cache.org != org || cache.app != app) {
+        cache.org = org;
+        cache.app = app;
+        cache.path = QSettings().fileName();
+    }
+    return cache.path;
+}
+
 const SortsCache &cachedSettings(const QString &file) {
-    static const QString defaultPath = QSettings().fileName();
-    const QString path = file.isEmpty() ? defaultPath : file;
+    const QString path = file.isEmpty() ? defaultSettingsPath() : file;
     const FileStamp stamp = FileStamp::of(path);
     auto &cache = sortsCache();
     if (cache.file == path && cache.stamp == stamp)
@@ -233,9 +265,11 @@ const SortsCache &cachedSettings(const QString &file) {
     if (stamp.existed) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
+        cache.defaultSort = readDefaultSort(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
     } else {
         cache.sorts.clear();
+        cache.defaultSort = QStringLiteral("name");
         cache.foldersFirst = false;
     }
     return cache;
@@ -255,20 +289,33 @@ void updateSettings(const QString &file, Mutate &&mutate) {
         return;
     settings.sync();
     auto sorts = readSorts(settings);
+    const QString fallback = readDefaultSort(settings);
     bool foldersFirst = settings.value("foldersFirst", false).toBool();
-    mutate(settings, sorts, foldersFirst);
+    mutate(settings, sorts, fallback, foldersFirst);
     settings.sync();
     auto &cache = sortsCache();
     cache.file = filePath;
     cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
+    cache.defaultSort = fallback;
     cache.foldersFirst = foldersFirst;
 }
 }
 
+void Backend::setSettingsFile(const QString &file) {
+    s_settingsFile = file;
+    sortsCache() = {};
+    defaultPathCache() = {};
+}
+
 QString Backend::sortFor(const QString &path) {
-    const auto &sorts = cachedSettings(s_settingsFile).sorts;
-    return sorts.contains(path) ? sorts.value(path) : inherited(sorts, path);
+    const auto &settings = cachedSettings(s_settingsFile);
+    return settings.sorts.contains(path) ? settings.sorts.value(path)
+                                         : inherited(settings.sorts, path, settings.defaultSort);
+}
+
+QString Backend::defaultSort() {
+    return cachedSettings(s_settingsFile).defaultSort;
 }
 
 bool Backend::foldersFirstDefault() {
@@ -276,10 +323,11 @@ bool Backend::foldersFirstDefault() {
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
-    updateSettings(s_settingsFile, [&](QSettings &settings, QHash<QString, QString> &sorts, bool &) {
-        // An order the folder would take anyway is left to its parent, so
-        // changing the parent's later changes it too.
-        if (sort == inherited(sorts, path))
+    updateSettings(s_settingsFile, [&](QSettings &settings, QHash<QString, QString> &sorts,
+                                       const QString &fallback, bool &) {
+        // An order the folder would take anyway is left to its parent (or
+        // defaultSort), so changing that later changes this folder too.
+        if (sort == inherited(sorts, path, fallback))
             sorts.remove(path);
         else
             sorts.insert(path, sort);
@@ -318,7 +366,8 @@ void Backend::syncFoldersFirst(bool foldersFirst, Backend *skip) {
 }
 
 void Backend::setFoldersFirst(bool foldersFirst) {
-    updateSettings(s_settingsFile, [&](QSettings &settings, QHash<QString, QString> &, bool &stored) {
+    updateSettings(s_settingsFile, [&](QSettings &settings, QHash<QString, QString> &,
+                                       const QString &, bool &stored) {
         stored = foldersFirst;
         settings.setValue("foldersFirst", foldersFirst);
     });

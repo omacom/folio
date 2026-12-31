@@ -130,6 +130,153 @@ private slots:
         QCOMPARE(other.folder()->sortMode(), QString("modified"));
     }
 
+    void defaultSortConfigFallbackOverridesAndPruning()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        for (const char *dir : {"Downloads/monkey/deep", "Downloads/zebra", "Music"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        const QString downloads = home.filePath("Downloads");
+        const QString monkey = home.filePath("Downloads/monkey");
+        const QString deep = home.filePath("Downloads/monkey/deep");
+        const QString zebra = home.filePath("Downloads/zebra");
+        const QString music = home.filePath("Music");
+        const QString conf = slotConfig->filePath("folio.conf");
+
+        // Omitted config preserves existing defaults: name sort and foldersFirst false.
+        QCOMPARE(Backend::defaultSort(), QString("name"));
+        QVERIFY(!Backend::foldersFirstDefault());
+        QCOMPARE(Backend::sortFor(downloads), QString("name"));
+        QCOMPARE(Backend::sortFor("/"), QString("name"));
+        QCOMPARE(Backend::sortFor(FolderModel::recentPath()), QString("name"));
+        QCOMPARE(Backend::sortFor("plugin:tailscale"), QString("name"));
+
+        // Invalid or empty defaultSort falls back to name; foldersFirst stays false.
+        for (const QString &bad : {QString(), QString("bogus"), QString("MODIFIED")}) {
+            QSettings s(conf, QSettings::IniFormat);
+            s.setValue("defaultSort", bad);
+            s.sync();
+            QCOMPARE(Backend::defaultSort(), QString("name"));
+            QCOMPARE(Backend::sortFor(downloads), QString("name"));
+            QVERIFY(!Backend::foldersFirstDefault());
+        }
+
+        // Bare top-level key (no [General] header) is also read by QSettings IniFormat.
+        {
+            QFile::remove(conf);
+            write(conf, "defaultSort=size\n");
+            QCOMPARE(Backend::defaultSort(), QString("size"));
+            QCOMPARE(Backend::sortFor(music), QString("size"));
+            QVERIFY(!Backend::foldersFirstDefault());
+        }
+
+        // All valid sort modes work as global defaultSort fallback.
+        for (const QString &mode : FolderModel::sortModes()) {
+            QSettings s(conf, QSettings::IniFormat);
+            s.setValue("defaultSort", mode);
+            s.sync();
+            QCOMPARE(Backend::defaultSort(), mode);
+            QCOMPARE(Backend::sortFor(music), mode);
+        }
+
+        // Set global defaultSort = modified (foldersFirst still omitted -> false).
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            s.setValue("defaultSort", "modified");
+            s.sync();
+        }
+        Backend backend(home.path());
+        QCOMPARE(backend.folder()->sortMode(), QString("modified"));
+        QVERIFY(!backend.foldersFirst());
+        backend.navigate(music);
+        QCOMPARE(backend.folder()->sortMode(), QString("modified"));
+        QCOMPARE(Backend::sortFor("/"), QString("modified"));
+        QCOMPARE(Backend::sortFor(FolderModel::recentPath()), QString("modified"));
+        QCOMPARE(Backend::sortFor("plugin:tailscale"), QString("modified"));
+
+        // Chooser panes share Backend and pick up the same defaultSort fallback.
+        Backend chooser(home.path());
+        chooser.setChoosing(true);
+        chooser.navigate(downloads);
+        QCOMPARE(chooser.folder()->sortMode(), QString("modified"));
+        QVERIFY(!chooser.foldersFirst());
+
+        // Explicit per-folder override to "name" is saved (not pruned against "name")
+        // and inherited by subfolders, while siblings keep defaultSort.
+        backend.navigate(downloads);
+        backend.chooseSort("name");
+        QCOMPARE(Backend::sortFor(downloads), QString("name"));
+        QCOMPARE(Backend::sortFor(monkey), QString("name"));
+        QCOMPARE(Backend::sortFor(deep), QString("name"));
+        QCOMPARE(Backend::sortFor(zebra), QString("name"));
+        QCOMPARE(Backend::sortFor(music), QString("modified"));
+
+        // Choosing the inherited order ("name") on a subfolder prunes it.
+        backend.navigate(monkey);
+        backend.chooseSort("name");
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            QCOMPARE(s.beginReadArray("sorts"), 1);
+            s.setArrayIndex(0);
+            QCOMPARE(s.value("path").toString(), downloads);
+            QCOMPARE(s.value("sort").toString(), QString("name"));
+            s.endArray();
+        }
+
+        // Explicit subfolder override back to defaultSort ("modified") under a
+        // "name" parent is preserved instead of pruned.
+        backend.chooseSort("modified");
+        QCOMPARE(Backend::sortFor(monkey), QString("modified"));
+        QCOMPARE(Backend::sortFor(deep), QString("modified"));
+        QCOMPARE(Backend::sortFor(zebra), QString("name"));
+
+        // Returning the parent to defaultSort prunes the parent, then choosing
+        // defaultSort on the child prunes the child too, while keeping defaultSort.
+        backend.navigate(downloads);
+        backend.chooseSort("modified");
+        backend.navigate(monkey);
+        backend.chooseSort("modified");
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            QCOMPARE(s.value("defaultSort").toString(), QString("modified"));
+            QCOMPARE(s.beginReadArray("sorts"), 0);
+            s.endArray();
+        }
+
+        // Toggling foldersFirst preserves defaultSort on disk and in cache.
+        backend.setFoldersFirst(true);
+        QVERIFY(Backend::foldersFirstDefault());
+        QCOMPARE(Backend::defaultSort(), QString("modified"));
+        QCOMPARE(Backend::sortFor(music), QString("modified"));
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            QCOMPARE(s.value("defaultSort").toString(), QString("modified"));
+            QVERIFY(s.value("foldersFirst").toBool());
+        }
+
+        // Virtual roots do not inherit an explicit "/" override; they fall back
+        // to defaultSort and prune against defaultSort.
+        Backend::rememberSort("/", "size");
+        QCOMPARE(Backend::sortFor("/"), QString("size"));
+        QCOMPARE(Backend::sortFor(music), QString("size"));
+        QCOMPARE(Backend::sortFor(FolderModel::recentPath()), QString("modified"));
+        QCOMPARE(Backend::sortFor("plugin:tailscale"), QString("modified"));
+
+        Backend::rememberSort(FolderModel::recentPath(), "kind");
+        QCOMPARE(Backend::sortFor(FolderModel::recentPath()), QString("kind"));
+        QCOMPARE(Backend::sortFor("plugin:tailscale"), QString("modified"));
+
+        Backend::rememberSort(FolderModel::recentPath(), "modified");
+        Backend::rememberSort("/", "modified");
+        QCOMPARE(Backend::sortFor(FolderModel::recentPath()), QString("modified"));
+        QCOMPARE(Backend::sortFor(music), QString("modified"));
+        {
+            QSettings s(conf, QSettings::IniFormat);
+            QCOMPARE(s.beginReadArray("sorts"), 0);
+            s.endArray();
+        }
+    }
+
     void folderListsMixedByDefaultAndFoldersFirstWhenEnabled()
     {
         QTemporaryDir dir;
