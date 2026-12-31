@@ -461,8 +461,11 @@ FocusScope {
                 view.item.select(row >= 0 ? row : Math.min(view.item.currentIndex, backend.folder.count - 1), true)
             // Remembered here too: put on the row it was already on, the
             // cursor doesn't signal a move, and an item from the folder
-            // before would stay remembered.
-            pane.lastPath = backend.folder.get(view.item.currentIndex).path || ""
+            // before would stay remembered. Narrowed to where it isn't, the
+            // same folder re-read keeps it, for Escape to go back to.
+            const path = backend.folder.get(view.item.currentIndex).path || ""
+            if (path || !same || backend.folder.narrow.length === 0)
+                pane.lastPath = path
         }
     }
 
