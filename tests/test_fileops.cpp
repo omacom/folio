@@ -6142,6 +6142,60 @@ private slots:
         QVERIFY(QFile::exists(clashFrom.filePath("dup.txt")));
         ops.dropClash();
     }
+
+    void openAllOpensMultipleItemsAndSkipsFolders()
+    {
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty())
+            QSKIP("Extracting needs bsdtar.");
+        QTemporaryDir dir, source;
+        write(source.filePath("a.txt"), "a");
+        write(source.filePath("b.txt"), "b");
+        write(source.filePath("c.txt"), "c");
+        pack(dir.filePath("one.zip"), source.path(), {"a.txt"});
+        pack(dir.filePath("two.zip"), source.path(), {"b.txt"});
+        pack(dir.filePath("three.zip"), source.path(), {"c.txt"});
+        QVERIFY(QDir(dir.path()).mkdir("sub"));
+        const QString broken = dir.filePath("broken.txt");
+        QVERIFY(QFile::link("/nonexistent/path/nowhere.txt", broken));
+
+        FileOps ops;
+        Backend backend(dir.path());
+        backend.setFileOps(&ops);
+        QObject::connect(&ops, &FileOps::asked, &backend, &Backend::dismissMessage);
+        backend.navigate(dir.path());
+        QTRY_COMPARE(backend.path(), dir.path());
+        QSignalSpy done(&ops, &FileOps::done);
+
+        // Multiple selected items: opens every file/archive and skips folders
+        // so the pane stays in the current folder.
+        backend.openAll({dir.filePath("one.zip"), dir.filePath("sub"), dir.filePath("two.zip")});
+        QTRY_COMPARE(done.count(), 1);
+        QCOMPARE(backend.path(), dir.path());
+        QCOMPARE(contents(dir.filePath("a.txt")), QByteArray("a"));
+        QCOMPARE(contents(dir.filePath("b.txt")), QByteArray("b"));
+
+        // Extraction starts before opening other files, so FileOps::asked()
+        // doesn't dismiss errors reported for other selected files.
+        backend.openAll({broken, dir.filePath("three.zip")});
+        QTRY_COMPARE(done.count(), 2);
+        QCOMPARE(contents(dir.filePath("c.txt")), QByteArray("c"));
+        QCOMPARE(backend.message(), QString("Can't open broken.txt: the link's target doesn't exist."));
+
+        // Chooser mode opens the primary (cursor/clicked) item rather than the
+        // first item in folder order, so a folder selected ahead of the file
+        // doesn't navigate instead of answering the calling app.
+        backend.setChoosing(true);
+        QSignalSpy chosen(&backend, &Backend::chosen);
+        backend.openAll({dir.filePath("sub"), dir.filePath("one.zip")}, dir.filePath("one.zip"));
+        QCOMPARE(chosen.count(), 1);
+        QCOMPARE(chosen.constFirst().constFirst().toString(), dir.filePath("one.zip"));
+        QCOMPARE(backend.path(), dir.path());
+
+        // A single folder still navigates into it.
+        backend.setChoosing(false);
+        backend.openAll({dir.filePath("sub")});
+        QTRY_COMPARE(backend.path(), dir.filePath("sub"));
+    }
 };
 
 QTEST_MAIN(FileOpsTests)

@@ -426,6 +426,43 @@ void Backend::open(const QString &path) {
         setMessage(problem);
 }
 
+void Backend::openAll(const QStringList &paths, const QString &primary) {
+    if (paths.isEmpty()) {
+        if (!primary.isEmpty())
+            open(primary);
+        return;
+    }
+    const QString focus = !primary.isEmpty() ? primary : paths.constFirst();
+    if (m_choosing || focus.startsWith("plugin:")) {
+        open(focus);
+        return;
+    }
+    if (paths.size() == 1) {
+        open(paths.constFirst());
+        return;
+    }
+    // Skip folders and views when opening several items at once so the pane
+    // stays in the current folder instead of navigating away. Start archive
+    // extraction before opening other files so FileOps::asked() doesn't
+    // dismiss errors reported while opening them.
+    QStringList archives;
+    QStringList files;
+    for (const QString &path : paths) {
+        if (path.startsWith("plugin:") || FolderModel::isView(path) || QFileInfo(path).isDir())
+            continue;
+        if (FileOps::linkProblem(path).isEmpty()
+            && m_fileOps && m_fileOps->canExtract({path}) && !m_fileOps->inTrash(path)) {
+            archives << path;
+        } else {
+            files << path;
+        }
+    }
+    if (!archives.isEmpty())
+        m_fileOps->extract(archives);
+    for (const QString &file : files)
+        open(file);
+}
+
 void Backend::goUp() {
     // Recents, plugins' views and the trash are places of their own:
     // nothing above them.
