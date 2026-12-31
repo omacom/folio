@@ -153,7 +153,12 @@ QStringList FileOps::pathsFrom(const QMimeData *data, bool *cut) {
     if (!data)
         return paths;
     if (data->hasFormat("x-special/gnome-copied-files")) {
-        const QList<QByteArray> lines = data->data("x-special/gnome-copied-files").split('\n');
+        QByteArray list = data->data("x-special/gnome-copied-files");
+        // Some apps, FreeRDP's SDL client among them, count the string's closing NUL in the
+        // list. Nautilus reads it as a C string and stops there, so stop there too.
+        if (const qsizetype nul = list.indexOf('\0'); nul >= 0)
+            list.truncate(nul);
+        const QList<QByteArray> lines = list.split('\n');
         if (cut && !lines.isEmpty())
             *cut = lines.first().trimmed() == "cut";
         for (int i = 1; i < lines.size(); ++i) {
