@@ -822,6 +822,7 @@ private slots:
             desktop(dataSys, "uris-many.desktop", "Name=Delta URIs\nExec=" + tool + " %U\n");
             desktop(dataSys, "no-args.desktop", "Name=Calculator\nExec=" + tool + "\n");
             desktop(dataSys, "nodisplay.desktop", "Name=Secret Tool\nExec=" + tool + " %f\nNoDisplay=true\n");
+            desktop(dataSys, "other-desktop.desktop", "Name=Other\nExec=" + tool + " %u\nNoDisplay=true\nOnlyShowIn=OtherTestDesktop;\n");
             desktop(dataSys, "hidden.desktop", "Name=Removed Tool\nExec=" + tool + " %f\nHidden=true\n");
             desktop(dataSys, "dupe.desktop", "Name=System Dupe\nExec=" + tool + " %f\n");
             desktop(dataHome, "dupe.desktop", "Name=User Dupe\nExec=" + tool + " %f\n");
@@ -872,14 +873,17 @@ private slots:
         };
 
         FileOps ops;
-        // Plain allApps(): includes %f/%F/%u/%U, excludes NoDisplay/Hidden and
-        // non-file apps, deduplicates across XDG_DATA_HOME/XDG_DATA_DIRS, sorted.
+        // NoDisplay handlers are searchable. Hidden, desktop-excluded and
+        // non-file entries stay out, and user overrides still win.
         const QVariantList base = ops.allApps();
         QCOMPARE(namesOf(base), QStringList({"Alpha File", "Beta Files", "Delta URIs", "Gamma URI",
-                                             "Middle Claimed", "Neovim", "User Dupe", "Zeta Claimed"}));
+                                             "Middle Claimed", "Neovim", "User Dupe", "Zeta Claimed", "Secret Tool"}));
         QCOMPARE(idsOf(base), QStringList({"file-one.desktop", "files-many.desktop", "uris-many.desktop",
                                            "uri-one.desktop", "claimed-mid.desktop", "nvim.desktop",
-                                           "dupe.desktop", "claimed.desktop"}));
+                                           "dupe.desktop", "claimed.desktop", "nodisplay.desktop"}));
+        QVERIFY(base.last().toMap().value("searchOnly").toBool());
+        QCOMPARE(base.last().toMap().value("executable").toString(), QString("tool"));
+        QVERIFY(!base.first().toMap().value("searchOnly").toBool());
 
         // Combined allApps(path, mime): default on top, then other apps claiming
         // the type sorted by name, followed by remaining apps by name, folding
@@ -887,15 +891,49 @@ private slots:
         const QString note = QDir(isolatedDir).filePath("note.txt");
         const QVariantList forText = ops.allApps(note, "text/plain");
         QCOMPARE(namesOf(forText), QStringList({"Neovim", "Middle Claimed", "Zeta Claimed", "Alpha File",
-                                                "Beta Files", "Delta URIs", "Gamma URI", "User Dupe"}));
+                                                "Beta Files", "Delta URIs", "Gamma URI", "User Dupe", "Secret Tool"}));
         QCOMPARE(idsOf(forText), QStringList({"omarchy-launch-editor.desktop", "claimed-mid.desktop",
                                               "claimed.desktop", "file-one.desktop", "files-many.desktop",
-                                              "uris-many.desktop", "uri-one.desktop", "dupe.desktop"}));
+                                              "uris-many.desktop", "uri-one.desktop", "dupe.desktop", "nodisplay.desktop"}));
         QVERIFY(forText.first().toMap().value("isDefault").toBool());
+        QCOMPARE(forText.first().toMap().value("aliases").toStringList(), QStringList{"nvim"});
         QVERIFY(!forText.at(1).toMap().value("isDefault").toBool());
 
         // For an unclaimed type with no default, every visible file handler stays.
         QCOMPARE(idsOf(ops.allApps(note, "application/octet-stream")), idsOf(base));
+    }
+
+    /** @brief Commands without desktop entries receive one literal file argument. */
+    void opensWithProgramFromPath()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto data = dataHomeAt(dir.path());
+        const auto search = envGuard("PATH", dir.path());
+        const QString tool = dir.filePath("sample viewer");
+        const QString file = dir.filePath("a $file; b.txt");
+        write(file, "sample");
+        write(tool, "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" > received\n");
+        FileOps ops;
+        QVERIFY(ops.applicationPath(tool).isEmpty());
+        QVERIFY(QFile::setPermissions(tool, QFile::ReadOwner | QFile::ExeOwner));
+        QCOMPARE(ops.applicationPath("sample viewer"), tool);
+        QCOMPARE(ops.applicationPath(tool), tool);
+        {
+            const auto relative = envGuard("PATH", QDir::current().relativeFilePath(dir.path()));
+            QVERIFY(ops.applicationPath("sample viewer").isEmpty());
+            QCOMPARE(ops.applicationPath(tool), tool);
+        }
+        QVERIFY(ops.applicationPath("./sample viewer").isEmpty());
+        QVERIFY(ops.applicationPath("sample viewer --flag").isEmpty());
+        QSignalSpy failed(&ops, &FileOps::failed);
+        ops.openWithProgram(file, tool);
+        QCOMPARE(failed.size(), 0);
+        QFile received(dir.filePath("received"));
+        QTRY_VERIFY(received.size() > 0);
+        QVERIFY(received.open(QIODevice::ReadOnly));
+        QCOMPARE(received.readAll(), "1\n" + file.toUtf8() + "\n");
+        QTRY_COMPARE(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 1);
     }
 
     void fileOpsMakesFilesExecutable()

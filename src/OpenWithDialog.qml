@@ -4,9 +4,8 @@ import QtQuick.Layouts
 
 // Other Application… from an item's Open With menu: any app installed that
 // takes a file or a folder, not only those that say they can open its type.
-// The type's own apps come first, the default on top, and a typed query
-// narrows the list by name; Enter opens the picked one, Escape leaves it
-// alone.
+// The type's own apps come first, the default on top. Typing also finds
+// programs without desktop entries. Enter opens the picked one.
 FolioDialog {
     id: dialog
 
@@ -17,8 +16,17 @@ FolioDialog {
     property int current: 0
     readonly property int rowHeight: Math.round(34 * theme.textScale)
     readonly property var shown: {
-        const q = field.text.trim().toLocaleLowerCase()
-        return q.length === 0 ? apps : apps.filter(app => app.name.toLocaleLowerCase().includes(q))
+        const input = field.text.trim()
+        const q = input.toLocaleLowerCase()
+        if (!q)
+            return apps.filter(app => !app.searchOnly)
+        const matches = apps.filter(app => app.name.toLocaleLowerCase().includes(q)
+                                 || (app.executable || "").toLocaleLowerCase().includes(q)
+                                 || (app.aliases || []).some(alias => alias.toLocaleLowerCase().includes(q)))
+        const program = fileOps.applicationPath(input)
+        if (program)
+            matches.unshift({ name: program, program: program })
+        return matches
     }
     readonly property var picked: current >= 0 && current < shown.length ? shown[current] : null
 
@@ -45,9 +53,12 @@ FolioDialog {
         if (!picked)
             return
         const target = path
-        const id = picked.id
+        const app = picked
         close()
-        fileOps.openWith(target, id)
+        if (app.program)
+            fileOps.openWithProgram(target, app.program)
+        else
+            fileOps.openWith(target, app.id)
     }
 
     Keys.onEscapePressed: dialog.close()
@@ -96,7 +107,7 @@ FolioDialog {
                 verticalAlignment: Text.AlignVCenter
                 text: modelData.isDefault ? qsTr("%1 (default)").arg(modelData.name) : modelData.name
                 color: index === dialog.current ? theme.brightForeground : theme.foreground
-                elide: Text.ElideRight
+                elide: modelData.program ? Text.ElideMiddle : Text.ElideRight
             }
             // A click picks without taking the keyboard from the field, so
             // typing still narrows the list; a double click opens at once.

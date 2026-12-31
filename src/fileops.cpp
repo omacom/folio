@@ -2592,10 +2592,23 @@ QVariantList FileOps::foldHandlerRepeats(QVariantList apps) {
     if (apps.isEmpty() || apps.first().toMap().value("id") != "omarchy-launch-editor.desktop"
         || !apps.first().toMap().value("isDefault").toBool())
         return apps;
-    const QString name = apps.first().toMap().value("name").toString();
-    for (qsizetype i = apps.size() - 1; i > 0; --i)
-        if (apps.at(i).toMap().value("name").toString() == name)
-            apps.removeAt(i);
+    // Keep the desktop handler's launch settings when searching by the
+    // editor command. The same app can be folded again in allApps().
+    QVariantMap handler = apps.first().toMap();
+    QStringList aliases = handler.value("aliases").toStringList();
+    for (qsizetype i = apps.size() - 1; i > 0; --i) {
+        const QVariantMap app = apps.at(i).toMap();
+        if (app.value("name") != handler.value("name"))
+            continue;
+        const QString executable = app.value("executable").toString();
+        if (!executable.isEmpty() && !aliases.contains(executable))
+            aliases.append(executable);
+        apps.removeAt(i);
+    }
+    if (!aliases.isEmpty()) {
+        handler.insert("aliases", aliases);
+        apps.first() = handler;
+    }
     return apps;
 }
 
@@ -2687,6 +2700,13 @@ static QString appName(GAppInfo *app) {
         cache.hasEditorName = true;
     }
     return cache.editorName.isEmpty() ? own : cache.editorName;
+}
+
+/** @brief Keep the executable searchable even when the displayed name is translated. */
+static QVariantMap appEntry(GAppInfo *info) {
+    const QString executable = QString::fromUtf8(g_app_info_get_executable(info));
+    return {{"id", QString::fromUtf8(g_app_info_get_id(info))}, {"name", appName(info)},
+            {"executable", QFileInfo(executable).fileName()}};
 }
 
 // Default GAppInfo for `mime` (caller unrefs), or null.
@@ -2784,7 +2804,8 @@ QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) con
         // even a hidden one (Omarchy's editor handler), so it can be named.
         if (!g_app_info_should_show(info) && id != defaultId)
             continue;
-        const QVariantMap app{{"id", id}, {"name", appName(info)}, {"isDefault", id == defaultId}};
+        QVariantMap app = appEntry(info);
+        app.insert("isDefault", id == defaultId);
         if (id == defaultId)
             apps.prepend(app);
         else
@@ -2808,25 +2829,36 @@ QVariantList FileOps::allApps(const QString &path, const QString &knownMime) con
         GList *all = g_app_info_get_all();
         for (GList *l = all; l; l = l->next) {
             auto *info = G_APP_INFO(l->data);
-            // An app that takes a file or a URL: a calculator has nothing to do
-            // with either. %u and %U are URIs to GIO, so an app that only names
-            // those (a browser, say) is offered too. Hidden apps are left out:
-            // they stand for another, like Omarchy's editor handler, which its
-            // type's apps already name.
-            if (!g_app_info_should_show(info))
-                continue;
             if (!g_app_info_supports_files(info) && !g_app_info_supports_uris(info))
                 continue;
             const QString id = QString::fromUtf8(g_app_info_get_id(info));
+            // NoDisplay keeps handlers such as feh out of launchers. An explicit
+            // search can still find them, but must respect desktop exclusions.
+            const bool searchOnly = !g_app_info_should_show(info);
+            if (searchOnly) {
+                if (!G_IS_DESKTOP_APP_INFO(info) || id == "omarchy-launch-editor.desktop")
+                    continue;
+                auto *desktop = G_DESKTOP_APP_INFO(info);
+                if (!g_desktop_app_info_get_nodisplay(desktop) || g_desktop_app_info_get_is_hidden(desktop)
+                    || !g_desktop_app_info_get_show_in(desktop, nullptr))
+                    continue;
+            }
             // The same app is found in both /usr and ~/.local, and some ship
             // twice under one name.
             if (id.isEmpty() || ids.contains(id))
                 continue;
             ids.insert(id);
-            apps << QVariantMap{{"id", id}, {"name", appName(info)}};
+            QVariantMap entry = appEntry(info);
+            entry.insert("searchOnly", searchOnly);
+            apps << entry;
         }
         g_list_free_full(all, g_object_unref);
         std::sort(apps.begin(), apps.end(), [](const QVariant &a, const QVariant &b) {
+            // A helper sharing an executable must not outrank the main application.
+            const bool aHelper = a.toMap().value("searchOnly").toBool();
+            const bool bHelper = b.toMap().value("searchOnly").toBool();
+            if (aHelper != bHelper)
+                return !aHelper;
             return QString::localeAwareCompare(a.toMap().value("name").toString(), b.toMap().value("name").toString()) < 0;
         });
         cache.allApps = apps;
@@ -2848,6 +2880,41 @@ QVariantList FileOps::allApps(const QString &path, const QString &knownMime) con
         if (!seen.contains(app.toMap().value("id").toString()))
             combined << app;
     return foldHandlerRepeats(std::move(combined));
+}
+
+/** @brief Resolve a program name on PATH or an explicit absolute or home path. */
+QString FileOps::applicationPath(const QString &input) const {
+    QString program = input.trimmed();
+    if (program.startsWith("~/"))
+        program = QDir::homePath() + program.mid(1);
+    if (QDir::isAbsolutePath(program))
+        return QStandardPaths::findExecutable(program);
+    if (program.isEmpty() || program.contains('/'))
+        return {};
+    // The working directory follows the file selection. Ignore relative PATH
+    // entries so browsing a folder cannot change which program a name selects.
+    QStringList paths = qEnvironmentVariable("PATH").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    paths.removeIf([](const QString &dir) { return QDir::isRelativePath(dir); });
+    return paths.isEmpty() ? QString() : QStandardPaths::findExecutable(program, paths);
+}
+
+/** @brief Open a file with the exact program selected in Other Application. */
+void FileOps::openWithProgram(const QString &path, const QString &program) {
+    if (const QString problem = linkProblem(path); !problem.isEmpty()) {
+        emit failed(problem);
+        return;
+    }
+    // Keep paths with spaces and shell punctuation together as one literal argument.
+    const QFileInfo target(path);
+    QProcess process;
+    process.setProgram(program);
+    process.setArguments({target.absoluteFilePath()});
+    process.setWorkingDirectory(target.absolutePath());
+    if (!process.startDetached()) {
+        emit failed(tr("Couldn't open %1 with %2: %3").arg(target.fileName(), program, process.errorString()));
+        return;
+    }
+    FolderModel::recordRecentAsync(path);
 }
 
 void FileOps::openWith(const QString &path, const QString &appId) {
