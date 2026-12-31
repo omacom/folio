@@ -157,6 +157,15 @@ public:
     // The trash, per the freedesktop Trash spec: each item in Trash/files
     // has a note in Trash/info saying where it came from.
     Q_INVOKABLE static bool inTrash(const QString &path);
+    // Whether `path` is a folder unlocked for this Folio (see Unlocked) or in
+    // one; whether it's in one, where Delete deletes for good; and whether
+    // it's that or leads there by a link.
+    Q_INVOKABLE static bool isUnlocked(const QString &path);
+    Q_INVOKABLE static bool insideUnlocked(const QString &path);
+    Q_INVOKABLE static bool leadsToUnlocked(const QString &path);
+    // Where the folder at `path` is unlocked, when it is: a link to it is gone
+    // by. Empty otherwise.
+    Q_INVOKABLE static QString unlockedFolder(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
     static QString originalPath(const QString &trashedPath);
     // When it was trashed, from its note.
@@ -371,6 +380,7 @@ private:
     // What a piece of work takes part in beside other panes' (see
     // canStart()): file work, an undo or redo, or changing a drive.
     enum class Lane { Files, History, Drive };
+    void openCopy(const QString &path, const QString &appId);
     // Whether work in `lane` may start beside what every pane has under
     // way: an undo or redo, and a drive's change, alone.
     static bool canStart(Lane lane);

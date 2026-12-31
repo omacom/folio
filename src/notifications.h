@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDBusMessage>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -27,6 +28,10 @@ public:
     // `clicked`, as long as `receiver` is still there.
     void send(const Note &note, QObject *receiver, std::function<void()> clicked);
 
+    // Sends `note` whether or not Folio is in use, and before it returns: what
+    // no window is left to say, as Folio quits.
+    void sendNow(const Note &note);
+
     // Tests take what would go to the desktop instead, answering with the
     // id the desktop would give it.
     static void setSender(std::function<uint(const Note &)> sender) { s_sender = std::move(sender); }
@@ -45,6 +50,7 @@ private:
     // Whether the desktop reads markup in bodies, asked once.
     bool markup();
     std::optional<bool> m_markup;
+    QDBusMessage message(const Note &note);
 
     struct Click {
         QPointer<QObject> receiver;
