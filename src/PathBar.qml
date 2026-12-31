@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 // The breadcrumb path from the left edge; its folders take dropped
@@ -9,7 +10,8 @@ Rectangle {
     id: bar
 
     // Ctrl+L: the path as text to edit. Enter goes there (or connects to a
-    // server's address), Escape cancels, Tab completes a folder name.
+    // server's address), Escape cancels, Tab completes a folder name. The
+    // folders it could be are listed below while typing, for ↑ and ↓ to pick.
     property bool editing: false
     // The right pane of a split has a close button (Ctrl+W).
     property bool closable: false
@@ -25,6 +27,7 @@ Rectangle {
             searchField.text = ""
         if (!editing) {
             pathField.text = backend.typedPath()
+            pathField.suggest([])
             editing = true
         }
         pathField.forceActiveFocus()
@@ -131,14 +134,83 @@ Rectangle {
             visible: bar.editing
             font.pixelSize: Math.round(14 * theme.textScale)
             placeholderText: qsTr("A folder, or a server's address like sftp://host/")
+            function suggest(paths) {
+                suggestions.model = paths
+                suggestions.currentIndex = -1
+            }
+            onTextEdited: suggest(backend.suggestPaths(text))
             onAccepted: {
+                if (suggestions.currentIndex >= 0)
+                    text = suggestions.model[suggestions.currentIndex]
                 if (backend.goTyped(text))
                     bar.stopEditing()
             }
             Keys.onEscapePressed: bar.stopEditing()
             Keys.onTabPressed: {
-                text = backend.completePath(text)
+                const only = suggestions.count === 1 ? 0 : -1
+                const picked = suggestions.currentIndex >= 0 ? suggestions.currentIndex : only
+                text = picked >= 0 ? suggestions.model[picked] : backend.completePath(text)
                 cursorPosition = text.length
+                suggest(backend.suggestPaths(text))
+            }
+            // Past either end is what was typed, with nothing picked.
+            Keys.onDownPressed: suggestions.currentIndex = suggestions.currentIndex + 1 < suggestions.count ? suggestions.currentIndex + 1 : -1
+            Keys.onUpPressed: suggestions.currentIndex = suggestions.currentIndex < 0 ? suggestions.count - 1 : suggestions.currentIndex - 1
+
+            // Never takes the keyboard: the field losing it ends the editing.
+            Popup {
+                y: pathField.height + 4
+                width: pathField.width
+                padding: 4
+                focus: false
+                closePolicy: Popup.NoAutoClose
+                enter: null
+                exit: null
+                visible: bar.editing && pathField.activeFocus && suggestions.count > 0
+                background: Rectangle {
+                    color: theme.background
+                    border.width: 1
+                    border.color: Qt.alpha(theme.foreground, 0.16)
+                    radius: Math.min(6, theme.radius)
+                }
+                contentItem: ListView {
+                    id: suggestions
+                    objectName: "pathSuggestions"
+                    readonly property int lineHeight: Math.round(28 * theme.textScale)
+                    implicitHeight: Math.min(count, 8) * lineHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    highlightMoveDuration: 0
+                    ScrollIndicator.vertical: ScrollIndicator { }
+                    delegate: Rectangle {
+                        id: suggestion
+                        required property string modelData
+                        required property int index
+                        width: ListView.view.width
+                        height: ListView.view.lineHeight
+                        radius: Math.min(4, theme.radius)
+                        color: ListView.isCurrentItem ? Qt.alpha(theme.accent, 0.18)
+                             : suggestionMouse.containsMouse ? Qt.alpha(theme.foreground, 0.06) : "transparent"
+                        FolioText {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideMiddle
+                            text: suggestion.modelData
+                            color: suggestion.ListView.isCurrentItem ? theme.brightForeground : theme.foreground
+                        }
+                        MouseArea {
+                            id: suggestionMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: {
+                                suggestions.currentIndex = suggestion.index
+                                pathField.accepted()
+                            }
+                        }
+                    }
+                }
             }
             onActiveFocusChanged: if (!activeFocus && bar.editing) bar.stopEditing()
         }
