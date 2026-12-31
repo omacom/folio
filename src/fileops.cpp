@@ -27,6 +27,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits>
 #include <optional>
 #include <poll.h>
 #include <sys/stat.h>
@@ -1944,6 +1945,45 @@ QStringList FileOps::trashDirs() {
     return dirs;
 }
 
+QStringList FileOps::trashedItems(const QStringList &dirs) {
+    QStringList items;
+    for (const QString &dir : dirs.isEmpty() ? trashDirs() : dirs) {
+        const QDir files(dir + "/files");
+        for (const QFileInfo &item : files.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System))
+            items << item.absoluteFilePath();
+    }
+    return items;
+}
+
+QStringList FileOps::orderForRestore(const QStringList &trashedPaths) {
+    struct Key {
+        QString path;
+        QString original;
+        int depth = 0;
+        QDateTime deleted;
+    };
+    QVector<Key> keyed;
+    keyed.reserve(trashedPaths.size());
+    for (const QString &path : trashedPaths) {
+        const QString orig = originalPath(path);
+        const QString clean = orig.isEmpty() ? QString() : QDir::cleanPath(orig);
+        const int depth = clean.isEmpty() ? std::numeric_limits<int>::max() : int(clean.count('/'));
+        keyed.push_back({path, clean, depth, deletedAt(path)});
+    }
+    std::stable_sort(keyed.begin(), keyed.end(), [](const Key &a, const Key &b) {
+        if (a.depth != b.depth)
+            return a.depth < b.depth;
+        if (a.original == b.original && a.deleted != b.deleted)
+            return a.deleted > b.deleted;
+        return false;
+    });
+    QStringList ordered;
+    ordered.reserve(keyed.size());
+    for (const Key &k : keyed)
+        ordered << k.path;
+    return ordered;
+}
+
 // The trash folder whose files `path` is among, read from the path: asking
 // every mounted drive would stall the window on one that doesn't answer.
 static QString trashFor(const QString &path) {
@@ -2084,15 +2124,16 @@ int FileOps::trashCount() const {
 void FileOps::restore(const QStringList &paths) {
     if (paths.isEmpty() || !idle())
         return;
+    const QStringList ordered = orderForRestore(paths);
     // Restoring across drives copies, which for a folder can take a while.
-    const int count = paths.size();
+    const int count = ordered.size();
     inBackground(
         [count](const Job &job) {
             return counting(job, tr("Restoring %L1 of %Ln items…", "", job.total), tr("Restoring %Ln items…", "", count));
         },
-        [paths](Job &job) {
+        [ordered](Job &job) {
             Outcome result;
-            eachOutermost(paths, job, [&](const QString &path) {
+            eachOutermost(ordered, job, [&](const QString &path) {
                 QString error;
                 const QString to = restoreOne(path, &error, &job);
                 if (!to.isEmpty())

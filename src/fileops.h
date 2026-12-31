@@ -294,6 +294,12 @@ public:
     static QString homeTrash();
     // The trash folders: the home one, then each mounted drive's own.
     static QStringList trashDirs();
+    // Every item directly inside a trash's files folder (across `dirs`, or all
+    // trashDirs() when empty).
+    static QStringList trashedItems(const QStringList &dirs = {});
+    // Orders trashed paths so parent folders restore before items that lived
+    // inside them; for items from the same original path, newest deleted first.
+    static QStringList orderForRestore(const QStringList &trashedPaths);
     // For an item directly in a trash's files folder: its note. Empty for
     // anything else, such as what's inside a trashed folder, which has none.
     static QString infoFileFor(const QString &trashedPath);
