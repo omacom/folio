@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "filemanager1.h"
+#include "netmounts.h"
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -36,6 +37,16 @@ class FileOpsTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    void networkDrivesAreKnownByWhereTheyAreMounted()
+    {
+        // A folder on a network drive is the drive's mount point or below
+        // it; a name that only starts the same isn't.
+        QVERIFY(NetMounts::contains("/mnt/nas/docs", {"/mnt/nas"}));
+        QVERIFY(NetMounts::contains("/mnt/nas", {"/mnt/nas"}));
+        QVERIFY(!NetMounts::contains("/mnt/nasty", {"/mnt/nas"}));
+        QVERIFY(!NetMounts::contains("/home/me", {"/"}));
+    }
+
     void foldersRememberTheirOrderAndPassItDown()
     {
         QTemporaryDir home;
