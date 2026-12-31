@@ -915,6 +915,35 @@ FocusScope {
                 }
             }
         }
+
+        // Empty space under the list or grid, so a folder full to the bottom
+        // still has somewhere for its own menu, a click to let go, or a drop.
+        // Each column keeps its own.
+        Item {
+            id: viewFoot
+            Layout.fillWidth: true
+            implicitHeight: Math.round(32 * theme.textScale)
+            visible: pane.viewMode !== "columns"
+            enabled: !pane.asking
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (point) => {
+                    pane.focusView()
+                    pane.showFileMenu(null, backend.path, null, point.scenePosition)
+                }
+            }
+            TapHandler {
+                acceptedButtons: Qt.LeftButton
+                onTapped: (point) => {
+                    pane.focusView()
+                    if (view.item && (point.modifiers & (Qt.AltModifier | Qt.ControlModifier)) === 0) {
+                        backend.folder.clearSelection()
+                        view.item.letGo()
+                    }
+                }
+            }
+            FolderDrop { anchors.fill: parent; folder: backend.path; bare: true }
+        }
     }
 
     // Drawn over the window's top bar. It reaches back over the sidebar for

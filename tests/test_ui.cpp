@@ -3250,6 +3250,44 @@ private slots:
         }
     }
 
+    // A folder full to the bottom still leaves empty space there, so its own
+    // menu (New Folder, hidden files…) can be reached without scrolling.
+    void fullFolderKeepsEmptySpaceForItsMenu_data()
+    {
+        QTest::addColumn<QString>("viewMode");
+        QTest::newRow("grid") << QString("grid");
+        QTest::newRow("list") << QString("list");
+        QTest::newRow("columns") << QString("columns");
+    }
+
+    void fullFolderKeepsEmptySpaceForItsMenu()
+    {
+        QFETCH(QString, viewMode);
+        QTemporaryDir dir;
+        for (int i = 0; i < 80; ++i)
+            write(dir.filePath(QString("file_%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
+        FolioWindowFixture f(dir.path(), dir.path(), viewMode, QSize(900, 640), 80);
+        QVERIFY(f.ready);
+        QQuickWindow *window = f.window;
+        QQuickItem *view = nullptr;
+        QTRY_VERIFY(view = findVisibleItem(window->contentItem(), [](QQuickItem *item) {
+            return (item->inherits("QQuickListView") || item->inherits("QQuickGridView"))
+                   && item->property("count").toInt() == 80;
+        }));
+        const int x = view->mapToScene(QPointF(view->width() / 2, 0)).x();
+        QTest::mouseClick(window, Qt::RightButton, {}, QPoint(x, window->height() - 12));
+        QObject *menu = nullptr;
+        QTRY_VERIFY([&] {
+            for (QObject *object : f.pane->findChildren<QObject *>())
+                if (object->property("trashView").isValid() && object->property("visible").toBool())
+                    menu = object;
+            return menu != nullptr;
+        }());
+        QVERIFY(!menu->property("forItem").toBool());
+        QCOMPARE(menu->property("folder").toString(), dir.path());
+        closeAndFlush(window);
+    }
+
     void renameDialogShieldsTilesUnderneathFromMouseDrag()
     {
         QTemporaryDir dir;
