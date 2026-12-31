@@ -21,7 +21,8 @@ Item {
     readonly property bool asking: confirm.visible
     readonly property bool typing: nameField.activeFocus || asking
     // Whether the window's Tab has stopped here.
-    readonly property bool hasKeyboard: nameField.activeFocus || cancelButton.activeFocus || answerButton.activeFocus
+    readonly property bool hasKeyboard: newFolderButton.activeFocus || nameField.activeFocus
+                                        || cancelButton.activeFocus || answerButton.activeFocus
     // Something else in the window is asking a question: the bar waits
     // for it, rather than answering the app from under it.
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
@@ -118,6 +119,12 @@ Item {
         }
     }
     Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: !root.waiting; onActivated: root.answer(root.picked()) }
+    // The pane's file shortcuts stand aside while the download name has focus.
+    Shortcut {
+        sequence: "Ctrl+Shift+N"
+        enabled: nameField.activeFocus && newFolderButton.enabled && !root.waiting
+        onActivated: newFolderButton.clicked()
+    }
 
     Rectangle {
         id: bar
@@ -137,6 +144,15 @@ Item {
             anchors.rightMargin: 12
             spacing: 10
 
+            PlainButton {
+                id: newFolderButton
+                visible: chooser.mode.startsWith("save")
+                enabled: !!root.pane && !!root.pane.paneBackend
+                         && root.pane.paneBackend.path.startsWith("/") && !root.pane.inTrash
+                opacity: enabled ? 1 : 0.5
+                text: qsTr("New Folder")
+                onClicked: root.pane.openNewFolder(root.pane.paneBackend.path)
+            }
             PlainField {
                 id: nameField
                 visible: root.naming

@@ -48,7 +48,13 @@ FolioDialog {
                            : fileOps.rename(item.path, field.text)
         if (problem.length > 0)
             return
+        // Save uses the displayed folder, so selecting the new row alone
+        // would still put the download in its parent.
+        const destination = creating && chooser && chooser.mode.startsWith("save") && field.text.trim()
+                            ? folder + "/" + field.text.trim() : ""
         close()
+        if (destination)
+            backend.navigate(destination)
     }
 
     // On the dialog, not the field, so Escape still cancels after Tab has
