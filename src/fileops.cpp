@@ -87,6 +87,9 @@ FileOps::~FileOps() {
 }
 
 void FileOps::deleteWhenDone() {
+    // There's no one left to ask for an archive's password.
+    if (m_job)
+        m_job->unattended = true;
     // Checked once each piece of work has finished, and what it went on
     // to (an extraction placing what it unpacked) has started.
     connect(this, &FileOps::busyChanged, this, &FileOps::deleteIfDone, Qt::QueuedConnection);
@@ -1076,6 +1079,33 @@ static qreal jobProgress(const FileOps::Job &job) {
     return -1;
 }
 
+static QVariantMap lockedIn(const FileOps::Job &job) {
+    const QMutexLocker lock(&job.mutex);
+    if (job.locked.isEmpty() || job.cancelled)
+        return {};
+    return {{"name", job.locked}, {"wrong", job.wrongPassword}};
+}
+
+void FileOps::setLockedArchive(const QVariantMap &locked) {
+    if (m_lockedArchive == locked)
+        return;
+    m_lockedArchive = locked;
+    emit lockedArchiveChanged();
+}
+
+void FileOps::answerPassword(const QString &password) {
+    if (!m_job || password.isEmpty())
+        return;
+    {
+        const QMutexLocker lock(&m_job->mutex);
+        if (m_job->locked.isEmpty())
+            return;
+        m_job->password = password;
+        m_job->locked.clear();
+    }
+    setLockedArchive({});
+}
+
 template <typename Work, typename Done>
 bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Work work, Done done, Lane lane,
                            QStringList activePaths) {
@@ -1095,6 +1125,7 @@ bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Wor
     auto *timer = new QTimer(watcher);
     connect(timer, &QTimer::timeout, this, [this, job, label] {
         setBusy(label(*job));
+        setLockedArchive(lockedIn(*job));
         setProgress(jobProgress(*job));
     });
     timer->start(200);
@@ -1106,6 +1137,7 @@ bool FileOps::inBackground(const std::function<QString(const Job &)> &label, Wor
         watcher->deleteLater();
         m_job.reset();
         m_activePaths.clear();
+        setLockedArchive({});
         release();
         setProgress(-1);
         setBusy({});
@@ -1145,6 +1177,7 @@ bool FileOps::runBeside(const QStringList &paths, Work work, Done done) {
 void FileOps::cancel() {
     if (m_job)
         m_job->cancelled = true;
+    setLockedArchive({});
 }
 
 // "Restoring 3 of 120 items…" once there are several, `one` before that.
@@ -1380,34 +1413,38 @@ QString FileOps::archiveName(const QStringList &paths, const QString &folder) {
     return freeName(folder, base + ".zip");
 }
 
-// Runs bsdtar in a worker thread, feeding each complete output line to
+// Runs bsdtar or 7z in a worker thread, feeding each complete output line to
 // `onLine` and killing it if `job.cancelled` is set. Returns true on a clean
-// zero exit; otherwise returns false, with `*started` false if bsdtar couldn't
-// start and `*trailing` holding any unread final bytes.
+// zero exit; otherwise returns false, with `*started` false if it couldn't
+// start and `*trailing` holding any unread final bytes. `input` is all it
+// gets to read.
 template <typename OnLine>
-static bool runBsdtar(const QStringList &args, FileOps::Job &job, OnLine onLine, bool *started, QByteArray *trailing) {
-    QProcess bsdtar;
-    bsdtar.setProcessChannelMode(QProcess::MergedChannels);
-    bsdtar.start("bsdtar", args);
-    *started = bsdtar.waitForStarted();
+static bool runArchiver(const QString &program, const QStringList &args, FileOps::Job &job, OnLine onLine,
+                        bool *started, QByteArray *trailing, const QByteArray &input = {}) {
+    QProcess archiver;
+    archiver.setProcessChannelMode(QProcess::MergedChannels);
+    archiver.start(program, args);
+    *started = archiver.waitForStarted();
     if (!*started)
         return false;
+    archiver.write(input);
+    archiver.closeWriteChannel();
     const auto drain = [&] {
-        while (bsdtar.canReadLine())
-            onLine(bsdtar.readLine());
+        while (archiver.canReadLine())
+            onLine(archiver.readLine());
     };
-    while (!bsdtar.waitForFinished(stopCheckMs) && bsdtar.state() != QProcess::NotRunning) {
+    while (!archiver.waitForFinished(stopCheckMs) && archiver.state() != QProcess::NotRunning) {
         drain();
         if (job.cancelled) {
-            bsdtar.kill();
-            bsdtar.waitForFinished();
+            archiver.kill();
+            archiver.waitForFinished();
             return false;
         }
     }
     drain();
     if (trailing)
-        *trailing = bsdtar.readAll();
-    return !job.cancelled && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0;
+        *trailing = archiver.readAll();
+    return !job.cancelled && archiver.exitStatus() == QProcess::NormalExit && archiver.exitCode() == 0;
 }
 
 void FileOps::compress(const QStringList &selected) {
@@ -1456,8 +1493,8 @@ void FileOps::compress(const QStringList &selected) {
             QString errors;
             QByteArray trailing;
             bool started = false;
-            const bool ok = runBsdtar(
-                args, job,
+            const bool ok = runArchiver(
+                "bsdtar", args, job,
                 [&](const QByteArray &raw) {
                     QString line = QString::fromUtf8(raw);
                     if (line.endsWith('\n'))
@@ -1598,26 +1635,59 @@ bool FileOps::canExtract(const QStringList &paths) const {
     return !paths.isEmpty();
 }
 
-// Why bsdtar couldn't extract `name`, from what it said.
+QString FileOps::firstPart(const QString &path) {
+    static const QRegularExpression part(R"(^(.*\.part)(\d+)(\.rar)$)", QRegularExpression::CaseInsensitiveOption
+                                                                           | QRegularExpression::DotMatchesEverythingOption);
+    const auto match = part.match(path);
+    if (!match.hasMatch())
+        return path;
+    const QString first = match.captured(1) + QString("1").rightJustified(match.capturedLength(2), '0') + match.captured(3);
+    return QFileInfo::exists(first) ? first : path;
+}
+
+// Waits for the password of the archive called `name`. Empty when there's
+// none to be had: the work was stopped, or its pane is closed.
+static QString askPassword(const QString &name, bool wrong, FileOps::Job &job) {
+    {
+        const QMutexLocker lock(&job.mutex);
+        job.password.clear();
+        job.wrongPassword = wrong;
+        job.locked = name;
+    }
+    while (!job.cancelled && !job.unattended) {
+        {
+            const QMutexLocker lock(&job.mutex);
+            if (!job.password.isEmpty())
+                return std::exchange(job.password, {});
+        }
+        ::usleep(stopCheckMs * 1000);
+    }
+    return {};
+}
+
+// Why bsdtar or 7z couldn't extract `name`, from what it said.
 static QString whyNot(const QString &name, const QString &said) {
-    if (said.contains("passphrase", Qt::CaseInsensitive) || said.contains("encrypt", Qt::CaseInsensitive))
-        return FileOps::tr("Couldn't extract %1: it's protected by a password.").arg(name);
-    if (said.contains("Path contains '..'") || said.contains("through symlink"))
+    if (said.contains("Path contains '..'") || said.contains("through symlink") || said.contains("Dangerous link path"))
         return FileOps::tr("Couldn't extract %1: it would put files outside its folder.").arg(name);
     return FileOps::tr("Couldn't extract %1: it's damaged, or isn't an archive Folio can read.").arg(name);
 }
 
 // Unpacks `archive` into a folder named after it in `into`. bsdtar runs as a
 // program of its own, so an archive made to crash it can't take Folio along,
-// and a cancel can stop it. Returns what goes beside the archive: the one
-// item it held, or the folder holding its several. Empty when stopped, or
-// with `error` saying why it couldn't.
+// and a cancel can stop it. 7z, when it's installed, takes the archives that
+// need a password, which `password` keeps to try on the next one before
+// asking, and every .rar, since bsdtar can't read all of those. Returns what
+// goes beside the archive: the one item it held, or the folder holding its
+// several. Empty when stopped, or with `error` saying why it couldn't.
 static QString unpack(const QString &archive, const QString &into, FileOps::Job &job, bool countEntries,
-                      QString *error) {
+                      QString *password, QString *error) {
     const QString name = QFileInfo(archive).fileName();
     const int dot = FileOps::extensionStart(name, false);
     // "...tar" would leave "..", the folder beside the archive.
     QString base = dot > 0 ? name.left(dot) : name;
+    const bool rar = name.endsWith(".rar", Qt::CaseInsensitive);
+    if (rar)
+        base.remove(QRegularExpression(R"((?<=.)\.part\d+$)", QRegularExpression::CaseInsensitiveOption));
     if (base == "." || base == "..")
         base = FileOps::tr("%1 contents").arg(name);
     const QString folder = QDir(into).filePath(base);
@@ -1632,24 +1702,74 @@ static QString unpack(const QString &archive, const QString &into, FileOps::Job 
     // -v names each item as it's made ("x name"), which counts them. What
     // went wrong with one follows its name ("x name: why"); only the why is
     // kept, so a name can't be taken for a reason.
+    const bool sevenZip = !QStandardPaths::findExecutable("7z").isEmpty();
     QByteArray said, trailing;
-    bool started = false;
-    const bool ok = runBsdtar(
-        {"-x", "-v", "--no-same-owner", "--no-same-permissions", "--passphrase", "folio", "--exclude", "__MACOSX",
-         "-f", archive, "-C", folder},
-        job,
-        [&](const QByteArray &line) {
-            if (!line.startsWith("x "))
-                said += line;
-            else if (const qsizetype why = line.indexOf(": "); why >= 0)
-                said += line.mid(why);
-            if (countEntries && line.startsWith("x "))
-                ++job.done;
-        },
-        &started, &trailing);
-    if (!started) {
-        *error = FileOps::tr("Extracting needs bsdtar, from the libarchive package.");
-        return {};
+    bool ok = false, locked = false;
+    if (!rar || !sevenZip) {
+        bool started = false;
+        ok = runArchiver(
+            "bsdtar",
+            {"-x", "-v", "--no-same-owner", "--no-same-permissions", "--passphrase", "folio", "--exclude", "__MACOSX",
+             "-f", archive, "-C", folder},
+            job,
+            [&](const QByteArray &line) {
+                if (!line.startsWith("x "))
+                    said += line;
+                else if (const qsizetype why = line.indexOf(": "); why >= 0)
+                    said += line.mid(why);
+                if (countEntries && line.startsWith("x "))
+                    ++job.done;
+            },
+            &started, &trailing);
+        if (!started) {
+            *error = FileOps::tr("Extracting needs bsdtar, from the libarchive package.");
+            return {};
+        }
+        const QByteArray why = (said + trailing).toLower();
+        locked = !ok && (why.contains("passphrase") || why.contains("encrypt"));
+        if (locked && !sevenZip) {
+            *error = FileOps::tr("Couldn't extract %1: it's protected by a password, which needs 7z, from the 7zip package.").arg(name);
+            return {};
+        }
+    }
+    // 7z asks for a password only once it needs one, and reads it from its
+    // input, where no other program sees it, as they would an argument. It
+    // refuses what would land outside as bsdtar does. -bb1 names each item
+    // ("- name"), and -spd takes the archive's own name as it is.
+    bool asked = false, again = locked || (rar && sevenZip);
+    while (again && !job.cancelled) {
+        if (locked && (asked || password->isEmpty())) {
+            *password = askPassword(name, asked, job);
+            if (password->isEmpty()) {
+                if (!job.cancelled)
+                    *error = FileOps::tr("Couldn't extract %1: it's protected by a password.").arg(name);
+                return {};
+            }
+            asked = true;
+        }
+        // What a try without the password had made goes before the next.
+        QDir(folder).removeRecursively();
+        QDir().mkdir(folder);
+        if (countEntries)
+            job.done = 0;
+        said.clear();
+        bool started = false, wanted = false;
+        ok = runArchiver(
+            "7z", {"x", "-y", "-bd", "-bb1", "-spd", "-xr!__MACOSX", "-o" + folder, "--", archive}, job,
+            [&](const QByteArray &line) {
+                if (!line.startsWith("- "))
+                    said += line;
+                else if (countEntries)
+                    ++job.done;
+                wanted |= line.startsWith("Enter password");
+            },
+            &started, &trailing, locked ? password->toUtf8() + '\n' : QByteArray());
+        // Wanted and not given, or given and wrong. One kept from another
+        // archive was never typed for this one, so it isn't said to be wrong.
+        again = !ok && wanted && (!locked || said.contains("Wrong password"));
+        if (again && locked && !asked)
+            password->clear();
+        locked = again;
     }
     if (job.cancelled)
         return {};
@@ -1665,7 +1785,12 @@ static QString unpack(const QString &archive, const QString &into, FileOps::Job 
     return items.size() == 1 ? QDir(folder).filePath(items.first()) : folder;
 }
 
-void FileOps::extract(const QStringList &archives) {
+void FileOps::extract(const QStringList &selected) {
+    // All the parts of one archive are extracted once, from the first.
+    QStringList archives;
+    for (const QString &path : selected)
+        if (const QString first = firstPart(path); !archives.contains(first))
+            archives << first;
     if (archives.isEmpty() || !idle())
         return;
     // Each archive is unpacked into a hidden folder of its own beside it, so
@@ -1698,9 +1823,10 @@ void FileOps::extract(const QStringList &archives) {
             Outcome result;
             const bool one = archives.size() == 1;
             job.total = one ? 0 : archives.size();
+            QString password;
             for (qsizetype i = 0; i < archives.size() && !job.cancelled; ++i) {
                 QString error;
-                result.made << unpack(archives[i], into[i], job, one, &error);
+                result.made << unpack(archives[i], into[i], job, one, &password, &error);
                 if (!error.isEmpty())
                     result.failures << error;
                 if (!one)

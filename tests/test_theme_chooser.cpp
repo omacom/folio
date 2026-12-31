@@ -2464,6 +2464,7 @@ private slots:
                     property bool trashFlag: true
                     property int cutCount: 0
                     property var clash: ({ name: "report.pdf", folder: "Documents", merge: false, others: 5 })
+                    property var lockedArchive: ({ name: "report.rar", wrong: true })
                     signal renamed(string from, string to)
                     signal done(string folder, string name)
                     signal failed(string message)

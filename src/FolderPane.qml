@@ -83,6 +83,7 @@ FocusScope {
     // Whether one of the pane's dialogs is up, waiting on an answer.
     readonly property bool asking: (!!dialogLoader.item && dialogLoader.item.visible)
                                 || !!fileOps.clash.name
+                                || !!fileOps.lockedArchive.name
                                 || backend.mounter.asking
     onAskingChanged: if (!asking) focusView()
     function showFileMenu(item, folder, anchor, at, openedWithShift) {
@@ -995,5 +996,12 @@ FocusScope {
         active: !!fileOps.clash.name
         visible: active
         source: "ClashDialog.qml"
+    }
+
+    Loader {
+        anchors.fill: parent
+        active: !!fileOps.lockedArchive.name
+        visible: active
+        source: "ArchivePassword.qml"
     }
 }
