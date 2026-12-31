@@ -716,13 +716,27 @@ void Plugins::rebuild() {
         if (m.section && !items.isEmpty()) {
             QVariantList rows = items;
             if (m.opened) {
-                rows.clear();
+                // Pick the `limit` most recently opened items that are present,
+                // then keep them in the plugin's own order so clicking a row
+                // already in the sidebar doesn't reshuffle the list under it.
+                QSet<QString> chosen;
                 for (const QString &id : opened(m.id)) {
-                    for (const QVariant &item : std::as_const(items))
-                        if (item.toMap().value("id") == id)
-                            rows << item;
-                    if (rows.size() == m.limit)
+                    for (const QVariant &item : std::as_const(items)) {
+                        if (item.toMap().value("id") == id) {
+                            chosen.insert(id);
+                            break;
+                        }
+                    }
+                    if (chosen.size() == m.limit)
                         break;
+                }
+                rows.clear();
+                for (const QVariant &item : std::as_const(items)) {
+                    if (chosen.contains(item.toMap().value("id").toString())) {
+                        rows << item;
+                        if (rows.size() == m.limit)
+                            break;
+                    }
                 }
             }
             QVariant view;
