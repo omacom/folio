@@ -49,6 +49,9 @@ class Backend : public QObject {
     // bar's buttons.
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
+    // Opt-out in folio.conf ([sidebar] showUnpinButton=false) for the
+    // pinned-folder hover close button; keyboard Delete and menus stay active.
+    Q_PROPERTY(bool showPinUnpinButton READ showPinUnpinButton NOTIFY showPinUnpinButtonChanged)
 
 public:
     explicit Backend(const QString &home = {}, QObject *parent = nullptr);
@@ -69,12 +72,14 @@ public:
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
     static bool foldersFirstDefault();
+    static bool showPinUnpinButtonDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
     // remembered even when it's the one already in use, which can free
     // the folder to follow its parent again.
     Q_INVOKABLE void chooseSort(const QString &sort);
     bool foldersFirst() const { return m_folder.foldersFirst(); }
+    bool showPinUnpinButton() const { return m_showPinUnpinButton; }
     Q_INVOKABLE void setFoldersFirst(bool foldersFirst);
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
@@ -177,6 +182,7 @@ public:
 
 signals:
     void sortsChanged();
+    void showPinUnpinButtonChanged();
     void pathChanged();
     void placeChanged();
     void messageChanged();
@@ -261,6 +267,7 @@ private:
     QCache<QString, QVariantMap> m_detailsCache{64};
     bool m_describingNow = false;
     bool m_navigating = false;
+    bool m_showPinUnpinButton = true;
     void setDescribing(bool describing);
     // Whose details they are (the path and its type, as a file can be
     // replaced by a folder of the same name), and the newest describe(),
@@ -274,4 +281,5 @@ private:
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
     static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
+    static void syncShowPinUnpinButton(bool show);
 };

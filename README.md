@@ -57,6 +57,14 @@ o.window("folio-chooser", { tag = "+floating-window" })
 
 Two things it leaves out. Some apps add their own choices to a dialog (an encoding, say); those aren't shown, and the app keeps its defaults. And the dialog isn't attached to the app's window: it opens as a window of its own, not over the app.
 
+## Configuration
+
+Folio keeps its settings in `~/.config/folio/folio.conf`. To hide the hover `×` unpin button on pinned folders in the sidebar while keeping right-click Unpin and `Delete`:
+
+```ini
+[sidebar]
+showUnpinButton=false
+```
 
 Files is C++ and Qt Quick. `bin/build` compiles it into `build/folio`, and `bin/test` runs the tests. Omarchy installs it from [omarchy-pkgs](https://github.com/omacom/omarchy-pkgs).
 
