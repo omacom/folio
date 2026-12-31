@@ -3103,7 +3103,7 @@ private slots:
         QVERIFY(FolderModel::listTrash(dirs, {}, false, "name", [&] { return ++checks > 2; }).isEmpty());
     }
 
-    void folderSortsFiveWays()
+    void folderSortsSevenWays()
     {
         QVector<FolderModel::Entry> e(5);
         e[0].name = "b.txt"; e[0].kind = "text"; e[0].extension = "TXT"; e[0].size = 10; e[0].modified = QDateTime::fromSecsSinceEpoch(300);
@@ -3124,6 +3124,10 @@ private slots:
         QCOMPARE(order("modified", false), QString("b.txt c.txt Zeta a.png pack.zip"));
         QCOMPARE(order("oldest", false), QString("pack.zip a.png Zeta c.txt b.txt"));
         QCOMPARE(order("size", false), QString("a.png c.txt pack.zip b.txt Zeta"));
+        // The other way round: Z to A, and smallest first, folders (with no
+        // size of their own) still after the files.
+        QCOMPARE(order("namedesc", false), QString("Zeta pack.zip c.txt b.txt a.png"));
+        QCOMPARE(order("smallest", false), QString("b.txt pack.zip c.txt a.png Zeta"));
 
         // Folders first enabled: folders stay at the top in every order.
         QCOMPARE(order("name", true), QString("Zeta a.png b.txt c.txt pack.zip"));
@@ -3131,6 +3135,21 @@ private slots:
         QCOMPARE(order("modified", true), QString("Zeta b.txt c.txt a.png pack.zip"));
         QCOMPARE(order("oldest", true), QString("Zeta pack.zip a.png c.txt b.txt"));
         QCOMPARE(order("size", true), QString("Zeta a.png c.txt pack.zip b.txt"));
+        QCOMPARE(order("namedesc", true), QString("Zeta pack.zip c.txt b.txt a.png"));
+        QCOMPARE(order("smallest", true), QString("Zeta b.txt pack.zip c.txt a.png"));
+
+        // Numbers by value both ways, case set aside: 260098 above 99 from Z.
+        QVector<FolderModel::Entry> jobs(4);
+        jobs[0].name = "99"; jobs[1].name = "260098"; jobs[2].name = "apple"; jobs[3].name = "Banana";
+        auto names = [&](const QString &sort) {
+            auto copy = jobs;
+            FolderModel::sortEntries(copy, sort, QLocale(), false);
+            QStringList out;
+            for (const auto &x : copy) out << x.name;
+            return out.join(' ');
+        };
+        QCOMPARE(names("name"), QString("99 260098 apple Banana"));
+        QCOMPARE(names("namedesc"), QString("Banana apple 260098 99"));
     }
 
     void backendRemembersFoldersFirst()
