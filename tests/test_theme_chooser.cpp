@@ -12,6 +12,7 @@
 #include <QLocalSocket>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
+#include <QStyleHints>
 
 #include <cmath>
 
@@ -1142,6 +1143,99 @@ private slots:
         QCOMPARE(ForeignParent::parse("wayland:").kind, ForeignParent::ParsedHandle::Kind::None);
         QCOMPARE(ForeignParent::parse("x11:nothex").kind, ForeignParent::ParsedHandle::Kind::None);
         QCOMPARE(ForeignParent::parse("other:123").kind, ForeignParent::ParsedHandle::Kind::None);
+    }
+
+    void savingTakesTheNameOfTheFileClicked_data()
+    {
+        QTest::addColumn<QString>("mode");
+        for (const char *mode : {"columns", "list", "grid"})
+            QTest::newRow(mode) << mode;
+    }
+
+    void savingTakesTheNameOfTheFileClicked()
+    {
+        QFETCH(QString, mode);
+        QTemporaryDir home, plugins;
+        QDir(home.path()).mkdir("sub");
+        for (const char *name : {"a.txt", "b.txt"})
+            write(home.filePath(name), "x");
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        Plugins plugged("en", {plugins.path()}, plugins.filePath("folio.conf"));
+        Thumbnails thumbnails(plugins.filePath("cache"), {home.filePath("none")});
+        QQmlEngine engine;
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        engine.addImageProvider("plugin-icon", new PluginIconProvider);
+        write(plugins.filePath("language"), "en\n");
+        Translator translator(plugins.filePath("language"));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("plugins", &plugged);
+        QList<uint> replies;
+        Windows windows(&engine, &plugged);
+
+        ChooserRequest request;
+        request.mode = ChooserRequest::Save;
+        request.title = "Save by clicking " + mode;
+        request.folder = home.path();
+        request.name = "draft.txt";
+        auto *dialog = new ChooserDialog(request, ":1.1", [&](uint response, const QVariantMap &) { replies << response; });
+        Backend *backend = windows.open(request.folder, {}, dialog);
+        QVERIFY(backend);
+        dialog->setParent(backend);
+        QQuickWindow *window = nullptr;
+        for (QWindow *each : QGuiApplication::topLevelWindows())
+            if (each->isVisible() && each->title() == request.title)
+                window = qobject_cast<QQuickWindow *>(each);
+        QVERIFY(window);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        QTRY_VERIFY(window->property("settled").toBool());
+        QTRY_VERIFY(window->activeFocusItem()
+                    && window->activeFocusItem()->property("placeholderText").toString() == "Name");
+        QQuickItem *nameField = window->activeFocusItem();
+        auto *pane = window->property("activePane").value<QQuickItem *>();
+        QVERIFY(pane);
+        pane->setProperty("viewMode", mode);
+        QTRY_COMPARE(pane->property("viewMode").toString(), mode);
+
+        const auto click = [&](const QString &name, Qt::MouseButton button, Qt::KeyboardModifiers modifiers) {
+            QQuickItem *item = nullptr;
+            // The view's own delegate: it's the one that knows its path and
+            // whether it's selected.
+            if (!QTest::qWaitFor([&] {
+                    item = findVisibleItem(window->contentItem(), [&](QQuickItem *each) {
+                        return each->property("path").toString() == home.filePath(name)
+                               && each->property("selected").isValid() && each->width() > 0 && each->height() > 0;
+                    });
+                    return item != nullptr;
+                }))
+                return false;
+            // Apart, so that two clicks aren't a double click.
+            QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+            QTest::mouseClick(window, button, modifiers,
+                              item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+            QCoreApplication::processEvents();
+            return true;
+        };
+        const auto name = [&] { return nameField->property("text").toString(); };
+
+        QVERIFY(click("b.txt", Qt::LeftButton, Qt::NoModifier));
+        QTRY_COMPARE(name(), QString("b.txt"));
+        // The files keep the keyboard, and nothing is answered yet.
+        QVERIFY(!nameField->hasActiveFocus());
+        QVERIFY(replies.isEmpty());
+        // Adding to the selection isn't naming a file.
+        QVERIFY(click("a.txt", Qt::LeftButton, Qt::ControlModifier));
+        QCOMPARE(name(), QString("b.txt"));
+        QVERIFY(click("a.txt", Qt::LeftButton, Qt::NoModifier));
+        QTRY_COMPARE(name(), QString("a.txt"));
+        // Nor is a folder a name to save under.
+        QVERIFY(click("sub", Qt::LeftButton, Qt::NoModifier));
+        QCOMPARE(name(), QString("a.txt"));
+        window->close();
+        QTRY_COMPARE(replies, QList<uint>{1});
     }
 
     void chooserKeepsBothColumnsVisibleAtLargeTextScale_data()

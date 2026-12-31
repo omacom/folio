@@ -189,6 +189,8 @@ signals:
     void historyChanged();
     void newWindowRequested(const QString &path);
     void chosen(const QString &path);
+    // An item was clicked on its own (no Shift, Ctrl or Alt) in a view.
+    void clicked(const QString &path);
     void selectRequested(const QString &name);
     // The preview moved to `path`, in the folder shown or a folder opened in
     // place in it: the cursor goes to its row.

@@ -107,6 +107,12 @@ Item {
     // it's part of one; or when saving, the name to save under.
     Connections {
         target: root.pane ? root.pane.paneBackend : null
+        // Clicking a file when saving offers its name, leaving the keyboard
+        // with the files. A folder is somewhere to go, not a name.
+        function onClicked(path) {
+            if (root.naming && path.startsWith("/") && chooser.folders([path]).length === 0)
+                nameField.text = path.slice(path.lastIndexOf("/") + 1)
+        }
         function onChosen(path) {
             if (root.naming) {
                 nameField.text = path.slice(path.lastIndexOf("/") + 1)
