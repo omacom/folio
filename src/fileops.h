@@ -113,6 +113,7 @@ public:
     Q_INVOKABLE void copy(const QStringList &paths);
     Q_INVOKABLE void cut(const QStringList &paths);
     Q_INVOKABLE void yank(const QStringList &paths);
+    Q_INVOKABLE bool clipboardHasPathList() const;
     Q_INVOKABLE void paste(const QString &folder);
     // Files dropped on a folder: moved when they're on the same drive,
     // copied from another drive, or as Ctrl (copy) and Shift (move) say.

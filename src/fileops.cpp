@@ -196,9 +196,22 @@ void FileOps::cut(const QStringList &paths) {
         QGuiApplication::clipboard()->setMimeData(mimeDataFor(paths, true));
 }
 
+static constexpr auto copiedPathList = "application/x-folio-path-list";
+
+bool FileOps::clipboardHasPathList() const {
+    const auto *clipboard = QGuiApplication::clipboard();
+    const auto *data = clipboard ? clipboard->mimeData() : nullptr;
+    return data && (data->hasFormat(copiedPathList) || data->urls().size() > 1);
+}
+
 void FileOps::yank(const QStringList &paths) {
-    if (!paths.isEmpty())
-        QGuiApplication::clipboard()->setText(paths.join('\n'));
+    if (paths.isEmpty())
+        return;
+    auto *data = new QMimeData;
+    data->setText(paths.join('\n'));
+    if (paths.size() > 1)
+        data->setData(copiedPathList, "1");
+    QGuiApplication::clipboard()->setMimeData(data);
 }
 
 int FileOps::extensionStart(const QString &name, bool isDir) {
