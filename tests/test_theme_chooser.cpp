@@ -980,6 +980,16 @@ private slots:
         window = open(request);
         QVERIFY(window);
         QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->property("text").toString() == "a.txt");
+        // The shortcuts (F1) give the keyboard back to the name, once the
+        // bar they held up is enabled again.
+        {
+            QQuickItem *name = window->activeFocusItem();
+            QTest::keyClick(window, Qt::Key_F1);
+            QTRY_VERIFY(window->property("helpVisible").toBool());
+            QTest::keyClick(window, Qt::Key_F1);
+            QTRY_VERIFY(!window->property("helpVisible").toBool());
+            QTRY_COMPARE(window->activeFocusItem(), name);
+        }
         // Saving answers with the folder shown too: no cursor on arriving
         // in one, nor on coming back up out of a subfolder.
         QCOMPARE(cursor(window), QString());

@@ -87,7 +87,7 @@ Rectangle {
             [qsTr("Split into two panes"), [["Ctrl", "Alt", "N"]]],
             [qsTr("Close the right pane"), [["Ctrl", "W"]]],
             [qsTr("Unpin from the sidebar"), [["Delete"]]],
-            [qsTr("Show these shortcuts"), [["?"]]]
+            [qsTr("Show these shortcuts"), [["?"], ["F1"]]]
         ]}
     ]
 
