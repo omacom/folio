@@ -170,9 +170,9 @@ public:
     static Objects decodeObjects(const QDBusArgument &managedObjects);
     static QList<Disk> parse(const Objects &objects);
 
-    // Whether a filesystem mounted at `root` is part of the system itself
-    // (/, /boot, /home…), which no drive menu may touch.
-    static bool isSystemMount(const QString &root);
+    // Whether `root` is a system mount. Release checks include descendants
+    // such as /var/lib/docker, while the sidebar can check the roots alone.
+    static bool isSystemMount(const QString &root, bool includeDescendants = true);
     static bool holdsSystem(const Disk &disk);
 
     // How a person knows the disk: its maker and model ("SanDisk Ultra"),
