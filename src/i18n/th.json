@@ -19,7 +19,6 @@
   "%1 doesn't exist.": "ไม่มี %1",
   "%1 free": "ว่าง %1",
   "%1 has no record of where it came from.": "%1 ไม่มีบันทึกที่มา",
-  "%1 is already under Home.": "%1 อยู่ในบ้านแล้ว",
   "%1 is ejected and safe to remove.": "%1 ถูกนำออกแล้ว ถอดออกได้อย่างปลอดภัย",
   "%1 is no longer there.": "%1 ไม่อยู่แล้ว",
   "%1 isn't a folder.": "%1 ไม่ใช่โฟลเดอร์",

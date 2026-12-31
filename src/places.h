@@ -16,6 +16,7 @@ struct FolioBookmark {
     QString uri;
     QString localPath;
     QString label;
+    bool pinned = false;
 };
 
 // The sidebar's own rows: the user's places, pinned folders, views and
