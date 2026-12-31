@@ -159,7 +159,11 @@ Thumbnails::Thumbnails(const QString &cacheDirectory, const QStringList &thumbna
       m_sharpRoot(QFileInfo(m_cache).absolutePath() + "/folio/sharp/"),
       m_remoteRoot(remoteRoot.isEmpty() ? Mounter::root() : remoteRoot),
       m_patience(patience),
-      m_thumbnailerDirs(thumbnailerDirectories) {}
+      m_thumbnailerDirs(thumbnailerDirectories) {
+    // The standalone preview also needs the preferences before it starts
+    // thumbnail workers, even if no file manager window is open.
+    Privacy::instance();
+}
 
 void Thumbnails::ensureThumbnailers() const {
     std::call_once(m_thumbnailersOnce, [this] {
@@ -255,15 +259,15 @@ QString Thumbnails::sharpPath(const QString &stem, int pixels, bool alpha) const
 }
 
 void Thumbnails::cacheSharpInMemory(const QString &path, int pixels, const QDateTime &modified,
-                                    const QImage &image) const {
+                                    const QImage &image, std::optional<quint64> diskRevision) const {
     const qsizetype bytes = image.sizeInBytes();
     if (image.isNull() || bytes <= 0 || bytes > m_sharpMemory.maxCost())
         return;
     std::lock_guard lock(m_sharpMemoryMutex);
-    m_sharpMemory.insert(path + '\n' + QString::number(pixels), new SharpEntry{modified, image}, int(bytes));
+    m_sharpMemory.insert(path + '\n' + QString::number(pixels), new SharpEntry{modified, image, diskRevision}, int(bytes));
 }
 
-QImage Thumbnails::sharpFromCache(const QString &path, int pixels, const QDateTime &knownModified) const {
+QImage Thumbnails::sharpFromCache(const QString &path, int pixels, quint64 revision, const QDateTime &knownModified) const {
     const QString memKey = path + '\n' + QString::number(pixels);
     QDateTime modified = knownModified;
 
@@ -284,9 +288,12 @@ QImage Thumbnails::sharpFromCache(const QString &path, int pixels, const QDateTi
             if (exists)
                 modified = info.lastModified();
         }
-        if (exists && modified == cachedEntry.modified)
-            return cachedEntry.image;
-        if (!knownModified.isValid() || cachedEntry.modified < modified) {
+        if (exists && modified == cachedEntry.modified) {
+            // A disk hit may have been queued but never displayed. Keep its
+            // provenance even after copying it into the memory cache.
+            if (!cachedEntry.diskRevision || (cachedEntry.diskRevision == revision && Privacy::canReuseThumbnails(revision)))
+                return cachedEntry.image;
+        } else if (!knownModified.isValid() || cachedEntry.modified < modified) {
             std::lock_guard lock(m_sharpMemoryMutex);
             if (const SharpEntry *entry = m_sharpMemory.object(memKey);
                 entry && entry->modified == cachedEntry.modified)
@@ -302,7 +309,7 @@ QImage Thumbnails::sharpFromCache(const QString &path, int pixels, const QDateTi
         QFileInfo(sharpPath(stem, pixels, false)),
         QFileInfo(sharpPath(stem, pixels, true)),
     };
-    if (!candidates[0].exists() && !candidates[1].exists())
+    if (!Privacy::readCachedThumbnail(revision, [&] { return candidates[0].exists() || candidates[1].exists(); }))
         return {};
     if (!modified.isValid()) {
         const QFileInfo info(path);
@@ -311,22 +318,24 @@ QImage Thumbnails::sharpFromCache(const QString &path, int pixels, const QDateTi
         modified = info.lastModified();
     }
     for (const QFileInfo &cached : candidates) {
-        if (cached.exists() && cached.lastModified() == modified) {
-            if (QImage image(cached.filePath()); !image.isNull()) {
-                cacheSharpInMemory(path, pixels, modified, image);
-                return image;
-            }
+        QImage image;
+        const bool found = Privacy::readCachedThumbnail(revision, [&] {
+            return cached.exists() && cached.lastModified() == modified && image.load(cached.filePath());
+        });
+        if (found && Privacy::canReuseThumbnails(revision)) {
+            cacheSharpInMemory(path, pixels, modified, image, revision);
+            return image;
         }
     }
     return {};
 }
 
-QImage Thumbnails::sharpCached(const QString &path, int pixels) const {
-    return sharpFromCache(path, pixels);
+QImage Thumbnails::sharpCached(const QString &path, int pixels, quint64 revision) const {
+    return sharpFromCache(path, pixels, revision);
 }
 
 QImage Thumbnails::sharp(const QString &path, const QString &mime, int pixels, bool *fresh, QDateTime *read,
-                         const std::function<bool()> &stop) const {
+                         const std::function<bool()> &stop, quint64 revision) const {
     *fresh = false;
     if (stop && stop())
         return {};
@@ -335,14 +344,14 @@ QImage Thumbnails::sharp(const QString &path, const QString &mime, int pixels, b
         return {};
     const QDateTime modified = info.lastModified();
     *read = modified;
-    if (QImage cached = sharpFromCache(path, pixels, modified); !cached.isNull())
+    if (QImage cached = sharpFromCache(path, pixels, revision, modified); !cached.isNull())
         return cached;
     if (stop && stop())
         return {};
     QImageReader reader(path);
     reader.setAutoTransform(true);
     if (!reader.canRead())
-        return load(path, mime, 1024, stop);
+        return load(path, mime, 1024, stop, revision);
     const QSize full = reader.size();
     // Small enough already: read as it is, quickly, and not kept.
     const bool small = full.isValid() && full.width() <= pixels && full.height() <= pixels;
@@ -350,37 +359,48 @@ QImage Thumbnails::sharp(const QString &path, const QString &mime, int pixels, b
         reader.setScaledSize(full.scaled(pixels, pixels, Qt::KeepAspectRatio));
     const QImage image = reader.read();
     if (image.isNull())
-        return load(path, mime, 1024, stop);
+        return load(path, mime, 1024, stop, revision);
     *fresh = !small;
     cacheSharpInMemory(path, pixels, modified, image);
     return image;
 }
 
-void Thumbnails::keep(const QImage &image, const QString &path, int pixels, const QDateTime &modified) const {
+void Thumbnails::keep(const QImage &image, const QString &path, int pixels, const QDateTime &modified, quint64 revision) const {
+    if (!Privacy::canSaveThumbnails(revision))
+        return;
     QString stem = cacheKey(path);
     stem.chop(4);
     const QString target = sharpPath(stem, pixels, image.hasAlphaChannel());
-    // Copies of private pictures: only their owner may read them, as with
-    // the thumbnails (see save()).
-    const QString folder = QFileInfo(target).absolutePath();
-    if (!QFileInfo::exists(folder)) {
-        QDir().mkpath(folder);
-        const auto ownerOnly = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
-        for (const QString &dir : {QFileInfo(folder).absolutePath(), folder})
-            QFile::setPermissions(dir, ownerOnly);
-    }
-    QSaveFile file(target);
-    if (!file.open(QIODevice::WriteOnly) || !image.save(&file, image.hasAlphaChannel() ? "PNG" : "JPG", image.hasAlphaChannel() ? 10 : 90))
+    QByteArray encoded;
+    QBuffer buffer(&encoded);
+    if (!buffer.open(QIODevice::WriteOnly)
+        || !image.save(&buffer, image.hasAlphaChannel() ? "PNG" : "JPG", image.hasAlphaChannel() ? 10 : 90))
         return;
-    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-    if (file.commit()) {
+    Privacy::writeCachedThumbnail(revision, [&] {
+        // Copies of private pictures: only their owner may read them.
+        const QString folder = QFileInfo(target).absolutePath();
+        if (!QFileInfo::exists(folder)) {
+            QDir().mkpath(folder);
+            const auto ownerOnly = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+            for (const QString &dir : {QFileInfo(folder).absolutePath(), folder})
+                QFile::setPermissions(dir, ownerOnly);
+        }
+        QSaveFile file(target);
+        if (!file.open(QIODevice::WriteOnly) || file.write(encoded) != encoded.size())
+            return false;
+        file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+        if (!Privacy::canSaveThumbnails(revision) || !file.commit())
+            return false;
         QFile written(target);
         if (written.open(QIODevice::ReadWrite))
             written.setFileTime(modified, QFileDevice::FileModificationTime);
-    }
+        return true;
+    });
 }
 
-QImage Thumbnails::cached(const QString &path) const {
+QImage Thumbnails::cached(const QString &path, quint64 revision) const {
+    if (!Privacy::canReuseThumbnails(revision))
+        return {};
     const QFileInfo info(path);
     if (!info.isFile())
         return {};
@@ -389,27 +409,28 @@ QImage Thumbnails::cached(const QString &path) const {
     const QString uri = fileUri(path);
 
     for (const int size : {128, 256, 512, 1024}) {
-        QImageReader reader(cachePath(key, size), "png");
-        const QSize pixels = reader.size();
-        if (!pixels.isValid() || pixels.width() > size || pixels.height() > size)
-            continue;
-        const QImage image = reader.read();
-        if (madeFor(image, modified) && image.text("Thumb::URI") == uri)
+        QImage image;
+        const bool found = Privacy::readCachedThumbnail(revision, [&] {
+            QImageReader reader(cachePath(key, size), "png");
+            const QSize pixels = reader.size();
+            return pixels.isValid() && pixels.width() <= size && pixels.height() <= size && reader.read(&image);
+        });
+        if (found && Privacy::canReuseThumbnails(revision) && madeFor(image, modified) && image.text("Thumb::URI") == uri)
             return image;
     }
     return {};
 }
 
-Thumbnails::CacheLookup Thumbnails::probeCache(const QString &path, int size, bool localOnly,
+Thumbnails::CacheLookup Thumbnails::probeCache(const QString &path, int size, bool localOnly, quint64 revision,
                                                QImage *imageOut, QDateTime *modifiedOut) const {
     const QString key = cacheKey(path);
     const QString cachedFile = cachePath(key, size);
     bool hasCached = false;
-    if (localOnly) {
+    if (localOnly && !Privacy::readCachedThumbnail(revision, [&] {
         hasCached = QFileInfo::exists(cachedFile);
-        if (!hasCached && !QFileInfo::exists(failPath(key)))
-            return CacheLookup::Miss;
-    }
+        return hasCached || QFileInfo::exists(failPath(key));
+    }))
+        return CacheLookup::Miss;
 
     const QFileInfo info(path);
     // Thumbnails of the cache itself would recurse forever.
@@ -419,30 +440,30 @@ Thumbnails::CacheLookup Thumbnails::probeCache(const QString &path, int size, bo
     const QDateTime modified = info.lastModified();
     if (modifiedOut)
         *modifiedOut = modified;
-    if (!localOnly)
-        hasCached = QFileInfo::exists(cachedFile);
-    if (hasCached) {
-        if (const QImage image(cachedFile); madeFor(image, modified)) {
+    if (!localOnly || hasCached) {
+        QImage image;
+        const bool found = Privacy::readCachedThumbnail(revision, [&] { return image.load(cachedFile); });
+        if (found && Privacy::canReuseThumbnails(revision) && madeFor(image, modified)) {
             if (imageOut)
                 *imageOut = image;
             return CacheLookup::Hit;
         }
     }
-    return failedBefore(key, modified) ? CacheLookup::Failed : CacheLookup::Miss;
+    return failedBefore(key, modified, revision) ? CacheLookup::Failed : CacheLookup::Miss;
 }
 
-Thumbnails::CacheLookup Thumbnails::loadCached(const QString &path, int size, QImage *imageOut) const {
-    return probeCache(path, size, true, imageOut);
+Thumbnails::CacheLookup Thumbnails::loadCached(const QString &path, int size, QImage *imageOut, quint64 revision) const {
+    return probeCache(path, size, true, revision, imageOut);
 }
 
 QImage Thumbnails::loadNow(const QString &path, const QString &mime, int size, bool *fresh, bool *failed,
-                           QDateTime *modifiedOut, const std::function<bool()> &stop) const {
+                           QDateTime *modifiedOut, const std::function<bool()> &stop, quint64 revision) const {
     *fresh = false;
     *failed = false;
     if (stop && stop())
         return {};
     QImage cached;
-    const CacheLookup probe = probeCache(path, size, false, &cached, modifiedOut);
+    const CacheLookup probe = probeCache(path, size, false, revision, &cached, modifiedOut);
     if (probe == CacheLookup::Hit)
         return cached;
     if (probe == CacheLookup::Failed || (stop && stop()))
@@ -471,14 +492,14 @@ QImage Thumbnails::loadNow(const QString &path, const QString &mime, int size, b
 }
 
 QImage Thumbnails::load(const QString &path, const QString &mime, int size,
-                        const std::function<bool()> &stop) const {
+                        const std::function<bool()> &stop, quint64 revision) const {
     bool fresh = false, failed = false;
     QDateTime modified;
-    const QImage image = loadNow(path, mime, size, &fresh, &failed, &modified, stop);
+    const QImage image = loadNow(path, mime, size, &fresh, &failed, &modified, stop, revision);
     if (fresh)
-        remember(image, path, size, modified);
+        remember(image, path, size, modified, revision);
     else if (failed)
-        rememberFailure(path, modified);
+        rememberFailure(path, modified, revision);
     return image;
 }
 
@@ -646,9 +667,9 @@ QImage Thumbnails::runThumbnailer(const QString &command, const QString &path, i
     return QImage(output);
 }
 
-void Thumbnails::remember(QImage image, const QString &path, int size, const QDateTime &modified) const {
+void Thumbnails::remember(QImage image, const QString &path, int size, const QDateTime &modified, quint64 revision) const {
     image.setText("Software", "folio");
-    save(std::move(image), cachePath(cacheKey(path), size), path, modified);
+    save(std::move(image), cachePath(cacheKey(path), size), path, modified, revision);
 }
 
 // Markers say which round of thumbnailing failed: ones from before a fix
@@ -656,16 +677,18 @@ void Thumbnails::remember(QImage image, const QString &path, int size, const QDa
 // that never started, camera RAW) are tried again once.
 static const QString failedRound = QStringLiteral("3");
 
-void Thumbnails::rememberFailure(const QString &path, const QDateTime &modified) const {
+void Thumbnails::rememberFailure(const QString &path, const QDateTime &modified, quint64 revision) const {
     QImage marker(1, 1, QImage::Format_ARGB32);
     marker.fill(Qt::transparent);
     marker.setText("X-Folio::Round", failedRound);
-    save(std::move(marker), failPath(cacheKey(path)), path, modified);
+    save(std::move(marker), failPath(cacheKey(path)), path, modified, revision);
 }
 
-bool Thumbnails::failedBefore(const QString &key, const QDateTime &modified) const {
-    const QImage marker(failPath(key));
-    return madeFor(marker, modified) && marker.text("X-Folio::Round") == failedRound;
+bool Thumbnails::failedBefore(const QString &key, const QDateTime &modified, quint64 revision) const {
+    QImage marker;
+    const bool found = Privacy::readCachedThumbnail(revision, [&] { return marker.load(failPath(key)); });
+    return found && Privacy::canReuseThumbnails(revision)
+        && madeFor(marker, modified) && marker.text("X-Folio::Round") == failedRound;
 }
 
 // Whether a cached thumbnail (or failure marker) was made from the file as it
@@ -680,12 +703,9 @@ bool Thumbnails::madeFor(const QImage &image, const QDateTime &modified) {
         && (exact.isEmpty() || exact == QString::number(modified.toMSecsSinceEpoch()));
 }
 
-void Thumbnails::save(QImage image, const QString &target, const QString &path, const QDateTime &modified) const {
-    const QString dir = QFileInfo(target).absolutePath();
-    if (!QFileInfo::exists(dir)) {
-        QDir().mkpath(dir);
-        QFile::setPermissions(m_cache, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-    }
+void Thumbnails::save(QImage image, const QString &target, const QString &path, const QDateTime &modified, quint64 revision) const {
+    if (!Privacy::canSaveThumbnails(revision))
+        return;
 
     image.setText("Thumb::URI", fileUri(path));
     image.setText("Thumb::MTime", QString::number(modified.toSecsSinceEpoch()));
@@ -697,18 +717,27 @@ void Thumbnails::save(QImage image, const QString &target, const QString &path, 
     QBuffer buffer(&png);
     if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
         return;
-    QSaveFile file(target);
-    if (file.open(QIODevice::WriteOnly) && file.write(withPlainText(png)) > 0) {
+    const QByteArray bytes = withPlainText(png);
+    Privacy::writeCachedThumbnail(revision, [&] {
+        const QString dir = QFileInfo(target).absolutePath();
+        if (!QFileInfo::exists(dir)) {
+            QDir().mkpath(dir);
+            QFile::setPermissions(m_cache, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        }
+        QSaveFile file(target);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+            return false;
         file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-        file.commit();
-    }
+        return Privacy::canSaveThumbnails(revision) && file.commit();
+    });
 }
 
 namespace {
 
 class ThumbnailResponse : public QQuickImageResponse {
 public:
-    ThumbnailResponse() : m_cancelled(std::make_shared<std::atomic_bool>(false)) {}
+    explicit ThumbnailResponse(std::optional<quint64> revision)
+        : m_revision(revision), m_cancelled(std::make_shared<std::atomic_bool>(false)) {}
 
     void cancel() override { m_cancelled->store(true, std::memory_order_relaxed); }
     std::shared_ptr<std::atomic_bool> cancelled() const { return m_cancelled; }
@@ -720,7 +749,8 @@ public:
     // Once this returns, the caller never touches the response again.
     void finish(QImage image, const QString &error = {}) {
         QMetaObject::invokeMethod(this, [this, image = std::move(image), error]() mutable {
-            m_image = std::move(image);
+            if (current())
+                m_image = std::move(image);
             if (m_image.isNull())
                 m_error = error.isEmpty() ? QStringLiteral("No thumbnail") : error;
             emit finished();
@@ -728,11 +758,14 @@ public:
     }
 
     QQuickTextureFactory *textureFactory() const override {
-        return QQuickTextureFactory::textureFactoryForImage(m_image);
+        return current() ? QQuickTextureFactory::textureFactoryForImage(m_image) : nullptr;
     }
     QString errorString() const override { return m_error; }
 
 private:
+    bool current() const { return !m_revision || m_revision == Privacy::thumbnailCacheRevision(); }
+
+    const std::optional<quint64> m_revision;
     std::shared_ptr<std::atomic_bool> m_cancelled;
     QImage m_image;
     QString m_error;
@@ -818,25 +851,34 @@ ThumbnailProvider::~ThumbnailProvider() {
 
 // The size comes in the id; no view sets a sourceSize to request one.
 QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, const QSize &) {
-    auto *response = new ThumbnailResponse();
+    const QStringList parts = id.split('/');
+    const QString &kind = parts.front();
+    const bool cachedPreview = kind == QLatin1String("cached");
+    const bool sharpPreview = kind == QLatin1String("sharp");
+    const bool textPage = kind == QLatin1String("page");
+    // Format.js stamps each cache-capable request when the view issues it,
+    // before Qt queues it. Requests without a stamp use the current policy.
+    bool stamped = false;
+    const quint64 issued = parts.value(cachedPreview ? 3 : sharpPreview ? 2 : 1).section(':', 1, 1).toULongLong(&stamped);
+    const quint64 cacheRevision = stamped ? issued : Privacy::thumbnailCacheRevision();
+    auto *response = new ThumbnailResponse(textPage ? std::nullopt : std::optional(cacheRevision));
     const auto cancelled = response->cancelled();
     const auto stopping = m_stopping;
     const Thumbnails *thumbnails = m_thumbnails;
-    const std::function<bool()> stopped = [cancelled, stopping] {
-        return cancelled->load(std::memory_order_relaxed) || stopping->load(std::memory_order_relaxed);
+    const std::function<bool()> stopped = [cancelled, stopping, textPage, cacheRevision] {
+        return cancelled->load(std::memory_order_relaxed) || stopping->load(std::memory_order_relaxed)
+               || (!textPage && cacheRevision != Privacy::thumbnailCacheRevision());
     };
-
-    const QStringList parts = id.split('/');
 
     // cached/<width>/<height>/<modified>/<url-encoded path> only reads existing
     // disk thumbnails and image headers; run directly on the cache pool.
-    if (parts.size() >= 5 && parts.at(0) == QLatin1String("cached")) {
+    if (parts.size() >= 5 && cachedPreview) {
         const int w = qBound(1, parts.at(1).toInt(), 2048);
         const int h = qBound(1, parts.at(2).toInt(), 2048);
         const QString path = QUrl::fromPercentEncoding(parts.mid(4).join('/').toUtf8());
-        dispatch(m_cachePool, 2, response, stopped, {}, [thumbnails, path, w, h] {
-            const QImage thumbnail = thumbnails->cached(path);
-            if (thumbnail.isNull())
+        dispatch(m_cachePool, 2, response, stopped, {}, [thumbnails, path, w, h, stopped, cacheRevision] {
+            const QImage thumbnail = thumbnails->cached(path, cacheRevision);
+            if (thumbnail.isNull() || stopped())
                 return QImage();
             QImageReader reader(path);
             QSize original = reader.size();
@@ -854,7 +896,7 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
     }
 
     // page/<size>/<modified>/<paper>/<ink>/<url-encoded path>: never disk-cached.
-    if (parts.size() >= 6 && parts.at(0) == QLatin1String("page")) {
+    if (parts.size() >= 6 && textPage) {
         const int size = qBound(64, parts.at(1).toInt(), 1024);
         const QColor paper = QColor::fromString("#" + parts.at(3));
         const QColor ink = QColor::fromString("#" + parts.at(4));
@@ -867,23 +909,23 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
 
     // sharp/<pixels>/<modified>/<mime>/<path>: probe disk cache first, fall
     // back to high-priority generation on miss.
-    if (parts.size() >= 5 && parts.at(0) == QLatin1String("sharp")) {
+    if (parts.size() >= 5 && sharpPreview) {
         const int pixels = qBound(256, parts.at(1).toInt(), 8192);
         const QString mime = QUrl::fromPercentEncoding(parts.at(3).toUtf8());
         const QString path = QUrl::fromPercentEncoding(parts.mid(4).join('/').toUtf8());
         probeThenGenerate(
             m_cachePool, m_pool, 1, response, stopped, QStringLiteral("No picture"),
-            [thumbnails, path, pixels](QImage &cached) {
-                cached = thumbnails->sharpCached(path, pixels);
+            [thumbnails, path, pixels, cacheRevision](QImage &cached) {
+                cached = thumbnails->sharpCached(path, pixels, cacheRevision);
                 return cached.isNull() ? Thumbnails::CacheLookup::Miss : Thumbnails::CacheLookup::Hit;
             },
-            [thumbnails, path, mime, pixels, stopped]() -> WorkResult {
+            [thumbnails, path, mime, pixels, stopped, cacheRevision]() -> WorkResult {
                 bool fresh = false;
                 QDateTime modified;
-                QImage img = thumbnails->sharp(path, mime, pixels, &fresh, &modified, stopped);
+                QImage img = thumbnails->sharp(path, mime, pixels, &fresh, &modified, stopped, cacheRevision);
                 if (fresh && !img.isNull())
-                    return {img, [thumbnails, img, path, pixels, modified] {
-                        thumbnails->keep(img, path, pixels, modified);
+                    return {img, [thumbnails, img, path, pixels, modified, cacheRevision] {
+                        thumbnails->keep(img, path, pixels, modified, cacheRevision);
                     }};
                 return {std::move(img), {}};
             });
@@ -898,20 +940,20 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
         const QString path = QUrl::fromPercentEncoding(parts.mid(3).join('/').toUtf8());
         probeThenGenerate(
             m_cachePool, m_pool, 0, response, stopped, {},
-            [thumbnails, path, size](QImage &cached) {
-                return thumbnails->loadCached(path, size, &cached);
+            [thumbnails, path, size, cacheRevision](QImage &cached) {
+                return thumbnails->loadCached(path, size, &cached, cacheRevision);
             },
-            [thumbnails, path, mime, size, stopped]() -> WorkResult {
+            [thumbnails, path, mime, size, stopped, cacheRevision]() -> WorkResult {
                 bool fresh = false, failed = false;
                 QDateTime modified;
-                QImage img = thumbnails->loadNow(path, mime, size, &fresh, &failed, &modified, stopped);
+                QImage img = thumbnails->loadNow(path, mime, size, &fresh, &failed, &modified, stopped, cacheRevision);
                 if (fresh && !img.isNull())
-                    return {img, [thumbnails, img, path, size, modified] {
-                        thumbnails->remember(img, path, size, modified);
+                    return {img, [thumbnails, img, path, size, modified, cacheRevision] {
+                        thumbnails->remember(img, path, size, modified, cacheRevision);
                     }};
                 if (failed)
-                    return {{}, [thumbnails, path, modified] {
-                        thumbnails->rememberFailure(path, modified);
+                    return {{}, [thumbnails, path, modified, cacheRevision] {
+                        thumbnails->rememberFailure(path, modified, cacheRevision);
                     }};
                 return {std::move(img), {}};
             });

@@ -11,6 +11,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "foreignparent.h"
+#include "generalsettings.h"
 
 static void initQmlCache() {
     Q_INIT_RESOURCE(qmlcache_folio_core);
@@ -18,7 +19,7 @@ static void initQmlCache() {
 
 QString Windows::startPath(const QString &arg, QString *select) {
     if (arg.isEmpty())
-        return QDir::homePath();
+        return GeneralSettings::startupFolder();
     const QUrl url(arg);
     const QString path = url.isLocalFile() ? url.toLocalFile() : QFileInfo(arg).absoluteFilePath();
     const QFileInfo info(path);
@@ -89,6 +90,9 @@ Windows::Pane Windows::makePane(QQmlComponent &component, QQmlContext *parent, Q
 }
 
 Backend *Windows::open(const QString &folder, const QString &select, QObject *chooser, const QString &parentWindow) {
+    // Start a refresh before building the window, but don't hold up a
+    // chooser request if the preferences directory is unavailable.
+    GeneralSettings::instance().reload();
     Pane main = makePane(m_component, m_engine->rootContext(), chooser);
     auto *window = qobject_cast<QQuickWindow *>(main.item);
     if (!window) {

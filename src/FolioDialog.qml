@@ -14,6 +14,7 @@ FocusScope {
     property int cardWidth: 520
     property color edge: theme.accent
     property alias spacing: column.spacing
+    property alias scrollBarPolicy: scrollBar.policy
     default property alias content: body.data
     property alias actions: actionsFlow.data
     readonly property real actionsWidth: actionsFlow.width
@@ -121,7 +122,7 @@ FocusScope {
                 if (dialog.visible)
                     dialog.scheduleReveal()
             }
-            ScrollBar.vertical: FolioScrollBar { }
+            ScrollBar.vertical: FolioScrollBar { id: scrollBar }
 
             ColumnLayout {
                 id: column

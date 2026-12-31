@@ -1,4 +1,5 @@
 #include "plugins.h"
+#include "privacy.h"
 #include "mounter.h"
 #include "translator.h"
 
@@ -177,9 +178,15 @@ QVariantList rowsOf(const Plugins::Manifest &plugin, const QJsonArray &rows) {
 
 } // namespace
 
-Plugins::Plugins(const QString &language, const QStringList &folders, const QString &settingsFile, QObject *parent)
-    : QObject(parent), m_language(language), m_folders(folders.isEmpty() ? defaultFolders() : folders),
+Plugins::Plugins(const QString &language, const QStringList &folders, const QString &settingsFile, QObject *parent,
+                 std::optional<Privacy::PluginPolicy> policy)
+    : QObject(parent), m_language(language), m_policy(policy.value_or(Privacy::instance().pluginPolicy())),
+      m_folders(folders.isEmpty() ? defaultFolders(m_policy.custom) : m_policy.custom ? folders : folders.mid(0, 1)),
       m_settingsFile(settingsFile.isEmpty() ? QSettings().fileName() : settingsFile) {
+    // Don't change the plugin set in a running process: a transfer or
+    // another command the user started may still be using it.
+    if (!m_policy.load)
+        return;
     // Actions wait for their command for as long as it takes (sending a
     // big file), in a pool of their own, so polls and reading the plugins
     // never wait behind them. Both pools' threads mostly wait on a command,
@@ -187,6 +194,10 @@ Plugins::Plugins(const QString &language, const QStringList &folders, const QStr
     // cores, a hanging poll would otherwise hold up every other plugin.
     m_actions.setMaxThreadCount(32);
     m_pool.setMaxThreadCount(32);
+    connect(&Privacy::instance(), &Privacy::rememberPluginItemsChanged, this, [this] {
+        migrate();
+        rebuild();
+    });
     migrate();
     reload(true);
 }
@@ -198,14 +209,16 @@ Plugins::~Plugins() {
     m_actions.waitForDone();
 }
 
-QStringList Plugins::defaultFolders() {
+QStringList Plugins::defaultFolders(bool custom) {
     // Run from a checkout's build folder, the checkout's own plugins are the
     // packaged ones, so what bin/build makes works without installing.
-    QString packaged = qEnvironmentVariable("FOLIO_PLUGINS_PATH");
+    QString packaged = custom ? qEnvironmentVariable("FOLIO_PLUGINS_PATH") : QString();
     const QString checkout = QCoreApplication::applicationDirPath() + "/..";
     if (packaged.isEmpty())
         packaged = QFileInfo::exists(checkout + "/CMakeLists.txt") ? QDir::cleanPath(checkout + "/plugins")
                                                               : QStringLiteral(FOLIO_PACKAGED_PLUGINS);
+    if (!custom)
+        return {packaged};
     return {packaged, QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/folio/plugins"};
 }
 
@@ -332,7 +345,8 @@ std::optional<Plugins::Manifest> Plugins::parseManifest(const QByteArray &json, 
     return m;
 }
 
-QList<Plugins::Manifest> Plugins::read(const QStringList &folders, const QString &language) {
+QList<Plugins::Manifest> Plugins::read(const QStringList &folders, const QString &language,
+                                       const Privacy::PluginPolicy &policy) {
     // Each id's folder, a later one replacing an earlier one, and in id
     // order, which is the order sections, marks and entries go in.
     static const QRegularExpression validId("^[a-z0-9][a-z0-9-]*$");
@@ -342,6 +356,10 @@ QList<Plugins::Manifest> Plugins::read(const QStringList &folders, const QString
         // relative one would be resolved twice.
         const QString folder = QDir(given).absolutePath();
         for (const QString &id : QDir(folder).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            // The id switch also blocks a user's replacement of a bundled plugin.
+            if ((id == "dropbox" && !policy.dropbox) || (id == "localsend" && !policy.localSend)
+                || (id == "tailscale" && !policy.tailscale) || (id == "transcode" && !policy.transcode))
+                continue;
             if (validId.match(id).hasMatch())
                 dirs.insert(id, QDir(folder).filePath(id));
             else
@@ -556,6 +574,8 @@ void Plugins::setLanguage(const QString &language) {
 }
 
 void Plugins::reload(bool pollAll) {
+    if (!m_policy.load)
+        return;
     m_pollAll = m_pollAll || pollAll;
     const quint64 reading = ++m_reading;
     auto *watcher = new QFutureWatcher<QList<Manifest>>(this);
@@ -565,8 +585,8 @@ void Plugins::reload(bool pollAll) {
         if (reading == m_reading)
             apply(watcher->result());
     });
-    watcher->setFuture(QtConcurrent::run(&m_pool, [folders = m_folders, language = m_language] {
-        return read(folders, language);
+    watcher->setFuture(QtConcurrent::run(&m_pool, [folders = m_folders, language = m_language, policy = m_policy] {
+        return read(folders, language, policy);
     }));
 }
 
@@ -589,7 +609,7 @@ void Plugins::apply(const QList<Manifest> &manifests) {
     m_timers.clear();
     QSet<QString> polled;
     for (const Manifest &m : std::as_const(m_manifests)) {
-        if (m.poll.isEmpty())
+        if (!m_policy.polls || m.poll.isEmpty())
             continue;
         polled.insert(m.id);
         auto *timer = new QTimer(this);
@@ -626,7 +646,7 @@ QProcessEnvironment Plugins::environment(const Manifest &plugin) const {
 void Plugins::poll(const QString &plugin) {
     const Manifest *m = manifest(plugin);
     // One at a time: a poll that's due while the last still runs is skipped.
-    if (!m || m->poll.isEmpty() || m_polling.contains(plugin))
+    if (!m_policy.polls || !m || m->poll.isEmpty() || m_polling.contains(plugin))
         return;
     m_polling.insert(plugin);
     // Read in the pool too: a megabyte of JSON takes long enough to parse
@@ -708,7 +728,7 @@ void Plugins::rebuild() {
         for (const Item &item : output.items)
             items << itemMap(m, item);
 
-        if (m.view)
+        if (m.view && (m_policy.polls || m.poll.isEmpty()))
             views.insert("plugin:" + m.id, QVariantMap{{"title", text(m, m.viewTitle)},
                                                        {"empty", m.viewEmpty.isEmpty() ? QString() : text(m, m.viewEmpty)},
                                                        {"items", items}});
@@ -844,7 +864,8 @@ QString Plugins::perform(const QString &plugin, const QString &action, const QSt
             }
         }
     }
-    if (!picked || paths.isEmpty() || (picked->toItems && !chosen) || (!picked->targets.isEmpty() && !fixed)) {
+    if (!picked || (!m_policy.polls && !m->poll.isEmpty()) || paths.isEmpty()
+        || (picked->toItems && !chosen) || (!picked->targets.isEmpty() && !fixed)) {
         finish(done, {});
         return {};
     }
@@ -873,6 +894,8 @@ QVariantList Plugins::details(const QString &path, const QDateTime &modified) co
 
 bool Plugins::describe(const QString &path, const QString &mime, const QDateTime &modified,
                        const std::function<bool()> &wanted, const std::function<void()> &done) {
+    if (!m_policy.fileDetails)
+        return false;
     bool asking = false;
     for (const Manifest &m : std::as_const(m_manifests)) {
         const QString key = detailsKey(m.id, path, modified);
@@ -1058,6 +1081,8 @@ Plugins::Result Plugins::interpret(const Manifest &plugin, const QString &label,
 }
 
 QStringList Plugins::opened(const QString &plugin) const {
+    if (!Privacy::instance().rememberPluginItems())
+        return {};
     QSettings settings(m_settingsFile, QSettings::IniFormat);
     QStringList ids;
     const int count = settings.beginReadArray("opened/" + plugin);
@@ -1082,6 +1107,8 @@ void Plugins::writeOpened(const QString &plugin, const QStringList &ids) {
 }
 
 void Plugins::remember(const QString &itemPath) {
+    if (!Privacy::instance().rememberPluginItems())
+        return;
     const auto [plugin, id] = split(itemPath);
     const Manifest *m = manifest(plugin);
     if (!m || !m->opened || id.isEmpty())
@@ -1104,6 +1131,8 @@ void Plugins::forget(const QString &plugin, const QString &item) {
 }
 
 void Plugins::migrate() {
+    if (!m_policy.tailscale || !Privacy::instance().rememberPluginItems())
+        return;
     // Before plugins, Folio itself remembered the tailnet machines opened,
     // by the same DNS names the Tailscale plugin's items go by.
     QSettings settings(m_settingsFile, QSettings::IniFormat);

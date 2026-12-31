@@ -32,6 +32,29 @@ plugins when it starts and again on F5. To try plugins from a checkout, set
 `FOLIO_PLUGINS_PATH` to a folder of plugin folders; Folio then reads it in
 place of `/usr/share/folio/plugins` (the user's folder still wins).
 
+## Plugins and privacy
+
+Open **Settings > Plugins** in Files or the file chooser. Changes apply
+when those processes next start; refreshing or dismissing a chooser window
+doesn't restart its background process. Turning off **Allow Folio plugins**
+keeps the other choices for when you turn plugins back on.
+
+| Control | What turning it off does in Folio |
+| --- | --- |
+| **Dropbox** | Stops Dropbox status checks and removes the share-link action. |
+| **LocalSend** | Removes the Share action that launches LocalSend with the selected files. The bundled plugin has no automatic checks. |
+| **Tailscale** | Stops Tailnet discovery in Folio and removes its machine list, SFTP shortcuts and Taildrop actions. |
+| **Transcode** | Removes the explicit image and video conversion actions. The bundled plugin has no automatic checks. |
+| **Custom plugins** | Ignores `$XDG_DATA_HOME/folio/plugins` and `FOLIO_PLUGINS_PATH`. The usual packaged plugins (or those from the build's checkout) remain eligible. |
+| **Background plugin checks** | Skips `poll` commands at startup, on the timer and on refresh. Features that need poll results, including Dropbox Link and Tailnet destinations, aren't offered. LocalSend and Transcode don't need polls. |
+| **Plugin checks for selected files** | Skips `details` commands that receive a file or folder path from the details column. It doesn't disable actions you choose, which may still receive paths. |
+
+The named integration switches also apply to custom plugins with the same ID.
+**Remember opened plugin items** is a separate Privacy setting for Folio's own
+sidebar history, not permission to run commands. None of these settings changes
+other apps' settings or stops their services. They don't sandbox an allowed
+plugin, and they don't control third-party thumbnailers.
+
 ## A complete example
 
 This plugin lists the remote folders in Folio's bookmarks (the

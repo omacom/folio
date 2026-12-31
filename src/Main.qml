@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtCore
+import Folio 1.0
 
 // The window: one bar across the top, under it the sidebar, one folder pane
 // or two side by side (Ctrl+Alt+N splits, Ctrl+W closes the right one).
@@ -67,8 +68,14 @@ ApplicationWindow {
             activePane.focusView()
         }
     }
-    // Columns on a first launch; after that, whichever view was used last.
+    // Current view in this window, independent of the default for new ones.
     property string viewMode: "columns"
+    property bool rememberView: false
+    property bool initialViewPending: !chooser
+    onViewModeChanged: if (rememberView) {
+        initialViewPending = false
+        viewSettings.viewMode = viewMode
+    }
     property real zoom: 1
 
     // The pane keys, the sidebar and the details go to.
@@ -80,19 +87,91 @@ ApplicationWindow {
     // without a circular binding back through `activePane.typing`.
     readonly property bool chooserTyping: !!chooserBar.item && chooserBar.item.typing
     readonly property bool chooserAsking: !!chooserBar.item && chooserBar.item.asking
+    readonly property bool clearRecentsAsking: !!privacyConfirmation.item && privacyConfirmation.item.visible
+    readonly property bool settingsAsking: settings.active || clearRecentsAsking
+    readonly property bool privacyMessageVisible: privacyStatus.visible
+    property Item settingsReturnFocus
     // Whether keys are going into a text field. The right pane can go before
     // the window does when it closes, leaving activePane null.
     readonly property bool typing: (!!activePane && activePane.typing) || chooserTyping
+    onSettingsAskingChanged: if (!settingsAsking) {
+        const previous = settingsReturnFocus
+        settingsReturnFocus = null
+        // Let a newly unblocked file-operation prompt take focus first.
+        Qt.callLater(() => {
+            if (!activePane || activePane.modalOpen)
+                return
+            if (previous && previous.visible && previous.enabled && previous.Window.window === win)
+                previous.forceActiveFocus(Qt.OtherFocusReason)
+            else
+                activePane.focusView()
+        })
+    }
+
+    onClearRecentsAskingChanged: if (!clearRecentsAsking) {
+        // On cancellation, return to the same action in Settings. On
+        // confirmation the settings card is closed by the action below.
+        Qt.callLater(() => {
+            if (settings.item && !clearRecentsAsking)
+                settings.item.restoreClearFocus()
+        })
+    }
+
+    function confirmClearRecents() {
+        if (!settings.active || clearRecentsAsking || !Privacy.canClearRecents)
+            return
+        privacyConfirmation.active = true
+        privacyConfirmation.item.ask(qsTr("Clear recent-file history?"),
+            qsTr("Clear Folio and shared recent-file history and hide Recents. Folio and apps that follow the desktop setting stop recording. Your files aren't deleted."),
+            qsTr("Clear and Stop Recording"), () => {
+                settings.active = false
+                Privacy.clearRecentsAndStopRecording(win)
+            }, true)
+    }
+    function openSettings() {
+        if (!settled || !activePane || activePane.modalOpen)
+            return
+        // End path editing before moving focus; the editor otherwise hands
+        // the keyboard back to the file view from under the settings card.
+        if (activePane.editingPath)
+            activePane.focusView()
+        settingsReturnFocus = win.activeFocusItem
+        // Show choices saved by another Files process or the file chooser.
+        GeneralSettings.reload()
+        settings.active = true
+    }
+    function dismissPrivacyMessage() { privacyStatus.message = "" }
 
     // The process works in the folder the window used last shows, in the
     // pane used last, for Omarchy's terminal key to open there.
     onActiveChanged: if (active && activePane) activePane.paneBackend.keepWorkingDirectory()
     onActivePaneChanged: if (active && activePane) activePane.paneBackend.keepWorkingDirectory()
 
-    // Remembers the view between launches (~/.config/folio/folio.conf).
+    // Keep the existing last-used key for Files and Open/Save. Opening a
+    // window with a fixed default isn't a manual change to that last view.
     Settings {
-        property alias viewMode: win.viewMode
+        id: viewSettings
+        property string viewMode: "columns"
         property alias zoom: win.zoom
+    }
+    function applyInitialView() {
+        const choice = chooser ? "last" : GeneralSettings.newWindowView
+        rememberView = false
+        viewMode = choice === "last" ? viewSettings.viewMode : choice
+        rememberView = true
+    }
+    Component.onCompleted: applyInitialView()
+    // Show the cached view immediately. Window sizing can finish before
+    // the opening read, but later preference changes must not switch views.
+    Connections {
+        target: GeneralSettings
+        enabled: win.initialViewPending
+        function onReloadFinished(success) {
+            win.initialViewPending = false
+            if (success)
+                win.applyInitialView()
+        }
+        function onNewWindowViewSaved() { win.initialViewPending = false }
     }
 
     // Ctrl+Alt+N: a second pane on the right, starting where the active
@@ -163,13 +242,72 @@ ApplicationWindow {
         enabled: win.settled
         opacity: win.settled ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 100 } }
-        // A file chooser cancels on Escape that nothing inside wanted.
-        Keys.enabled: !!chooser
-        Keys.onEscapePressed: chooser.cancel()
+        // Escape that nothing inside wanted dismisses the window's privacy
+        // result first; otherwise it cancels a file chooser.
+        Keys.enabled: !win.settingsAsking && (win.privacyMessageVisible || !!chooser)
+        Keys.onEscapePressed: {
+            if (win.privacyMessageVisible)
+                win.dismissPrivacyMessage()
+            else if (chooser)
+                chooser.cancel()
+        }
+
+        // Privacy affects the whole window, including both sides of a split.
+        // Keep the full result visible without needing a pointer or a tooltip.
+        Rectangle {
+            id: privacyStatus
+            property string message: ""
+            property bool error: false
+            width: parent.width
+            visible: message.length > 0
+            height: visible ? Math.max(Math.round(40 * theme.textScale), Math.ceil(privacyRow.implicitHeight) + 8) : 0
+            color: error ? Qt.alpha(theme.red, 0.14) : Qt.alpha(theme.accent, 0.10)
+
+            function show(message, error) {
+                privacyStatus.error = error
+                privacyStatus.message = message
+                if (error)
+                    expiry.stop()
+                else
+                    expiry.restart()
+            }
+            Timer { id: expiry; interval: 5000; onTriggered: privacyStatus.message = "" }
+            Connections {
+                target: Privacy
+                // Settings already shows these errors inline.
+                function onFailed(message, owner) {
+                    if (owner === win && !settings.active)
+                        privacyStatus.show(message, true)
+                }
+                function onRecentsFinished(message, error, owner) {
+                    if (owner === win)
+                        privacyStatus.show(message, error)
+                }
+            }
+            RowLayout {
+                id: privacyRow
+                anchors.fill: parent
+                anchors.leftMargin: 24
+                anchors.rightMargin: 12
+                FolioText {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: privacyStatus.message
+                    wrapMode: Text.Wrap
+                    color: theme.brightForeground
+                }
+                IconButton {
+                    glyph: "close"
+                    text: qsTr("Dismiss")
+                    onClicked: win.dismissPrivacyMessage()
+                }
+            }
+        }
 
         // The bar across the top; the panes' path bars draw over it.
         readonly property int barHeight: Math.round(60 * theme.textScale)
         Rectangle {
+            y: privacyStatus.height
             width: parent.width
             height: parent.barHeight
             color: theme.background
@@ -178,6 +316,7 @@ ApplicationWindow {
 
         RowLayout {
             anchors.fill: parent
+            anchors.topMargin: privacyStatus.height
             anchors.bottomMargin: chooserBar.item ? chooserBar.item.barHeight : 0
             spacing: 0
 
@@ -192,6 +331,7 @@ ApplicationWindow {
 
             FolderPane {
                 id: leftPane
+                onViewChosen: win.initialViewPending = false
                 barLeft: sidebar.width + 1
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -215,6 +355,25 @@ ApplicationWindow {
             anchors.fill: parent
             active: !!chooser
             sourceComponent: ChooserBar { pane: win.activePane }
+        }
+        Loader {
+            id: settings
+            anchors.fill: parent
+            active: false
+            visible: !win.clearRecentsAsking
+            sourceComponent: SettingsDialog {
+                hostWindow: win
+                targetPane: win.activePane
+                onClearRecentsRequested: win.confirmClearRecents()
+                onCloseRequested: settings.active = false
+            }
+            onLoaded: item.takeFocus()
+        }
+        Loader {
+            id: privacyConfirmation
+            anchors.fill: parent
+            active: false
+            source: "ConfirmDialog.qml"
         }
 
         Loader {

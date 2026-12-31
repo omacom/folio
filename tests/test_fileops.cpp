@@ -2662,6 +2662,52 @@ private slots:
         QCOMPARE(desktopFile.readAll(), desktopContents);
     }
 
+    void optedOutRecentsDoNotImportOrRecord_data()
+    {
+        QTest::addColumn<bool>("openFile");
+        QTest::newRow("view") << false;
+        QTest::newRow("record") << true;
+    }
+
+    void optedOutRecentsDoNotImportOrRecord()
+    {
+        QFETCH(bool, openFile);
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        const auto dataHomeGuard = dataHomeAt(data.path());
+        const QString opened = data.filePath("opened.txt"), prior = data.filePath("desktop.txt");
+        write(opened, "opened");
+        write(prior, "desktop");
+        const QString desktop = data.filePath("recently-used.xbel");
+        const QByteArray source = "<xbel><bookmark href=\"" + QUrl::fromLocalFile(prior).toEncoded() + "\"/></xbel>";
+        write(desktop, source);
+
+        // Keep the current process's observer unchanged to model another
+        // Folio process saving an opt-out before its notification arrives.
+        FolderModel policyObserver;
+        QVERIFY(QDir(slotConfig->path()).mkpath("folio"));
+        const QString privacy = slotConfig->filePath("folio/privacy.json");
+        QCOMPARE(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation), slotConfig->path());
+        write(privacy, "{\"recordRecents\":false}");
+        const QString recent = FolderModel::recentFile();
+        if (openFile)
+            QVERIFY(!FolderModel::recordRecent(opened));
+        else
+            QVERIFY(FolderModel::listRecent(recent, false).isEmpty());
+        QVERIFY(!QFileInfo::exists(recent));
+        QCOMPARE(contents(desktop), source);
+        QCOMPARE(contents(opened), QByteArray("opened"));
+
+        // Opting back in starts with new opens, not desktop history from
+        // while this profile had explicitly opted out.
+        write(privacy, "{\"recordRecents\":true}");
+        QVERIFY(FolderModel::recordRecent(opened));
+        const auto visible = FolderModel::listRecent(recent, false);
+        QCOMPARE(visible.size(), 1);
+        QCOMPARE(visible.first().path, opened);
+        QCOMPARE(contents(desktop), source);
+    }
+
     void importingEmptyDesktopRecentsCreatesMarker()
     {
         QTemporaryDir data;

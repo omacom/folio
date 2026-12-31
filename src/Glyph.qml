@@ -83,6 +83,7 @@ Item {
         case "back": return "M15 6l-6 6 6 6"
         case "forward": return "M9 6l6 6-6 6"
         case "filter": return "M4 5h16l-6 7v6l-4 2v-8z"
+        case "settings": return "M10 3h4l.6 3 1.6.9 2.9-1 2 3.5-2.3 2v1.2l2.3 2-2 3.5-2.9-1-1.6.9-.6 3h-4l-.6-3-1.6-.9-2.9 1-2-3.5 2.3-2v-1.2l-2.3-2 2-3.5 2.9 1 1.6-.9z" + circle(12, 12, 3)
         case "grid": return box(4, 4, 6, 6, r / 2) + box(14, 4, 6, 6, r / 2) + box(4, 14, 6, 6, r / 2) + box(14, 14, 6, 6, r / 2)
         case "list": return "M4 6h16M4 12h16M4 18h16"
         case "columns": return box(3, 4, 18, 16, r) + "M9 4v16M15 4v16"
