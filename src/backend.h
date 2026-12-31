@@ -12,6 +12,7 @@
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
+#include <QJsonObject>
 
 class FileOps;
 
@@ -154,7 +155,8 @@ public:
     void setChoosing(bool choosing) { m_choosing = choosing; }
     bool choosing() const { return m_choosing; }
     // Keeps an open preview on the item selected in the grid.
-    Q_INVOKABLE void followSelection(const QString &path);
+    Q_INVOKABLE void followSelection(const QString &path, bool refresh = false);
+    Q_INVOKABLE void invalidatePreviewSiblings();
     // Omarchy's Super+Return opens a terminal in the focused window's working
     // directory, so the process works in the folder this pane shows, from
     // now on as it moves, until another pane asks for it. Views and servers
@@ -199,6 +201,7 @@ signals:
     void activateRequested();
 
 private:
+    friend class FileOpsTests;
     enum class Arrival { First, Unselected, Picked, LeftBehind };
 
     static QString gvfsRoot();
@@ -257,6 +260,10 @@ private:
     // Set while Folio closes the preview itself, which isn't a crash.
     bool m_closingPreview = false;
     QString m_previewed;
+    QByteArray m_previewState;
+    QString m_previewPaneFolder;
+    QString m_previewPaneQuery;
+    QJsonObject panePreviewState(const QString &path) const;
     QVariantMap m_details;
     QCache<QString, QVariantMap> m_detailsCache{64};
     bool m_describingNow = false;

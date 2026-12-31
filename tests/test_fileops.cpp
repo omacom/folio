@@ -6,8 +6,10 @@
 #include <QClipboard>
 #include <QEventLoopLocker>
 #include <QLockFile>
+#include <QJsonDocument>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QSaveFile>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QThread>
@@ -36,6 +38,111 @@ class FileOpsTests : public FolioTestBase {
     Q_OBJECT
 
 private slots:
+    void pendingInvalidatesPreviewFollowDedup_data()
+    {
+        QTest::addColumn<bool>("invalidate");
+        QTest::newRow("unchanged") << false;
+        QTest::newRow("pending") << true;
+    }
+
+    void pendingInvalidatesPreviewFollowDedup()
+    {
+        QFETCH(bool, invalidate);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString output = dir.filePath("frames");
+        const QString selected = dir.filePath("selected");
+        Backend backend(dir.path());
+        backend.m_preview.setStandardOutputFile(output);
+        backend.m_preview.start("/bin/cat");
+        QVERIFY(backend.m_preview.waitForStarted());
+
+        backend.followSelection(selected, false);
+        backend.followSelection(selected, false);
+        if (invalidate)
+            backend.invalidatePreviewSiblings();
+        backend.followSelection(selected, false);
+        backend.followSelection(selected, false);
+        backend.m_preview.closeWriteChannel();
+        QVERIFY(backend.m_preview.waitForFinished());
+        QCOMPARE(backend.m_preview.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(backend.m_preview.exitCode(), 0);
+
+        QFile framesFile(output);
+        QVERIFY(framesFile.open(QIODevice::ReadOnly));
+        const QByteArray outputBytes = framesFile.readAll();
+        QVERIFY(outputBytes.endsWith('\n'));
+        QList<QByteArray> frames = outputBytes.split('\n');
+        frames.removeLast();
+        QCOMPARE(frames.size(), invalidate ? 3 : 1);
+        const QByteArray prefix = "pane-preview-state ";
+        QVERIFY(frames.at(0).startsWith(prefix));
+        QJsonParseError error;
+        const QJsonDocument state = QJsonDocument::fromJson(frames.at(0).mid(prefix.size()), &error);
+        QCOMPARE(error.error, QJsonParseError::NoError);
+        QVERIFY(state.isObject());
+        QCOMPARE(state.object().value("mode").toString(), QString("follow"));
+        QCOMPARE(state.object().value("path").toString(), selected);
+        if (invalidate) {
+            QCOMPARE(frames.at(1), QByteArray("pane-preview-pending"));
+            QCOMPARE(frames.at(2), frames.at(0));
+        }
+    }
+
+    void pluginViewResumesPendingPreview()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto restoreData = dataHomeAt(dir.path());
+        const QString output = dir.filePath("frames");
+        const QString selected = dir.filePath("selected");
+        Backend backend(dir.path());
+        backend.m_folder.setPath(dir.path());
+        backend.m_preview.setStandardOutputFile(output);
+        backend.m_preview.start("/bin/cat");
+        QVERIFY(backend.m_preview.waitForStarted());
+
+        backend.followSelection(selected, false);
+        backend.invalidatePreviewSiblings();
+        // Enter before the pending folder listing has followed its selection.
+        backend.m_folder.setPath("plugin:test");
+        backend.invalidatePreviewSiblings();
+        backend.followSelection("plugin:test/item", false);
+        backend.previewSaid("step 1"); // Still acknowledge preview row steps.
+        backend.m_folder.setPath(dir.path());
+        backend.followSelection(selected, true);
+        // Recents remains a file view, not a plugin view.
+        backend.m_folder.setPath(FolderModel::recentPath());
+        QTRY_VERIFY(!backend.m_folder.loading());
+        backend.invalidatePreviewSiblings();
+        backend.followSelection(selected, false);
+        backend.m_preview.closeWriteChannel();
+        QVERIFY(backend.m_preview.waitForFinished());
+        QCOMPARE(backend.m_preview.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(backend.m_preview.exitCode(), 0);
+
+        QFile framesFile(output);
+        QVERIFY(framesFile.open(QIODevice::ReadOnly));
+        const QByteArray bytes = framesFile.readAll();
+        QVERIFY(bytes.endsWith('\n'));
+        QList<QByteArray> frames = bytes.split('\n');
+        frames.removeLast();
+        QCOMPARE(frames.size(), 7);
+        const QByteArray prefix = "pane-preview-state ";
+        QVERIFY(frames.at(0).startsWith(prefix));
+        QCOMPARE(frames.at(1), QByteArray("pane-preview-pending"));
+        QCOMPARE(frames.at(2), QByteArray("pane-preview-resume"));
+        QCOMPARE(frames.at(3), QByteArray("stepped"));
+        // Returning to the same selection must be a follow, not a refresh.
+        QCOMPARE(frames.at(4), frames.at(0));
+        QCOMPARE(frames.at(5), QByteArray("pane-preview-pending"));
+        QVERIFY(frames.at(6).startsWith(prefix));
+        const QJsonObject recent = QJsonDocument::fromJson(frames.at(6).mid(prefix.size())).object();
+        QCOMPARE(recent.value("mode").toString(), QString("follow"));
+        QCOMPARE(recent.value("path").toString(), selected);
+        QVERIFY(recent.value("ignoreHiddenFile").toBool());
+    }
+
     void foldersRememberTheirOrderAndPassItDown()
     {
         QTemporaryDir home;
@@ -162,6 +269,180 @@ private slots:
         QCOMPARE(FolderModel::list(dir.path(), true, "name", &error).size(), 5);
     }
 
+    void folderListHonoursLocalHiddenManifestLiterally()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("sub"));
+        QVERIFY(QDir(dir.path()).mkdir("hidden-dir"));
+        for (const char *name : {"secret.txt", "secret.md", "Secret.txt", " spaced ",
+                                 "spaced", "*.tmp", "other.tmp", "crlf", "last",
+                                 "child-only", ".dotfile"})
+            write(dir.filePath(name), "x");
+        write(dir.filePath(".hidden"),
+              "secret.txt\nhidden-dir\n spaced \n*.tmp\ncrlf\r\nlast");
+        write(dir.filePath("sub/.hidden"), "child-only\n");
+        write(dir.filePath("sub/child-only"), "x");
+        write(dir.filePath("sub/secret.txt"), "x");
+
+        QString error;
+        auto names = [&](const QString &path, bool showHidden) {
+            QStringList result;
+            for (const auto &entry : FolderModel::list(path, showHidden, "name", &error))
+                result << entry.name;
+            result.sort();
+            return result;
+        };
+        // Exact, case-sensitive basenames, without trimming, globbing or CRLF
+        // normalization. The last line does not need a newline.
+        QCOMPARE(names(dir.path(), false),
+                 QStringList({"Secret.txt", "child-only", "crlf", "other.tmp",
+                              "secret.md", "spaced", "sub"}));
+        QVERIFY(error.isEmpty());
+        QCOMPARE(names(dir.path(), true),
+                 QStringList({" spaced ", "*.tmp", ".dotfile", ".hidden", "Secret.txt",
+                              "child-only", "crlf", "hidden-dir", "last", "other.tmp",
+                              "secret.md", "secret.txt", "spaced", "sub"}));
+        QVERIFY(error.isEmpty());
+        // A parent's manifest never applies in a child, or vice versa.
+        QCOMPARE(names(dir.filePath("sub"), false), QStringList({"secret.txt"}));
+        QVERIFY(error.isEmpty());
+        QCOMPARE(names(dir.filePath("sub"), true),
+                 QStringList({".hidden", "child-only", "secret.txt"}));
+        QVERIFY(error.isEmpty());
+    }
+
+    void folderListIgnoresMissingOrUnreadableHiddenManifest()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("visible.txt"), "x");
+        QString error;
+        QCOMPARE(FolderModel::list(dir.path(), false, "name", &error).size(), 1);
+        QVERIFY(error.isEmpty());
+        if (::geteuid() == 0)
+            QSKIP("root can read 0000 files");
+        const QString manifest = dir.filePath(".hidden");
+        write(manifest, "visible.txt\n");
+        const QByteArray encoded = QFile::encodeName(manifest);
+        QCOMPARE(::chmod(encoded.constData(), 0000), 0);
+        const auto restore = qScopeGuard([encoded] { ::chmod(encoded.constData(), 0600); });
+        const auto entries = FolderModel::list(dir.path(), false, "name", &error);
+        QVERIFY(error.isEmpty());
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.first().name, QString("visible.txt"));
+    }
+
+    void hiddenManifestSizeLimitIsAllOrNothing()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("match-secret.jpg"), "x");
+        write(dir.filePath("match-visible.jpg"), "x");
+        const QByteArray first("match-secret.jpg\n");
+        QByteArray manifest = first + QByteArray(256 * 1024 - first.size(), '\n');
+        QCOMPARE(manifest.size(), 256 * 1024);
+        write(dir.filePath(".hidden"), manifest);
+
+        auto check = [&](int expectedCount) {
+            QString error;
+            const auto listed = FolderModel::list(dir.path(), false, "name", &error);
+            QVERIFY(error.isEmpty());
+            QCOMPARE(listed.size(), expectedCount);
+            const auto found = FolderModel::search(dir.path(), "match", false, "name");
+            QCOMPARE(found.size(), expectedCount);
+            FolderModel::Entry summary;
+            summary.path = dir.path();
+            FolderModel::summarize(summary, false);
+            QCOMPARE(summary.itemCount, expectedCount);
+            QCOMPARE(summary.peek.size(), expectedCount);
+            QCOMPARE(listed.first().name, expectedCount == 1 ? QString("match-visible.jpg")
+                                                            : QString("match-secret.jpg"));
+        };
+        check(1);
+        manifest.append('\n');
+        write(dir.filePath(".hidden"), manifest);
+        check(2); // A valid first line must not survive an oversized manifest.
+
+        // Cancellation during block reads returns no partial list or summary.
+        write(dir.filePath(".hidden"), manifest.left(256 * 1024));
+        int checks = 0;
+        QString error;
+        QVERIFY(FolderModel::list(dir.path(), false, "name", &error,
+                                  [&] { return ++checks >= 2; }).isEmpty());
+        QVERIFY(checks >= 2);
+        checks = 0;
+        FolderModel::Entry summary;
+        summary.path = dir.path();
+        FolderModel::summarize(summary, false, false, [&] { return ++checks >= 2; });
+        QCOMPARE(summary.itemCount, -1);
+        QVERIFY(summary.peek.isEmpty());
+    }
+
+    void hiddenManifestUsesEffectiveDirectoryForAliases()
+    {
+        QTemporaryDir data, aliases;
+        QVERIFY(data.isValid() && aliases.isValid());
+        const auto restore = dataHomeAt(data.path());
+        QVERIFY(QDir(data.path()).mkpath("local"));
+        QVERIFY(QDir(data.path()).mkpath("Trash/files"));
+        const QString local = data.filePath("local");
+        const QString trash = FileOps::homeTrash() + "/files";
+        QCOMPARE(trash, data.filePath("Trash/files"));
+        for (const QString &folder : {local, trash}) {
+            write(QDir(folder).filePath(".hidden"), "match-secret.jpg\n");
+            write(QDir(folder).filePath("match-secret.jpg"), "x");
+            write(QDir(folder).filePath("match-visible.jpg"), "x");
+        }
+        const QString localAlias = aliases.filePath("local-link");
+        const QString trashAlias = aliases.filePath("trash-link");
+        QVERIFY(QFile::link(local, localAlias));
+        QVERIFY(QFile::link(trash, trashAlias));
+        for (const auto &test : {qMakePair(localAlias, 1), qMakePair(trashAlias, 2)}) {
+            QString error;
+            const auto listed = FolderModel::list(test.first, false, "name", &error);
+            QVERIFY(error.isEmpty());
+            QCOMPARE(listed.size(), test.second);
+            QCOMPARE(FolderModel::search(test.first, "match", false, "name").size(), test.second);
+            FolderModel::Entry summary;
+            summary.path = test.first;
+            FolderModel::summarize(summary, false);
+            QCOMPARE(summary.itemCount, test.second);
+            QCOMPARE(summary.peek.size(), test.second);
+            QCOMPARE(listed.first().name, test.second == 1 ? QString("match-visible.jpg")
+                                                          : QString("match-secret.jpg"));
+        }
+    }
+
+    void specialHiddenManifestCanBeReplacedAndWatched()
+    {
+        QTemporaryDir dir, target;
+        QVERIFY(dir.isValid() && target.isValid());
+        write(dir.filePath("alpha.txt"), "x");
+        const QString manifest = dir.filePath(".hidden");
+        QVERIFY(QFile::link(target.path(), manifest)); // Not a regular file.
+        QString error;
+        QCOMPARE(FolderModel::list(dir.path(), false, "name", &error).size(), 1);
+        QVERIFY(error.isEmpty());
+        FolderModel model;
+        model.setPath(dir.path());
+        QTRY_VERIFY(!model.loading() && model.indexOf("alpha.txt") >= 0);
+
+        // QSaveFile refuses a destination symlink to a directory; rename a
+        // sibling regular file over the symlink to exercise atomic replacement.
+        const QString replacement = dir.filePath("replacement.tmp");
+        write(replacement, "alpha.txt\n");
+        QCOMPARE(::rename(QFile::encodeName(replacement).constData(), QFile::encodeName(manifest).constData()), 0);
+        QVERIFY(!QFileInfo(manifest).isSymLink());
+        QTRY_VERIFY(!model.loading() && model.indexOf("alpha.txt") < 0);
+        // Once replaced, subsequent in-place writes must also trigger a refresh.
+        QFile file(manifest);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write("other.txt\n"), qint64(10));
+        file.close();
+        QTRY_VERIFY(!model.loading() && model.indexOf("alpha.txt") >= 0);
+    }
+
     void folderListMatchesEntryForMimeExceptions()
     {
         // Fast extension-cached listing in list() must produce the exact same
@@ -280,6 +561,30 @@ private slots:
         QTRY_COMPARE(model.get(1).value("itemCount").toInt(), 0);
         QTRY_COMPARE(model.get(2).value("itemCount").toInt(), 2);
         QCOMPARE(model.get(0).value("itemCount").toInt(), -1);
+    }
+
+    void narrowingRespectsHiddenManifestAcrossRefresh()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("match-visible.txt"), "x");
+        write(dir.filePath("match-secret.txt"), "x");
+        write(dir.filePath(".hidden"), "match-secret.txt\n");
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(dir.path());
+        QVERIFY(loaded.wait(3000));
+        model.setNarrow("match");
+        QCOMPARE(model.count(), 1);
+        QVERIFY(model.indexOf("match-visible.txt") >= 0);
+        model.setShowHidden(true);
+        QTRY_VERIFY(!model.loading() && model.indexOf("match-secret.txt") >= 0);
+        QCOMPARE(model.count(), 2);
+        model.setShowHidden(false);
+        QTRY_VERIFY(!model.loading() && model.indexOf("match-secret.txt") < 0);
+        QCOMPARE(model.count(), 1);
+        model.setNarrow({});
+        QCOMPARE(model.count(), 1);
     }
 
     void folderNarrowsToWhatsTyped()
@@ -454,8 +759,100 @@ private slots:
         QVERIFY(model.query().isEmpty());
     }
 
+    void folderSearchHonoursEachLocalHiddenManifest()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("blocked"));
+        QVERIFY(QDir(dir.path()).mkpath("visible"));
+        write(dir.filePath(".hidden"), "match-secret.txt\nblocked\n");
+        write(dir.filePath("match-secret.txt"), "x");
+        write(dir.filePath("match-outside.txt"), "x");
+        write(dir.filePath("blocked/match-inside.txt"), "x");
+        write(dir.filePath("blocked/match-local-secret.txt"), "x");
+        write(dir.filePath("blocked/.hidden"), "match-local-secret.txt\n");
+        write(dir.filePath("visible/match-visible.txt"), "x");
+
+        auto names = [&](const QString &root, bool showHidden) {
+            QStringList result;
+            for (const auto &entry : FolderModel::search(root, "match", showHidden, "name"))
+                result << entry.name;
+            result.sort();
+            return result;
+        };
+        QCOMPARE(names(dir.path(), false),
+                 QStringList({"match-outside.txt", "visible/match-visible.txt"}));
+        QCOMPARE(names(dir.path(), true),
+                 QStringList({"blocked/match-inside.txt", "blocked/match-local-secret.txt",
+                              "match-outside.txt", "match-secret.txt", "visible/match-visible.txt"}));
+        // Explicitly opening the otherwise hidden directory is allowed: its
+        // own manifest applies and the walk never returns to its parent.
+        QCOMPARE(names(dir.filePath("blocked"), false), QStringList({"match-inside.txt"}));
+        QCOMPARE(names(dir.filePath("blocked"), true),
+                 QStringList({"match-inside.txt", "match-local-secret.txt"}));
+    }
+
+    void folderModelRefreshesWhenHiddenManifestChanges()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("alpha.txt"), "x");
+        write(dir.filePath("beta.txt"), "x");
+        FolderModel model;
+        model.setPath(dir.path());
+        QTRY_VERIFY(!model.loading() && model.count() == 2);
+        QCOMPARE(model.indexOf("alpha.txt"), 0);
+        QCOMPARE(model.indexOf("beta.txt"), 1);
+
+        const QString manifest = dir.filePath(".hidden");
+        write(manifest, "alpha.txt\n");
+        QTRY_VERIFY(model.indexOf("alpha.txt") < 0 && model.indexOf("beta.txt") >= 0);
+
+        // Write in place, without replacing the inode.
+        QFile file(manifest);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write("beta.txt\n"), qint64(9));
+        file.close();
+        QTRY_VERIFY(model.indexOf("alpha.txt") >= 0 && model.indexOf("beta.txt") < 0);
+
+        // QSaveFile commits by renaming a replacement over the old file.
+        QSaveFile replacement(manifest);
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QCOMPARE(replacement.write("alpha.txt\nbeta.txt\n"), qint64(19));
+        QVERIFY(replacement.commit());
+        QTRY_COMPARE(model.count(), 0);
+        QVERIFY(QFile::remove(manifest));
+        QTRY_VERIFY(model.count() == 2 && model.indexOf("alpha.txt") >= 0
+                    && model.indexOf("beta.txt") >= 0);
+    }
+
     // A search tells what it finds as it goes, rather than all at the end:
     // a big tree could keep the window showing nothing for a long while.
+    void oversizedHiddenManifestRemainsWatchedWhenShrunkInPlace()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath("alpha.txt"), "x");
+        const QString manifest = dir.filePath(".hidden");
+        write(manifest, "alpha.txt\n");
+        FolderModel model;
+        model.setPath(dir.path());
+        QTRY_VERIFY(!model.loading() && model.indexOf("alpha.txt") < 0);
+
+        QFile file(manifest);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray oversized(256 * 1024 + 1, '\n');
+        QCOMPARE(file.write(oversized), qint64(oversized.size()));
+        file.close();
+        QTRY_VERIFY(!model.loading() && model.indexOf("alpha.txt") >= 0);
+        // Allow asynchronous watcher classification of the large file to finish.
+        QTest::qWait(500);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write("alpha.txt\n"), qint64(10));
+        file.close();
+        QTRY_VERIFY(!model.loading() && model.indexOf("alpha.txt") < 0);
+    }
+
     void folderSearchShowsMatchesAsTheyreFound()
     {
         QTemporaryDir dir;
@@ -2723,6 +3120,44 @@ private slots:
         QCOMPARE(model.get(1).value("path").toString(), first);
     }
 
+    void recentsRearmDesktopFallbackAfterRepeatedAtomicReplacements()
+    {
+        if (::geteuid() == 0)
+            QSKIP("root can write read-only directories");
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid() && files.isValid());
+        const auto restore = dataHomeAt(data.path());
+        const QString folioDir = data.filePath("folio");
+        QVERIFY(QDir().mkpath(folioDir));
+        QVERIFY(QFile::setPermissions(folioDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto restorePermissions = qScopeGuard([&] {
+            QFile::setPermissions(folioDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        const QString desktop = data.filePath("recently-used.xbel");
+        const auto contents = [](const QString &path) {
+            return QByteArray("<xbel><bookmark href=\"") + QUrl::fromLocalFile(path).toEncoded()
+                + "\" modified=\"2026-03-02T00:00:00Z\"/></xbel>";
+        };
+        const QString first = files.filePath("first.txt");
+        const QString second = files.filePath("second.txt");
+        const QString third = files.filePath("third.txt");
+        for (const QString &path : {first, second, third}) write(path, "x");
+        write(desktop, contents(first));
+        FolderModel model;
+        model.setPath(FolderModel::recentPath());
+        QTRY_VERIFY(!model.loading() && model.count() == 1 && model.get(0).value("path").toString() == first);
+        QVERIFY(!QFileInfo::exists(FolderModel::recentFile()));
+        for (const QString &path : {second, third}) {
+            QSaveFile replacement(desktop);
+            QVERIFY(replacement.open(QIODevice::WriteOnly));
+            const QByteArray xml = contents(path);
+            QCOMPARE(replacement.write(xml), qint64(xml.size()));
+            QVERIFY(replacement.commit());
+            QTRY_VERIFY(!model.loading() && model.count() == 1 && model.get(0).value("path").toString() == path);
+            QVERIFY(!QFileInfo::exists(FolderModel::recentFile()));
+        }
+    }
+
     void recentsPreserveTimestampsDeduplicateAndHandleSpecialPaths()
     {
         QTemporaryDir data, files;
@@ -3101,6 +3536,30 @@ private slots:
         QCOMPARE(FolderModel::listTrash(dirs, "txt", false, "name", {}, 1).size(), 1);
         int checks = 0;
         QVERIFY(FolderModel::listTrash(dirs, {}, false, "name", [&] { return ++checks > 2; }).isEmpty());
+
+        // A discarded manifest is trash, not configuration for the trash root.
+        write(home.filePath("files/.hidden"), "b.txt\n");
+        write(other.filePath("files/.hidden"), "a.txt\n");
+        const auto withManifests = FolderModel::listTrash(dirs, {}, false, "name");
+        QCOMPARE(withManifests.size(), 2);
+        QCOMPARE(withManifests.at(0).path, other.filePath("files/a.txt"));
+        QCOMPARE(withManifests.at(1).path, home.filePath("files/b.txt"));
+        // Searching the aggregated trash likewise treats discarded manifests
+        // as ordinary deleted entries, not rules for either trash root.
+        const auto searched = FolderModel::listTrash(dirs, "txt", false, "name");
+        QCOMPARE(searched.size(), 2);
+        QCOMPARE(searched.at(0).path, other.filePath("files/a.txt"));
+        QCOMPARE(searched.at(1).path, home.filePath("files/b.txt"));
+        const auto searchedHidden = FolderModel::listTrash(dirs, ".hidden", true, "name");
+        QCOMPARE(searchedHidden.size(), 2);
+        const auto showingHidden = FolderModel::listTrash(dirs, {}, true, "name");
+        QCOMPARE(showingHidden.size(), 4);
+        QStringList paths;
+        for (const auto &entry : showingHidden) paths << entry.path;
+        QVERIFY(paths.contains(home.filePath("files/.hidden")));
+        QVERIFY(paths.contains(other.filePath("files/.hidden")));
+        QVERIFY(paths.contains(home.filePath("files/b.txt")));
+        QVERIFY(paths.contains(other.filePath("files/a.txt")));
     }
 
     void folderSortsFiveWays()
