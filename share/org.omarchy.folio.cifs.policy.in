@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Folio's helper for mounting Windows and Samba shares with the kernel's
+     SMB client: it mounts only in the caller's own folder under
+     /mnt/network/cifs-kernel, nosuid and nodev, with a closed list of
+     options, and keeps only the caller's own shares. So whoever is sitting
+     at the machine may, without a password, as with a USB drive; no one
+     else may at all. -->
+<policyconfig>
+  <vendor>Omarchy</vendor>
+  <vendor_url>https://omarchy.org</vendor_url>
+  <action id="org.omarchy.folio.cifs">
+    <description>Mount a Windows or Samba share</description>
+    <message>Authentication is required to mount a shared folder</message>
+    <icon_name>folio</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@FOLIO_CIFS_PATH@</annotate>
+  </action>
+</policyconfig>
