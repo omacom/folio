@@ -6,7 +6,8 @@ import QtQuick.Layouts
 // takes a file or a folder, not only those that say they can open its type.
 // The type's own apps come first, the default on top, and a typed query
 // narrows the list by name; Enter opens the picked one, Escape leaves it
-// alone.
+// alone. "Always open with this app" also makes the pick the default for the
+// file's type, as the preview's Opens with does.
 FolioDialog {
     id: dialog
 
@@ -31,6 +32,7 @@ FolioDialog {
         apps = fileOps.allApps(target, knownMime || "")
         field.text = ""
         current = 0
+        always.checked = false
         field.forceActiveFocus()
     }
     function close() { path = "" }
@@ -46,7 +48,10 @@ FolioDialog {
             return
         const target = path
         const id = picked.id
+        const makeDefault = always.checked
         close()
+        if (makeDefault)
+            fileOps.setDefaultApp(target, id)
         fileOps.openWith(target, id)
     }
 
@@ -119,6 +124,12 @@ FolioDialog {
         text: qsTr("No applications found.")
         color: theme.secondaryForeground
         horizontalAlignment: Text.AlignHCenter
+    }
+    FolioCheckBox {
+        id: always
+        Layout.fillWidth: true
+        visible: dialog.shown.length > 0
+        text: qsTr("Always open files of this type with this app")
     }
     actions: [
         PlainButton {

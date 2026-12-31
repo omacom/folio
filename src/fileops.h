@@ -344,6 +344,8 @@ signals:
     // by itself (an extraction placing what it unpacked), whose problems
     // are still news.
     void asked();
+    // The app a type opens in changed (setDefaultApp), for what shows it.
+    void defaultAppChanged();
     // Files whose permissions setExecutable changed.
     void modesChanged(const QStringList &paths);
     void notice(const QString &notice);
