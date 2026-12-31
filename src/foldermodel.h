@@ -126,6 +126,9 @@ public:
     // By path, for Recents, where two files from different folders can
     // share a name.
     Q_INVOKABLE int indexOfPath(const QString &path) const;
+    // How wide the widest name listed is in this font, for a column that
+    // fits its names. Typing to narrow the folder doesn't change it.
+    Q_INVOKABLE qreal widestName(const QString &family, int pixelSize) const;
 
     // The selection, kept by path so it survives a re-read or a re-sort.
     // The views keep the cursor (the current item) themselves.
