@@ -78,7 +78,18 @@ GridView {
     })
     readonly property int columns: Math.max(1, Math.floor(width / (40 + 128 * tileZoom)))
     cellWidth: Math.floor(width / columns)
-    cellHeight: Math.round(48 + 52 * theme.textScale) + Math.round(92 * tileZoom)
+    FontMetrics {
+        id: labelMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: Math.round(12 * theme.textScale)
+    }
+    FontMetrics {
+        id: metaMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: Math.round(10 * theme.textScale)
+    }
+    readonly property int textBlockHeight: Math.ceil(labelMetrics.height * 2.3) + Math.ceil(metaMetrics.height)
+    cellHeight: Math.max(Math.round(48 + 52 * theme.textScale), 45 + textBlockHeight) + Math.round(92 * tileZoom)
     highlightFollowsCurrentItem: false
     ScrollBar.vertical: FolioScrollBar { }
 

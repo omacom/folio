@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <algorithm>
 #include <cmath>
@@ -274,7 +275,7 @@ static constexpr qreal minTextScale = 0.75;
 static constexpr qreal maxTextScale = 2.0;
 
 qreal Theme::textScaleFor(qreal points) {
-    return points > 0 ? std::clamp(points / designPoints, minTextScale, maxTextScale) : 1.0;
+    return std::isfinite(points) && points > 0 ? std::clamp(points / designPoints, minTextScale, maxTextScale) : 1.0;
 }
 
 qreal Theme::shellTextScale(const QString &shellConfig) {
@@ -300,9 +301,22 @@ qreal Theme::shellTextScale(const QString &shellConfig) {
             continue;
         bool ok = false;
         const qreal pixels = line.mid(eq + 1).trimmed().toDouble(&ok);
-        return ok && pixels > 0 ? std::clamp(pixels / shellDefaultPixels, minTextScale, maxTextScale) : 0;
+        return ok && std::isfinite(pixels) && pixels > 0
+                   ? std::clamp(pixels / shellDefaultPixels, minTextScale, maxTextScale)
+                   : 0;
     }
     return 0;
+}
+
+qreal Theme::configTextScale(const QString &folioConfig) {
+    if (!QFileInfo(folioConfig).isFile())
+        return 1.0;
+    const QSettings settings(folioConfig, QSettings::IniFormat);
+    if (settings.status() != QSettings::NoError)
+        return 1.0;
+    bool ok = false;
+    const qreal scale = settings.value(QStringLiteral("textScale")).toString().trimmed().toDouble(&ok);
+    return ok && std::isfinite(scale) && scale > 0 ? std::clamp(scale, minTextScale, maxTextScale) : 1.0;
 }
 
 static QString matchFamily(FcConfig *config, const QString &family) {
@@ -335,14 +349,16 @@ QString Theme::resolveFamily(const QString &family) {
 }
 
 void Theme::watchFontConfigs(const QString &rearmPrefix) {
-    // omarchy-font-set rewrites ~/.config/fontconfig/fonts.conf and
+    // omarchy-font-set rewrites ~/.config/fontconfig/fonts.conf,
     // omarchy-display-text-size replaces ~/.config/omarchy/shell.toml via
-    // atomic rename (mktemp + mv), so watch each directory (or nearest
-    // existing ancestor when Omarchy's config dir isn't made yet) and re-arm
-    // the changed tree without dropping the other tree's watch.
+    // atomic rename (mktemp + mv), and ~/.config/folio/folio.conf is edited
+    // by the user or rewritten by QSettings; watch each directory (or nearest
+    // existing ancestor when a config dir isn't made yet) and re-arm the
+    // changed tree without dropping the other trees' watches.
     const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     armPathWatch(m_fontWatcher, {config + "/fontconfig", config + "/fontconfig/fonts.conf",
-                                 config + "/omarchy", config + "/omarchy/shell.toml"},
+                                 config + "/omarchy", config + "/omarchy/shell.toml",
+                                 config + "/folio", config + "/folio/folio.conf"},
                  false, rearmPrefix);
 }
 
@@ -353,15 +369,17 @@ void Theme::followSystemFont() {
     connect(&m_fontDebounce, &QTimer::timeout, this, [this] {
         readSystemFont(std::exchange(m_reloadFontconfig, false));
     });
-    // Watch both fontconfig (omarchy-font-set) and ~/.config/omarchy/shell.toml
-    // (omarchy-display-text-size) on one watcher; only fontconfig changes need
-    // a full fontconfig reload, while shell.toml changes only re-read the scale.
+    // Watch fontconfig (omarchy-font-set), ~/.config/omarchy/shell.toml
+    // (omarchy-display-text-size), and ~/.config/folio/folio.conf on one
+    // watcher; only fontconfig changes need a full fontconfig reload, while
+    // shell.toml and folio.conf changes only re-read the scale.
     const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     const QString fontconfig = config + "/fontconfig";
     const QString omarchy = config + "/omarchy";
+    const QString folio = config + "/folio";
     QDir().mkpath(fontconfig);
     watchFontConfigs();
-    const auto onFontWatchChanged = [this, fontconfig, omarchy](const QString &changed) {
+    const auto onFontWatchChanged = [this, fontconfig, omarchy, folio](const QString &changed) {
         const auto fontconfigWatches = [&] {
             QStringList paths;
             for (const QString &p : m_fontWatcher.files() + m_fontWatcher.directories())
@@ -371,8 +389,12 @@ void Theme::followSystemFont() {
             return paths;
         };
         const bool isFontconfig = changed == fontconfig || changed.startsWith(fontconfig + '/');
+        const QString rearm = isFontconfig ? fontconfig
+                            : (changed == omarchy || changed.startsWith(omarchy + '/')) ? omarchy
+                            : (changed == folio || changed.startsWith(folio + '/')) ? folio
+                            : QString();
         const QStringList before = isFontconfig ? QStringList() : fontconfigWatches();
-        watchFontConfigs(isFontconfig ? fontconfig : omarchy);
+        watchFontConfigs(rearm);
         if (isFontconfig || fontconfigWatches() != before)
             m_reloadFontconfig = true;
         m_fontDebounce.start();
@@ -396,13 +418,16 @@ bool Theme::eventFilter(QObject *watched, QEvent *event) {
 }
 
 qreal Theme::effectiveTextScale(qreal fixedPoints) const {
-    const QString userShell = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/omarchy/shell.toml";
-    if (const qreal scale = shellTextScale(userShell); scale > 0)
-        return scale;
-    if (const qreal scale = shellTextScale(m_directory + "/theme/shell.toml"); scale > 0)
-        return scale;
-    const qreal points = fixedPoints > 0 ? fixedPoints : designPoints;
-    return textScaleFor(points);
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    qreal systemScale = 0;
+    if (const qreal scale = shellTextScale(config + "/omarchy/shell.toml"); scale > 0)
+        systemScale = scale;
+    else if (const qreal scale = shellTextScale(m_directory + "/theme/shell.toml"); scale > 0)
+        systemScale = scale;
+    else
+        systemScale = textScaleFor(fixedPoints > 0 ? fixedPoints : designPoints);
+    const qreal multiplier = configTextScale(config + "/folio/folio.conf");
+    return std::clamp(systemScale * multiplier, minTextScale, maxTextScale);
 }
 
 void Theme::readSystemFont(bool reloadConfig) {
