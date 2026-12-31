@@ -252,6 +252,12 @@ void ChooserDialog::setFilter(int filter) {
     emit filterChanged();
 }
 
+QString ChooserDialog::destination(const QString &folder, const QStringList &selected) {
+    if (selected.size() == 1 && QFileInfo(folder).isDir() && QFileInfo(selected.first()).isDir())
+        return selected.first();
+    return folder;
+}
+
 QStringList ChooserDialog::existing(const QStringList &paths) {
     QStringList there;
     // A link that leads nowhere too: saving would write where it leads.

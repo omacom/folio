@@ -25,11 +25,11 @@ Item {
     // Something else in the window is asking a question: the bar waits
     // for it, rather than answering the app from under it.
     readonly property bool waiting: asking || (!!pane && pane.asking) || (!!host && host.helpVisible)
-    // The selection, or (outside directory mode) the item under the cursor.
+    // Only opening files can answer with a cursor on a deselected row.
     function picked() {
         if (!pane || pane.loadedPath !== pane.paneBackend.folder.path)
             return []
-        return chooser.mode === "directory" ? pane.paneBackend.folder.selectedPaths() : pane.selectedPaths()
+        return chooser.mode === "open" ? pane.selectedPaths() : pane.paneBackend.folder.selectedPaths()
     }
 
     function answer(items) {
@@ -38,7 +38,8 @@ Item {
         // directory choice, rather than misreading stale rows as empty.
         if (chooser.mode === "directory" && pane.loadedPath !== backend.folder.path)
             return
-        const paths = chooser.answer(backend.path, items, nameField.text)
+        const into = chooser.mode.startsWith("save") ? chooser.destination(backend.path, items) : backend.path
+        const paths = chooser.answer(into, items, nameField.text)
         if (paths.length === 0) {
             // Nothing to answer with yet: a folder typed as the name is gone
             // into, and a folder picked to open is opened.
@@ -46,13 +47,13 @@ Item {
                 // Read the way answer() reads it: a bare name exactly as
                 // typed, and only a path the way the path bar does.
                 const name = nameField.text
-                const here = backend.path + "/" + name
+                const here = into + "/" + name
                 if (!name.includes("/") && !name.startsWith("~")) {
                     if (chooser.folders([here]).length > 0) {
                         backend.navigate(here)
                         nameField.text = ""
                     }
-                } else if (backend.goTyped(name)) {
+                } else if (backend.goTyped(name, into)) {
                     nameField.text = ""
                 }
             } else if (pane.current.isDir) {
