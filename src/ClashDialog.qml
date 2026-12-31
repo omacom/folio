@@ -2,19 +2,20 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Asks what to do when a name is already taken where files are going,
-// before anything is copied or moved: replace what's there (it goes to the
-// trash, so undo can bring it back), merge a folder into the folder, skip
-// it, or keep both, the new one under a "(copy)" name. Keep Both is the
-// default; Escape or a click outside cancels the whole operation.
+// Replace and Merge send displaced items to the trash when possible.
+// On a drive without trash, warn that replacement is permanent and mark
+// the action in red. Keep Both is always the default. Escape or a click
+// outside cancels the whole operation.
 FolioDialog {
     id: dialog
 
     readonly property var clash: fileOps.clash
     readonly property bool merge: clash.merge === true
+    readonly property bool canTrash: clash.canTrash !== false
     readonly property int others: clash.others || 0
 
     title: qsTr("“%1” already exists in %2.").arg(clash.name || "").arg(clash.folder || "")
+    edge: canTrash ? theme.accent : theme.red
     visible: !!clash.name
     onScrimClicked: fileOps.dropClash()
     // Each clash starts on Keep Both; "for the others" is asked afresh for
@@ -38,8 +39,11 @@ FolioDialog {
 
     FolioText {
         Layout.fillWidth: true
-        text: dialog.merge ? qsTr("Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.")
-                           : qsTr("Replacing moves the one there now to the trash.")
+        text: dialog.canTrash
+              ? (dialog.merge ? qsTr("Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.")
+                              : qsTr("Replacing moves the one there now to the trash."))
+              : (dialog.merge ? qsTr("Merging adds what's in this folder to the one there. What has the same name inside is deleted permanently, as this drive has no trash.")
+                              : qsTr("Replacing deletes the one there now permanently, as this drive has no trash."))
         color: theme.foreground
         wrapMode: Text.Wrap
     }
@@ -54,6 +58,7 @@ FolioDialog {
     actions: [
         PlainButton {
             id: replace
+            destructive: !dialog.canTrash
             width: Math.min(implicitWidth, dialog.actionsWidth)
             text: dialog.merge ? qsTr("Merge") : qsTr("Replace")
             onClicked: dialog.answer("replace")

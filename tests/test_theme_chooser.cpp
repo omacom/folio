@@ -2467,6 +2467,7 @@ private slots:
                     signal renamed(string from, string to)
                     signal done(string folder, string name)
                     signal failed(string message)
+                    signal trashUnsupported(var paths)
                     signal asked()
                     signal notice(string notice)
                     signal activateRequested()
