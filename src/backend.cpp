@@ -18,6 +18,7 @@
 #include <QStorageInfo>
 #include <QUrl>
 #include <QtConcurrent>
+#include <atomic>
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -27,6 +28,39 @@ namespace {
 QList<Backend *> &liveBackends() {
     static QList<Backend *> list;
     return list;
+}
+
+std::atomic<QThreadPool *> s_readingPool{nullptr};
+std::atomic<QThreadPool *> s_listingPool{nullptr};
+
+// Details reads and archive listings run in pools that are never deleted so a
+// mount that stops answering can't keep Folio from quitting. They are drained
+// with a bounded wait before QGuiApplication and static teardown so healthy
+// workers finish before exit().
+QThreadPool *readingPool(bool create) {
+    QThreadPool *pool = s_readingPool.load(std::memory_order_acquire);
+    if (pool || !create)
+        return pool;
+    static QThreadPool *const created = [] {
+        auto *p = new QThreadPool;
+        p->setMaxThreadCount(4);
+        s_readingPool.store(p, std::memory_order_release);
+        return p;
+    }();
+    return created;
+}
+
+QThreadPool *listingPool(bool create) {
+    QThreadPool *pool = s_listingPool.load(std::memory_order_acquire);
+    if (pool || !create)
+        return pool;
+    static QThreadPool *const created = [] {
+        auto *p = new QThreadPool;
+        p->setMaxThreadCount(1);
+        s_listingPool.store(p, std::memory_order_release);
+        return p;
+    }();
+    return created;
 }
 }
 
@@ -711,8 +745,8 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     connect(watcher, &QFutureWatcherBase::finished, this,
             [this, watcher, generation, details, path, mime, cacheKey, hasCachedText, cachedText]() mutable {
         watcher->deleteLater();
-        if (generation != *m_describing)
-            return; // The selection moved on while this was read.
+        if (generation != *m_describing || watcher->isCanceled() || watcher->future().resultCount() == 0)
+            return; // The selection moved on while this was read, or shutdown cleared it.
         details.insert(watcher->result());
         const bool isArchive = Previewer::listsArchive(details.value("mime", mime).toString());
         if (isArchive && hasCachedText) {
@@ -731,15 +765,11 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         // thread of their own, and the rest of what's read never waits on one.
         if (!isArchive || hasCachedText)
             return;
-        static QThreadPool *const listing = [] {
-            auto *pool = new QThreadPool;
-            pool->setMaxThreadCount(1);
-            return pool;
-        }();
+        QThreadPool *const listing = listingPool(true);
         auto *names = new QFutureWatcher<QPair<QString, bool>>(this);
         connect(names, &QFutureWatcherBase::finished, this, [this, names, generation, cacheKey] {
             names->deleteLater();
-            if (generation != *m_describing)
+            if (generation != *m_describing || names->isCanceled() || names->future().resultCount() == 0)
                 return;
             const auto [text, ok] = names->result();
             m_details.insert("text", text);
@@ -769,11 +799,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     // pool they'd keep any folder from being listed. Never torn down, so a
     // stuck one can't keep Folio from quitting either. A file its extension
     // could not name has its type read from what it holds.
-    static QThreadPool *const reading = [] {
-        auto *pool = new QThreadPool;
-        pool->setMaxThreadCount(4);
-        return pool;
-    }();
+    QThreadPool *const reading = readingPool(true);
     watcher->setFuture(QtConcurrent::run(reading, [path, kind, mime, extension, knownInvalidLink, inTrash, latest = m_describing, generation] {
         QVariantMap read;
         if (*latest != generation)
@@ -835,6 +861,8 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 read.insert("kind", resolvedKind);
             }
         }
+        if (*latest != generation)
+            return read;
         if (resolvedKind == "image") {
             QImageReader reader(path);
             reader.setAutoTransform(true);
@@ -907,6 +935,18 @@ Backend::~Backend() {
         m_preview.terminate();
         m_preview.waitForFinished(1000);
     }
+}
+
+bool Backend::drainBackgroundWork(int timeoutMs) {
+    bool allDone = true;
+    for (QThreadPool *pool : {readingPool(false), listingPool(false)}) {
+        if (!pool)
+            continue;
+        pool->clear();
+        if (!pool->waitForDone(timeoutMs))
+            allDone = false;
+    }
+    return allDone;
 }
 
 QString Backend::trashPath() const {

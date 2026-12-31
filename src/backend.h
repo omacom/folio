@@ -54,6 +54,9 @@ public:
     explicit Backend(const QString &home = {}, QObject *parent = nullptr);
     ~Backend() override;
 
+    // Drop queued details reads and give active reads time to finish.
+    static bool drainBackgroundWork(int timeoutMs);
+
     // The plugins whose views, items and actions this window offers.
     void setPlugins(Plugins *plugins);
     // Drives are called what the sidebar calls them.

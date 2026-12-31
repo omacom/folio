@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QThreadPool>
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
@@ -136,6 +137,24 @@ QString volumeKeyFor(const Disk::Volume &volume) {
     return volume.cryptoBacking + '\n' + volume.uuid;
 }
 
+std::atomic<QThreadPool *> s_mountsPool{nullptr};
+
+// Mount reads run in a pool that is never deleted: Qt's own waits forever on
+// the way out, and a filesystem that never answers would keep Folio from
+// quitting. Drained with a bounded wait before QGuiApplication and static
+// teardown so normal in-flight UDisks/mount reads finish before exit().
+QThreadPool *mountsPool(bool create) {
+    QThreadPool *pool = s_mountsPool.load(std::memory_order_acquire);
+    if (pool || !create)
+        return pool;
+    static QThreadPool *const created = [] {
+        auto *p = new QThreadPool;
+        s_mountsPool.store(p, std::memory_order_release);
+        return p;
+    }();
+    return created;
+}
+
 } // namespace
 
 Places::Places(const QString &home, QObject *parent)
@@ -148,6 +167,19 @@ Places::Places(const QString &home, QObject *parent)
     if (m_realHome)
         m_poll.start();
     refresh();
+}
+
+Places::~Places() {
+    m_poll.stop();
+    m_stopped->store(true, std::memory_order_release);
+}
+
+bool Places::drainBackgroundWork(int timeoutMs) {
+    QThreadPool *pool = mountsPool(false);
+    if (!pool)
+        return true;
+    pool->clear();
+    return pool->waitForDone(timeoutMs);
 }
 
 void Places::refresh() {
@@ -743,8 +775,13 @@ QList<Places::Mount> Places::mountsForDisks(const QList<Disk> &disks, const QLis
     return mounts;
 }
 
-QList<Places::Mount> Places::readMounts() {
+QList<Places::Mount> Places::readMounts(const std::shared_ptr<std::atomic_bool> &stop) {
+    const auto stopped = [&] { return stop && stop->load(std::memory_order_acquire); };
+    if (stopped())
+        return {};
     const QList<Disk> disks = Disks::instance()->list();
+    if (stopped())
+        return {};
     const QString systemDevice = QString::fromUtf8(QStorageInfo::root().device());
 
     // Resolve stacked mounts from the full mount table first, so a covering
@@ -757,6 +794,8 @@ QList<Places::Mount> Places::readMounts() {
 
     QList<Mount> mounted;
     for (qsizetype i = 0; i < volumes.size(); ++i) {
+        if (stopped())
+            return {};
         const QStorageInfo &v = volumes.at(i);
         const QString root = QDir::cleanPath(v.rootPath());
         if (topmost.value(root) != i)
@@ -774,24 +813,28 @@ QList<Places::Mount> Places::readMounts() {
         mount.free = v.isReadOnly() ? -1 : v.bytesAvailable();
         mounted << mount;
     }
+    if (stopped())
+        return {};
     return mountsForDisks(disks, mounted, systemDevice);
 }
 
 void Places::refreshDevices() {
+    if (m_stopped->load(std::memory_order_acquire))
+        return;
     // One reading at a time: a filesystem that hangs holds up only the
     // next reading, never a pile of them, and never the window.
     if (m_mounts.isRunning()) {
         m_rereadMounts = true;
         return;
     }
-    // In a pool that's never torn down: Qt's own waits for its work on the
-    // way out, and a filesystem that never answers would then keep Folio
-    // from quitting.
-    static QThreadPool *const pool = new QThreadPool;
-    m_mounts.setFuture(QtConcurrent::run(pool, &Places::readMounts));
+    const auto stop = m_stopped;
+    m_mounts.setFuture(QtConcurrent::run(mountsPool(true), [stop] { return Places::readMounts(stop); }));
 }
 
 void Places::mountsRead() {
+    if (m_stopped->load(std::memory_order_acquire) || m_mounts.isCanceled()
+        || m_mounts.future().resultCount() == 0)
+        return;
     QList<Mount> mounts = m_mounts.result();
     const QVariantList devices = physicalDrives(mounts);
     if (devices != m_devices) {

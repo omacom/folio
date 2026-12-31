@@ -118,6 +118,12 @@ if(BUILD_TESTING)
   folio_add_test(NAME test_theme_chooser SOURCES tests/test_theme_chooser.cpp)
   add_dependencies(test_theme_chooser folio)
   folio_add_test(NAME test_i18n SOURCES tests/test_i18n.cpp)
+
+  add_library(folio_test_main OBJECT src/main.cpp)
+  target_compile_definitions(folio_test_main PRIVATE main=folioMain)
+  target_link_libraries(folio_test_main PRIVATE folio_core)
+  folio_add_test(NAME test_shutdown SOURCES tests/test_shutdown.cpp $<TARGET_OBJECTS:folio_test_main>)
+  set_tests_properties(test_shutdown PROPERTIES TIMEOUT 20)
 endif()
 
 # `cmake --install build` (with DESTDIR for a package) puts Folio where a

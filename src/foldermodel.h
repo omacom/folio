@@ -156,6 +156,7 @@ public:
     // Listings run here, not on the global pool, so folder counts and file
     // transfers can't hold up the folder just opened.
     static QThreadPool &listingPool();
+    static bool drainBackgroundWork(int timeoutMs = 1000);
 
     // Synchronous building blocks, used by the background passes and tests.
     // A listing stops, empty, as soon as `stop` returns true. Names sort
