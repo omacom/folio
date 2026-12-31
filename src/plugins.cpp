@@ -157,6 +157,27 @@ bool fits(const QStringList &under, const QStringList &types, const QString &pat
     });
 }
 
+// Whether `item` is offered in its plugin's submenus for every path in
+// `cleanPaths`: when `only` is present (even empty) every path must match it,
+// and no path may match `except`.
+bool offeredFor(const Plugins::Item &item, const QStringList &cleanPaths) {
+    if (!item.only && item.except.isEmpty())
+        return true;
+    auto normalized = [](const QStringList &list) {
+        QSet<QString> set;
+        set.reserve(list.size());
+        for (const QString &path : list)
+            set.insert(QDir::cleanPath(Plugins::expand(path)));
+        return set;
+    };
+    const std::optional<QSet<QString>> only = item.only ? std::optional<QSet<QString>>(normalized(*item.only))
+                                                        : std::optional<QSet<QString>>();
+    const QSet<QString> except = item.except.isEmpty() ? QSet<QString>() : normalized(item.except);
+    return std::all_of(cleanPaths.begin(), cleanPaths.end(), [&](const QString &path) {
+        return (!only || only->contains(path)) && !except.contains(path);
+    });
+}
+
 // Where a details command's answer is kept: a file changed since gets
 // asked about again.
 QString detailsKey(const QString &plugin, const QString &path, const QDateTime &modified) {
@@ -387,10 +408,26 @@ std::optional<Plugins::Output> Plugins::parseOutput(const QByteArray &json) {
     const QJsonObject root = document.object();
     Output output;
     QSet<QString> seen;
+    auto pathList = [](const QJsonArray &array) {
+        QStringList paths;
+        for (const QJsonValue &v : array) {
+            const QString path = v.toString();
+            if (!path.isEmpty())
+                paths << path;
+        }
+        return paths;
+    };
     for (const QJsonValue &value : root.value("items").toArray()) {
         const QJsonObject o = value.toObject();
-        Item item{o.value("id").toString(), o.value("name").toString(), o.value("icon").toString("file"),
-                  o.value("subtitle"), o.value("details").toArray(), o.value("open").toObject()};
+        Item item{o.value("id").toString(),
+                  o.value("name").toString(),
+                  o.value("icon").toString("file"),
+                  o.value("subtitle"),
+                  o.value("details").toArray(),
+                  o.value("open").toObject(),
+                  o.contains("only") ? std::optional<QStringList>(pathList(o.value("only").toArray()))
+                                     : std::optional<QStringList>(),
+                  pathList(o.value("except").toArray())};
         // The id is what Folio remembers an item by, so it has to be one.
         if (item.id.isEmpty() || item.name.isEmpty() || seen.contains(item.id))
             continue;
@@ -781,11 +818,15 @@ QVariantList Plugins::actionsFor(const QStringList &paths) const {
         return {};
     // Types by name only: reading each file's start to tell would wait on
     // its disk while the menu opens.
-    QStringList mimes;
+    QStringList cleanPaths, mimes;
+    cleanPaths.reserve(paths.size());
+    mimes.reserve(paths.size());
     QMimeDatabase database;
-    for (const QString &path : paths)
+    for (const QString &path : paths) {
+        cleanPaths << QDir::cleanPath(path);
         mimes << (QFileInfo(path).isDir() ? QStringLiteral("inode/directory")
                                           : database.mimeTypeForFile(path, QMimeDatabase::MatchExtension).name());
+    }
     const bool folders = mimes.contains("inode/directory");
     auto applies = [&](const Action &action) {
         for (qsizetype i = 0; i < paths.size(); ++i)
@@ -808,7 +849,8 @@ QVariantList Plugins::actionsFor(const QStringList &paths) const {
             QVariantList targets;
             if (entry.toItems) {
                 for (const Item &item : m_outputs.value(m.id).items)
-                    targets << QVariantMap{{"id", item.id}, {"name", item.name}};
+                    if (offeredFor(item, cleanPaths))
+                        targets << QVariantMap{{"id", item.id}, {"name", item.name}};
             } else {
                 for (const Action::Target &target : entry.targets)
                     targets << QVariantMap{{"id", target.id}, {"name", text(m, target.name)}};

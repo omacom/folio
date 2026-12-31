@@ -78,6 +78,11 @@ public:
         QJsonValue subtitle;
         QJsonArray details;
         QJsonObject open;
+        // Paths this item is offered for in its plugin's submenus: without
+        // `only` every path fits (an empty `only` matches nothing), and
+        // `except` excludes listed paths.
+        std::optional<QStringList> only;
+        QStringList except;
     };
     struct Mark {
         QString path, icon, tone;

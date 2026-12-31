@@ -314,15 +314,23 @@ private slots:
         const auto output = Plugins::parseOutput(R"({
             "items": [{"id": "studio.example.ts.net", "name": "studio", "icon": "peer", "subtitle": "Linux",
                        "details": [ ["Host", "studio.example.ts.net"] ], "open": {"mount": "sftp:\/\/studio.example.ts.net\/"}},
+                      {"id": "filtered", "name": "Filtered", "only": ["~/Taxes", "", 42], "except": ["~/Diary", null]},
+                      {"id": "nowhere", "name": "Nowhere", "only": []},
                       {"id": "no-name"}, {"name": "no id"},
                       {"id": "studio.example.ts.net", "name": "twice"}],
             "places": [{"path": "~/Dropbox", "icon": "dropbox.svg", "status": "syncing", "tone": "warning"}, {"status": "no path"}],
             "actions": ["link"]})");
         QVERIFY(output);
         // Items without an id or a name, or with an id already listed, are left out.
-        QCOMPARE(output->items.size(), 1);
+        QCOMPARE(output->items.size(), 3);
         QCOMPARE(output->items[0].name, QString("studio"));
         QCOMPARE(output->items[0].open.value("mount").toString(), QString("sftp://studio.example.ts.net/"));
+        QVERIFY(!output->items[0].only);
+        QVERIFY(output->items[0].except.isEmpty());
+        QCOMPARE(output->items[1].only, std::optional<QStringList>(QStringList{"~/Taxes"}));
+        QCOMPARE(output->items[1].except, QStringList({"~/Diary"}));
+        QCOMPARE(output->items[2].only, std::optional<QStringList>(QStringList{}));
+        QVERIFY(output->items[2].except.isEmpty());
         QCOMPARE(output->places.size(), 1);
         QCOMPARE(output->places[0].tone, QString("warning"));
         QCOMPARE(output->actions, std::optional<QStringList>(QStringList{"link"}));
@@ -592,6 +600,111 @@ private slots:
         plugins.perform("git", "link", {files.filePath("repo/a.txt")}, {}, [&](const Plugins::Result &r) { result = r; });
         QTRY_VERIFY(result);
         QCOMPARE(result->copy, QString("https://git.example.com/a.txt"));
+    }
+
+    void pluginSubmenuItemsFilterByOnlyAndExcept()
+    {
+        QTemporaryDir folder, home;
+        QVERIFY(folder.isValid() && home.isValid());
+        const auto homeGuard = envGuard("HOME", home.path());
+        QCOMPARE(QDir::homePath(), QDir::cleanPath(home.path()));
+
+        QVERIFY(QDir(home.path()).mkpath("Taxes"));
+        QVERIFY(QDir(home.path()).mkpath("Diary"));
+        QVERIFY(QDir(home.path()).mkpath("Notes"));
+        write(home.filePath("Taxes/2025.pdf"), "x");
+
+        const QString taxes = home.filePath("Taxes");
+        const QString taxesChild = home.filePath("Taxes/2025.pdf");
+        const QString diary = home.filePath("Diary");
+        const QString notes = home.filePath("Notes");
+
+        writePlugin(folder.path(), "vault", R"json({"folio": 1,
+            "poll": {"command": ["./poll"], "every": 86400},
+            "section": {"title": "Vault"},
+            "view": {"title": "Vault", "label": "All"},
+            "actions": [
+                {"id": "manage", "label": "Manage", "to": "items", "command": ["true"]},
+                {"id": "share-to", "label": "Share To", "menu": "share", "to": "items", "command": ["true"]}
+            ]})json",
+                    {{"poll", "#!/bin/sh\ncat <<'EOF'\n"
+                              "{\"items\": ["
+                              "{\"id\": \"any\", \"name\": \"Any\"},"
+                              "{\"id\": \"only-some\", \"name\": \"Only Some\", \"only\": [\"~/Taxes/\", \"~/Diary\"]},"
+                              "{\"id\": \"only-empty\", \"name\": \"Only Empty\", \"only\": []},"
+                              "{\"id\": \"except-taxes\", \"name\": \"Except Taxes\", \"except\": [\"~/Taxes\"]},"
+                              "{\"id\": \"both\", \"name\": \"Both\", \"only\": [\"~/Taxes\", \"~/Diary\"], \"except\": [\"~/Taxes/\"]},"
+                              "{\"id\": \"home-only\", \"name\": \"Home Only\", \"only\": [\"~\"]}"
+                              "]}\nEOF\n"}});
+        writePlugin(folder.path(), "strict", R"json({"folio": 1,
+            "poll": {"command": ["./poll"], "every": 86400},
+            "actions": [
+                {"id": "tag", "label": "Tag", "to": "items", "command": ["true"]},
+                {"id": "lock", "label": "Lock", "menu": "share", "to": "items", "command": ["true"]}
+            ]})json",
+                    {{"poll", "#!/bin/sh\ncat <<'EOF'\n"
+                              "{\"items\": ["
+                              "{\"id\": \"none\", \"name\": \"None\", \"only\": []},"
+                              "{\"id\": \"taxes\", \"name\": \"Taxes Vault\", \"only\": [\"~/Taxes\"]}"
+                              "]}\nEOF\n"}});
+
+        Plugins plugins("en", {folder.path()}, home.filePath("folio.conf"));
+        auto targetsOf = [&](const QStringList &paths, const QString &pluginId, const QString &actionId) {
+            for (const QVariant &v : plugins.actionsFor(paths)) {
+                const QVariantMap action = v.toMap();
+                if (action.value("plugin").toString() == pluginId && action.value("id").toString() == actionId)
+                    return namesOf(action.value("targets").toList());
+            }
+            return QStringList();
+        };
+        auto hasAction = [&](const QStringList &paths, const QString &pluginId, const QString &actionId) {
+            for (const QVariant &v : plugins.actionsFor(paths)) {
+                const QVariantMap action = v.toMap();
+                if (action.value("plugin").toString() == pluginId && action.value("id").toString() == actionId)
+                    return true;
+            }
+            return false;
+        };
+
+        QTRY_VERIFY(hasAction({taxes}, "strict", "tag") && hasAction({taxes}, "vault", "manage"));
+
+        // Sidebar section and plugin view list all items regardless of only/except.
+        const QStringList allItems{"Any", "Only Some", "Only Empty", "Except Taxes", "Both", "Home Only"};
+        QCOMPARE(plugins.sections().size(), 1);
+        QCOMPARE(namesOf(plugins.sections().at(0).toMap().value("rows").toList()), allItems);
+        QCOMPARE(namesOf(plugins.views().value("plugin:vault").toMap().value("items").toList()), allItems);
+
+        // Exact match with ~ expansion and trailing-slash normalization (in both listed and input paths).
+        QCOMPARE(targetsOf({taxes}, "vault", "manage"), QStringList({"Any", "Only Some"}));
+        QCOMPARE(targetsOf({taxes + "/"}, "vault", "manage"), QStringList({"Any", "Only Some"}));
+        QCOMPARE(targetsOf({taxes}, "vault", "share-to"), QStringList({"Any", "Only Some"}));
+        QCOMPARE(targetsOf({taxes}, "strict", "tag"), QStringList({"Taxes Vault"}));
+        QCOMPARE(targetsOf({taxes}, "strict", "lock"), QStringList({"Taxes Vault"}));
+
+        // Exact path matching: a child inside ~/Taxes does not match ~/Taxes.
+        QCOMPARE(targetsOf({taxesChild}, "vault", "manage"), QStringList({"Any", "Except Taxes"}));
+        QVERIFY(!hasAction({taxesChild}, "strict", "tag"));
+        QVERIFY(!hasAction({taxesChild}, "strict", "lock"));
+
+        // Diary matches both `only` and `only` + `except` (since only Taxes is excluded).
+        QCOMPARE(targetsOf({diary}, "vault", "manage"), QStringList({"Any", "Only Some", "Except Taxes", "Both"}));
+        QVERIFY(!hasAction({diary}, "strict", "tag"));
+
+        // Notes matches neither `only` nor `except`.
+        QCOMPARE(targetsOf({notes}, "vault", "manage"), QStringList({"Any", "Except Taxes"}));
+        QVERIFY(!hasAction({notes}, "strict", "tag"));
+
+        // Bare "~" matches home.path() (with or without trailing slash), and empty `only` matches nowhere.
+        QCOMPARE(targetsOf({home.path()}, "vault", "manage"), QStringList({"Any", "Except Taxes", "Home Only"}));
+        QCOMPARE(targetsOf({home.path() + "/"}, "vault", "manage"), QStringList({"Any", "Except Taxes", "Home Only"}));
+
+        // Multi-selection requires EVERY selected path to fit an item's filter.
+        QCOMPARE(targetsOf({taxes, diary}, "vault", "manage"), QStringList({"Any", "Only Some"}));
+        QCOMPARE(targetsOf({diary, notes}, "vault", "manage"), QStringList({"Any", "Except Taxes"}));
+        QCOMPARE(targetsOf({taxes, notes}, "vault", "manage"), QStringList({"Any"}));
+        // When all submenu items are filtered out, the submenu itself is omitted.
+        QVERIFY(!hasAction({taxes, diary}, "strict", "tag"));
+        QVERIFY(!hasAction({taxes, diary}, "strict", "lock"));
     }
 
     void pluginDetailsAreAskedForOnceAndKept()
