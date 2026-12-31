@@ -38,7 +38,8 @@ class FolderModel : public QAbstractListModel, public QQmlParserStatus {
     // (ignoring case), as typed over the view. Unlike a query it looks no
     // deeper and reads nothing again: it narrows what's already listed.
     Q_PROPERTY(QString narrow READ narrow WRITE setNarrow NOTIFY narrowChanged)
-    // The items a plugin's view lists, as Plugins::views gives them.
+    // The items a plugin's view lists, as Plugins::views gives them, or the
+    // servers the Network view lists, or the folders one of them shares.
     Q_PROPERTY(QVariantList items READ items WRITE setItems NOTIFY itemsChanged)
     // A file chooser's filter: only files that fit it are listed (see fits()).
     Q_PROPERTY(QStringList filter READ filter WRITE setFilter NOTIFY filterChanged)
@@ -197,6 +198,23 @@ public:
     // whose names contain `query` (ignoring case), or all of them.
     static bool isPluginView(const QString &path) { return path.startsWith("plugin:") && !path.contains('/'); }
     static QVector<Entry> listItems(const QVariantList &items, const QString &query = {});
+    // The Network view: the servers found on the local network, listed as
+    // a plugin's items are, each opening its address.
+    static QString networkPath() { return QStringLiteral("network:"); }
+    // A server's own view, inside the network's: the folders it shares,
+    // listed the same way at network:<its address>, each opening as a
+    // folder once it's mounted.
+    static QString serverPath(const QString &address) { return networkPath() + address; }
+    static bool isServerView(const QString &path) {
+        return path.size() > networkPath().size() && path.startsWith(networkPath());
+    }
+    // The address of the server whose view `path` is; empty for any other.
+    static QString serverOf(const QString &path) {
+        return isServerView(path) ? path.mid(networkPath().size()) : QString();
+    }
+    // The views that list the items they're given rather than reading a
+    // folder or a file: plugins' and the network's.
+    static bool listsItems(const QString &path) { return isPluginView(path) || path.startsWith(networkPath()); }
     // The trash is the home trash's files folder, and it lists every trash's:
     // what's deleted on another drive goes to that drive's own.
     static bool isTrash(const QString &path);
@@ -204,8 +222,9 @@ public:
                                     const QString &sort, const std::function<bool()> &stop = {}, int limit = 1000,
                                     const QLocale &locale = QLocale(), const QStringList &filter = {},
                                     bool foldersFirst = false);
-    // Recents and plugins' views: lists of their own, not folders.
-    static bool isView(const QString &path) { return path == recentPath() || isPluginView(path); }
+    // Recents, the network and plugins' views: lists of their own, not
+    // folders.
+    static bool isView(const QString &path) { return path == recentPath() || listsItems(path); }
     static QString kindForMime(const QString &mime, const QString &extension = {});
     // Refines `currentKind` from a content-sniffed MIME type, keeping a specific
     // extension-derived kind when sniffing only yields a generic kind ("text" or "other").

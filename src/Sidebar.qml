@@ -100,13 +100,28 @@ Rectangle {
         const here = sidebar.target.path
         return root.length > 0 && (here === root || here.startsWith(root + "/"))
     }
+    // So is a pinned server's: in a Windows host's own view or any of its
+    // shares, or inside the share or folder its address names.
+    function onServer(pin) {
+        return sidebar.target.path === "network:" + pin.path || sidebar.target.mounter.holds(pin.path, sidebar.target.path)
+    }
+    // The pinned server that's lit: the one whose address says most of where
+    // this is, a share's pin before its host's.
+    readonly property string activeServer: {
+        let best = ""
+        for (const pin of places.pinned)
+            if (pin.remote === true && pin.path.length > best.length && onServer(pin))
+                best = pin.path
+        return best
+    }
 
     function focusSidebar() {
         // Start on the row for where we are (a plugin's item for anywhere
         // in what it opens), or the top.
         let at = 0
         for (let i = 0; i < rows.length; ++i)
-            if (rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
+            if (rows[i].remote ? rows[i].path === activeServer
+                : rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
                 at = i
         cursor = at
         forceActiveFocus()
@@ -115,13 +130,18 @@ Rectangle {
         const row = rows[i]
         if (!row)
             return
-        if (row.root !== undefined)
+        // A plugin's item and a pinned server are opened, which may connect
+        // to them first; the rest are folders to go to.
+        if (row.root !== undefined || row.remote)
             sidebar.target.open(row.path)
         else
             openDrive(row)
         finish()
     }
     function reveal(item) {
+        // A row made a moment ago (the pins are all made again when one
+        // changes) isn't placed until the column is laid out.
+        column.ensurePolished()
         const y = item.mapToItem(column, 0, 0).y
         if (y < flick.contentY)
             flick.contentY = Math.max(0, y - 20)
@@ -153,9 +173,14 @@ Rectangle {
     // Recents opens its menu beside it; the files' menu stands aside for it.
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
-    readonly property var keyedPlace: !activeFocus ? null
-                                    : cursor < pinnedAt ? homeRows.itemAt(cursor)
-                                    : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
+    // Looked up as the key arrives: the rows are made again when the
+    // places change (a pinned server mounted, or unmounted), with the
+    // cursor where it was, and a binding would go on holding the old one.
+    function keyedPlace() {
+        return !activeFocus ? null
+             : cursor < pinnedAt ? homeRows.itemAt(cursor)
+             : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
+    }
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
@@ -164,7 +189,7 @@ Rectangle {
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
-        (keyedDrive !== null || keyedPlace !== null ||
+        (keyedDrive !== null || keyedPlace() !== null ||
          (keyedView !== null && keyedView.modelData.icon === "recent"))
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
@@ -179,10 +204,11 @@ Rectangle {
     function openDriveMenu(event) {
         if (!menuKey(event))
             return false
+        const place = keyedPlace()
         if (keyedDrive)
             showDriveMenu(keyedDrive.modelData, keyedDrive)
-        else if (keyedPlace)
-            showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
+        else if (place)
+            showPlaceMenu(place.modelData, cursor >= pinnedAt, place, null,
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
             showRecentMenu(keyedView)
@@ -263,10 +289,16 @@ Rectangle {
         for (const list of [places.places, places.pinned, places.views, places.devices,
                             plugins.sections.filter(section => section.view).map(section => section.view)]) {
             for (const p of list) {
-                if (p.path && p.path !== "/" && (here === p.path || here.startsWith(p.path + "/")) && p.path.length > best.length)
+                // A server's view (network:<its address>) is inside the
+                // network's, though it's no folder of it.
+                const within = p.path === "network:" ? here.startsWith(p.path) : here === p.path || here.startsWith(p.path + "/")
+                if (p.path && p.path !== "/" && within && p.path.length > best.length)
                     best = p.path
             }
         }
+        // A pinned server's view is at its pin, rather than the network's row.
+        if (best === "network:" && here !== best && activeServer.length > 0)
+            return ""
         return best
     }
 
@@ -533,11 +565,21 @@ Rectangle {
                     required property var modelData
                     required property int index
                     rowIndex: sidebar.pinnedAt + index
-                    dropPath: modelData.path
+                    // A pinned server is an address, not a folder to drop
+                    // files into, and it's connected to rather than gone to.
+                    // It's dimmed until it's mounted, and then its icon
+                    // becomes the button that unmounts it, as a drive's
+                    // does. A Windows host on its own is mounted while a
+                    // share of its is, and lit in the view of what it
+                    // shares it isn't dimmed either.
+                    readonly property bool server: modelData.remote === true
+                    readonly property bool serverMounted: server && modelData.mounted === true
+                    dropPath: server ? "" : modelData.path
                     text: modelData.name
-                    glyph: modelData.icon
-                    active: sidebar.activePath === modelData.path
-                    onClicked: sidebar.go(modelData.path)
+                    glyph: unmountPin.visible ? "" : modelData.icon
+                    dimmed: server && !serverMounted && !active
+                    active: server ? sidebar.activeServer === modelData.path : sidebar.activePath === modelData.path
+                    onClicked: server ? sidebar.target.open(modelData.path) : sidebar.go(modelData.path)
                     dismissText: qsTr("Unpin")
                     onDismissed: places.unpin(pinRow.modelData.path)
 
@@ -570,6 +612,23 @@ Rectangle {
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
+                    }
+                    IconButton {
+                        id: unmountPin
+                        // Where the server's own icon is, centered on it: at
+                        // the row's start, which mirrored is its right, the
+                        // room for Unpin being at its left.
+                        anchors.left: parent.left
+                        anchors.leftMargin: (pinRow.mirrored ? pinRow.rightPadding : pinRow.leftPadding)
+                                            + Math.round(9 * theme.textScale) - width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: Math.round(28 * theme.textScale)
+                        implicitHeight: Math.round(28 * theme.textScale)
+                        visible: pinRow.serverMounted && !pinDrag.active
+                                 && (pinRow.pointerHovered || pointerHovered || pinRow.keyed)
+                        glyph: "eject"
+                        text: qsTr("Unmount")
+                        onClicked: places.unmountServer(pinRow.modelData.path)
                     }
                 }
             }
@@ -614,7 +673,8 @@ Rectangle {
                     required property int index
                     rowIndex: sidebar.viewsAt + index
                     dropTrashes: modelData.icon === "trash"
-                    text: modelData.icon === "trash" ? qsTr("Trash") : qsTr("Recents")
+                    text: modelData.icon === "trash" ? qsTr("Trash")
+                        : modelData.icon === "network" ? qsTr("Network") : qsTr("Recents")
                     glyph: modelData.icon
                     active: sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)

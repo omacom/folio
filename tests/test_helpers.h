@@ -1,5 +1,10 @@
 #pragma once
 
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusObjectPath>
+#include <QDBusServer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -36,6 +41,8 @@
 #include "helddrag.h"
 #include "inputmode.h"
 #include "kineticscroll.h"
+#include "mounter.h"
+#include "network.h"
 #include "notifications.h"
 #include "places.h"
 #include "plugins.h"
@@ -157,6 +164,127 @@ private:
             during(method);
         return refuse.value(method);
     }
+};
+
+// The browser Avahi makes for whoever looks for servers, which they let go
+// of when they're done.
+class FakeAvahiBrowser : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Avahi.ServiceBrowser")
+
+public:
+    QStringList *calls = nullptr;
+
+public slots:
+    void Free(const QDBusMessage &message) { *calls << "free " + message.path(); }
+};
+
+// Avahi stood in for, on a bus of its own, for as long as it lives: the
+// servers it has heard announce themselves, and each call made to it, in
+// order. `refuse` makes looking for servers fail with that D-Bus error.
+class FakeAvahi : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Avahi.Server")
+
+public:
+    struct Announced {
+        QString name, host;
+        // Its addresses, either left empty when it has none of the kind.
+        QString ipv4, ipv6;
+        quint16 port = 445;
+    };
+    QList<Announced> announced;
+    QStringList calls;
+    QString refuse;
+    bool ready = false;
+
+    FakeAvahi()
+    {
+        qDBusRegisterMetaType<QByteArrayList>();
+        m_browser.calls = &calls;
+        connect(&m_server, &QDBusServer::newConnection, this, [this](const QDBusConnection &connection) {
+            QDBusConnection(connection).registerObject("/", this, QDBusConnection::ExportAllSlots);
+            m_peer = connection.name();
+        });
+        static int made = 0;
+        m_client = QStringLiteral("folio-test-avahi-%1").arg(++made);
+        const QDBusConnection client = QDBusConnection::connectToPeer(m_server.address(), m_client);
+        ready = QTest::qWaitFor([&] { return !m_peer.isEmpty(); });
+        Network::setBus(client, {});
+    }
+
+    ~FakeAvahi() override
+    {
+        absent();
+        QDBusConnection::disconnectFromPeer(m_client);
+        QDBusConnection::disconnectFromPeer(m_peer);
+    }
+
+    // Leaves Network with no Avahi to ask, as on a system without it.
+    static void absent() { Network::setBus(QDBusConnection(QStringLiteral("folio-tests-no-avahi")), {}); }
+
+public slots:
+    void ServiceBrowserNew(int, int, const QString &type, const QString &, uint, const QDBusMessage &message)
+    {
+        calls << "browse " + type;
+        message.setDelayedReply(true);
+        QDBusConnection peer(m_peer);
+        if (!refuse.isEmpty()) {
+            peer.send(message.createErrorReply(refuse, QStringLiteral("refused")));
+            return;
+        }
+        const QString browser = QStringLiteral("/Client1/ServiceBrowser%1").arg(++m_browsers);
+        peer.registerObject(browser, &m_browser, QDBusConnection::ExportAllSlots);
+        const auto tell = [&](const QString &path, const QString &what, const QVariantList &said) {
+            QDBusMessage signal = QDBusMessage::createSignal(path, QStringLiteral("org.freedesktop.Avahi.ServiceBrowser"), what);
+            signal.setArguments(said);
+            peer.send(signal);
+        };
+        // What Avahi has heard already it tells at once, which reaches
+        // whoever asked before the browser's path does, as another
+        // browser's news can.
+        tell(QStringLiteral("/Client1/ServiceBrowser0"), QStringLiteral("ItemNew"),
+             {2, 0, QStringLiteral("Someone Else's"), type, QStringLiteral("local"), 0u});
+        for (const Announced &server : std::as_const(announced)) {
+            if (!server.ipv4.isEmpty())
+                tell(browser, QStringLiteral("ItemNew"), {2, 0, server.name, type, QStringLiteral("local"), 0u});
+            if (!server.ipv6.isEmpty())
+                tell(browser, QStringLiteral("ItemNew"), {2, 1, server.name, type, QStringLiteral("local"), 0u});
+        }
+        peer.send(message.createReply(QVariant::fromValue(QDBusObjectPath(browser))));
+        tell(browser, QStringLiteral("AllForNow"), {});
+    }
+
+    // Asked for an IPv4 address it gives the server's or, as Avahi does when
+    // there is none, an error; asked for any, the kind the server was heard
+    // over.
+    void ResolveService(int interface, int protocol, const QString &name, const QString &type, const QString &domain,
+                        int addressProtocol, uint, const QDBusMessage &message)
+    {
+        calls << QStringLiteral("resolve %1 %2").arg(name, addressProtocol == 0 ? "ipv4" : "any");
+        message.setDelayedReply(true);
+        QDBusConnection peer(m_peer);
+        for (const Announced &server : std::as_const(announced)) {
+            if (server.name != name)
+                continue;
+            const bool wantsIpv4 = addressProtocol == 0 || (protocol == 0 && !server.ipv4.isEmpty());
+            const QString address = wantsIpv4 ? server.ipv4 : server.ipv6;
+            if (address.isEmpty())
+                break;
+            peer.send(message.createReply(QVariantList{interface, protocol, name, type, domain, server.host,
+                                                       wantsIpv4 ? 0 : 1, address, QVariant::fromValue(server.port),
+                                                       QVariant::fromValue(QByteArrayList{}), 0u}));
+            return;
+        }
+        peer.send(message.createErrorReply(QStringLiteral("org.freedesktop.Avahi.TimeoutError"),
+                                           QStringLiteral("Timeout reached")));
+    }
+
+private:
+    QDBusServer m_server;
+    FakeAvahiBrowser m_browser;
+    QString m_client, m_peer;
+    int m_browsers = 0;
 };
 
 // A 32 GB SanDisk stick with one filesystem mounted, as udisks lists one.
@@ -719,6 +847,8 @@ protected slots:
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         // No test ever reaches the real udisks, which would change real disks.
         fakeDisks({});
+        // Nor the real Avahi, and through it the network the tests run on.
+        FakeAvahi::absent();
         Backend::setSettingsFile(settings.filePath("folio.conf"));
         // Nor the desktop's notifications: what would be shown is kept.
         Notifications::setSender([this](const Notifications::Note &note) {
@@ -745,6 +875,14 @@ protected slots:
         QGuiApplication::setLayoutDirection(Qt::LeftToRight);
         QGuiApplication::setFont(initialFont);
         QDir::setCurrent(initialCwd);
+        // Nor does what a test asks of Mounter reach GVfs's real mounts:
+        // nothing is mounted but what a test puts in a folder of its own,
+        // nothing is unmounted but by its own means, and GVfs's monitor
+        // is never found. Set before each, since a test that stands in
+        // its own puts none back.
+        Mounter::setRoot(settings.filePath("gvfs"));
+        Mounter::setUnmounter([](const QString &, std::function<void(const QString &)> done) { done({}); });
+        Mounter::setWatcher([](QObject *, std::function<void()>) {});
     }
 
     void cleanup()
@@ -776,5 +914,8 @@ protected slots:
         QCoreApplication::setOrganizationName(initialOrgName);
         QCoreApplication::setOrganizationDomain(initialOrgDomain);
         QDir::setCurrent(initialCwd);
+        Mounter::setRoot({});
+        Mounter::setUnmounter({});
+        Mounter::setWatcher({});
     }
 };

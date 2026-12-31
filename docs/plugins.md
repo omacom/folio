@@ -35,9 +35,9 @@ place of `/usr/share/folio/plugins` (the user's folder still wins).
 ## A complete example
 
 This plugin lists the remote folders in Folio's bookmarks (the
-`sftp://` and `smb://` entries Folio's Pinned section leaves out) in a sidebar
-section called Servers, opens them through GVfs, and adds Share > Upload To
-with one entry per server.
+`sftp://` and `smb://` entries, which Folio pins too) in a sidebar section
+of their own called Servers, opens them through GVfs, and adds
+Share > Upload To with one entry per server.
 
 ```
 ~/.local/share/folio/plugins/servers/
@@ -500,8 +500,8 @@ answer that comes after the selection has moved on is kept, but not shown.
 An `icon` is either the name of one of Folio's glyphs:
 
 `folder` `documents` `downloads` `pictures` `music` `videos` `recent`
-`trash` `drive` `peer` (a computer) `tailnet` (computers joined) `open`
-`file`
+`trash` `drive` `server` `network` (a globe) `peer` (a computer) `tailnet`
+(computers joined) `open` `file`
 
 or the name of an SVG file in the plugin's folder, ending in `.svg`
 (`server.svg`, `icons/nas.svg`). Folio draws the SVG's shape in the theme's

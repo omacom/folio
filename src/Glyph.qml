@@ -77,8 +77,15 @@ Item {
         case "eject": return "M12 5l7 8H5zM5 18h14"
         case "mount": return "M12 14l7-8H5zM5 18h14"
         case "peer": return box(4, 4, 16, 11, r) + "M9 20h6M12 15v5"
+        // A machine that serves files: two units of a rack, a light on each.
+        case "server": return box(3, 4, 18, 7, r) + box(3, 13, 18, 7, r) + "M7 7.5h2M7 16.5h2"
+        // Everything reachable from here: a globe, its equator and a meridian.
+        case "network": return circle(12, 12, 9) + "M3 12h18M12 3a4.5 9 0 0 1 0 18a4.5 9 0 0 1 0-18"
         // Machines joined to one another: a network of them.
         case "tailnet": return circle(12, 5, 2.5) + circle(5, 18, 2.5) + circle(19, 18, 2.5) + "M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"
+        // A folder another machine shares opens as any folder does, and
+        // looks it.
+        case "share":
         case "folder": return folderBox()
         case "back": return "M15 6l-6 6 6 6"
         case "forward": return "M9 6l6 6-6 6"

@@ -1,7 +1,10 @@
 #pragma once
 
+#include <functional>
+
 #include <QCache>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QStringList>
 #include <QTimer>
@@ -9,6 +12,7 @@
 
 #include "foldermodel.h"
 #include "mounter.h"
+#include "network.h"
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
@@ -23,6 +27,8 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(FolderModel *folder READ folder CONSTANT)
     Q_PROPERTY(Mounter *mounter READ mounter CONSTANT)
+    // The servers on the local network, for the Network view.
+    Q_PROPERTY(Network *network READ network CONSTANT)
     Q_PROPERTY(QString path READ path NOTIFY pathChanged)
     // What the place is called: changes with the path, and with a plugin's
     // labels (a poll, a language switch) while its view is shown.
@@ -79,6 +85,7 @@ public:
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
     Mounter *mounter() { return &m_mounter; }
+    Network *network() { return &m_network; }
     QString path() const { return m_folder.path(); }
     QString title() const;
     QVariantList crumbs() const;
@@ -210,12 +217,26 @@ private:
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.
     void openItem(const QString &path);
+    // What a server opened by its address is called while connecting: its
+    // pin's name, the name it announces on the network, or else its host.
+    QString serverName(const QString &address) const;
     // Mounts `url` through GVfs (a plugin's machine, or a server typed in
     // the path bar) and goes where it points once it's mounted.
     void mount(const QString &url, const QString &name, bool verified);
     // Goes to `folder` on a mount: a bare server's to the folder at home's
     // path on it when there is one, a file's to its folder, selected.
     void arrive(const QString &folder);
+    // Arrives in `folder` on a mount, once the mount's own folder is there
+    // and to be relied on (see Mounter::unsteadyFor()), looking for it
+    // `tries` more times before going anyway.
+    void arriveOnceThere(const QString &folder, int tries);
+    // Looks for `path` on the way to `folder`, connecting meanwhile, and
+    // goes on with what's wrong with it, 0 for nothing. When its server
+    // isn't answering, says so and stays here instead. Going somewhere else
+    // gives up on it.
+    void lookOnTheWay(const QString &path, const QString &folder, std::function<void(int)> then);
+    // Gives up on the folder that's waited for, and says why.
+    void notAnswering();
     // A plugin action finished: its busy text goes, and what it asks for
     // happens.
     void finish(int run, const Plugins::Result &result);
@@ -225,9 +246,15 @@ private:
     void showPluginRows(bool keep);
     // Asks plugins about the item described; false when nothing's coming.
     bool askPlugins();
-    // A GVfs mount's name on screen: its plugin item's name, or its host.
+    // A GVfs mount's name on screen: its plugin item's name, the name its
+    // server is pinned by, or its host.
     QString mountName(const QString &mount) const;
+    // The address of the Windows host whose share is mounted at `mount`,
+    // which lists it among its folders. Empty for any other mount, and for
+    // one a plugin names: that's its item's, not a folder of a server's.
+    QString shareHost(const QString &mount) const;
     QString driveName(const QString &root) const;
+    friend class PlacesDisksTests;
 
     QString m_home;
     FolderModel m_folder;
@@ -246,10 +273,25 @@ private:
     Places *m_places = nullptr;
     FileOps *m_fileOps = nullptr;
     Mounter m_mounter;
+    Network m_network;
     // What's being connected to, as the window names it, and whether it's
     // a bare server, which lands in the matching home folder.
     QString m_mountName;
     bool m_mountBare = false;
+    // The folder on a new mount that's arrived in once its mount's is
+    // there; nothing, once something else is gone to meanwhile or its
+    // mount is let go of. Of the waits begun for it, the last goes on.
+    QString m_arriving;
+    int m_waits = 0;
+    // What a look on the way is waited for by, until the next one.
+    QPointer<QObject> m_look;
+    // How a server's view was to be arrived in, asked while the server had
+    // yet to say what it shares: kept for when it has.
+    struct Awaited {
+        QString view;
+        Arrival arrival = Arrival::First;
+        QString selection;
+    } m_awaited;
     // The plugin actions running, each with its busy text, oldest first.
     QList<std::pair<int, QString>> m_runs;
     int m_lastRun = 0;

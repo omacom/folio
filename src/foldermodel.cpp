@@ -346,8 +346,8 @@ void FolderModel::setItems(const QVariantList &items) {
         return;
     m_items = items;
     emit itemsChanged();
-    // A plugin's view follows its polls.
-    if (!m_parsing && isPluginView(m_path))
+    // A plugin's view follows its polls, the network's each look around.
+    if (!m_parsing && listsItems(m_path))
         reload();
 }
 
@@ -417,10 +417,11 @@ void FolderModel::loadPath() {
             m_staleClear.start();
         }
     }
-    // Plugins' views have nothing to watch: their plugins are polled. Recents
-    // also watches its parent because its first listing may create the file,
-    // and QSaveFile replaces it by renaming a temporary file into place.
-    if (!isPluginView(m_path)) {
+    // Plugins' views have nothing to watch: their plugins are polled, and
+    // the network is looked over when asked. Recents also watches its parent
+    // because its first listing may create the file, and QSaveFile replaces
+    // it by renaming a temporary file into place.
+    if (!listsItems(m_path)) {
         if (m_path == recentPath()) {
             const QString file = recentFile();
             const QString directory = QFileInfo(file).absolutePath();
@@ -1965,7 +1966,7 @@ void FolderModel::reload() {
     const QStringList filter = m_filter;
     const QStringList expanded = expandable() ? QStringList(m_expanded.begin(), m_expanded.end()) : QStringList();
     // A search of a folder shows its matches as they're found.
-    if (!query.isEmpty() && path != recentPath() && !isPluginView(path) && !isTrash(path)) {
+    if (!query.isEmpty() && path != recentPath() && !listsItems(path) && !isTrash(path)) {
         searchHere(generation);
         return;
     }
@@ -2014,12 +2015,12 @@ void FolderModel::reload() {
         // Finding the drives' trash looks over every mount, so it's done here,
         // off the window's thread.
         const QStringList trashDirs = isTrash(path) ? FileOps::trashDirs() : QStringList();
-        auto entries = isPluginView(path) ? listItems(items, query)
+        auto entries = listsItems(path) ? listItems(items, query)
                      : isTrash(path) ? listTrash(trashDirs, query, showHidden, sort, overtaken, 1000, locale, filter, foldersFirst)
                      : path == recentPath() ? listRecent(recentXbel, showHidden, 200, overtaken)
                      : list(path, showHidden, sort, &error, overtaken, locale, foldersFirst);
         const CompiledFilter compiledFilter(filter);
-        if (!isPluginView(path) && !compiledFilter.empty)
+        if (!listsItems(path) && !compiledFilter.empty)
             entries.removeIf([&](const Entry &entry) { return !compiledFilter.matches(entry); });
         // Every folder opened in place, read again with it; one that can't
         // be is told by its error.

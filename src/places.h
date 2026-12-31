@@ -48,7 +48,14 @@ public:
     // bookmarks are imported without changing the source. Returns an empty
     // string, or why it couldn't be pinned. Unpinning emits `failed` if Folio's
     // bookmark file couldn't be saved.
-    Q_INVOKABLE QString pin(const QString &path);
+    //
+    // Another machine is pinned by its address (smb://nas/media), which a
+    // row opens by connecting to it, and so is a folder on one, whose path
+    // under GVfs is only there while it's mounted. Such a pin's row says
+    // `remote`, and goes by `name` when it's pinned with one: a server
+    // found on the network by what it announces itself as. While GVfs has
+    // it mounted, by Folio or any other app, its row says `mounted`.
+    Q_INVOKABLE QString pin(const QString &path, const QString &name = {});
     Q_INVOKABLE void unpin(const QString &path);
     Q_INVOKABLE bool isPinned(const QString &path) const;
     // Moves a pin to the row occupied by another pin.
@@ -69,9 +76,16 @@ public:
     // or card is safe to pull out), otherwise unmounts it. Off the UI
     // thread, through UDisks; `failed` says why when it can't.
     Q_INVOKABLE void eject(const QString &path, const QString &expectedIdentity);
-    // Whatever shows a folder on the drive mounted at `root` leaves it,
-    // before the drive is let go of or changed.
+    // Whatever shows a folder on the drive, or the server, mounted at
+    // `root` leaves it, before it's let go of or changed.
     Q_INVOKABLE void leave(const QString &root);
+    // Unmounts a pinned server, after whatever shows a folder on it has
+    // left; the pin stays. A Windows host on its own is let go of share by
+    // share: each of its shares that's mounted is unmounted.
+    Q_INVOKABLE void unmountServer(const QString &address);
+    // GVfs mounted or unmounted something, here or in another app: the
+    // pinned servers say which of them are mounted now.
+    void mountsChanged();
     // Mounts the drive that's listed but not mounted yet (its row's "volume",
     // its udisks filesystem object path). Off the UI thread, through UDisks,
     // which asks polkit for a password when the drive needs one; `mounted`
@@ -114,8 +128,8 @@ public:
 
 signals:
     void changed();
-    // A drive is about to be let go of: whatever shows a folder on it
-    // leaves, so Folio itself doesn't keep it busy.
+    // A drive, or a server's mount, is about to be let go of: whatever
+    // shows a folder on it leaves, so Folio itself doesn't keep it busy.
     void releasing(const QString &root);
     void failed(const QString &message);
     void mountingChanged();
@@ -134,6 +148,11 @@ private:
     static QList<Mount> readMounts();
     void mountsRead();
     void refreshPinned();
+    // Reads the pins for what's mounted, and tells if that's changed.
+    void readMounted();
+    // What `path` is pinned as: a row's own path, a server's address, the
+    // address of a folder on a mount, or else the folder itself.
+    QString pinFor(const QString &path) const;
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;
@@ -151,6 +170,10 @@ private:
     // The names of home's folders left out of its section.
     QStringList m_hidden;
     QTimer m_poll;
+    // Reads the pins once more a moment after GVfs's mounts change, and
+    // whether GVfs is being listened to for that yet.
+    QTimer m_settle;
+    bool m_watchingMounts = false;
     QFutureWatcher<QList<Mount>> m_mounts;
     // Another refresh was asked for while one was reading.
     bool m_rereadMounts = false;
