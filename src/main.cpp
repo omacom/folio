@@ -23,6 +23,7 @@
 #include "helddrag.h"
 #include "inputmode.h"
 #include "kineticscroll.h"
+#include "modelview.h"
 #include "places.h"
 #include "plugins.h"
 #include "previewer.h"
@@ -162,6 +163,7 @@ static void setUp(QGuiApplication &app) {
     qmlRegisterType<DragPicture>("Folio", 1, 0, "DragPicture");
     qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
     qmlRegisterType<HeldDrag>("Folio", 1, 0, "HeldDrag");
+    qmlRegisterType<ModelView>("Folio", 1, 0, "ModelView");
     InputMode::registerQml();
 }
 

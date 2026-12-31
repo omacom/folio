@@ -39,6 +39,9 @@ ApplicationWindow {
     readonly property bool invalidLink: !!item && !!item.invalidLink
     readonly property string viewer: previewer.viewer
     readonly property bool external: viewer === "video" || viewer === "audio" || viewer === "pdf"
+    // A model F3D can't read, or a Folio without F3D, is left to its thumbnail.
+    property bool modelFailed: false
+    readonly property bool model: viewer === "model" && !modelFailed
     // Whatever is showing; zooming, scrolling and playback keys go to it when
     // it knows how.
     readonly property var view: external ? externalView.item : inlineView.item
@@ -52,6 +55,7 @@ ApplicationWindow {
     Connections {
         target: previewer
         function onOpened() { Qt.quit() }
+        function onChanged() { win.modelFailed = false }
     }
 
     Shortcut { sequences: ["Space", "Escape"]; context: Qt.ApplicationShortcut; onActivated: win.helpVisible ? win.helpVisible = false : Qt.quit() }
@@ -178,7 +182,8 @@ ApplicationWindow {
                     id: inlineView
                     anchors.fill: parent
                     active: !win.external
-                    sourceComponent: win.viewer === "image" || win.viewer === "animated" ? imageView
+                    sourceComponent: win.model ? modelView
+                                   : win.viewer === "image" || win.viewer === "animated" ? imageView
                                    : win.viewer === "text" || win.viewer === "markdown" || win.viewer === "archive" ? textView
                                    : win.viewer === "folder" ? folderView
                                    : otherView
@@ -371,6 +376,12 @@ ApplicationWindow {
             ScrollBar.vertical: FolioScrollBar { }
             ScrollBar.horizontal: FolioScrollBar { }
         }
+    }
+
+    Component {
+        id: modelView
+        // Later, as this takes the view away while it's still telling.
+        ModelPreview { onFailedChanged: if (failed) Qt.callLater(() => win.modelFailed = failed) }
     }
 
     // Text to read, Markdown rendered, an archive's names; selectable, never editable.

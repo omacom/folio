@@ -86,7 +86,7 @@ public:
     Q_INVOKABLE void suppressCopyRelease(QObject *window);
 
     // Which view shows a type: image, animated, thumbnail, video, audio,
-    // pdf, markdown, text, archive, folder or other.
+    // pdf, model, markdown, text, archive, folder or other.
     static QString viewerFor(const QString &mime, bool isDir, const QString &extension = {});
     // Whether `bsdtar -tf` lists an archive of this type; a lone .gz, .xz or .zst isn't one.
     static bool listsArchive(const QString &mime);
