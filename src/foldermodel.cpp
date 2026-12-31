@@ -2287,10 +2287,28 @@ void FolderModel::selectRows(const QList<int> &rows) {
     setSelected(paths);
 }
 
-void FolderModel::selectAll() {
+void FolderModel::selectAll(int row) {
     QSet<QString> paths;
-    for (const Entry &e : m_entries)
-        paths.insert(e.path);
+    if (row < 0 || row >= m_entries.size()) {
+        for (const Entry &e : m_entries)
+            paths.insert(e.path);
+        setSelected(paths);
+        return;
+    }
+    // In a tree, Ctrl+A selects the items of the folder the cursor is on (when
+    // expanded in place) or inside, rather than the whole root folder.
+    const bool openFolder = isExpanded(row);
+    const int parent = openFolder ? row : parentRow(row);
+    const int targetDepth = openFolder ? m_entries[row].depth + 1 : m_entries[row].depth;
+    if (parent < 0) {
+        for (const Entry &e : m_entries)
+            if (e.depth == 0)
+                paths.insert(e.path);
+    } else {
+        for (int r = parent + 1; r < m_entries.size() && m_entries[r].depth > m_entries[parent].depth; ++r)
+            if (m_entries[r].depth == targetDepth)
+                paths.insert(m_entries[r].path);
+    }
     setSelected(paths);
 }
 
