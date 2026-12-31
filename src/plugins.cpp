@@ -1,5 +1,6 @@
 #include "plugins.h"
 #include "mounter.h"
+#include "scripts.h"
 #include "translator.h"
 
 #include <QCoreApplication>
@@ -820,6 +821,10 @@ QVariantList Plugins::actionsFor(const QStringList &paths) const {
         }
     }
     return plain + menus;
+}
+
+QVariantList Plugins::scripts() const {
+    return Scripts::toVariantList(Scripts::discover());
 }
 
 QString Plugins::perform(const QString &plugin, const QString &action, const QStringList &paths, const QString &target,

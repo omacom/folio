@@ -90,7 +90,10 @@ FolioMenu {
         burnTargets = canBurn ? fileOps.burnTargets(target.path) : []
         canRun = forItem && forFiles && !trashView && fileOps.canSetExecutable(paths)
         runs = canRun && fileOps.executable(paths)
-        // Submenus (Open With, Share, Burn) show only when they apply.
+        scripts = forFiles && !trashView && (forItem || folder.startsWith("/"))
+                  && plugins && typeof plugins.scripts === "function" ? plugins.scripts() : []
+        populateScripts(scriptsMenu, scripts)
+        // Submenus (Open With, Share, Burn, Scripts) show only when they apply.
         // Menu makes their entries itself, so they're set here rather than
         // bound where they're declared. A plugin's own submenus are made
         // only when they apply, so they always show.
@@ -99,7 +102,8 @@ FolioMenu {
             if (entry && entry.subMenu)
                 entry.shown = entry.subMenu === shareMenu ? canShare
                             : entry.subMenu === burnMenu ? canBurn
-                            : entry.subMenu === openWithMenu ? canOpenWith : true
+                            : entry.subMenu === openWithMenu ? canOpenWith
+                            : entry.subMenu === scriptsMenu ? canScripts : true
         }
         openAt(near, at)
     }
@@ -323,6 +327,58 @@ FolioMenu {
         delegate: ActionSubMenu { }
         onObjectAdded: (index, object) => shareMenu.addMenu(object)
         onObjectRemoved: (index, object) => shareMenu.removeMenu(object)
+    }
+    // Nautilus-style user scripts from $XDG_DATA_HOME/{folio,nautilus}/scripts,
+    // with subfolders built recursively as nested submenus. Shown only when
+    // at least one executable script exists.
+    property var scripts: []
+    readonly property bool canScripts: scripts.length > 0
+    Component {
+        id: scriptItemComponent
+        FolioMenuItem {
+            property string scriptPath: ""
+            onTriggered: backend.runScript(scriptPath, fileMenu.paths, fileMenu.folder)
+        }
+    }
+    Component {
+        id: scriptSubMenuComponent
+        FolioMenu { }
+    }
+    function clearMenu(menu) {
+        menu.close()
+        while (menu.count > 0) {
+            const sub = menu.takeMenu(0)
+            if (sub) {
+                clearMenu(sub)
+                sub.destroy()
+                continue
+            }
+            const item = menu.takeItem(0)
+            if (!item)
+                break
+            item.destroy()
+        }
+    }
+    function populateScripts(menu, entries) {
+        clearMenu(menu)
+        for (let i = 0; i < entries.length; ++i) {
+            const entry = entries[i]
+            if (entry.children) {
+                const sub = scriptSubMenuComponent.createObject(menu, { title: entry.name })
+                if (!sub)
+                    continue
+                menu.addMenu(sub)
+                populateScripts(sub, entry.children)
+            } else {
+                const item = scriptItemComponent.createObject(null, { text: entry.name, scriptPath: entry.path })
+                if (item)
+                    menu.addItem(item)
+            }
+        }
+    }
+    FolioMenu {
+        id: scriptsMenu
+        title: qsTr("Scripts")
     }
     // On empty space, only where the folder shown is one to work in.
     FolioMenuItem {

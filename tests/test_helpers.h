@@ -39,6 +39,7 @@
 #include "notifications.h"
 #include "places.h"
 #include "plugins.h"
+#include "scripts.h"
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"

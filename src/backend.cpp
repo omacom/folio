@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "previewer.h"
+#include "scripts.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -592,6 +593,12 @@ void Backend::perform(const QString &plugin, const QString &action, const QStrin
         m_runs.append({run, busy});
         emit busyChanged();
     }
+}
+
+void Backend::runScript(const QString &scriptPath, const QStringList &paths, const QString &folder) {
+    QString error;
+    if (!Scripts::run(scriptPath, paths, folder, &error) && !error.isEmpty())
+        setMessage(error);
 }
 
 void Backend::finish(int run, const Plugins::Result &result) {

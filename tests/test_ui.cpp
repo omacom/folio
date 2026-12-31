@@ -8306,6 +8306,191 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void fileMenuShowsScriptsSubmenuOnlyWhenScriptsExist()
+    {
+        QTemporaryDir home, data, pluginsDir;
+        QVERIFY(home.isValid() && data.isValid() && pluginsDir.isValid());
+        const auto guard = dataHomeAt(data.path());
+
+        const QString targetFile = home.filePath("hello world.txt");
+        write(targetFile, "hello");
+        const QString trashFiles = data.filePath("Trash/files");
+        QVERIFY(QDir().mkpath(trashFiles));
+        write(trashFiles + "/old.txt", "old");
+
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Places places(home.path());
+        Plugins plugins(QStringLiteral("en"), {pluginsDir.path()}, home.filePath("folio.conf"));
+        backend.setPlugins(&plugins);
+
+        QmlTestHost host(nullptr, false);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("places", &places);
+        host.setContextProperty("plugins", &plugins);
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        host.setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 600; visible: true
+                FileMenu { id: menu }
+                function findVisibleSubMenu(parentMenu, title) {
+                    for (let i = 0; i < parentMenu.count; ++i) {
+                        const entry = parentMenu.itemAt(i)
+                        if (entry && entry.visible && entry.subMenu && entry.subMenu.title === title)
+                            return entry.subMenu
+                    }
+                    return null
+                }
+                function visibleEntries(target, folder) {
+                    menu.show(target, folder)
+                    const shown = []
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry && entry.visible)
+                            shown.push(entry.text || (entry.subMenu ? entry.subMenu.title : "-"))
+                    }
+                    menu.close()
+                    return shown
+                }
+                function snapshot(m) {
+                    const out = []
+                    for (let i = 0; i < m.count; ++i) {
+                        const entry = m.itemAt(i)
+                        if (!entry)
+                            continue
+                        if (entry.subMenu)
+                            out.push({ title: entry.subMenu.title, items: snapshot(entry.subMenu) })
+                        else
+                            out.push(entry.text)
+                    }
+                    return out
+                }
+                function scriptsSnapshot(target, folder) {
+                    menu.show(target, folder)
+                    const scripts = findVisibleSubMenu(menu, "Scripts")
+                    const res = scripts ? snapshot(scripts) : null
+                    menu.close()
+                    return res
+                }
+                function triggerNested(target, folder, subTitle, itemText) {
+                    menu.show(target, folder)
+                    let ok = false
+                    const scripts = findVisibleSubMenu(menu, "Scripts")
+                    if (scripts) {
+                        for (let i = 0; i < scripts.count; ++i) {
+                            const entry = scripts.itemAt(i)
+                            if (entry && entry.subMenu && entry.subMenu.title === subTitle) {
+                                const sub = entry.subMenu
+                                for (let j = 0; j < sub.count; ++j) {
+                                    const item = sub.itemAt(j)
+                                    if (item && item.text === itemText) {
+                                        item.triggered()
+                                        ok = true
+                                        break
+                                    }
+                                }
+                                break
+                            }
+                        }
+                    }
+                    menu.close()
+                    return ok
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuScriptsTest.qml")),
+                 qPrintable(host.lastError));
+
+        const QVariantMap itemTarget{
+            {"path", targetFile}, {"name", "hello world.txt"}, {"isDir", false}, {"mime", "text/plain"}};
+
+        auto visibleEntries = [&](const QVariant &target, const QString &folder) {
+            QVariant out;
+            QMetaObject::invokeMethod(host.root.get(), "visibleEntries", Q_RETURN_ARG(QVariant, out),
+                                      Q_ARG(QVariant, target), Q_ARG(QVariant, folder));
+            return out.toStringList();
+        };
+        auto scriptsSnapshot = [&](const QVariant &target, const QString &folder) {
+            QVariant out;
+            QMetaObject::invokeMethod(host.root.get(), "scriptsSnapshot", Q_RETURN_ARG(QVariant, out),
+                                      Q_ARG(QVariant, target), Q_ARG(QVariant, folder));
+            return out;
+        };
+
+        // 1. No scripts installed: Scripts submenu stays hidden on items and empty space.
+        const QVariant emptyTarget = QVariant::fromValue<QObject *>(nullptr);
+        QVERIFY(!visibleEntries(itemTarget, home.path()).contains(QStringLiteral("Scripts")));
+        QVERIFY(!visibleEntries(emptyTarget, home.path()).contains(QStringLiteral("Scripts")));
+        QVERIFY(scriptsSnapshot(itemTarget, home.path()).isNull());
+
+        // 2. Non-executable and hidden files alone keep Scripts hidden.
+        const QString folioScripts = data.filePath("folio/scripts");
+        const QString nautilusScripts = data.filePath("nautilus/scripts");
+        QVERIFY(QDir().mkpath(folioScripts));
+        write(folioScripts + "/readme.txt", "not executable");
+        QVERIFY(QFile::setPermissions(folioScripts + "/readme.txt", QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        write(folioScripts + "/.hidden.sh", "#!/bin/sh\nexit 0\n");
+        QVERIFY(QFile::setPermissions(folioScripts + "/.hidden.sh",
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(!visibleEntries(itemTarget, home.path()).contains(QStringLiteral("Scripts")));
+
+        // 3. Executable scripts (including nested subfolder and nautilus fallback) show Scripts.
+        auto makeScript = [](const QString &path, const QByteArray &body) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+            write(path, body);
+            QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        };
+        const QString marker = home.filePath("ran.out");
+        makeScript(folioScripts + "/top.sh", "#!/bin/sh\nexit 0\n");
+        makeScript(nautilusScripts + "/from_nautilus.sh", "#!/bin/sh\nexit 0\n");
+        makeScript(folioScripts + "/Media/run.sh",
+                   "#!/bin/sh\n"
+                   "out='" + marker.toUtf8() + "'\n"
+                   "tmp=\"$out.tmp\"\n"
+                   "printf '%s|%s|%s|%s|%s' \"$PWD\" \"$1\" \"$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS\" "
+                   "\"$NAUTILUS_SCRIPT_SELECTED_URIS\" \"$NAUTILUS_SCRIPT_CURRENT_URI\" > \"$tmp\" && mv \"$tmp\" \"$out\"\n");
+
+        QVERIFY(visibleEntries(itemTarget, home.path()).contains(QStringLiteral("Scripts")));
+        QVERIFY(visibleEntries(emptyTarget, home.path()).contains(QStringLiteral("Scripts")));
+        // Trash keeps Scripts hidden.
+        const QVariantMap trashTarget{
+            {"path", trashFiles + "/old.txt"}, {"name", "old.txt"}, {"isDir", false}, {"mime", "text/plain"}};
+        QVERIFY(!visibleEntries(trashTarget, trashFiles).contains(QStringLiteral("Scripts")));
+
+        const QVariantList tree = scriptsSnapshot(itemTarget, home.path()).toList();
+        QCOMPARE(tree.size(), 3);
+        QCOMPARE(tree[0].toString(), QStringLiteral("from_nautilus.sh"));
+        QCOMPARE(tree[1].toMap().value("title").toString(), QStringLiteral("Media"));
+        QCOMPARE(tree[1].toMap().value("items").toList(), QVariantList({QStringLiteral("run.sh")}));
+        QCOMPARE(tree[2].toString(), QStringLiteral("top.sh"));
+
+        // Triggering the nested script launches it detached with args and Nautilus env vars.
+        QVariant triggered;
+        QVERIFY(QMetaObject::invokeMethod(host.root.get(), "triggerNested", Q_RETURN_ARG(QVariant, triggered),
+                                          Q_ARG(QVariant, itemTarget), Q_ARG(QVariant, home.path()),
+                                          Q_ARG(QVariant, QStringLiteral("Media")),
+                                          Q_ARG(QVariant, QStringLiteral("run.sh"))));
+        QVERIFY(triggered.toBool());
+        QTRY_VERIFY(QFile::exists(marker));
+        const QString expectedPayload =
+            QFileInfo(home.path()).canonicalFilePath() + "|" + QFileInfo(targetFile).fileName() + "|" + targetFile + "\n|"
+            + QUrl::fromLocalFile(targetFile).toString(QUrl::FullyEncoded) + "\n|"
+            + QUrl::fromLocalFile(home.path()).toString(QUrl::FullyEncoded);
+        QCOMPARE(QString::fromUtf8(contents(marker)), expectedPayload);
+
+        // 4. Removing all scripts hides Scripts again on the next open.
+        QVERIFY(QDir(folioScripts).removeRecursively());
+        QVERIFY(QDir(nautilusScripts).removeRecursively());
+        QVERIFY(!visibleEntries(itemTarget, home.path()).contains(QStringLiteral("Scripts")));
+        QVERIFY(scriptsSnapshot(itemTarget, home.path()).isNull());
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(UiTests)

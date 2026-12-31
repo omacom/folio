@@ -128,6 +128,9 @@ public:
     // `menu` being "main" or "share", and a submenu has `targets`:
     // [{id, name}...].
     Q_INVOKABLE QVariantList actionsFor(const QStringList &paths) const;
+    // Nautilus-style user scripts under $XDG_DATA_HOME/{folio,nautilus}/scripts:
+    // [{name, path}] for scripts and [{name, children: [...]}] for subfolders.
+    Q_INVOKABLE QVariantList scripts() const;
     // Runs an action on the paths (sent to the item `target` for a
     // submenu), then hands `done` what it asks for. Returns what the status
     // bar says meanwhile.

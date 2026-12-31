@@ -101,6 +101,9 @@ public:
     // it's done.
     Q_INVOKABLE void perform(const QString &plugin, const QString &action, const QStringList &paths,
                              const QString &target = {});
+    // Launches a user script detached on `paths` in `folder`, showing any
+    // startup error in the window's banner.
+    Q_INVOKABLE void runScript(const QString &scriptPath, const QStringList &paths, const QString &folder);
     Q_INVOKABLE void dismissMessage();
     Q_INVOKABLE void clearRecents();
     Q_INVOKABLE void showMessage(const QString &message) { setMessage(message); }
