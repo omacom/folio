@@ -149,6 +149,17 @@ public:
         return {};
     }
     QString eject(const Disk &disk) override { return made("eject " + disk.block, "eject"); }
+    // Folders standing in for mount points, with where each is said to be
+    // mounted (a temporary folder is under /tmp, a system mount); what's
+    // outside them all is on "/".
+    QMap<QString, QString> mountedAt;
+    QString mountOf(const QString &folder) override {
+        QString found;
+        for (auto it = mountedAt.begin(); it != mountedAt.end(); ++it)
+            if ((folder == it.key() || folder.startsWith(it.key() + '/')) && it.key().size() > found.size())
+                found = it.key();
+        return found.isEmpty() ? QStringLiteral("/") : mountedAt.value(found);
+    }
 
 private:
     QString made(const QString &call, const QString &method) {
