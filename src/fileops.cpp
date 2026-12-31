@@ -14,6 +14,7 @@
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QSet>
 #include <QStorageInfo>
 #include <QStandardPaths>
@@ -252,15 +253,37 @@ static bool writeAll(int fd, const char *data, qint64 size) {
     return true;
 }
 
+static bool renameNoReplace(const QString &from, const QString &to);
+
+// Names a finished copy on a drive that can't promise not to replace what's
+// there, nor link. An empty file claims the name first, which fails when it's
+// taken, so the rename only ever replaces that.
+static bool renameOverClaim(const QString &from, const QString &to) {
+    const QByteArray source = QFile::encodeName(from), target = QFile::encodeName(to);
+    const int claim = ::open(target.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (claim < 0)
+        return false;
+    ::close(claim);
+    if (::rename(source.constData(), target.constData()) == 0)
+        return true;
+    // Some drives never rename onto a file, so there it's safe without one.
+    ::unlink(target.constData());
+    return ::rename(source.constData(), target.constData()) == 0;
+}
+
 // Copies a file a piece at a time, so a big one can be stopped partway (and
 // is then removed), counting what's copied. copy_file_range lets the kernel
 // do the copying, which on btrfs shares the blocks rather than copying them;
 // what it can't take (a pipe, some drives) is read and written instead. Like
 // QFile::copy, it never overwrites, and the copy gets the file's permissions:
 // it's made with them, so a private file is never open to others while it's
-// copied.
+// copied. It's copied under a hidden name beside `to` and named once it's all
+// there, so when Folio is killed partway, what's left isn't taken for the file.
 static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, const timespec *modified = nullptr) {
-    QFile in, out(to);
+    if (taken(to))
+        return false;
+    QFile in, out(QFileInfo(to).dir().filePath(
+        ".copying-" + QString::number(QRandomGenerator::system()->generate64(), 36)));
     // An open that waits would hold a pipe nobody writes to, or a file another program holds a lease on, out of Stop's reach; the lease is asked for again until it's given up.
     int source;
     while ((source = ::open(QFile::encodeName(from).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0
@@ -316,6 +339,9 @@ static bool copyFile(const QString &from, const QString &to, FileOps::Job *job, 
         }
     }
     out.close();
+    ok = ok && out.error() == QFileDevice::NoError;
+    if (ok && !renameNoReplace(out.fileName(), to))
+        ok = errno == EXDEV && renameOverClaim(out.fileName(), to);
     if (!ok)
         out.remove();
     return ok;
@@ -543,8 +569,12 @@ static bool renameNoReplace(const QString &from, const QString &to) {
     struct stat item;
     if (::lstat(source.constData(), &item) != 0)
         return false;
-    if (S_ISDIR(item.st_mode) || ::linkat(AT_FDCWD, source.constData(), AT_FDCWD, target.constData(), 0) != 0) {
-        if (S_ISDIR(item.st_mode) || errno != EEXIST)
+    if (S_ISDIR(item.st_mode) || FileOps::drivesRefuseLinks) {
+        errno = EXDEV;
+        return false;
+    }
+    if (::linkat(AT_FDCWD, source.constData(), AT_FDCWD, target.constData(), 0) != 0) {
+        if (errno != EEXIST)
             errno = EXDEV;
         return false;
     }
