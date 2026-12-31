@@ -249,6 +249,8 @@ public:
     // Has every rename go as on a drive that can't rename without
     // replacing (some network ones), for tests.
     static inline bool drivesRefuseNoReplace = false;
+    // Uses the MTP copy path for local files in tests.
+    static inline bool copiesThroughGio = false;
     static QMimeData *mimeDataFor(const QStringList &paths, bool cut);
     // The paths on the clipboard and whether they were cut.
     static QStringList pathsFrom(const QMimeData *data, bool *cut);
