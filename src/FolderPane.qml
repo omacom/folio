@@ -395,7 +395,8 @@ FocusScope {
         // Work done (a folder of home's trashed, say) shows in the sidebar
         // at once, not at its next look in 15 seconds.
         // And the folders shown are counted again: what was put in one
-        // isn't a change to this folder, which lists it.
+        // isn't a change to this folder, which lists it. Recents is read
+        // again whole: what was trashed or brought back may be one it lists.
         function onJobFinished() { places.refresh(); backend.folder.recount() }
         // A drive about to be formatted or burned is left first, by every
         // pane, and the sidebar shows it as it is afterwards.

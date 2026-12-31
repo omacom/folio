@@ -3287,6 +3287,36 @@ private slots:
         QCOMPARE(model.indexOfPath(data.filePath("b/README.md")), 0);
     }
 
+    void recentsReadAgainWhenWorkIsDone()
+    {
+        // A file trashed from Recents leaves it once the work is done, and
+        // comes back when it's restored, on drives no watch reports on too.
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const QString file = files.filePath("Hello.md");
+        write(file, "hello");
+        write(data.filePath("recently-used.xbel"),
+              "<xbel><bookmark href=\"" + QUrl::fromLocalFile(file).toEncoded()
+              + "\" modified=\"2026-03-02T00:00:00Z\"/></xbel>");
+        const auto restore = dataHomeAt(data.path());
+
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 1);
+
+        const QString aside = data.filePath("Hello.md");
+        QVERIFY(QFile::rename(file, aside));
+        model.recount();
+        QTRY_COMPARE_WITH_TIMEOUT(model.count(), 0, 3000);
+        QVERIFY(QFile::rename(aside, file));
+        model.recount();
+        QTRY_COMPARE_WITH_TIMEOUT(model.count(), 1, 3000);
+        QCOMPARE(model.get(0).value("path").toString(), file);
+    }
+
     void trashRestoresAndEmpties()
     {
         QTemporaryDir home;
