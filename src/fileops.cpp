@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "disks.h"
 #include "foldermodel.h"
+#include "mounter.h"
 #include "notifications.h"
 #include "previewer.h"
 
@@ -2748,12 +2749,46 @@ QString FileOps::defaultAppFor(const QString &path) {
     return id;
 }
 
+/** @brief Recognize runnable AppImages without trusting a filename alone. */
+static bool runnableAppImage(const QFileInfo &info) {
+    if (info.suffix().compare("AppImage", Qt::CaseInsensitive) != 0 ||
+        info.isSymLink() || !info.isFile() || !info.isExecutable())
+        return false;
+    const QString path = info.canonicalFilePath();
+    if (path.isEmpty() || path.startsWith(Mounter::root() + "/") ||
+        FileOps::inTrash(info.absoluteFilePath()) || FileOps::inTrash(path))
+        return false;
+
+    // A symlinked data home makes the physical Trash reachable under another name.
+    const QString trash = QFileInfo(FileOps::homeTrash() + "/files").canonicalFilePath();
+    if (!trash.isEmpty() && path.startsWith(trash + "/"))
+        return false;
+
+    // Both AppImage formats identify themselves in the ELF padding.
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray header = file.read(11);
+    return header.size() == 11 && header.startsWith("\177ELF") &&
+           header.mid(8, 2) == "AI" && (header[10] == 1 || header[10] == 2);
+}
+
 QString FileOps::openInDefaultApp(const QString &path) {
     if (const QString problem = linkProblem(path); !problem.isEmpty())
         return problem;
     // xdg-open asks only for the file's exact type, so a type with no
     // default of its own (Ruby, C++, shell scripts) opened nothing at all.
     const QString id = defaultAppFor(path);
+    const QFileInfo info(path);
+    if (id.isEmpty() && runnableAppImage(info)) {
+        QProcess process;
+        process.setProgram(info.absoluteFilePath());
+        process.setWorkingDirectory(info.absolutePath());
+        if (!process.startDetached())
+            return tr("%1: %2").arg(info.fileName(), process.errorString());
+        FolderModel::recordRecentAsync(path);
+        return {};
+    }
     const QString missing = tr("No app is set up to open %1.").arg(QFileInfo(path).fileName());
     if (id.isEmpty())
         return missing;
