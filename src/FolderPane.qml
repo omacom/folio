@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // One folder pane: its path bar, problems banner and the files (grid,
-// list or columns), with its own menu and dialogs. A window
+// list or columns), with its own menu and dialogs. A tab
 // has one, or two side by side (Ctrl+Alt+N); each has its own folder,
 // history, selection and preview through its own `backend` and `fileOps`.
 // Keys act on the pane that was used last.
@@ -12,7 +12,9 @@ FocusScope {
 
     // The window this pane is in, for the state the panes share.
     readonly property var host: ApplicationWindow.window
-    readonly property bool active: !!host && host.activePane === pane
+    property bool presented: true
+    readonly property bool active: presented && !!host && host.activePane === pane
+    readonly property bool tabsAvailable: !!host && typeof host.openTab === "function" && !chooser
     readonly property var paneBackend: backend
     readonly property var paneFileOps: fileOps
     property bool closable: false
@@ -45,15 +47,14 @@ FocusScope {
     // The columns' details column, while it shows a file, for Tab to reach.
     readonly property var details: view.item && view.item.details ? view.item.details : null
 
-    // Each pane has its own view. The window's own pane is the one
-    // remembered between launches; the right pane of a split starts with
-    // the view of the pane it was split from.
+    // Each pane has its own view. The last change in a tab's left pane
+    // is remembered between launches.
     property string viewMode: host ? host.viewMode : "columns"
-    onViewModeChanged: if (host && !closable) host.viewMode = viewMode
+    onViewModeChanged: if (presented && host && !closable) host.viewMode = viewMode
     // How big the grid's tiles are, in steps (Ctrl+= / Ctrl+- / Ctrl+0, or
     // Ctrl+scroll), shared and remembered the same way as the view.
     property real zoom: host ? host.zoom : 1
-    onZoomChanged: if (host && !closable) host.zoom = zoom
+    onZoomChanged: if (presented && host && !closable) host.zoom = zoom
     readonly property var zoomSteps: [0.75, 1, 1.25, 1.5, 2]
     function zoomBy(step) {
         const at = zoomSteps.indexOf(zoom)
@@ -78,7 +79,7 @@ FocusScope {
     // Whether a path is being typed in the pane's bar.
     readonly property bool editingPath: pathBar.editing
     // Whether a modal dialog or the shortcuts overlay covers the pane.
-    readonly property bool modalOpen: asking || (!!host && (!!host.helpVisible || !!host.chooserAsking))
+    readonly property bool modalOpen: asking || (!!host && (!!host.modalOpen || !!host.helpVisible || !!host.chooserAsking))
     readonly property bool typing: modalOpen || pathBar.editing || pathBar.searchFocused || (!!host && !!host.chooserTyping)
     // Whether one of the pane's dialogs is up, waiting on an answer.
     readonly property bool asking: (!!dialogLoader.item && dialogLoader.item.visible)
@@ -88,6 +89,10 @@ FocusScope {
     function showFileMenu(item, folder, anchor, at, openedWithShift) {
         fileMenuLoader.active = true
         fileMenuLoader.item.show(item, folder, anchor, at, openedWithShift === true)
+    }
+    function openInNewTab(path) {
+        if (tabsAvailable && presented)
+            host.openTab(path, pane, false)
     }
     function openDialog(qml, init) {
         if (dialogLoader.item && dialogLoader.item.visible)
@@ -145,7 +150,7 @@ FocusScope {
     // another item on the cursor's row for a moment. A plugin's item isn't
     // a file: the preview keeps what it showed last.
     onCurrentChanged: Qt.callLater(follow)
-    function follow() { if (backend.previewing && current.path && current.kind !== "item") backend.followSelection(current.path) }
+    function follow() { if (presented && backend.previewing && current.path && current.kind !== "item") backend.followSelection(current.path) }
 
     // In the trash, Delete means for good (after asking), and there's
     // Restore and Empty Trash. Nothing is renamed or made there: an item
@@ -193,8 +198,16 @@ FocusScope {
 
     // Whichever pane has the keyboard is the one keys and the sidebar
     // follow.
-    onActiveFocusChanged: if (activeFocus && host) host.activePane = pane
-    function focusView() { if (view.item) view.item.focusView() }
+    onActiveFocusChanged: if (activeFocus && presented && host) host.activePane = pane
+    onPresentedChanged: {
+        if (!presented) {
+            if (fileMenuLoader?.item)
+                fileMenuLoader.item.close()
+            if (backend.previewing)
+                backend.togglePreview("")
+        }
+    }
+    function focusView() { if (presented && view.item) view.item.focusView() }
     // Rename… in a sidebar folder's menu.
     function renameFolder(path) { openRename({ path: path, isDir: true }) }
     // A place picked in the sidebar: the columns start at it.
@@ -271,6 +284,12 @@ FocusScope {
     Shortcut { sequences: [StandardKey.ZoomOut]; enabled: pane.viewKeys; onActivated: pane.zoomBy(-1) }
     Shortcut { sequence: "Ctrl+0"; enabled: pane.viewKeys; onActivated: pane.zoom = 1 }
     Shortcut { sequences: ["Return", "Enter"]; enabled: pane.keys; onActivated: if (pane.current.path) backend.open(pane.current.path) }
+    Shortcut {
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        enabled: pane.tabsAvailable && pane.fileKeys && !pane.inTrash && pane.current.isDir === true
+        autoRepeat: false
+        onActivated: pane.openInNewTab(pane.current.path)
+    }
     Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: pane.keys; onActivated: backend.goUp() }
     Shortcut { sequences: ["Alt+Left", "Back"]; enabled: pane.viewKeys; onActivated: backend.back() }
     Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: pane.viewKeys; onActivated: backend.forward() }
@@ -323,12 +342,13 @@ FocusScope {
         // Followed now, not later as a re-read is: the preview waits for the
         // new item before its next arrow.
         function onStepRequested(direction) { if (view.item) { view.item.stepRow(direction); pane.follow() } }
-        function onActivateRequested() { if (pane.host) { pane.host.raise(); pane.host.requestActivate() } }
+        function onActivateRequested() { if (pane.presented && pane.host) { pane.host.raise(); pane.host.requestActivate() } }
     }
 
     Connections {
         target: view.item
         function onContextMenu(item, folder, at) { pane.focusView(); pane.showFileMenu(item, folder, null, at) }
+        function onFolderTabRequested(path) { pane.openInNewTab(path) }
         function onCursorLetGo() { pane.cursorLetGo = true }
         // The cursor's item is remembered as the cursor moves, and once the
         // folder's loaded has placed it. Not when a re-read leaves the cursor
@@ -391,7 +411,14 @@ FocusScope {
         // what's asked for does: an extraction's problems stay said while
         // it goes on to place what it did unpack.
         function onAsked() { backend.dismissMessage() }
-        function onActivateRequested() { if (pane.host) { pane.host.raise(); pane.host.requestActivate() } }
+        function onActivateRequested() {
+            const host = pane.host
+            if (!host)
+                return
+            host.revealPane?.(pane)
+            host.raise()
+            host.requestActivate()
+        }
         // Work done (a folder of home's trashed, say) shows in the sidebar
         // at once, not at its next look in 15 seconds.
         // And the folders shown are counted again: what was put in one
@@ -476,6 +503,7 @@ FocusScope {
     }
     Connections {
         target: fileMenuLoader.item
+        function onFolderTabRequested(path) { pane.openInNewTab(path) }
         function onRenameRequested(target) { pane.openRename(target) }
         function onNewFolderRequested(folder) { pane.openNewFolder(folder) }
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
@@ -484,6 +512,7 @@ FocusScope {
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
     }
+    Binding { target: fileMenuLoader.item; property: "tabsAvailable"; value: pane.tabsAvailable }
 
     ColumnLayout {
         anchors.fill: parent
@@ -763,6 +792,7 @@ FocusScope {
         // at cold start.
         Loader {
             id: view
+            active: !!pane.parent
             enabled: !pane.asking
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -781,7 +811,7 @@ FocusScope {
                 else
                     item.select(backend.folder.indexOfPath(pane.lastPath), true)
                 if (!pane.modalOpen && !(pane.host && pane.host.chooserTyping))
-                    item.focusView()
+                    pane.focusView()
             }
 
             // Files dropped on empty space land in this folder. The columns
@@ -979,7 +1009,7 @@ FocusScope {
     // creating hidden dialog trees. Closing hands the keyboard back via onAskingChanged.
     Loader {
         anchors.fill: parent
-        active: backend.mounter.asking
+        active: pane.presented && backend.mounter.asking
         visible: active
         source: "MountPrompt.qml"
     }
@@ -992,7 +1022,7 @@ FocusScope {
 
     Loader {
         anchors.fill: parent
-        active: !!fileOps.clash.name
+        active: pane.presented && !!fileOps.clash.name
         visible: active
         source: "ClashDialog.qml"
     }

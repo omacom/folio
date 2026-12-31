@@ -5,6 +5,8 @@ import QtQuick
 // under the drag replaces the view the drag started in.
 Item {
     id: source
+    property var ops: fileOps
+    property var folder: backend ? backend.folder : null
 
     // The files as a URI list, the picture that follows the pointer, and
     // where on it the pointer holds.
@@ -20,10 +22,10 @@ Item {
 
     // Dragging a selected item takes the whole selection along; pass the
     // pane's folder in split view so the right pane reads its own selection.
-    function startItem(path, selected, picture, hotSpot, folder) {
-        const sourceFolder = folder || backend.folder
-        start(fileOps.uriList(selected && sourceFolder && sourceFolder.selectedCount > 1
-                              ? sourceFolder.selectedPaths() : [path]),
+    function startItem(path, selected, picture, hotSpot, model) {
+        const sourceFolder = model || folder
+        start(ops.uriList(selected && sourceFolder && sourceFolder.selectedCount > 1
+                          ? sourceFolder.selectedPaths() : [path]),
               picture, hotSpot)
     }
 

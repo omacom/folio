@@ -18,7 +18,9 @@ FolioMenu {
     property var target: null
     // The folder the click happened in.
     property string folder
+    property bool tabsAvailable: false
 
+    signal folderTabRequested(string path)
     signal renameRequested(var target)
     signal newFolderRequested(string folder)
     signal deleteRequested(var paths)
@@ -133,6 +135,12 @@ FolioMenu {
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
+    }
+    FolioMenuItem {
+        shown: fileMenu.tabsAvailable && fileMenu.forFolder && fileMenu.forFiles && !fileMenu.trashView
+        text: qsTr("Open in New Tab")
+        keys: "Ctrl+⏎"
+        onTriggered: fileMenu.folderTabRequested(fileMenu.target.path)
     }
     // Every app that says it can open this type, the default first.
     FolioMenu {

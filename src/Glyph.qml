@@ -99,6 +99,7 @@ Item {
         case "open": return "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"
         case "audio": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
         case "check": return "M5 12l5 5 9-10"
+        case "plus": return "M12 5v14M5 12h14"
         case "close": return "M6 6l12 12M18 6L6 18"
         default: return page()
         }

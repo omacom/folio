@@ -96,6 +96,7 @@ FocusScope {
 
     // Every column has a menu: on an item there, or on the column's folder.
     signal contextMenu(var item, string folder, point at)
+    signal folderTabRequested(string path)
 
     readonly property var crumbs: backend.crumbs
 
@@ -533,6 +534,11 @@ FocusScope {
                                 view.contextMenu(index >= 0 ? column.model.get(index) : null, ancestor.path, point.scenePosition)
                             }
                         }
+                        FolderTabTap {
+                            view: column
+                            folder: ancestor.path
+                            onRequested: (path) => view.folderTabRequested(path)
+                        }
                         Connections {
                             target: ancestor
                             function onNextChanged() { column.revealNext() }
@@ -570,6 +576,11 @@ FocusScope {
                 TapHandler {
                     acceptedButtons: Qt.RightButton
                     onTapped: (point) => view.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
+                }
+                FolderTabTap {
+                    view: here
+                    folder: backend.path
+                    onRequested: (path) => view.folderTabRequested(path)
                 }
                 Band { view: here; rowHeight: view.rowHeight }
                 ColumnDrop { items: here; folder: backend.path }
@@ -626,6 +637,11 @@ FocusScope {
                         const index = inside.indexAt(point.position.x, point.position.y)
                         view.contextMenu(index >= 0 ? inside.model.get(index) : null, view.selected.path, point.scenePosition)
                     }
+                }
+                FolderTabTap {
+                    view: inside
+                    folder: view.selected.path || ""
+                    onRequested: (path) => view.folderTabRequested(path)
                 }
                 model: FolderModel {
                     id: insideFolder

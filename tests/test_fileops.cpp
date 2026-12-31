@@ -5801,11 +5801,11 @@ private slots:
         Windows windows(&engine, &plugins);
         FileManager1 fm(&windows);
         const auto opened = [&] {
-            QList<Backend *> backends;
+            QWindowList open;
             for (QWindow *w : QGuiApplication::topLevelWindows())
                 if (qmlContext(w) && qmlContext(w)->engine() == &engine && w->isVisible())
-                    backends << qmlContext(w)->contextProperty("backend").value<Backend *>();
-            return backends;
+                    open << w;
+            return open;
         };
         const auto closeWindows = qScopeGuard([&] {
             for (QWindow *w : QGuiApplication::topLevelWindows())
