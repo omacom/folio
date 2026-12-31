@@ -2,7 +2,7 @@
 
 A plugin adds something Folio doesn't know about on its own: a section in the
 sidebar, a status on one of its rows, entries in the right-click menu, rows
-in the details column, or a view in the main pane. Tailscale, Dropbox, LocalSend and Transcode come with
+in the details column, or a view in the main pane. Tailscale, Dropbox, LocalSend, KDE Connect and Transcode come with
 Folio as plugins, and they use nothing that isn't described here, so a plugin
 you write sits on equal footing with them.
 
@@ -600,6 +600,27 @@ there.
   ]
 }
 ```
+
+**kdeconnect** sends files to paired phones and computers with KDE Connect.
+
+```json
+{
+  "folio": 1,
+  "requires": ["kdeconnect-cli", "jq"],
+  "poll": { "command": ["./devices"] },
+  "actions": [
+    { "id": "share", "label": "KDE Connect", "menu": "share", "to": "items", "files": true,
+      "command": ["./send"], "busy": "Sending to %1…" }
+  ]
+}
+```
+
+`devices` prints the paired devices `kdeconnect-cli --list-available` can
+reach right now as items with no `open`, so they're only Share > KDE Connect's
+entries. It asks D-Bus first whether KDE Connect is running and lists nothing
+when it isn't, since `kdeconnect-cli` would start it. `send` runs
+`kdeconnect-cli --device "$FOLIO_TARGET"` with a `--share` for each file, and
+KDE Connect carries on sending them with its own progress.
 
 **transcode** transcodes pictures (`magick`) and videos (`ffmpeg`) from a
 right-click submenu, saving each alongside its source without overwriting

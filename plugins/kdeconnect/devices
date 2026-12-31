@@ -1,0 +1,22 @@
+#!/bin/sh
+# Lists the paired devices KDE Connect can reach right now, by name, as
+# targets for Share > KDE Connect. They're only targets: KDE Connect has no
+# folders of a phone's to browse that Folio's drives don't already show.
+#
+# kdeconnect-cli starts KDE Connect's daemon through D-Bus when it isn't
+# running, so a poll would start it every few seconds even for someone who
+# has it installed and stopped. Asking the bus first leaves that to them.
+case $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+         --method org.freedesktop.DBus.NameHasOwner org.kde.kdeconnect 2>/dev/null) in
+  *true*) ;;
+  *) echo '{"items": []}'; exit 0 ;;
+esac
+
+# Each line is a device's id, a space and its name. How many it found goes
+# to standard error, which would only fill the journal.
+devices=$(kdeconnect-cli --list-available --id-name-only 2>/dev/null) || exit 1
+printf '%s\n' "$devices" | jq -Rnc '
+  [inputs
+   | capture("^(?<id>[^ ]+) (?<name>.+)$")
+   | {id, name}]
+  | {items: sort_by(.name | ascii_downcase)}'

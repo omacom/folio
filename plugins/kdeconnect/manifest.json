@@ -1,0 +1,9 @@
+{
+  "folio": 1,
+  "requires": ["kdeconnect-cli", "jq"],
+  "poll": { "command": ["./devices"] },
+  "actions": [
+    { "id": "share", "label": "KDE Connect", "menu": "share", "to": "items", "files": true,
+      "command": ["./send"], "busy": "Sending to %1…" }
+  ]
+}
