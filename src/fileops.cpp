@@ -2241,6 +2241,47 @@ QString FileOps::createFolder(const QString &folder, const QString &name) {
     return {};
 }
 
+QVariantList FileOps::templates() const {
+    const QString location = QStandardPaths::writableLocation(QStandardPaths::TemplatesLocation);
+    return templatesIn(location);
+}
+
+QVariantList FileOps::templatesIn(const QString &folder) {
+    if (folder.isEmpty())
+        return {};
+    QDir dir(folder);
+    QVariantList result;
+    const QFileInfoList entries = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Readable,
+                                                     QDir::Name | QDir::DirsFirst);
+    for (const QFileInfo &entry : entries) {
+        if (entry.isSymLink() || (!entry.isFile() && !entry.isDir()))
+            continue;
+        result << QVariantMap{{"name", entry.fileName()}, {"path", entry.absoluteFilePath()}};
+    }
+    return result;
+}
+
+void FileOps::createFromTemplate(const QString &path, const QString &folder) {
+    const QString templatesFolder = QStandardPaths::writableLocation(QStandardPaths::TemplatesLocation);
+    const QFileInfo source(path);
+    const QFileInfo destination(folder);
+    const QString canonicalTemplates = QFileInfo(templatesFolder).canonicalFilePath();
+    // Templates are top-level entries, not arbitrary paths supplied by a
+    // menu delegate or symlinks that could lead outside the user's folder.
+    if (canonicalTemplates.isEmpty() || source.isSymLink()
+        || source.absolutePath() != QDir(templatesFolder).absolutePath()
+        || !source.exists() || (!source.isFile() && !source.isDir())
+        || source.canonicalPath() != canonicalTemplates) {
+        emit failed(tr("That template is no longer available."));
+        return;
+    }
+    if (!destination.isDir() || inTrash(folder)) {
+        emit failed(tr("Templates can't be created here."));
+        return;
+    }
+    transferOrQueue({source.absoluteFilePath()}, folder, Copy, false);
+}
+
 // Undo and redo.
 
 // Adds a change to the undos or redos, letting go of the oldest past the

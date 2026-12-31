@@ -179,6 +179,11 @@ public:
     Q_INVOKABLE QString suggestNewFolderName(const QString &folder) const;
     // Makes a folder named `name` in `folder`; empty string on success, or why not.
     Q_INVOKABLE QString createFolder(const QString &folder, const QString &name);
+    // Top-level entries in the user's XDG Templates directory, and a
+    // clipboard-independent copy of one into `folder`.
+    Q_INVOKABLE QVariantList templates() const;
+    static QVariantList templatesIn(const QString &folder);
+    Q_INVOKABLE void createFromTemplate(const QString &path, const QString &folder);
 
     // The apps that can open a file, from the desktop's MIME database:
     // {id, name, isDefault}, the default first. When `knownMime` is given,

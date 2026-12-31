@@ -61,6 +61,7 @@ FolioMenu {
     // as the menu opens rather than on every binding.
     property bool canBurn: false
     property var burnTargets: []
+    property var documentTemplates: []
     // Whether these are one's own files that can be made to run or not, and
     // whether they all run now, asked as the menu opens.
     property bool canRun: false
@@ -77,6 +78,7 @@ FolioMenu {
                    : (backend.details.path === target.path && backend.details.mime)
                      || target.mime || (forFolder ? "inode/directory" : "application/octet-stream")
         apps = canOpenWith ? fileOps.appsFor(target.path, targetMime) : []
+        documentTemplates = !forItem && forFiles && !trashView && folder.startsWith("/") ? fileOps.templates() : []
         forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
@@ -99,7 +101,8 @@ FolioMenu {
             if (entry && entry.subMenu)
                 entry.shown = entry.subMenu === shareMenu ? canShare
                             : entry.subMenu === burnMenu ? canBurn
-                            : entry.subMenu === openWithMenu ? canOpenWith : true
+                            : entry.subMenu === openWithMenu ? canOpenWith
+                            : entry.subMenu === templatesMenu ? documentTemplates.length > 0 : true
         }
         openAt(near, at)
     }
@@ -217,6 +220,20 @@ FolioMenu {
         text: qsTr("New Folder")
         keys: "Ctrl+Shift+N"
         onTriggered: fileMenu.newFolderRequested(fileMenu.folder)
+    }
+    FolioMenu {
+        id: templatesMenu
+        title: qsTr("New Document")
+        Instantiator {
+            model: fileMenu.documentTemplates
+            delegate: FolioMenuItem {
+                required property var modelData
+                text: modelData.name
+                onTriggered: fileOps.createFromTemplate(modelData.path, fileMenu.folder)
+            }
+            onObjectAdded: (index, object) => templatesMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => templatesMenu.removeItem(object)
+        }
     }
     // In the trash nothing an item gets below shows, so no line opens it.
     MenuLine { shown: fileMenu.forFiles && !(fileMenu.forItem && fileMenu.trashView) }
