@@ -6,6 +6,7 @@
   "%1 (too small)": "%1 (too small)",
   "%1 B": "%1 B",
   "%1 GB": "%1 GB",
+  "%1 Hz": "%1 Hz",
   "%1 KB": "%1 KB",
   "%1 MB": "%1 MB",
   "%1 TB": "%1 TB",
@@ -23,6 +24,7 @@
   "%1 is ejected and safe to remove.": "%1 is ejected and safe to remove.",
   "%1 is no longer there.": "%1 is no longer there.",
   "%1 isn't a folder.": "%1 isn't a folder.",
+  "%1 kHz": "%1 kHz",
   "%1 keeps at most %2 characters of a drive's name.": "%1 keeps at most %2 characters of a drive's name.",
   "%1 of %2": "%1 of %2",
   "%1 printed too much.": "%1 printed too much.",
@@ -69,6 +71,7 @@
   "Can't undo that: %1 already exists in %2.": "Can't undo that: %1 already exists in %2.",
   "Can't undo that: %1 isn't where it was left.": "Can't undo that: %1 isn't where it was left.",
   "Cancel": "Cancel",
+  "Channels": "Channels",
   "Check the server": "Check the server",
   "Choose": "Choose",
   "Clear Recents": "Clear Recents",
@@ -260,6 +263,7 @@
   "Merge": "Merge",
   "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.": "Merging adds what's in this folder to the one there. What has the same name inside is replaced, and the replaced items go to the trash.",
   "Modified": "Modified",
+  "Mono": "Mono",
   "Mount": "Mount",
   "Move %1 to %2": "Move %1 to %2",
   "Move %Ln items to %1": {
@@ -406,6 +410,7 @@
     "one": "Restoring %Ln item…",
     "other": "Restoring %Ln items…"
   },
+  "Sample rate": "Sample rate",
   "Save": "Save",
   "Scroll": "Scroll",
   "Search %1": "Search %1",
@@ -439,6 +444,7 @@
   "Sorted by kind": "Sorted by kind",
   "Sorted by name": "Sorted by name",
   "Split into two panes": "Split into two panes",
+  "Stereo": "Stereo",
   "Stop the work under way": "Stop the work under way",
   "Stopped after %L1 of %Ln items.": {
     "one": "Stopped after %L1 of %Ln item.",

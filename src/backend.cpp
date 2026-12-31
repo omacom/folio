@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "previewer.h"
+#include "subprocess.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -10,6 +11,9 @@
 #include <QThreadPool>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QPointer>
@@ -661,6 +665,31 @@ void Backend::setDescribing(bool describing) {
     emit describingChanged();
 }
 
+static QVariantMap readAudioDetails(const QString &path, const std::function<bool()> &stop) {
+    QProcess probe;
+    probe.setStandardInputFile(QProcess::nullDevice());
+    probe.setStandardErrorFile(QProcess::nullDevice());
+    // Limit the probe to local files and the first audio stream.
+    if (!Subprocess::run(probe, "ffprobe", {"-v", "error", "-protocol_whitelist", "file",
+                                           "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels",
+                                           "-of", "json", "-i", path}, 5000, stop))
+        return {};
+    const auto streams = QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value("streams");
+    if (!streams.isArray())
+        return {};
+    const auto stream = streams.toArray().at(0).toObject();
+    const auto rate = stream.value("sample_rate");
+    const int sampleRate = rate.isString() ? rate.toString().toInt() : rate.toInt();
+    const int channels = stream.value("channels").toInt();
+    QVariantMap audio;
+    if (sampleRate > 0)
+        audio.insert("sampleRate", sampleRate);
+    if (channels > 0)
+        audio.insert("channels", channels);
+    // An empty audio map records a successful probe with no audio fields.
+    return {{"audio", audio}};
+}
+
 void Backend::describe(const QVariantMap &item, bool inTrash) {
     const QString path = item.value("path").toString();
     const QString kind = item.value("kind").toString();
@@ -678,6 +707,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     const bool hasCachedText = cached && cached->value("archiveListed").toBool()
                                && !cached->value("text").toString().isEmpty();
     const QString cachedText = hasCachedText ? cached->value("text").toString() : QString();
+    const QVariant cachedAudio = cached ? cached->value("audio") : QVariant();
     // The same item again (its folder re-read) keeps what it shows until
     // the new reading is in, rather than flickering. A recently described
     // item shows its cached metadata immediately while refreshing quietly.
@@ -709,12 +739,16 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
     // up moving through files, so it happens off the UI thread.
     auto *watcher = new QFutureWatcher<QVariantMap>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, generation, details, path, mime, cacheKey, hasCachedText, cachedText]() mutable {
+            [this, watcher, generation, details, path, kind, mime, cacheKey, hasCachedText, cachedText, cachedAudio]() mutable {
         watcher->deleteLater();
         if (generation != *m_describing)
             return; // The selection moved on while this was read.
         details.insert(watcher->result());
         const bool isArchive = Previewer::listsArchive(details.value("mime", mime).toString());
+        const QString resolvedKind = details.value("kind", kind).toString();
+        const bool isMedia = !isArchive && (resolvedKind == "audio" || resolvedKind == "video");
+        if (isMedia && cachedAudio.isValid())
+            details.insert("audio", cachedAudio);
         if (isArchive && hasCachedText) {
             details.insert("text", cachedText);
             details.insert("archiveListed", true);
@@ -726,38 +760,41 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         setDescribing(false);
         if (changed)
             emit detailsChanged();
-        // An archive's names, by the type read from what it holds when its
-        // name gave none. bsdtar can take seconds, so listings take a
-        // thread of their own, and the rest of what's read never waits on one.
-        if (!isArchive || hasCachedText)
+        // Archive listings and audio probes use a separate worker so the
+        // rest of the details never wait on a subprocess.
+        const bool needsListing = isArchive && !hasCachedText;
+        const bool needsAudio = isMedia && !cachedAudio.isValid();
+        if (!needsListing && !needsAudio)
             return;
         static QThreadPool *const listing = [] {
             auto *pool = new QThreadPool;
             pool->setMaxThreadCount(1);
             return pool;
         }();
-        auto *names = new QFutureWatcher<QPair<QString, bool>>(this);
-        connect(names, &QFutureWatcherBase::finished, this, [this, names, generation, cacheKey] {
-            names->deleteLater();
+        auto *extra = new QFutureWatcher<QVariantMap>(this);
+        connect(extra, &QFutureWatcherBase::finished, this, [this, extra, generation, cacheKey] {
+            extra->deleteLater();
             if (generation != *m_describing)
                 return;
-            const auto [text, ok] = names->result();
-            m_details.insert("text", text);
-            if (ok)
-                m_details.insert("archiveListed", true);
-            else
-                m_details.remove("archiveListed");
+            const auto read = extra->result();
+            if (read.isEmpty())
+                return;
+            m_details.insert(read);
             if (!cacheKey.isEmpty())
                 m_detailsCache.insert(cacheKey, new QVariantMap(m_details));
             emit detailsChanged();
         });
-        names->setFuture(QtConcurrent::run(listing, [path, latest = m_describing, generation] {
+        extra->setFuture(QtConcurrent::run(listing, [path, isArchive, latest = m_describing, generation] {
             const auto cancelled = [&] { return *latest != generation; };
-            if (cancelled() || !QFileInfo(path).isFile())
-                return qMakePair(QString(), false);
+            const bool regularFile = !cancelled() && QFileInfo(path).isFile();
+            if (!isArchive)
+                return regularFile ? readAudioDetails(path, cancelled) : QVariantMap{};
             bool ok = false;
-            const QString text = Previewer::archiveNames(path, 500, &ok, cancelled);
-            return qMakePair(text, ok);
+            const QString text = regularFile ? Previewer::archiveNames(path, 500, &ok, cancelled) : QString();
+            QVariantMap read{{"text", text}};
+            if (ok)
+                read.insert("archiveListed", true);
+            return read;
         }));
     });
     // Stepping through files faster than they're read queues readings; the

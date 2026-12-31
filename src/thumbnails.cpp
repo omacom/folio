@@ -1,13 +1,13 @@
 #include "thumbnails.h"
 #include "foldermodel.h"
 #include "mounter.h"
+#include "subprocess.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QtEndian>
 #include <zlib.h>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -24,9 +24,7 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <atomic>
-#include <csignal>
 #include <type_traits>
-#include <unistd.h>
 
 namespace {
 
@@ -112,41 +110,6 @@ QStringList expandCommand(const QString &command, const QString &input, const QS
         arg = expanded;
     }
     return args;
-}
-
-// Runs a helper to its end, true when it ended well. It runs in a process
-// group of its own, so that past `patience` milliseconds — or as soon as
-// `stop` returns true because the tile scrolled away — what it started
-// (glycin and the office thumbnailer start their own) is stopped with it:
-// a broken or discarded file never hangs a worker.
-bool run(QProcess &process, const QString &program, const QStringList &args, int patience,
-         const std::function<bool()> &stop = {}) {
-    if (stop && stop())
-        return false;
-    process.setChildProcessModifier([] { ::setpgid(0, 0); });
-    process.start(program, args);
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (true) {
-        if (stop && stop()) {
-            if (process.processId() > 0)
-                ::kill(-pid_t(process.processId()), SIGKILL);
-            process.waitForFinished(1000);
-            return false;
-        }
-        const qint64 left = qint64(patience) - elapsed.elapsed();
-        if (left <= 0) {
-            if (process.processId() > 0)
-                ::kill(-pid_t(process.processId()), SIGKILL);
-            process.waitForFinished(1000);
-            return false;
-        }
-        if (process.waitForFinished(int(qMin<qint64>(50, left))))
-            break;
-        if (process.state() == QProcess::NotRunning)
-            return false;
-    }
-    return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 
 } // namespace
@@ -605,8 +568,8 @@ QImage Thumbnails::pdfPage(const QString &path, int pixels, int patience, const 
     process.setStandardInputFile(QProcess::nullDevice());
     process.setStandardOutputFile(QProcess::nullDevice());
     process.setStandardErrorFile(QProcess::nullDevice());
-    if (!run(process, "pdftoppm", {"-f", "1", "-l", "1", "-singlefile", "-png", "-scale-to",
-                                   QString::number(pixels), path, scratch.filePath("page")}, patience, stop))
+    if (!Subprocess::run(process, "pdftoppm", {"-f", "1", "-l", "1", "-singlefile", "-png", "-scale-to",
+                                               QString::number(pixels), path, scratch.filePath("page")}, patience, stop))
         return {};
     return QImage(scratch.filePath("page.png"));
 }
@@ -641,7 +604,7 @@ QImage Thumbnails::runThumbnailer(const QString &command, const QString &path, i
 
     QProcess process;
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    if (!run(process, program, args, m_patience, stop))
+    if (!Subprocess::run(process, program, args, m_patience, stop))
         return {};
     return QImage(output);
 }
