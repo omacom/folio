@@ -801,7 +801,7 @@ private slots:
                 QVERIFY(QDir().mkpath(sub));
             for (const char *exe : {"tool", "nvim"}) {
                 const QString p = bin + "/" + exe;
-                write(p, "#!/bin/sh\n");
+                write(p, "#!/bin/bash\nprintf '%s\\n' \"$#\" \"$@\" >> \"$FOLIO_TEST_ALL_APPS_DIR/opened\"\n");
                 QVERIFY(QFile::setPermissions(p, QFile::ReadOwner | QFile::ExeOwner));
             }
             write(home + "/.local/state/omarchy/defaults/editor", "nvim\n");
@@ -896,6 +896,12 @@ private slots:
 
         // For an unclaimed type with no default, every visible file handler stays.
         QCOMPARE(idsOf(ops.allApps(note, "application/octet-stream")), idsOf(base));
+
+        // A %F handler gets the entire selection in one call, in folder order.
+        const QString second = isolatedDir + "/second note.txt";
+        write(second, "another note\n");
+        ops.openWithPaths({note, second}, "files-many.desktop");
+        QTRY_COMPARE(contents(isolatedDir + "/opened"), ("2\n" + note + "\n" + second + "\n").toUtf8());
     }
 
     void fileOpsMakesFilesExecutable()

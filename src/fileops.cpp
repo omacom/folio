@@ -2699,25 +2699,32 @@ static GAppInfo *defaultAppInfo(const QString &mime) {
     return app;
 }
 
-// Launches desktop app `appId` with `path`; returns empty on success (or
+// Launches desktop app `appId` with `paths`; returns empty on success (or
 // `missing` if `appId` isn't found), or a sentence saying why launch failed.
-static QString launchDesktopApp(const QString &path, const QString &appId, const QString &missing = {}) {
+static QString launchDesktopApp(const QStringList &paths, const QString &appId, const QString &missing = {}) {
     GDesktopAppInfo *app = g_desktop_app_info_new(appId.toUtf8().constData());
     if (!app)
         return missing;
-    GList *files = g_list_append(nullptr, g_file_new_for_path(QFile::encodeName(path).constData()));
+    GList *files = nullptr;
+    for (const QString &path : paths)
+        files = g_list_prepend(files, g_file_new_for_path(QFile::encodeName(path).constData()));
+    files = g_list_reverse(files);
     GError *error = nullptr;
     QString problem;
-    if (!g_app_info_launch(G_APP_INFO(app), files, nullptr, &error))
+    if (!g_app_info_launch(G_APP_INFO(app), files, nullptr, &error)) {
+        const QString what = paths.size() == 1 ? QFileInfo(paths.first()).fileName()
+                                               : FileOps::tr("%Ln items", "", paths.size());
         problem = FileOps::tr("Couldn't open %1 with %2: %3")
-                      .arg(QFileInfo(path).fileName(), QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))),
+                      .arg(what, QString::fromUtf8(g_app_info_get_name(G_APP_INFO(app))),
                            QString::fromUtf8(error ? error->message : ""));
+    }
     if (error)
         g_error_free(error);
     g_list_free_full(files, g_object_unref);
     g_object_unref(app);
     if (problem.isEmpty())
-        FolderModel::recordRecentAsync(path);
+        for (const QString &path : paths)
+            FolderModel::recordRecentAsync(path);
     return problem;
 }
 
@@ -2757,7 +2764,7 @@ QString FileOps::openInDefaultApp(const QString &path) {
     const QString missing = tr("No app is set up to open %1.").arg(QFileInfo(path).fileName());
     if (id.isEmpty())
         return missing;
-    return launchDesktopApp(path, id, missing);
+    return launchDesktopApp({path}, id, missing);
 }
 
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
@@ -2851,11 +2858,19 @@ QVariantList FileOps::allApps(const QString &path, const QString &knownMime) con
 }
 
 void FileOps::openWith(const QString &path, const QString &appId) {
-    if (const QString problem = linkProblem(path); !problem.isEmpty()) {
-        emit failed(problem);
+    openWithPaths({path}, appId);
+}
+
+void FileOps::openWithPaths(const QStringList &paths, const QString &appId) {
+    if (paths.isEmpty())
         return;
+    for (const QString &path : paths) {
+        if (const QString problem = linkProblem(path); !problem.isEmpty()) {
+            emit failed(problem);
+            return;
+        }
     }
-    if (const QString problem = launchDesktopApp(path, appId); !problem.isEmpty())
+    if (const QString problem = launchDesktopApp(paths, appId); !problem.isEmpty())
         emit failed(problem);
 }
 

@@ -1625,7 +1625,7 @@ private slots:
                                 { id: "alpha", name: "Alpha" },
                                 { id: "viewer", name: "Viewer" }]
                     },
-                    openWith: (path, id) => opened.push([path, id])
+                    openWithPaths: (paths, id) => opened.push([paths, id])
                 }
             })()
         )");
@@ -1661,13 +1661,14 @@ private slots:
         };
         const QJSValue opened = ops.property("opened");
         const QJSValue queries = ops.property("queries");
-        const auto lastOpened = [&] {
+        const auto checkOpened = [&](const QStringList &paths, const QString &id) {
             const QJSValue call = opened.property(opened.property("length").toInt() - 1);
-            return QStringList{call.property(0).toString(), call.property(1).toString()};
+            QCOMPARE(call.property(0).toVariant().toStringList(), paths);
+            QCOMPARE(call.property(1).toString(), id);
         };
-        const auto findOpenButton = [&]() -> QQuickItem * {
+        const auto findText = [&](const QString &text) -> QQuickItem * {
             for (QQuickItem *item : dialog->findChildren<QQuickItem *>())
-                if (item->property("text").toString() == "Open")
+                if (item->property("text").toString() == text)
                     return item;
             return nullptr;
         };
@@ -1683,11 +1684,11 @@ private slots:
         QCOMPARE(queries.property(0).property(0).toString(), path);
         QCOMPARE(queries.property(0).property(1).toString(), QString("text/plain"));
         QCOMPARE(names(), QStringList({"Zebra", "Alpha", "Viewer"}));
-        QQuickItem *openButton = findOpenButton();
+        QQuickItem *openButton = findText("Open");
         QVERIFY(openButton);
         QVERIFY(openButton->isEnabled());
         QTest::keyClick(window, Qt::Key_Return);
-        QCOMPARE(lastOpened(), QStringList({path, "editor"}));
+        checkOpened({path}, "editor");
         QVERIFY(!dialog->isVisible());
         QVERIFY(dialog->property("path").toString().isEmpty());
 
@@ -1697,7 +1698,7 @@ private slots:
         type("view");
         QCOMPARE(names(), QStringList({"Viewer"}));
         QTest::keyClick(window, Qt::Key_Return);
-        QCOMPARE(lastOpened(), QStringList({path, "viewer"}));
+        checkOpened({path}, "viewer");
         QVERIFY(!dialog->isVisible());
 
         // Nothing matches: Open disables, Return does nothing, Escape closes,
@@ -1712,6 +1713,18 @@ private slots:
         QVERIFY(dialog->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!dialog->isVisible());
+
+        // Selecting multiple items shows the count and opens them all at once.
+        const QString second = dir.filePath("other.notes");
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, QStringList({path, second})),
+                                          Q_ARG(QVariant, QString("text/plain"))));
+        QCoreApplication::processEvents();
+        QCOMPARE(dialog->property("paths").toStringList(), QStringList({path, second}));
+        QVERIFY(findText("2 items"));
+        QTest::keyClick(window, Qt::Key_Return);
+        checkOpened({path, second}, "editor");
+        QVERIFY(!dialog->isVisible());
+        QVERIFY(dialog->property("paths").toStringList().isEmpty());
 
         // Tab moves the keyboard to the buttons, as in every dialog, rather
         // than picking the next app; Shift+Tab brings it back to the field.
@@ -1779,9 +1792,18 @@ private slots:
             undoName: "",
             canPaste: false, shiftHeld: () => false, canBurn: () => false,
             burnTargets: () => [], canSetExecutable: () => false, executable: () => false,
-            canExtract: () => false, openWith: () => {}, defaultAppName: () => "", open: () => {}
+            canExtract: () => false, defaultAppName: () => "", open: () => {},
+            openWithPaths(paths, id) { this.opened = [paths, id] }
         }))");
-        const QJSValue backend = engine.evaluate("({ path: '/home/x', details: {}, folder: { showHidden: false } })");
+        const QJSValue backend = engine.evaluate(R"(({
+            path: '/home/x', details: {},
+            folder: {
+                showHidden: false, selectedCount: 2,
+                selectedPaths: () => ['/home/x/a.txt', '/home/x/b.txt'],
+                indexOfPath(path) { return this.selectedPaths().indexOf(path) },
+                isSelected: row => row >= 0
+            }
+        }))");
         const QJSValue plugins = engine.evaluate("({ actionsFor: () => [] })");
         const QJSValue places = engine.evaluate("({ isPinned: () => false, hiddenFromHome: () => false })");
         engine.rootContext()->setContextProperty("fileOps", QVariant::fromValue(fileOps));
@@ -1798,7 +1820,7 @@ private slots:
                 FileMenu { id: menu }
                 Connections {
                     target: menu
-                    function onOpenWithRequested(path, mime) { asked = [path, mime] }
+                    function onOpenWithRequested(paths, mime) { asked = [paths, mime] }
                 }
                 function other(target) {
                     menu.show(target, target.path.replace(/\/[^\/]*$/, ''))
@@ -1809,13 +1831,12 @@ private slots:
                             found = { shown: entry.shown, items: [] }
                             for (let j = 0; j < entry.subMenu.count; ++j) {
                                 const sub = entry.subMenu.itemAt(j)
-                                if (sub && sub.shown)
+                                if (sub && sub.shown) {
                                     found.items.push(sub.text || "")
+                                    if (target.trigger && sub.text === target.trigger)
+                                        sub.triggered()
+                                }
                             }
-                            if (target.trigger)
-                                for (let j = 0; j < entry.subMenu.count; ++j)
-                                    if (entry.subMenu.itemAt(j).text === "Other Application…")
-                                        entry.subMenu.itemAt(j).triggered()
                         }
                     }
                     menu.close()
@@ -1828,7 +1849,7 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(root.get());
         QVERIFY(window);
         QVERIFY(QTest::qWaitForWindowExposed(window));
-        const auto other = [&](const QString &path, bool isDir, const QString &mime, bool trigger) {
+        const auto other = [&](const QString &path, bool isDir, const QString &mime, const QString &trigger = {}) {
             QVariant found;
             const QVariant target = QVariantMap{{"path", path}, {"name", QFileInfo(path).fileName()},
                                                 {"isDir", isDir}, {"mime", mime}, {"trigger", trigger}};
@@ -1837,26 +1858,35 @@ private slots:
         };
 
         // File with claiming apps: apps appear above the separator and Other Application….
-        const QVariantMap textFound = other("/home/x/notes.txt", false, "text/plain", false);
+        const QVariantMap textFound = other("/home/x/notes.txt", false, "text/plain");
         QVERIFY(textFound.value("shown").toBool());
         QCOMPARE(textFound.value("items").toStringList(),
                  QStringList({"Alpha (default)", "Beta", "", "Other Application…"}));
 
         // Folder with no claiming apps: separator stays hidden and Other Application… is offered.
-        const QVariantMap dirFound = other("/home/x/project", true, "inode/directory", false);
+        const QVariantMap dirFound = other("/home/x/project", true, "inode/directory");
         QVERIFY(dirFound.value("shown").toBool());
         QCOMPARE(dirFound.value("items").toStringList(), QStringList({"Other Application…"}));
 
         // Broken or looping symlink: Open With is hidden.
-        const QVariantMap linkFound = other("/home/x/broken.txt", false, "inode/symlink", false);
+        const QVariantMap linkFound = other("/home/x/broken.txt", false, "inode/symlink");
         QVERIFY(!linkFound.value("shown").toBool());
 
         // The folder's own type goes with it, so the dialog can ask for the
         // apps that claim one before the rest.
-        other("/home/x/project", true, "inode/directory", true);
+        other("/home/x/project", true, "inode/directory", "Other Application…");
         const QVariantList asked = root->property("asked").toList();
-        QCOMPARE(asked.value(0).toString(), QString("/home/x/project"));
+        QCOMPARE(asked.value(0).toStringList(), QStringList({"/home/x/project"}));
         QCOMPARE(asked.value(1).toString(), QString("inode/directory"));
+
+        // The second file stands for the same selection in both menu actions.
+        const QStringList selection{"/home/x/a.txt", "/home/x/b.txt"};
+        other(selection.last(), false, "text/plain", "Beta");
+        const QJSValue opened = fileOps.property("opened");
+        QCOMPARE(opened.property(0).toVariant().toStringList(), selection);
+        QCOMPARE(opened.property(1).toString(), QString("beta"));
+        other(selection.last(), false, "text/plain", "Other Application…");
+        QCOMPARE(root->property("asked").toList().value(0).toStringList(), selection);
     }
 
     void fileMenuFromKeyboardActsOnFullSelection()

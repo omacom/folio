@@ -106,7 +106,7 @@ FocusScope {
     function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
     function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
     // Other Application… in an item's Open With menu.
-    function openOpenWith(path, mime) { openDialog("OpenWithDialog.qml", d => d.open(path, mime)) }
+    function openOpenWith(paths, mime) { openDialog("OpenWithDialog.qml", d => d.open(paths, mime)) }
     // View and navigation shortcuts work from the path and search bars too,
     // standing aside only while a modal dialog or the shortcuts overlay is up.
     readonly property bool viewKeys: active && !modalOpen
@@ -482,7 +482,7 @@ FocusScope {
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
-        function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
+        function onOpenWithRequested(paths, mime) { pane.openOpenWith(paths, mime) }
     }
 
     ColumnLayout {

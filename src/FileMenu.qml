@@ -24,9 +24,9 @@ FolioMenu {
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
     signal pinRequested(string path)
-    // A file, and its type (empty when the menu didn't read one), to open
-    // in an app other than those that say they can.
-    signal openWithRequested(string path, string mime)
+    // Files (or folders), and the clicked item's type (empty when the menu
+    // didn't read one), to open in an app other than those that say they can.
+    signal openWithRequested(var paths, string mime)
     // A disk image, and the drive (from fileOps.burnTargets) to burn it to.
     signal burnRequested(string path, var drive)
     // In the trash the menu is about getting things back, or letting go.
@@ -143,7 +143,7 @@ FolioMenu {
             delegate: FolioMenuItem {
                 required property var modelData
                 text: modelData.isDefault ? qsTr("%1 (default)").arg(modelData.name) : modelData.name
-                onTriggered: fileOps.openWith(fileMenu.target.path, modelData.id)
+                onTriggered: fileOps.openWithPaths(fileMenu.paths, modelData.id)
             }
             onObjectAdded: (index, object) => openWithMenu.insertItem(index, object)
             onObjectRemoved: (index, object) => openWithMenu.removeItem(object)
@@ -153,7 +153,7 @@ FolioMenu {
         MenuLine { shown: fileMenu.apps.length > 0 }
         FolioMenuItem {
             text: qsTr("Other Application…")
-            onTriggered: fileMenu.openWithRequested(fileMenu.target.path, fileMenu.targetMime)
+            onTriggered: fileMenu.openWithRequested(fileMenu.paths, fileMenu.targetMime)
         }
     }
     FolioMenuItem {
