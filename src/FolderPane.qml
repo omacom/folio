@@ -261,6 +261,8 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
+    // With zoxide: the path bar empty, on the folders zoxide knows, to go to one.
+    Shortcut { sequence: "Ctrl+G"; enabled: pane.viewKeys && backend.zoxide.available; onActivated: pathBar.jump() }
     // Pins the selected folder, or the folder being shown when a file is
     // selected; pressed again, unpins it.
     Shortcut { sequence: "Ctrl+P"; enabled: pane.viewKeys && !pane.inView; onActivated: pane.togglePin(pane.current.isDir ? pane.current.path : backend.path) }

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 // The breadcrumb path from the left edge; its folders take dropped
@@ -10,7 +11,31 @@ Rectangle {
 
     // Ctrl+L: the path as text to edit. Enter goes there (or connects to a
     // server's address), Escape cancels, Tab completes a folder name.
+    // Words that aren't a path are looked up in zoxide, and the folders it
+    // knows for them are listed below, the best first (see Zoxide).
     property bool editing: false
+    // Opened to jump (Ctrl+G) rather than to edit the path.
+    property bool jumping: false
+    // The suggestion ⏎ goes to, which ↑ and ↓ move; -1 for none.
+    property int suggestion: 0
+    readonly property var suggestions: editing ? backend.zoxide.matches : []
+    readonly property bool suggesting: suggestions.length > 0
+    // Whether the suggestions answer what's typed now. Until they do, they
+    // are an earlier text's: ⏎ waits for the answer rather than go where
+    // they point, and Tab doesn't take one.
+    readonly property bool answered: !backend.zoxide.pending && backend.zoxide.text === pathField.text
+    property bool acceptWhenAnswered: false
+    // New suggestions start from the best one. A ⏎ that waited for them is
+    // answered once `suggestions` has followed them, which this same signal
+    // updates, maybe after this handler runs.
+    Connections {
+        target: backend.zoxide
+        function onMatchesChanged() {
+            bar.suggestion = 0
+            if (bar.acceptWhenAnswered && bar.answered)
+                Qt.callLater(bar.accept)
+        }
+    }
     // The right pane of a split has a close button (Ctrl+W).
     property bool closable: false
     // Hide back/forward when a narrow pane at large text scale needs the room
@@ -23,15 +48,56 @@ Rectangle {
         searchDelay.stop()
         if (backend.folder.query.length === 0 && backend.folder.narrow.length === 0)
             searchField.text = ""
+        jumping = false
         if (!editing) {
             pathField.text = backend.typedPath()
             editing = true
         }
         pathField.forceActiveFocus()
         pathField.selectAll()
+        suggest()
+    }
+    // An empty path to type into, with the folders zoxide knows best
+    // listed straight away: the path bar as a way to jump.
+    function jump() {
+        editPath()
+        jumping = true
+        pathField.clear()
+        suggest()
+    }
+    function suggest() {
+        suggestion = 0
+        acceptWhenAnswered = false
+        backend.suggest(pathField.text)
+    }
+    // ⏎: the suggestion picked, or what's typed when there's none.
+    function accept() {
+        if (!answered) {
+            acceptWhenAnswered = true
+            return
+        }
+        acceptWhenAnswered = false
+        if (suggesting && suggestion >= 0 && suggestion < suggestions.length)
+            takeSuggestion(suggestion)
+        else if (backend.goTyped(pathField.text))
+            stopEditing()
+    }
+    function stepSuggestion(delta) {
+        const count = suggestions.length
+        suggestion = (suggestion + delta + count) % count
+    }
+    // Goes where suggestion `index` points: a folder, or a file to select.
+    function takeSuggestion(index) {
+        if (index < 0 || index >= suggestions.length)
+            return
+        if (backend.goTyped(suggestions[index].path))
+            stopEditing()
     }
     function stopEditing() {
+        acceptWhenAnswered = false
         editing = false
+        jumping = false
+        backend.stopSuggesting()
         editDone()
     }
     // /: search this folder and every folder below it, as you type. The
@@ -130,15 +196,32 @@ Rectangle {
             Layout.fillWidth: true
             visible: bar.editing
             font.pixelSize: Math.round(14 * theme.textScale)
-            placeholderText: qsTr("A folder, or a server's address like sftp://host/")
-            onAccepted: {
-                if (backend.goTyped(text))
-                    bar.stopEditing()
-            }
+            placeholderText: bar.jumping ? qsTr("A folder you've been to, or a path")
+                                         : qsTr("A folder, or a server's address like sftp://host/")
+            onAccepted: bar.accept()
+            onTextEdited: bar.suggest()
             Keys.onEscapePressed: bar.stopEditing()
+            Keys.onDownPressed: (event) => {
+                event.accepted = bar.suggesting
+                if (bar.suggesting)
+                    bar.stepSuggestion(1)
+            }
+            Keys.onUpPressed: (event) => {
+                event.accepted = bar.suggesting
+                if (bar.suggesting)
+                    bar.stepSuggestion(-1)
+            }
+            // Tab takes the suggestion's path to go on typing from, which
+            // completes folder names as before.
             Keys.onTabPressed: {
-                text = backend.completePath(text)
+                if (bar.answered && bar.suggesting && bar.suggestion >= 0 && bar.suggestion < bar.suggestions.length) {
+                    const picked = bar.suggestions[bar.suggestion]
+                    text = picked.folder && !picked.typed.endsWith("/") ? picked.typed + "/" : picked.typed
+                } else {
+                    text = backend.completePath(text)
+                }
                 cursorPosition = text.length
+                bar.suggest()
             }
             onActiveFocusChanged: if (!activeFocus && bar.editing) bar.stopEditing()
         }
@@ -369,4 +452,86 @@ Rectangle {
     }
 
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
+
+    // The suggestions, under the path being typed. The keyboard stays in
+    // the field: ↑ and ↓ move through them, ⏎ goes, and a click goes too.
+    Popup {
+        id: suggestionList
+        objectName: "suggestionList"
+        x: pathField.parent.x + pathField.x
+        y: pathField.parent.y + pathField.y + pathField.height + 4
+        width: pathField.width
+        // As tall as its rows, up to the window's bottom edge; past that,
+        // they scroll. The window's height is read so it follows a resize.
+        readonly property real room: {
+            const windowHeight = bar.Window.height
+            return windowHeight - bar.mapToItem(null, 0, y).y - 12
+        }
+        height: Math.min(implicitHeight, Math.max(room, Math.round(60 * theme.textScale)))
+        visible: bar.suggesting
+        focus: false
+        closePolicy: Popup.NoAutoClose
+        enter: null
+        exit: null
+        padding: 4
+        background: Rectangle {
+            color: theme.background
+            border.width: 1
+            border.color: Qt.alpha(theme.foreground, 0.16)
+            radius: Math.min(6, theme.radius)
+        }
+        contentItem: ListView {
+            id: suggestionView
+            objectName: "suggestionView"
+            implicitHeight: contentHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: bar.suggestions
+            currentIndex: bar.suggestion
+            // ↑ and ↓ keep the row picked in view.
+            onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+            onCountChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+            ScrollIndicator.vertical: ScrollIndicator { }
+            delegate: Rectangle {
+                id: row
+                required property var modelData
+                required property int index
+                readonly property bool picked: index === bar.suggestion
+                objectName: "suggestion"
+                width: suggestionView.width
+                height: Math.round(44 * theme.textScale)
+                radius: Math.min(4, theme.radius)
+                color: picked ? Qt.alpha(theme.accent, 0.18) : "transparent"
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    FolioText {
+                        width: parent.width
+                        text: row.modelData.name
+                        color: row.picked ? theme.brightForeground : theme.foreground
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                    FolioText {
+                        width: parent.width
+                        text: row.modelData.typed
+                        color: theme.secondaryForeground
+                        size: 12
+                        elide: Text.ElideMiddle
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: bar.suggestion = row.index
+                    onClicked: bar.takeSuggestion(row.index)
+                }
+            }
+        }
+    }
 }

@@ -300,6 +300,40 @@ inline void write(const QString &path, const QByteArray &data)
     file.write(data);
 }
 
+// A zoxide in `folder` that writes each run's arguments, one run a line, to
+// `folder`/runs and answers a query with `folders`, one a line, as zoxide
+// lists them: all of them, or with `filter` those holding the words, in
+// order, as zoxide matches them; after `delay` seconds. Folio runs it until
+// the guard goes, then no zoxide again.
+[[nodiscard]] inline auto stubZoxide(const QString &folder, const QStringList &folders, bool filter = false,
+                                     const QByteArray &delay = "0")
+{
+    const QString runs = folder + "/runs";
+    QByteArray known;
+    for (const QString &f : folders)
+        known += f.toUtf8() + "\n";
+    write(folder + "/known", known);
+    const QByteArray answer = filter
+        ? "while [ \"$1\" != -- ]; do shift; done; shift\npattern=''\n"
+          "for w in \"$@\"; do pattern=\"$pattern.*$w\"; done\n"
+          "grep -i -- \"${pattern:-.}\" '" + folder.toUtf8() + "/known'\n"
+        : "cat '" + folder.toUtf8() + "/known'\n";
+    write(folder + "/zoxide", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + runs.toUtf8()
+                                  + "'\n[ \"$1\" = query ] || exit 0\nsleep " + delay + "\n" + answer);
+    QFile::setPermissions(folder + "/zoxide", QFile::permissions(folder + "/zoxide") | QFile::ExeOwner);
+    Zoxide::setProgram(folder + "/zoxide");
+    return qScopeGuard([] { Zoxide::setProgram({}); });
+}
+
+// The runs a stubZoxide in `folder` was asked for, oldest first.
+inline QStringList zoxideRuns(const QString &folder)
+{
+    QFile file(folder + "/runs");
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+}
+
 inline void closeAndFlush(QQuickWindow *window)
 {
     if (!window)
@@ -719,6 +753,9 @@ protected slots:
         QCoreApplication::setOrganizationDomain(QStringLiteral("folio-tests.local"));
         // No test ever reaches the real udisks, which would change real disks.
         fakeDisks({});
+        // Nor the real zoxide database, which every folder gone to would
+        // add to; a test that wants zoxide sets a stub of its own.
+        Zoxide::setProgram({});
         Backend::setSettingsFile(settings.filePath("folio.conf"));
         // Nor the desktop's notifications: what would be shown is kept.
         Notifications::setSender([this](const Notifications::Note &note) {
