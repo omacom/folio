@@ -10,6 +10,7 @@
 
 #include "backend.h"
 #include "fileops.h"
+#include "foldermodel.h"
 #include "foreignparent.h"
 
 static void initQmlCache() {
@@ -18,7 +19,7 @@ static void initQmlCache() {
 
 QString Windows::startPath(const QString &arg, QString *select) {
     if (arg.isEmpty())
-        return QDir::homePath();
+        return FolderModel::recentPath();
     const QUrl url(arg);
     const QString path = url.isLocalFile() ? url.toLocalFile() : QFileInfo(arg).absoluteFilePath();
     const QFileInfo info(path);
@@ -29,7 +30,7 @@ QString Windows::startPath(const QString &arg, QString *select) {
             *select = info.fileName();
         return info.absolutePath();
     }
-    return QDir::homePath();
+    return FolderModel::recentPath();
 }
 
 Windows::Windows(QQmlEngine *engine, Plugins *plugins, Places *places, QObject *parent)
