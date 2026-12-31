@@ -157,6 +157,106 @@ bool fits(const QStringList &under, const QStringList &types, const QString &pat
     });
 }
 
+// Whether the folder at `path` is one of `under` or inside one of them,
+// matching any real folder when `under` is empty.
+bool underAny(const QStringList &under, const QString &path) {
+    if (!path.startsWith('/'))
+        return false;
+    const QString clean = QDir::cleanPath(path);
+    return under.isEmpty() || std::any_of(under.begin(), under.end(), [&](const QString &folder) {
+        const QString root = QDir::cleanPath(Plugins::expand(folder));
+        return clean == root || clean.startsWith(root == "/" ? QStringLiteral("/") : root + '/');
+    });
+}
+
+// Runs a plugin's command with `timeout` milliseconds (or none when negative),
+// ending its process group early once `stopped` returns true.
+Plugins::Run runProcess(const Plugins::Manifest &plugin, const QStringList &command,
+                        const QProcessEnvironment &environment, int timeout,
+                        const std::function<bool()> &stopped) {
+    Plugins::Run run;
+    if (stopped && stopped())
+        return run;
+    QProcess process;
+    if (!prepare(process, plugin, command, environment))
+        return run;
+    // A group of its own, so ending it ends everything it started too.
+    process.setChildProcessModifier([] { ::setpgid(0, 0); });
+    process.start();
+    if (!process.waitForStarted(5000)) {
+        complain(plugin.id, process.program() + " couldn't be started: " + process.errorString());
+        return run;
+    }
+    run.started = true;
+    const qint64 group = process.processId();
+
+    // Standard error goes to Folio's, a line at a time, marked with the
+    // plugin's id; its last line can say why an action failed. A line
+    // is cut short at maxErrorLine bytes and the rest of it dropped, so one
+    // that never ends can't fill memory.
+    QByteArray line;
+    auto flush = [&] {
+        const QString said = QString::fromUtf8(line).trimmed();
+        line.clear();
+        if (!said.isEmpty()) {
+            complain(plugin.id, said);
+            run.lastError = said;
+        }
+    };
+    auto readErrors = [&](bool all) {
+        // Each piece but the last ends a line; the last is the start of one.
+        const QList<QByteArray> pieces = process.readAllStandardError().split('\n');
+        for (qsizetype i = 0; i < pieces.size(); ++i) {
+            line += pieces[i].left(std::max<qsizetype>(0, Plugins::maxErrorLine - line.size()));
+            if (i + 1 < pieces.size())
+                flush();
+        }
+        if (all)
+            flush();
+    };
+
+    // Output is taken as it comes, a pipe's worth at a time, in an event
+    // loop of this thread's own: waiting for the process to finish would
+    // read everything a flood prints before the limit could be checked.
+    QEventLoop loop;
+    auto end = [&] {
+        if (group > 0)
+            ::kill(-pid_t(group), SIGKILL);
+    };
+    // Past the limit, what's left is read and dropped.
+    auto readOut = [&] {
+        run.out += process.readAllStandardOutput().left(std::max<qsizetype>(0, Plugins::maxOutput + 1 - run.out.size()));
+        run.tooLong = run.out.size() > Plugins::maxOutput;
+    };
+    QObject::connect(&process, &QProcess::readyReadStandardOutput, &loop, [&] {
+        readOut();
+        if (run.tooLong)
+            end();
+    });
+    QObject::connect(&process, &QProcess::readyReadStandardError, &loop, [&] { readErrors(false); });
+    QObject::connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
+    QElapsedTimer clock;
+    clock.start();
+    QTimer check;
+    QObject::connect(&check, &QTimer::timeout, &loop, [&] {
+        run.timedOut = run.timedOut || (timeout >= 0 && clock.elapsed() > timeout);
+        if (run.timedOut || (stopped && stopped()))
+            end();
+    });
+    check.start(50);
+    if (stopped && stopped())
+        end();
+    if (process.state() != QProcess::NotRunning)
+        loop.exec();
+    // Whatever it left running in the background goes with it.
+    end();
+    readOut();
+    readErrors(true);
+    if (!run.timedOut && !run.tooLong)
+        run.code = process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+    return run;
+}
+
 // Where a details command's answer is kept: a file changed since gets
 // asked about again.
 QString detailsKey(const QString &plugin, const QString &path, const QDateTime &modified) {
@@ -329,6 +429,16 @@ std::optional<Plugins::Manifest> Plugins::parseManifest(const QByteArray &json, 
         m.detailsUnder = *under;
         m.detailsTypes = *types;
     }
+
+    if (root.contains("location")) {
+        const QJsonObject location = root.value("location").toObject();
+        const auto command = commandOf(location.value("command"));
+        const auto under = stringList(location.value("under"));
+        if (!command || !under)
+            return fail("\"location\" has no command");
+        m.location = *command;
+        m.locationUnder = *under;
+    }
     return m;
 }
 
@@ -414,89 +524,37 @@ std::optional<Plugins::Output> Plugins::parseOutput(const QByteArray &json) {
     return output;
 }
 
+QJsonValue Plugins::parseLocation(const QByteArray &out) {
+    const QByteArray trimmed = out.trimmed();
+    if (trimmed.isEmpty())
+        return QJsonValue(QJsonValue::Undefined);
+    if (trimmed.startsWith('[')) {
+        QJsonParseError parse;
+        const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &parse);
+        if (parse.error == QJsonParseError::NoError && doc.isArray()) {
+            const QJsonArray parts = doc.array();
+            if (parts.isEmpty() || !parts.first().isString())
+                return QJsonValue(QJsonValue::Undefined);
+            return parts;
+        }
+    }
+    if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.size() >= 2) {
+        QJsonParseError parse;
+        const QJsonDocument doc = QJsonDocument::fromJson('[' + trimmed + ']', &parse);
+        if (parse.error == QJsonParseError::NoError && doc.isArray() && doc.array().size() == 1
+            && doc.array().first().isString()) {
+            const QString line = doc.array().first().toString().section('\n', 0, 0).trimmed();
+            return line.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(line);
+        }
+    }
+    const QString line = QString::fromUtf8(trimmed).section('\n', 0, 0).trimmed();
+    return line.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(line);
+}
+
 Plugins::Run Plugins::execute(const Manifest &plugin, const QStringList &command, const QProcessEnvironment &environment,
                               int timeout, const std::atomic<bool> *stop) {
-    Run run;
-    if (stop && *stop)
-        return run;
-    QProcess process;
-    if (!prepare(process, plugin, command, environment))
-        return run;
-    // A group of its own, so ending it ends everything it started too.
-    process.setChildProcessModifier([] { ::setpgid(0, 0); });
-    process.start();
-    if (!process.waitForStarted(5000)) {
-        complain(plugin.id, process.program() + " couldn't be started: " + process.errorString());
-        return run;
-    }
-    run.started = true;
-    const qint64 group = process.processId();
-
-    // Standard error goes to Folio's, a line at a time, marked with the
-    // plugin's id; its last line can say why an action failed. A line
-    // is cut short at maxErrorLine bytes and the rest of it dropped, so one
-    // that never ends can't fill memory.
-    QByteArray line;
-    auto flush = [&] {
-        const QString said = QString::fromUtf8(line).trimmed();
-        line.clear();
-        if (!said.isEmpty()) {
-            complain(plugin.id, said);
-            run.lastError = said;
-        }
-    };
-    auto readErrors = [&](bool all) {
-        // Each piece but the last ends a line; the last is the start of one.
-        const QList<QByteArray> pieces = process.readAllStandardError().split('\n');
-        for (qsizetype i = 0; i < pieces.size(); ++i) {
-            line += pieces[i].left(std::max<qsizetype>(0, maxErrorLine - line.size()));
-            if (i + 1 < pieces.size())
-                flush();
-        }
-        if (all)
-            flush();
-    };
-
-    // Output is taken as it comes, a pipe's worth at a time, in an event
-    // loop of this thread's own: waiting for the process to finish would
-    // read everything a flood prints before the limit could be checked.
-    QEventLoop loop;
-    auto end = [&] {
-        if (group > 0)
-            ::kill(-pid_t(group), SIGKILL);
-    };
-    // Past the limit, what's left is read and dropped.
-    auto readOut = [&] {
-        run.out += process.readAllStandardOutput().left(std::max<qsizetype>(0, maxOutput + 1 - run.out.size()));
-        run.tooLong = run.out.size() > maxOutput;
-    };
-    QObject::connect(&process, &QProcess::readyReadStandardOutput, &loop, [&] {
-        readOut();
-        if (run.tooLong)
-            end();
-    });
-    QObject::connect(&process, &QProcess::readyReadStandardError, &loop, [&] { readErrors(false); });
-    QObject::connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
-    QElapsedTimer clock;
-    clock.start();
-    QTimer check;
-    QObject::connect(&check, &QTimer::timeout, &loop, [&] {
-        run.timedOut = run.timedOut || (timeout >= 0 && clock.elapsed() > timeout);
-        if (run.timedOut || (stop && *stop))
-            end();
-    });
-    check.start(50);
-    if (stop && *stop)
-        end();
-    if (process.state() != QProcess::NotRunning)
-        loop.exec();
-    // Whatever it left running in the background goes with it.
-    end();
-    readOut();
-    readErrors(true);
-    if (!run.timedOut && !run.tooLong)
-        run.code = process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
-    return run;
+    return runProcess(plugin, command, environment, timeout,
+                      stop ? std::function<bool()>([stop] { return stop->load(); }) : std::function<bool()>());
 }
 
 QString Plugins::text(const Manifest &plugin, const QJsonValue &value) {
@@ -541,8 +599,10 @@ std::pair<QString, QString> Plugins::split(const QString &itemPath) {
 }
 
 void Plugins::refresh() {
-    // F5 asks again about files too, for whatever changed without them.
+    // F5 asks again about files and folders too, for whatever changed without them.
     forgetDetails({});
+    for (const auto &generation : std::as_const(m_locationGeneration))
+        ++*generation;
     reload(true);
 }
 
@@ -576,13 +636,24 @@ void Plugins::apply(const QList<Manifest> &manifests) {
         before.insert(m.id, m);
     m_manifests = manifests;
 
-    // Plugins that went away, or whose details command or scope changed,
-    // drop their cached rows and in-flight waiters before detailsChanged().
+    bool locationReload = m_pollAll;
+    // Plugins that went away, or whose details or location command or scope
+    // changed, drop their cached rows and in-flight waiters before notifying.
     for (auto it = before.cbegin(); it != before.cend(); ++it) {
         const Manifest *now = manifest(it.key());
         if (!now || now->dir != it->dir || now->details != it->details || now->detailsUnder != it->detailsUnder
             || now->detailsTypes != it->detailsTypes)
             forgetDetails(it.key());
+        if (!now || now->dir != it->dir || now->location != it->location || now->locationUnder != it->locationUnder) {
+            if (!it->location.isEmpty() || (now && !now->location.isEmpty())) {
+                ++*locationGeneration(it.key());
+                locationReload = true;
+            }
+        }
+    }
+    for (const Manifest &m : std::as_const(m_manifests)) {
+        if (!before.contains(m.id) && !m.location.isEmpty())
+            locationReload = true;
     }
 
     qDeleteAll(m_timers);
@@ -605,8 +676,9 @@ void Plugins::apply(const QList<Manifest> &manifests) {
             poll(id);
     m_pollAll = false;
     rebuild();
-    // Read anew, the plugins' details commands and catalogs may be others.
+    // Read anew, the plugins' details and location commands and catalogs may be others.
     emit detailsChanged();
+    emit locationsChanged(locationReload, {});
 }
 
 const Plugins::Manifest *Plugins::manifest(const QString &plugin) const {
@@ -658,12 +730,18 @@ void Plugins::poll(const QString &plugin) {
             m_failing.insert(plugin);
             m_outputs.remove(plugin);
         }
-        // What a plugin says about a file can change with its state while
-        // the file doesn't (Dropbox finishing a sync), so a poll saying
+        // What a plugin says about a file or folder can change with its state
+        // while the file doesn't (Dropbox finishing a sync), so a poll saying
         // something new has it asked again.
-        if (m_outputs.value(plugin).printed != before && !now->details.isEmpty()) {
-            forgetDetails(plugin);
-            emit detailsChanged();
+        if (m_outputs.value(plugin).printed != before) {
+            if (!now->details.isEmpty()) {
+                forgetDetails(plugin);
+                emit detailsChanged();
+            }
+            if (!now->location.isEmpty()) {
+                ++*locationGeneration(plugin);
+                emit locationsChanged(true, plugin);
+            }
         }
         rebuild();
     });
@@ -896,6 +974,78 @@ std::shared_ptr<std::atomic<quint64>> Plugins::detailsGeneration(const QString &
     return token;
 }
 
+std::shared_ptr<std::atomic<quint64>> Plugins::locationGeneration(const QString &plugin) {
+    auto &token = m_locationGeneration[plugin];
+    if (!token)
+        token = std::make_shared<std::atomic<quint64>>(0);
+    return token;
+}
+
+QString Plugins::formatLocation(const QHash<QString, QJsonValue> &answers) const {
+    QStringList parts;
+    for (const Manifest &m : m_manifests) {
+        const auto it = answers.constFind(m.id);
+        if (it == answers.cend() || it->isUndefined() || it->isNull())
+            continue;
+        const QString shown = text(m, *it).replace('\r', ' ').replace('\n', ' ').trimmed();
+        if (!shown.isEmpty())
+            parts << shown;
+    }
+    return parts.join(QStringLiteral(" · "));
+}
+
+QStringList Plugins::locate(const QString &path, const std::function<bool()> &wanted,
+                            const std::function<void(const QString &plugin, const QJsonValue &value)> &done,
+                            const QString &onlyPlugin) {
+    if (!path.startsWith('/'))
+        return {};
+    const QString clean = QDir::cleanPath(path);
+    struct LocationRun {
+        Run run;
+        QJsonValue value;
+    };
+    QStringList asked;
+    for (const Manifest &m : std::as_const(m_manifests)) {
+        if ((!onlyPlugin.isEmpty() && m.id != onlyPlugin) || m.location.isEmpty() || !underAny(m.locationUnder, clean))
+            continue;
+        asked << m.id;
+        const auto generationToken = locationGeneration(m.id);
+        const quint64 generation = generationToken->load();
+        auto *watcher = new QFutureWatcher<std::optional<LocationRun>>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this,
+                [this, watcher, id = m.id, wanted, done, generationToken, generation] {
+            watcher->deleteLater();
+            if (generation != generationToken->load() || (wanted && !wanted()))
+                return;
+            const auto result = watcher->result();
+            if (!result)
+                return;
+            if (result->run.ok()) {
+                m_failingLocation.remove(id);
+            } else if (!m_failingLocation.contains(id)) {
+                complain(id, "its location command " + whyNot(result->run));
+                m_failingLocation.insert(id);
+            }
+            if (done)
+                done(id, result->value);
+        });
+        watcher->setFuture(QtConcurrent::run(
+            &m_pool, [plugin = m, command = m.location + QStringList{clean}, environment = environment(m), wanted,
+                      generationToken, generation, stop = m_stop]() -> std::optional<LocationRun> {
+                const auto cancelled = [&] {
+                    return *stop || generationToken->load() != generation || (wanted && !wanted());
+                };
+                if (cancelled())
+                    return {};
+                const Run run = runProcess(plugin, command, environment, locationTimeout, cancelled);
+                if (cancelled())
+                    return {};
+                return LocationRun{run, run.ok() ? parseLocation(run.out) : QJsonValue(QJsonValue::Undefined)};
+            }));
+    }
+    return asked;
+}
+
 void Plugins::ask(const Manifest &plugin, const QString &path, const QString &key) {
     const auto generationToken = detailsGeneration(plugin.id);
     const quint64 generation = generationToken->load();
@@ -1009,6 +1159,10 @@ void Plugins::act(const Manifest &plugin, const QString &key, const QString &lab
             done(watcher->result());
             // Whatever it changed shows at once.
             poll(plugin.id);
+            if (const Manifest *now = manifest(plugin.id); now && now->poll.isEmpty() && !now->location.isEmpty()) {
+                ++*locationGeneration(plugin.id);
+                emit locationsChanged(true, plugin.id);
+            }
             next(key);
         });
         // Work that was asked for takes as long as it takes.

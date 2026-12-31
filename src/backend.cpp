@@ -377,6 +377,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     syncFoldersFirst(ff, this);
     if (s_working == this)
         moveWorkingDirectory();
+    askLocation(false);
     emit pathChanged();
     emit placeChanged();
     return true;
@@ -480,6 +481,14 @@ void Backend::setPlugins(Plugins *plugins) {
     // A view's title and a mount's name come from the plugins.
     connect(plugins, &Plugins::changed, this, &Backend::placeChanged);
     connect(plugins, &Plugins::detailsChanged, this, [this] { showPluginRows(askPlugins()); });
+    connect(plugins, &Plugins::locationsChanged, this, [this](bool reload, const QString &plugin) {
+        if (reload)
+            askLocation(true, plugin);
+        else
+            showLocation();
+    });
+    if (!path().isEmpty())
+        askLocation(false);
 }
 
 void Backend::openItem(const QString &path) {
@@ -895,11 +904,58 @@ bool Backend::askPlugins() {
         });
 }
 
+void Backend::showLocation() {
+    const QString status = m_plugins && !m_locationValues.isEmpty()
+                               ? m_plugins->formatLocation(m_locationValues)
+                               : QString();
+    if (status == m_locationStatus)
+        return;
+    m_locationStatus = status;
+    emit locationStatusChanged();
+}
+
+void Backend::askLocation(bool keep, const QString &onlyPlugin) {
+    const QString folder = path();
+    if (!m_plugins || !folder.startsWith('/') || FileOps::inTrash(folder)) {
+        if (onlyPlugin.isEmpty())
+            ++*m_locating;
+        m_locationValues.clear();
+        showLocation();
+        return;
+    }
+    const quint64 generation = onlyPlugin.isEmpty() ? ++*m_locating : m_locating->load();
+    if (!keep && onlyPlugin.isEmpty()) {
+        m_locationValues.clear();
+        showLocation();
+    }
+    QPointer<Backend> self(this);
+    const QStringList asked = m_plugins->locate(
+        folder, [latest = m_locating, generation] { return *latest == generation; },
+        [self, generation](const QString &plugin, const QJsonValue &value) {
+            if (!self || *self->m_locating != generation)
+                return;
+            if (value.isUndefined() || value.isNull())
+                self->m_locationValues.remove(plugin);
+            else
+                self->m_locationValues.insert(plugin, value);
+            self->showLocation();
+        },
+        onlyPlugin);
+    if (keep) {
+        if (onlyPlugin.isEmpty())
+            m_locationValues.removeIf([&](const auto &it) { return !asked.contains(it.key()); });
+        else if (asked.isEmpty())
+            m_locationValues.remove(onlyPlugin);
+        showLocation();
+    }
+}
+
 Backend::~Backend() {
     liveBackends().removeOne(this);
     // Cancel any queued details reads, archive listings, or plugin details
-    // commands before they start work for a window that is going away.
+    // and location commands before they start work for a window that is going away.
     ++*m_describing;
+    ++*m_locating;
     if (s_working == this)
         s_working = nullptr;
     // The preview follows this window; it closes with it.

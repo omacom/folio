@@ -1,7 +1,7 @@
 # Writing a Folio plugin
 
 A plugin adds something Folio doesn't know about on its own: a section in the
-sidebar, a status on one of its rows, entries in the right-click menu, rows
+sidebar, a status on one of its rows, a short status in the path bar, entries in the right-click menu, rows
 in the details column, or a view in the main pane. Tailscale, Dropbox, LocalSend and Transcode come with
 Folio as plugins, and they use nothing that isn't described here, so a plugin
 you write sits on equal footing with them.
@@ -233,6 +233,7 @@ Unknown keys are ignored, so a manifest written for a later Folio still loads.
 | `view` | A view of all the plugin's items in the main pane (see [The view](#the-view)). |
 | `actions` | Entries in the right-click menu, in the menu itself or under Share (see [Actions](#actions)). |
 | `details` | Rows in the details column about a file (see [Details](#details)). |
+| `location` | A short status in the path bar for the folder being viewed (see [Location](#location)). |
 
 ## Running commands
 
@@ -252,7 +253,8 @@ Every command runs in the plugin's folder, with no input, and with:
 
 Each command starts in a process group of its own, and when it finishes or
 Folio ends it, the whole group goes, so nothing it started lingers. What it prints on
-standard output must be one JSON object (for a details command, an array),
+standard output must be one JSON object (for a details command, an array; for a
+location command, one short line of text or a JSON text value),
 at most 1 MB. What it prints on standard error goes to Folio's own standard
 error (the journal), each line marked with the plugin's id and cut short at
 1000 bytes; a failing action's last line there is also its error message.
@@ -261,8 +263,8 @@ How long a command may take depends on what it's for:
 
 - A **poll** has 10 seconds. One that takes longer is killed and counts as
   failed.
-- A **details** command has 2 seconds, since the details column waits for it.
-  One that takes longer is killed and shows nothing.
+- A **details** or **location** command has 2 seconds, since the UI waits for
+  it. One that takes longer is killed and shows nothing.
 - An **action** or an item's **run** command is work you asked for
   (sending a big file takes as long as it takes), so it has no time limit.
   While it runs, the status bar shows its `busy` text (for a run command,
@@ -495,6 +497,40 @@ error, once each time the plugin goes from working to failing. Moving on to
 another item before a command's turn comes means it isn't run at all; an
 answer that comes after the selection has moved on is kept, but not shown.
 
+## Location
+
+```json
+"location": { "command": ["./here"], "under": ["~/Projects/"] }
+```
+
+Shows a short status in the path bar for the folder currently viewed, across
+the columns, list and grid views. When a pane shows a real folder (not Trash,
+Recents or a plugin's view) that's one of `under` or inside one of them
+(`under` is optional, and `~` works), Folio runs `command` with the folder's
+path as the last argument.
+
+The command prints one short line of plain text, or a JSON string or
+`[template, values...]` array translated through the plugin's catalog like
+other [text](#text):
+
+```json
+["%1 · %2 changed", "main", 2]
+```
+
+Printing nothing (or `[]` / `""`) is fine when there's nothing to say. The
+status shows quietly at the right end of the path bar before the back and
+forward buttons, elides when narrow, and hides while editing the path or
+searching. When several plugins answer for the same folder, their statuses
+are joined with ` · ` in plugin id order.
+
+Folio runs the command again when the folder changes, after F5, once the
+plugin's poll prints something new, or after one of its actions finishes when
+it has no poll. Switching language re-translates the shown status without
+running the command again. The command runs in the background and has 2
+seconds; navigating away cancels it and drops any stale reply. One that fails
+or takes longer shows nothing, and Folio writes why to its standard error once
+each time the plugin goes from working to failing.
+
 ## Icons
 
 An `icon` is either the name of one of Folio's glyphs:
@@ -527,7 +563,7 @@ come with Folio have one.
 Folio says nothing in the window about a plugin that fails; a broken plugin
 only goes missing. It writes the reason to its standard error, so run
 `folio` from a terminal, or read the journal, to see a manifest it couldn't
-read, a missing program from `requires`, a poll or details command that
+read, a missing program from `requires`, a poll, details or location command that
 failed or timed out, or output that wasn't JSON.
 
 ## The plugins that come with Folio
