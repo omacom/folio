@@ -1410,13 +1410,18 @@ private slots:
         const QString folio = QCoreApplication::applicationDirPath() + "/folio";
         QVERIFY2(QFileInfo::exists(folio), qPrintable("missing binary: " + folio));
 
-        auto run = [&](const QStringList &args, bool headless = false) {
+        auto run = [&](const QStringList &args, bool headless = false, const QString &display = {}) {
             QProcess proc;
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             if (headless) {
                 env.remove("DISPLAY");
                 env.remove("WAYLAND_DISPLAY");
+                env.remove("WAYLAND_SOCKET");
+                env.remove("XDG_SESSION_TYPE");
+                env.remove("XDG_RUNTIME_DIR");
                 env.remove("QT_QPA_PLATFORM");
+                if (!display.isEmpty())
+                    env.insert(display, "unused");
             } else {
                 env.insert("QT_QPA_PLATFORM", "offscreen");
             }
@@ -1441,6 +1446,26 @@ private slots:
             QVERIFY2(r.out.contains("usage: folio"), r.out.constData());
             QVERIFY2(r.out.contains("--help"), r.out.constData());
             QVERIFY2(r.err.isEmpty(), r.err.constData());
+        }
+
+        for (const auto &args : {QStringList{}, QStringList{"--unknown-flag"},
+                                 QStringList{"-platform", "Wayland;XCB", "--version"},
+                                 QStringList{"-platform", "wayland;xcb", "chooser"}}) {
+            const auto r = run(args, true);
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY(r.out.isEmpty());
+            QVERIFY2(r.err.contains("no display"), r.err.constData());
+            QVERIFY2(r.err.contains("usage: folio"), r.err.constData());
+        }
+
+        // A display for the other backend cannot satisfy an explicit platform.
+        for (const auto &platform : {QString("xcb"), QString("wayland")}) {
+            const auto r = run({"-platform", platform, "--unknown-flag"}, true,
+                               platform == "xcb" ? "WAYLAND_DISPLAY" : "DISPLAY");
+            QVERIFY(r.finished);
+            QCOMPARE(r.code, 1);
+            QVERIFY2(r.err.contains("no display"), r.err.constData());
         }
 
         // Qt's own flags (like `-platform offscreen`) are stripped by QGuiApplication

@@ -78,6 +78,8 @@ static bool isQtPass2Valued(const char *name) {
 struct PreQtArgs {
     int helpExit = -1;
     bool chooser = false;
+    bool displaySpecified = false;
+    QByteArray platform = qgetenv("QT_QPA_PLATFORM");
     std::vector<char *> chooserArgv;
 };
 
@@ -105,6 +107,8 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
             if (std::strncmp(name, "platformtheme=", 14) == 0)
                 continue;
             if (qstrcmp(name, "platform") == 0 || qstrcmp(name, "platformpluginpath") == 0) {
+                if (qstrcmp(name, "platform") == 0 && i + 1 < argc)
+                    result.platform = argv[i + 1];
                 result.chooserArgv.push_back(argv[i]);
                 if (i + 1 < argc)
                     result.chooserArgv.push_back(argv[++i]);
@@ -115,13 +119,16 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         result.chooserArgv.push_back(argv[i]);
     }
 
-    // Pass 2 locates the subcommand and checks for pre-`--` `-h`/`--help`.
+    // XCB also accepts -display after Folio's end-of-options marker.
+    bool endOfOptions = false;
     bool hasSubcommand = false;
     bool isPreview = false;
     for (size_t i = 1; i < pass2.size(); ++i) {
         if (qstrcmp(pass2[i], "--") == 0)
-            break;
+            endOfOptions = true;
         if (const char *name = flagName(pass2[i])) {
+            if (qstrcmp(name, "display") == 0 && i + 1 < pass2.size() && *pass2[i + 1])
+                result.displaySpecified = true;
             if (isQtPass2Valued(name)) {
                 ++i;
                 continue;
@@ -131,6 +138,8 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
                 || std::strncmp(name, "qmljsdebugger=", 14) == 0)
                 continue;
         }
+        if (endOfOptions)
+            continue;
         if (!hasSubcommand) {
             hasSubcommand = true;
             isPreview = qstrcmp(pass2[i], "preview") == 0;
@@ -149,6 +158,32 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
     }
     return result;
+}
+
+static bool missingDisplay(const PreQtArgs &args) {
+    // Qt chooses from the session unless a platform or fallback list was specified.
+    const bool waylandDisplay = !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY");
+    bool xcb = args.platform.isEmpty();
+    bool wayland = args.platform.isEmpty() && (waylandDisplay || qgetenv("XDG_SESSION_TYPE") == "wayland");
+    for (const auto &plugin : args.platform.split(';')) {
+        const auto name = plugin.split(':').first().toLower();
+        if (name == "xcb")
+            xcb = true;
+        else if (name.startsWith("wayland"))
+            wayland = true;
+        else if (!name.isEmpty())
+            return false; // e.g. offscreen
+    }
+
+    if (xcb && (args.displaySpecified || !qEnvironmentVariableIsEmpty("DISPLAY")))
+        return false;
+    if (!wayland)
+        return true;
+    if (waylandDisplay || !qEnvironmentVariableIsEmpty("WAYLAND_SOCKET"))
+        return false;
+
+    // Without WAYLAND_DISPLAY, libwayland tries the default socket.
+    return !QFileInfo::exists(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/wayland-0");
 }
 
 static void setUp(QGuiApplication &app) {
@@ -305,6 +340,11 @@ int main(int argc, char *argv[]) {
     PreQtArgs preQt = parsePreQtArgs(argc, argv);
     if (preQt.helpExit >= 0)
         return preQt.helpExit;
+    if (missingDisplay(preQt)) {
+        fprintf(stderr, "folio: no display available\n");
+        printUsage(stderr);
+        return 1;
+    }
 
     // Folio sets its own style, fonts and colors; the session's platform theme
     // (qtengine on Omarchy) would only add KF6 libraries and a portal read.
