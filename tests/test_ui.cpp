@@ -8306,6 +8306,260 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void continuousRenamingAcrossViews()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString listDir = home.filePath("list");
+        const QString treeDir = home.filePath("tree");
+        const QString colDir = home.filePath("columns");
+        const QString gridDir = home.filePath("grid");
+        QVERIFY(QDir().mkpath(listDir + "/b.dir"));
+        QVERIFY(QDir().mkpath(treeDir + "/old"));
+        QVERIFY(QDir().mkpath(colDir));
+        QVERIFY(QDir().mkpath(gridDir));
+        write(listDir + "/a.txt", "a");
+        write(listDir + "/c.txt", "c");
+        write(treeDir + "/old/child.txt", "child");
+        write(treeDir + "/tail.txt", "tail");
+        write(colDir + "/c1.txt", "1");
+        write(colDir + "/c2.txt", "2");
+        write(colDir + "/c3.txt", "3");
+        for (int i = 0; i < 6; ++i)
+            write(gridDir + QString("/g%1.txt").arg(i), QByteArray::number(i));
+
+        FolioWindowFixture f(home.path(), listDir, QStringLiteral("list"), QSize(1000, 640), 3);
+        QVERIFY(f.ready);
+        f.backend->setFoldersFirst(false);
+        QTRY_COMPARE(f.backend->folder()->get(0).value("name").toString(), QStringLiteral("a.txt"));
+        QCOMPARE(f.backend->folder()->get(1).value("name").toString(), QStringLiteral("b.dir"));
+        QCOMPARE(f.backend->folder()->get(2).value("name").toString(), QStringLiteral("c.txt"));
+
+        const auto renameDialog = [&]() -> QQuickItem * {
+            return findVisibleItem(f.pane, [](QQuickItem *it) {
+                return it->metaObject()->indexOfProperty("problem") >= 0
+                       && it->metaObject()->indexOfProperty("creating") >= 0;
+            });
+        };
+        const auto field = [&]() -> QQuickItem * {
+            return f.window->activeFocusItem();
+        };
+
+        // 1. List view: F2 -> rename changes sort order -> Down confirms and immediately
+        //    opens rename on the pre-sort next item (directory: full name selected),
+        //    then advances to file (stem selected), Up steps back, Down at end closes.
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{listDir + "/a.txt"});
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QVERIFY(renameDialog());
+        QVERIFY(field());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("a.txt"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("a"));
+
+        typeText(f.window, QStringLiteral("z_moved"));
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("z_moved.txt"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(!QFile::exists(listDir + "/a.txt"));
+        QVERIFY(QFile::exists(listDir + "/z_moved.txt"));
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("b.dir"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("b.dir"));
+        // After the folder reloads with the new alphabetical order, selection must
+        // stay on b.dir rather than jumping back to z_moved.txt.
+        QTRY_VERIFY(f.backend->folder()->indexOf(QStringLiteral("z_moved.txt")) >= 0);
+        QCOMPARE(f.backend->folder()->get(2).value("name").toString(), QStringLiteral("z_moved.txt"));
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList{listDir + "/b.dir"});
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("b.dir"));
+
+        typeText(f.window, QStringLiteral("b_renamed.dir"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(!QFileInfo::exists(listDir + "/b.dir"));
+        QVERIFY(QFileInfo(listDir + "/b_renamed.dir").isDir());
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("c.txt"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("c"));
+        QTRY_VERIFY(f.backend->folder()->indexOf(QStringLiteral("b_renamed.dir")) >= 0);
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList{listDir + "/c.txt"});
+
+        // Up confirms unchanged c.txt without error and moves back to b_renamed.dir,
+        // and Up again reaches index 0's live renamed path (z_moved.txt).
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("b_renamed.dir"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("b_renamed.dir"));
+        QCOMPARE(f.backend->folder()->selectedPaths(), QStringList{listDir + "/b_renamed.dir"});
+
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("z_moved.txt"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("z_moved"));
+        typeText(f.window, QStringLiteral("z_final"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(!QFile::exists(listDir + "/z_moved.txt"));
+        QVERIFY(QFile::exists(listDir + "/z_final.txt"));
+        QTRY_VERIFY(f.backend->folder()->indexOf(QStringLiteral("z_final.txt")) >= 0);
+        QCOMPARE(f.backend->folder()->get(2).value("name").toString(), QStringLiteral("z_final.txt"));
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("b_renamed.dir"));
+
+        // Stepping Down through the original last item (c.txt) confirms and closes
+        // without revisiting z_final.txt even though it re-sorted to the bottom.
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("c.txt"));
+        typeText(f.window, QStringLiteral("c_final"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(!QFile::exists(listDir + "/c.txt"));
+        QVERIFY(QFile::exists(listDir + "/c_final.txt"));
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        // 2. Validation/clash error: typing an existing name and pressing Down stays open
+        //    on the current item with a non-empty problem and does not advance.
+        QTRY_VERIFY(f.backend->folder()->indexOf(QStringLiteral("c_final.txt")) >= 0);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{listDir + "/c_final.txt"});
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QQuickItem *dlg = renameDialog();
+        QVERIFY(dlg);
+        typeText(f.window, QStringLiteral("z_final"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(f.pane->property("asking").toBool());
+        QVERIFY(!dlg->property("problem").toString().isEmpty());
+        QCOMPARE(dlg->property("item").toMap().value("path").toString(), listDir + "/c_final.txt");
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("z_final.txt"));
+        QVERIFY(QFile::exists(listDir + "/c_final.txt"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        // New Folder mode must not intercept arrow keys.
+        QTest::keyClick(f.window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QVERIFY(renameDialog()->property("creating").toBool());
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(f.pane->property("asking").toBool());
+        QVERIFY(renameDialog()->property("creating").toBool());
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        // 2b. List view with an expanded folder: renaming old/ -> new/ with Down
+        //     remaps descendant paths in the session so renaming child.txt succeeds.
+        f.backend->navigate(treeDir);
+        QTRY_COMPARE(f.backend->path(), treeDir);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        QCOMPARE(f.backend->folder()->get(0).value("name").toString(), QStringLiteral("old"));
+        f.backend->folder()->setExpanded(0, true);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QCOMPARE(f.backend->folder()->get(1).value("path").toString(), treeDir + "/old/child.txt");
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{treeDir + "/old"});
+
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("old"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("old"));
+
+        typeText(f.window, QStringLiteral("new"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(!QFileInfo::exists(treeDir + "/old"));
+        QVERIFY(QFileInfo(treeDir + "/new").isDir());
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(renameDialog()->property("item").toMap().value("path").toString(), treeDir + "/new/child.txt");
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("child.txt"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("child"));
+
+        typeText(f.window, QStringLiteral("child_renamed"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QVERIFY(!QFile::exists(treeDir + "/new/child.txt"));
+        QVERIFY(QFile::exists(treeDir + "/new/child_renamed.txt"));
+
+        // 3. Columns view: F2 -> rename -> Down advances -> Escape cancels only current edit.
+        f.window->setProperty("viewMode", QStringLiteral("columns"));
+        f.backend->navigate(colDir);
+        QTRY_COMPARE(f.backend->path(), colDir);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{colDir + "/c1.txt"});
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("c1.txt"));
+        typeText(f.window, QStringLiteral("c1_done"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(!QFile::exists(colDir + "/c1.txt"));
+        QVERIFY(QFile::exists(colDir + "/c1_done.txt"));
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("c2.txt"));
+        QCOMPARE(field()->property("selectedText").toString(), QStringLiteral("c2"));
+        typeText(f.window, QStringLiteral("c2_cancelled"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+        QVERIFY(QFile::exists(colDir + "/c1_done.txt"));
+        QVERIFY(QFile::exists(colDir + "/c2.txt"));
+        QVERIFY(!QFile::exists(colDir + "/c2_cancelled.txt"));
+
+        // 4. Grid view: Right / Down / Left / Up advance according to grid layout,
+        //    and modified arrows (e.g. Shift+Right) stay in the text field.
+        f.window->setProperty("viewMode", QStringLiteral("grid"));
+        f.backend->navigate(gridDir);
+        QTRY_COMPARE(f.backend->path(), gridDir);
+        QTRY_COMPARE(f.backend->folder()->count(), 6);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{gridDir + "/g0.txt"});
+        QQuickItem *gridView = nullptr;
+        QTRY_VERIFY((gridView = findVisibleItem(f.pane, [](QQuickItem *it) {
+            return it->inherits("QQuickGridView");
+        })) != nullptr);
+        const int cols = gridView->property("columns").toInt();
+        QVERIFY2(cols >= 2 && cols < 6, qPrintable(QString("expected 2..5 columns, got %1").arg(cols)));
+
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("g0.txt"));
+        // Shift+Right must not step to the next tile.
+        QTest::keyClick(f.window, Qt::Key_Right, Qt::ShiftModifier);
+        QVERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(renameDialog()->property("item").toMap().value("path").toString(), gridDir + "/g0.txt");
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        typeText(f.window, QStringLiteral("g0_r"));
+        QTest::keyClick(f.window, Qt::Key_Right);
+        QVERIFY(QFile::exists(gridDir + "/g0_r.txt"));
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("g1.txt"));
+
+        typeText(f.window, QStringLiteral("g1_r"));
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QVERIFY(QFile::exists(gridDir + "/g1_r.txt"));
+        const QString belowG1 = QStringLiteral("g%1.txt").arg(1 + cols);
+        QCOMPARE(field()->property("text").toString(), belowG1);
+
+        typeText(f.window, QStringLiteral("g_below_r"));
+        QTest::keyClick(f.window, Qt::Key_Left);
+        QVERIFY(QFile::exists(gridDir + "/g_below_r.txt"));
+        const QString belowG0 = QStringLiteral("g%1.txt").arg(cols);
+        QCOMPARE(field()->property("text").toString(), belowG0);
+
+        QTest::keyClick(f.window, Qt::Key_Up);
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("g0_r.txt"));
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+
+        // Grid RTL: Left steps forward to row 1, Right steps back to row 0.
+        QTRY_VERIFY(f.backend->folder()->indexOf(QStringLiteral("g0_r.txt")) >= 0);
+        QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        QTRY_COMPARE(gridView->property("effectiveLayoutDirection").toInt(), int(Qt::RightToLeft));
+        QTest::keyClick(f.window, Qt::Key_F2);
+        QTRY_VERIFY(f.pane->property("asking").toBool());
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("g0_r.txt"));
+        QTest::keyClick(f.window, Qt::Key_Left);
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("g1_r.txt"));
+        QTest::keyClick(f.window, Qt::Key_Right);
+        QCOMPARE(field()->property("text").toString(), QStringLiteral("g0_r.txt"));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_VERIFY(!f.pane->property("asking").toBool());
+    }
 };
 
 QTEST_MAIN(UiTests)

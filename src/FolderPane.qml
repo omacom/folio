@@ -95,7 +95,75 @@ FocusScope {
         dialogLoader.source = qml
         init(dialogLoader.item)
     }
-    function openRename(target) { openDialog("RenameDialog.qml", d => d.open(target)) }
+    // Snapshot of the folder's visible order for the active rename session:
+    // stepping follows the starting order even after re-sorts, and remaps
+    // paths (and expanded descendants) in place as items are renamed.
+    property var renameSession: null
+    function stepRenameSession(key) {
+        const session = pane.renameSession
+        if (!session)
+            return null
+        let delta = 0
+        if (viewMode === "grid") {
+            const cols = view.item ? Math.max(1, view.item.columns) : 1
+            const ahead = view.item && view.item.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1
+            if (key === Qt.Key_Left)
+                delta = -ahead
+            else if (key === Qt.Key_Right)
+                delta = ahead
+            else if (key === Qt.Key_Up)
+                delta = -cols
+            else if (key === Qt.Key_Down)
+                delta = cols
+        } else {
+            if (key === Qt.Key_Up)
+                delta = -1
+            else if (key === Qt.Key_Down)
+                delta = 1
+        }
+        if (delta === 0)
+            return null
+        const nextIndex = session.index + delta
+        if (nextIndex < 0 || nextIndex >= session.items.length)
+            return null
+        session.index = nextIndex
+        const next = session.items[nextIndex]
+        selectRenameTarget(next)
+        return { path: next.path, isDir: next.isDir }
+    }
+    function selectRenameTarget(target) {
+        backend.takeSelection()
+        const row = backend.folder.indexOfPath(target.path)
+        if (view.item && row >= 0)
+            view.item.select(row, false)
+        pane.lastPath = target.path
+        pane.cursorLetGo = false
+    }
+    function openRename(target) {
+        openDialog("RenameDialog.qml", d => {
+            const startRow = target && target.path ? backend.folder.indexOfPath(target.path) : -1
+            if (startRow >= 0) {
+                const items = []
+                const count = backend.folder.count
+                for (let i = 0; i < count; ++i) {
+                    const entry = backend.folder.get(i)
+                    items.push({ path: entry.path, isDir: !!entry.isDir })
+                }
+                pane.renameSession = { items: items, index: startRow }
+                d.stepHandler = {
+                    horizontal: pane.viewMode === "grid",
+                    next: key => pane.stepRenameSession(key),
+                    close: () => { pane.renameSession = null }
+                }
+                const first = items[startRow]
+                d.open({ path: first.path, isDir: first.isDir })
+            } else {
+                pane.renameSession = null
+                d.stepHandler = null
+                d.open(target)
+            }
+        })
+    }
     function openNewFolder(folder) {
         if (!folder.startsWith("/")) {
             backend.showMessage(qsTr("Folders can't be made here."))
@@ -311,8 +379,11 @@ FocusScope {
     Connections {
         target: backend
         function onPathChanged() {
+            pane.renameSession = null
             if (dialogLoader.item && dialogLoader.item.creating)
                 dialogLoader.item.close()
+            else if (dialogLoader.item && dialogLoader.item.stepHandler)
+                dialogLoader.item.stepHandler = null
         }
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
@@ -360,7 +431,20 @@ FocusScope {
         target: fileOps
         // A pinned folder's pin, or a folder hidden from Home, follows it
         // through a rename, and through undoing and redoing one.
-        function onRenamed(from, to) { places.renamed(from, to) }
+        function onRenamed(from, to) {
+            places.renamed(from, to)
+            const session = pane.renameSession
+            if (!session || from === to)
+                return
+            const prefix = from + "/"
+            for (let i = 0; i < session.items.length; ++i) {
+                const entry = session.items[i]
+                if (entry.path === from)
+                    entry.path = to
+                else if (entry.path.startsWith(prefix))
+                    entry.path = to + entry.path.slice(from.length)
+            }
+        }
         function onDone(folder, name) {
             // Done inside a folder opened in place (the list's tree): its
             // item is found by its whole path, now or once the folder's
@@ -462,7 +546,8 @@ FocusScope {
             // Remembered here too: put on the row it was already on, the
             // cursor doesn't signal a move, and an item from the folder
             // before would stay remembered.
-            pane.lastPath = backend.folder.get(view.item.currentIndex).path || ""
+            if (!pane.renameSession || row >= 0)
+                pane.lastPath = backend.folder.get(view.item.currentIndex).path || ""
         }
     }
 
