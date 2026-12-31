@@ -720,6 +720,18 @@ private slots:
         QCOMPARE(Mounter::folderFor("sftp://me@studio:2222/"), Mounter::root() + "/sftp:host=studio,port=2222,user=me");
     }
 
+    void bareServerLandsAtItsTopWhenItNamesNoHome()
+    {
+        QTemporaryDir home;
+        QTemporaryDir server;
+        QVERIFY(QDir().mkpath(server.path() + QDir::homePath()));
+        Mounter::known()["sftp://nas.invalid/"] = server.path();
+        const auto forget = qScopeGuard([] { Mounter::known().remove("sftp://nas.invalid/"); });
+        Backend backend(home.path());
+        QVERIFY(backend.goTyped("sftp://nas.invalid/"));
+        QTRY_COMPARE(backend.path(), server.path());
+    }
+
     void mountsAreFoundWhereGvfsPutsThem()
     {
         // GVfs names an SFTP mount by the URL's parts, in key order.

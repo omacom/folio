@@ -522,10 +522,8 @@ void Backend::mount(const QString &url, const QString &name, bool verified) {
 }
 
 void Backend::arrive(const QString &folder) {
-    // A bare server lands in the matching home folder when the other
-    // machine has one, which among one person's machines it usually does.
-    const QString remoteHome = folder + QDir::homePath();
-    const QFileInfo target(m_mountBare && QFileInfo(remoteHome).isDir() ? remoteHome : folder);
+    const QString remoteHome = m_mountBare ? Mounter::homeFor(folder) : QString();
+    const QFileInfo target(!remoteHome.isEmpty() && QFileInfo(remoteHome).isDir() ? remoteHome : folder);
     // An address can name a file, which opens its folder with it selected.
     if (target.isDir() || (!target.exists() && !target.isSymLink()))
         navigate(target.filePath());
