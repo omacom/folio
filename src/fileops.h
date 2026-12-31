@@ -159,8 +159,9 @@ public:
     Q_INVOKABLE static bool inTrash(const QString &path);
     // Where a trashed item came from, or empty if its note is missing.
     static QString originalPath(const QString &trashedPath);
-    // When it was trashed, from its note.
+    // When it was trashed, from its note (or a known trash folder's note).
     static QDateTime deletedAt(const QString &trashedPath);
+    static QDateTime deletedAt(const QString &trashDir, const QString &name);
     // Puts items back where they came from (recreating the folder if it's
     // gone, and never overwriting what's there now).
     Q_INVOKABLE void restore(const QStringList &paths);
