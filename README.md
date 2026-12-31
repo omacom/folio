@@ -31,6 +31,7 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Ctrl+P | Pin the folder |
 | Ctrl+N, Ctrl+Alt+N | New window, split |
 | Tab, Shift+Tab | Sidebar, panes and details |
+| Drag the sidebar's line, double-click it | Size the sidebar, reset it |
 | ? | Every other shortcut |
 
 ## Open and save dialogs
