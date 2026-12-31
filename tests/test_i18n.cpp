@@ -231,6 +231,28 @@ private slots:
         QCOMPARE(translator.translate("Main", "%Ln items", nullptr, 25), QString("%Ln элементов"));
     }
 
+    void translatorMarksRightToLeftTextsThatStartWithAName()
+    {
+        QTemporaryDir dir;
+        write(dir.path() + "/language", "he\n");
+        write(dir.path() + "/he.json", R"json({"%1 (copy)%2": "%1 (עותק)%2", "Open": "פתיחה", "Kept": "%1 GB",
+            "Marked": "\u200f%1 פריטים", "Literal": "<Folio> פתיחה",
+            "%Ln items": {"one": "פריט %Ln", "other": "%Ln פריטים"}})json");
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.translate("Main", "%1 (copy)%2"), QString("\u200f%1 (עותק)%2"));
+        // A copy's name is made from one, and stays free of the mark.
+        QCoreApplication::installTranslator(&translator);
+        const QString name = FileOps::freeName(dir.path(), "he.json");
+        QCoreApplication::removeTranslator(&translator);
+        QCOMPARE(name, QString("he (עותק).json"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("פתיחה"));
+        QCOMPARE(translator.translate("Main", "Kept"), QString("%1 GB"));
+        QCOMPARE(translator.translate("Main", "Marked"), QString("\u200f%1 פריטים"));
+        QCOMPARE(translator.translate("Main", "Literal"), QString("\u200f<Folio> פתיחה"));
+        QCOMPARE(translator.translate("Main", "%Ln items", nullptr, 1), QString("פריט %Ln"));
+        QCOMPARE(translator.translate("Main", "%Ln items", nullptr, 5), QString("\u200f%Ln פריטים"));
+    }
+
     void translatorCountsEnglishFormsTheEnglishWay()
     {
         // A string no catalog has translated yet falls back to English, and

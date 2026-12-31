@@ -857,7 +857,7 @@ QString Plugins::perform(const QString &plugin, const QString &action, const QSt
     } else if (fixed) {
         const QString targetName = text(*m, fixed->name);
         environment.insert("FOLIO_TARGET", fixed->id);
-        environment.insert("FOLIO_TARGET_NAME", targetName);
+        environment.insert("FOLIO_TARGET_NAME", Translator::unmarked(targetName));
         name = targetName;
     }
     act(*m, plugin + "/" + action, text(*m, picked->label), picked->command + paths, environment, picked->detach, done);

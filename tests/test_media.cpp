@@ -3373,7 +3373,7 @@ private slots:
         const QString faOne = faLocale.toString(1), faTwo = faLocale.toString(2);
         const QString faW = faLocale.toString(320), faH = faLocale.toString(240);
         QVERIFY2(faW != QStringLiteral("320"), qPrintable(faW));
-        QTRY_VERIFY(allTexts(previewWin).contains(QStringLiteral("%1 از %2").arg(faOne, faTwo)));
+        QTRY_VERIFY(allTexts(previewWin).contains(QStringLiteral("\u200f%1 از %2").arg(faOne, faTwo)));
         QTRY_VERIFY(allTexts(paneWin).contains(QStringLiteral("%1 × %2").arg(faW, faH)));
 
         switchLanguage("en");

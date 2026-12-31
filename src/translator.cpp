@@ -71,7 +71,29 @@ QLocale dateLocale(const QLocale &fallback) {
     return locale.language() == QLocale::C ? fallback : locale;
 }
 
+// Qt lays a text out by its first letter, so a right-to-left translation that
+// starts with a name or a Latin word would run left to right. A leading
+// right-to-left mark sets its direction.
+QString marked(const QString &text) {
+    static const QRegularExpression rightToLeft("[\\p{Hebrew}\\p{Arabic}]");
+    static const QRegularExpression startsOtherwise("^[^%\\p{L}\\x{200f}]*[%\\p{Latin}]");
+    return text.contains(rightToLeft) && text.contains(startsOtherwise) ? QChar(0x200f) + text : text;
+}
+
+QJsonValue marked(const QJsonValue &value) {
+    if (value.isString())
+        return marked(value.toString());
+    QJsonObject forms = value.toObject();
+    for (auto it = forms.begin(); it != forms.end(); ++it)
+        it.value() = marked(it.value().toString());
+    return forms;
+}
+
 } // namespace
+
+QString Translator::unmarked(const QString &text) {
+    return text.startsWith(QChar(0x200f)) ? text.mid(1) : text;
+}
 
 // CLDR cardinal plural categories for whole counts, for Omarchy's languages
 // (the same rules as Omarchy's shell/Commons/Plural.js).
@@ -173,7 +195,7 @@ QHash<QString, QPair<QString, QJsonValue>> Translator::catalog(const QString &di
         const QJsonObject object = QJsonDocument::fromJson(catalog.readAll()).object();
         for (auto it = object.begin(); it != object.end(); ++it)
             if ((it.value().isString() && !it.value().toString().isEmpty()) || it.value().isObject())
-                strings.insert(it.key(), {code, it.value()});
+                strings.insert(it.key(), {code, marked(it.value())});
     }
     return strings;
 }

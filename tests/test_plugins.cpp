@@ -1332,6 +1332,7 @@ private slots:
              "targets": [{"id": "jpg-low", "name": "JPG (Low)"}, {"id": "png-high", "name": "PNG (High)"}]}]})json",
                     {{"run", "#!/bin/sh\nprintf '%s|' \"$FOLIO_TARGET\" \"$FOLIO_TARGET_NAME\" \"$@\" > ran\n"
                              "echo '{\"notice\": \"Exported.\"}'\n"},
+                     {"i18n/ur.json", R"json({"JPG (Low)": "JPG (کم)"})json"},
                      {"i18n/da.json", R"json({"Export": "Eksportér", "Exporting to %1…": "Eksporterer til %1…",
                                               "JPG (Low)": "JPG (Lav)", "PNG (High)": "PNG (Høj)", "Exported.": "Eksporteret."})json"}});
 
@@ -1365,6 +1366,16 @@ private slots:
         QFile ran(folder.filePath("convert/ran"));
         QVERIFY(ran.open(QIODevice::ReadOnly));
         QCOMPARE(QString::fromUtf8(ran.readAll()), "jpg-low|JPG (Lav)|" + photo + "|");
+
+        // Only the displayed name gets the direction mark.
+        QSignalSpy changed(&plugins, &Plugins::detailsChanged);
+        plugins.setLanguage("ur");
+        QVERIFY(changed.wait(5000));
+        result.reset();
+        QCOMPARE(plugins.perform("convert", "export", {photo}, "jpg-low",
+                                 [&](const Plugins::Result &r) { result = r; }), QString("Exporting to \u200fJPG (کم)…"));
+        QTRY_VERIFY(result);
+        QCOMPARE(QString::fromUtf8(contents(ran.fileName())), "jpg-low|JPG (کم)|" + photo + "|");
 
         // Unknown or missing target for a static-target action finishes cleanly without running.
         result.reset();
