@@ -4,7 +4,8 @@ import QtQuick.Controls
 // The folder as a list, and a tree, as in the Finder: name, size and date
 // (the date, then the size, step aside in a narrow window), and an arrow on
 // each folder that opens it in place, its items listed under it a level
-// in. No headings: the sort menu and S sort it.
+// in. Sorted by date, it is headed in groups, as Windows does: Today,
+// Yesterday, Earlier this week, Last week and on to A long time ago.
 FileListView {
     id: list
 
@@ -22,14 +23,16 @@ FileListView {
     // Rows grow with the pane's size step, as the grid's tiles do: their
     // height and picture, not the name and details.
     property real zoom: 1
-    readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
+    rowHeight: Math.round(32 * zoom * theme.textScale)
     // The rows reflow, so bring the cursor's row back into view.
     onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
     Keys.onPressed: (event) => selecting.handleKey(event)
 
-    Band { view: list; rowHeight: list.rowHeight }
+    // Sorted by date, headed in groups (FileListView); the band takes the
+    // rows where they are drawn, between the headings.
+    Band { view: list; rectOf: list.bandRect; rangeFor: list.bandRange }
 
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item
