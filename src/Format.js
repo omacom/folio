@@ -164,3 +164,15 @@ function keys(text) {
 function homeless(path, home) {
     return home && path && path.startsWith(home + "/") ? "~" + path.slice(home.length) : (path || "")
 }
+
+// Size and place a corner mark fully inside `box`, sitting in the
+// lower-right with `inset` from the edges. If the box is too small
+// for `preferred`, the mark shrinks rather than hanging off.
+function cornerMark(box, preferred, inset) {
+    const gap = Math.max(1, inset)
+    const size = Math.min(preferred, Math.max(0, Math.min(box.width, box.height) - 2 * gap))
+    const padX = Math.max(0, Math.min(gap, box.width - size))
+    const padY = Math.max(0, Math.min(gap, box.height - size))
+    return Qt.rect(box.x + box.width - size - padX, box.y + box.height - size - padY, size, size)
+}
+

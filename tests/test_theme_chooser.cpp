@@ -2177,6 +2177,7 @@ private slots:
                         name: "quarterly-financial-report-2026.txt"
                         path: "/tmp/quarterly-financial-report-2026.txt"
                         isDir: false
+                        isSymlink: false
                         kind: "text"
                         mime: "text/plain"
                         extension: "TXT"

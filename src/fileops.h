@@ -97,7 +97,7 @@ public:
         bool back = false;
     };
     // What undo names: the kind of change, and the item or how many.
-    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Compressing, Extracting, Trashing };
+    enum Kind { Renaming, Moving, Copying, Duplicating, MakingFolder, Linking, Compressing, Extracting, Trashing };
     struct Change {
         Kind kind;
         QString name;
@@ -114,6 +114,10 @@ public:
     Q_INVOKABLE void cut(const QStringList &paths);
     Q_INVOKABLE void yank(const QStringList &paths);
     Q_INVOKABLE void paste(const QString &folder);
+    // A link in `folder` to each item on the clipboard, cut or copied, by
+    // its absolute path. Under the item's name, or "Link to" it when that's
+    // taken; never over anything.
+    Q_INVOKABLE void pasteLinks(const QString &folder);
     // Files dropped on a folder: moved when they're on the same drive,
     // copied from another drive, or as Ctrl (copy) and Shift (move) say.
     // Returns Qt::MoveAction when every file moved, Qt::CopyAction when

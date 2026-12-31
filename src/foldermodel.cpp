@@ -137,7 +137,7 @@ bool FolderModel::sameListing(const QVector<Entry> &a, const QVector<Entry> &b) 
         // Name, subtitle, icon and details too: a plugin's item keeps its
         // path (its id) when they change.
         if (a[i].path != b[i].path || a[i].size != b[i].size || a[i].modified != b[i].modified
-            || a[i].isDir != b[i].isDir || a[i].kind != b[i].kind || a[i].mime != b[i].mime
+            || a[i].isDir != b[i].isDir || a[i].isSymlink != b[i].isSymlink || a[i].kind != b[i].kind || a[i].mime != b[i].mime
             || a[i].name != b[i].name || a[i].extension != b[i].extension
             || a[i].icon != b[i].icon || a[i].details != b[i].details || a[i].depth != b[i].depth)
             return false;
@@ -196,6 +196,7 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const {
     case IconRole: return e.icon;
     case DepthRole: return e.depth;
     case ExpandedRole: return m_expanded.contains(e.path);
+    case IsSymlinkRole: return e.isSymlink;
     }
     return {};
 }
@@ -206,6 +207,7 @@ QHash<int, QByteArray> FolderModel::roleNames() const {
         {ModifiedRole, "modified"}, {KindRole, "kind"}, {MimeRole, "mime"},
         {ExtensionRole, "extension"}, {ItemCountRole, "itemCount"}, {SelectedRole, "selected"},
         {IconRole, "icon"}, {DepthRole, "depth"}, {ExpandedRole, "expanded"},
+        {IsSymlinkRole, "isSymlink"},
     };
 }
 
@@ -361,6 +363,8 @@ void FolderModel::setFilter(const QStringList &filter) {
 }
 
 void FolderModel::setPath(const QString &path) {
+    const QStringList carriedSelected = std::exchange(m_carrySelected, {});
+    const QStringList carriedExpanded = std::exchange(m_carryExpanded, {});
     const QString clean = path.isEmpty() || isView(path) ? path : QDir::cleanPath(path);
     if (clean == m_path)
         return;
@@ -384,9 +388,25 @@ void FolderModel::setPath(const QString &path) {
         m_query.clear();
         emit queryChanged();
     }
-    setSelected({});
+    // The folders opened are read with the folder, and what's selected
+    // stays so until it's shown (or isn't there).
+    if (expandable())
+        for (const QString &folder : carriedExpanded) {
+            m_expanded.insert(folder);
+            m_watcher.addPath(folder);
+        }
+    setSelected(QSet<QString>(carriedSelected.cbegin(), carriedSelected.cend()));
     if (!m_parsing)
         loadPath();
+}
+
+QStringList FolderModel::expandedPaths() const {
+    return QStringList(m_expanded.cbegin(), m_expanded.cend());
+}
+
+void FolderModel::carryOver(const QStringList &selected, const QStringList &expanded) {
+    m_carrySelected = selected;
+    m_carryExpanded = expanded;
 }
 
 void FolderModel::loadPath() {
@@ -646,12 +666,22 @@ bool statEntry(int dfd, const char *name, struct stat *st, int *linkError) {
     return ::fstatat(dfd, name, st, AT_SYMLINK_NOFOLLOW) == 0;
 }
 
+// Whether a listed name is a symbolic link. The directory's own type says
+// so without another call; only a file system that leaves it unknown is asked.
+bool isLinkEntry(int dfd, const dirent *ent) {
+    if (ent->d_type != DT_UNKNOWN)
+        return ent->d_type == DT_LNK;
+    struct stat lst;
+    return ::fstatat(dfd, ent->d_name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode);
+}
+
 FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, const struct stat *st,
-                                 const QMimeDatabase &mimes, int linkError = 0) {
+                                 const QMimeDatabase &mimes, int linkError = 0, bool link = false) {
     FolderModel::Entry e;
     e.name = name;
     e.path = fullPath;
     const bool brokenLink = st && S_ISLNK(st->st_mode);
+    e.isSymlink = link || brokenLink;
     e.isDir = st && S_ISDIR(st->st_mode);
     e.size = brokenLink ? -1 : (!st || e.isDir) ? 0 : qint64(st->st_size);
     if (st)
@@ -1005,7 +1035,7 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
         struct stat st;
         int linkError = 0;
         const bool ok = statEntry(dfd, raw, &st, &linkError);
-        entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError));
+        entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError, isLinkEntry(dfd, ent)));
     }
     ::closedir(dir);
     sortEntries(entries, sort, locale, foldersFirst);
@@ -1054,6 +1084,7 @@ FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatab
     e.name = info.fileName();
     e.path = path;
     e.isDir = info.isDir();
+    e.isSymlink = info.isSymLink();
     e.size = e.isDir ? 0 : info.size();
     e.modified = info.lastModified();
     e.mime = e.isDir ? QStringLiteral("inode/directory")
@@ -1195,7 +1226,8 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                 if (candidate) {
                     const QString fullPath = dirPrefix + name;
                     const bool ok = loadStat();
-                    Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
+                    Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError,
+                                            dtype == DT_LNK || (dtype == DT_UNKNOWN && loadLstat() && S_ISLNK(lst.st_mode)));
                     e.name = fullPath.startsWith(rootPrefix) ? fullPath.mid(rootPrefix.size()) : fullPath;
                     // Only what fits a file chooser's filter uses up the limit.
                     if (compiledFilter.matches(e))
@@ -2196,7 +2228,7 @@ QVariantMap FolderModel::toMap(const Entry &entry) {
         {"name", entry.name}, {"path", entry.path}, {"isDir", entry.isDir}, {"size", entry.size},
         {"modified", entry.modified}, {"kind", entry.kind}, {"mime", entry.mime},
         {"extension", entry.extension}, {"itemCount", entry.itemCount}, {"icon", entry.icon},
-        {"details", entry.details}, {"depth", entry.depth},
+        {"details", entry.details}, {"depth", entry.depth}, {"isSymlink", entry.isSymlink},
     };
 }
 

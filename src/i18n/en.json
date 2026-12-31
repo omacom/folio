@@ -24,6 +24,7 @@
   "%1 is no longer there.": "%1 is no longer there.",
   "%1 isn't a folder.": "%1 isn't a folder.",
   "%1 keeps at most %2 characters of a drive's name.": "%1 keeps at most %2 characters of a drive's name.",
+  "%1 leads somewhere else now.": "%1 leads somewhere else now.",
   "%1 of %2": "%1 of %2",
   "%1 printed too much.": "%1 printed too much.",
   "%1 stopped with code %2.": "%1 stopped with code %2.",
@@ -137,6 +138,7 @@
   "Couldn't extract %1: it's protected by a password.": "Couldn't extract %1: it's protected by a password.",
   "Couldn't format %1. %2": "Couldn't format %1. %2",
   "Couldn't import pins to %1.": "Couldn't import pins to %1.",
+  "Couldn't link %1: %2": "Couldn't link %1: %2",
   "Couldn't list this archive.": "Couldn't list this archive.",
   "Couldn't make %1 executable.": "Couldn't make %1 executable.",
   "Couldn't make %1 not executable.": "Couldn't make %1 not executable.",
@@ -253,7 +255,17 @@
   "Keyboard shortcuts": "Keyboard shortcuts",
   "Kind": "Kind",
   "Leave the password out of the address; enter it when asked to sign in.": "Leave the password out of the address; enter it when asked to sign in.",
+  "Link %1 to %2": "Link %1 to %2",
   "Link loop": "Link loop",
+  "Link to %1": "Link to %1",
+  "Linking %L1 of %Ln items…": {
+    "one": "Linking %L1 of %Ln item…",
+    "other": "Linking %L1 of %Ln items…"
+  },
+  "Linking %Ln items…": {
+    "one": "Linking %Ln item…",
+    "other": "Linking %Ln items…"
+  },
   "Make Executable": "Make Executable",
   "Make Not Executable": "Make Not Executable",
   "Making a preview…": "Making a preview…",
@@ -332,6 +344,8 @@
   "Password": "Password",
   "Paste": "Paste",
   "Paste Into Folder": "Paste Into Folder",
+  "Paste as Link": "Paste as Link",
+  "Paste as links": "Paste as links",
   "Pause (K)": "Pause (K)",
   "Permission was refused.": "Permission was refused.",
   "Permissions": "Permissions",
@@ -357,6 +371,10 @@
   "Redid extracting %Ln archives.": {
     "one": "Redid extracting %Ln archive.",
     "other": "Redid extracting %Ln archives."
+  },
+  "Redid linking %Ln items.": {
+    "one": "Redid linking %Ln item.",
+    "other": "Redid linking %Ln items."
   },
   "Redid making %1.": "Redid making %1.",
   "Redid moving %Ln items to the trash.": {
@@ -429,6 +447,7 @@
   "Show hidden files": "Show hidden files",
   "Show in Home": "Show in Home",
   "Show only what matches, as you type": "Show only what matches, as you type",
+  "Show the real or the navigated path": "Show the real or the navigated path",
   "Show the whole queue": "Show the whole queue",
   "Show these shortcuts": "Show these shortcuts",
   "Sidebar, panes and details": "Sidebar, panes and details",
@@ -466,6 +485,7 @@
   "There's nothing to undo.": "There's nothing to undo.",
   "These already exist here: %1": "These already exist here: %1",
   "This computer can't make %1 drives.": "This computer can't make %1 drives.",
+  "This drive can't hold links.": "This drive can't hold links.",
   "This folder is empty": "This folder is empty",
   "This folder no longer exists.": "This folder no longer exists.",
   "Trash": "Trash",
@@ -481,6 +501,10 @@
   "Undid extracting %Ln archives.": {
     "one": "Undid extracting %Ln archive.",
     "other": "Undid extracting %Ln archives."
+  },
+  "Undid linking %Ln items.": {
+    "one": "Undid linking %Ln item.",
+    "other": "Undid linking %Ln items."
   },
   "Undid making %1.": "Undid making %1.",
   "Undid moving %Ln items to the trash.": {
@@ -501,6 +525,7 @@
   "Undo Extract": "Undo Extract",
   "Undo Move": "Undo Move",
   "Undo New Folder": "Undo New Folder",
+  "Undo Paste as Link": "Undo Paste as Link",
   "Undo Rename": "Undo Rename",
   "Undoing %L1 of %Ln items…": {
     "one": "Undoing %L1 of %Ln item…",
@@ -526,6 +551,7 @@
     "other": "and %Ln more"
   },
   "click": "click",
+  "click the path": "click the path",
   "data not yet available": "data not yet available",
   "drag on empty space": "drag on empty space",
   "file not found": "file not found",
