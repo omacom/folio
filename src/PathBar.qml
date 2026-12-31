@@ -145,6 +145,7 @@ Rectangle {
 
         PlainField {
             id: searchField
+            Accessible.name: scope.text
             Layout.fillWidth: true
             visible: bar.searching && !bar.editing
             font.pixelSize: Math.round(14 * theme.textScale)

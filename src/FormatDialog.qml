@@ -119,6 +119,7 @@ FolioDialog {
         // The longest name the picked filesystem keeps.
         maximumLength: dialog.picked.labelLimit
         placeholderText: qsTr("Name")
+        Accessible.name: qsTr("Drive name")
         // Typing the name and pressing Enter mustn't erase the drive.
         Keys.onReturnPressed: cancelButton.forceActiveFocus()
         Keys.onEnterPressed: cancelButton.forceActiveFocus()

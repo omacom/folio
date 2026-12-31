@@ -5,6 +5,10 @@ import QtQuick.Controls
 // and the hint inside it, where it stays (no floating label animation).
 TextField {
     id: field
+    // Qt puts the hint in the description. Use it as the name instead,
+    // except on password fields, where Qt withholds the name.
+    Accessible.name: placeholderText
+    Accessible.description: echoMode === TextInput.Normal ? "" : placeholderText
     font.family: theme.fontFamily
     font.pixelSize: Math.round(13 * theme.textScale)
     color: theme.brightForeground
