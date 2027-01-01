@@ -34,6 +34,7 @@ Backend::Backend(const QString &home, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home) {
     liveBackends().append(this);
     m_folder.setFoldersFirst(foldersFirstDefault());
+    m_singleClickFolders = singleClickFoldersDefault();
     m_noticeTimer.setSingleShot(true);
     m_noticeTimer.setInterval(4000);
     connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
@@ -164,6 +165,14 @@ QSettings sortSettings(const QString &file) {
     return file.isEmpty() ? QSettings() : QSettings(file, QSettings::IniFormat);
 }
 
+bool readBoolSetting(const QSettings &settings, const char *key) {
+    const QVariant value = settings.value(QLatin1String(key));
+    if (value.metaType().id() == QMetaType::Bool)
+        return value.toBool();
+    const QString text = value.toString().trimmed();
+    return text.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0 || text == QLatin1String("1");
+}
+
 // The folders with an order of their own, by path.
 QHash<QString, QString> readSorts(QSettings &settings) {
     QHash<QString, QString> sorts;
@@ -214,6 +223,7 @@ struct SortsCache {
     FileStamp stamp;
     QHash<QString, QString> sorts;
     bool foldersFirst = false;
+    bool singleClickFolders = false;
 };
 
 SortsCache &sortsCache() {
@@ -234,9 +244,11 @@ const SortsCache &cachedSettings(const QString &file) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
+        cache.singleClickFolders = readBoolSetting(settings, "singleClickFolders");
     } else {
         cache.sorts.clear();
         cache.foldersFirst = false;
+        cache.singleClickFolders = false;
     }
     return cache;
 }
@@ -256,6 +268,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     settings.sync();
     auto sorts = readSorts(settings);
     bool foldersFirst = settings.value("foldersFirst", false).toBool();
+    const bool singleClickFolders = readBoolSetting(settings, "singleClickFolders");
     mutate(settings, sorts, foldersFirst);
     settings.sync();
     auto &cache = sortsCache();
@@ -263,6 +276,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
     cache.foldersFirst = foldersFirst;
+    cache.singleClickFolders = singleClickFolders;
 }
 }
 
@@ -273,6 +287,10 @@ QString Backend::sortFor(const QString &path) {
 
 bool Backend::foldersFirstDefault() {
     return cachedSettings(s_settingsFile).foldersFirst;
+}
+
+bool Backend::singleClickFoldersDefault() {
+    return cachedSettings(s_settingsFile).singleClickFolders;
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {
@@ -314,6 +332,15 @@ void Backend::syncFoldersFirst(bool foldersFirst, Backend *skip) {
             b->m_folder.setFoldersFirst(foldersFirst);
         if (notifyPreview)
             b->m_preview.write(foldersFirst ? "folders-first 1\n" : "folders-first 0\n");
+    }
+}
+
+void Backend::syncSingleClickFolders(bool singleClickFolders) {
+    for (Backend *b : liveBackends()) {
+        if (b->m_singleClickFolders == singleClickFolders)
+            continue;
+        b->m_singleClickFolders = singleClickFolders;
+        emit b->singleClickFoldersChanged();
     }
 }
 
@@ -375,6 +402,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     if (previewChanged)
         m_preview.write(ff ? "folders-first 1\n" : "folders-first 0\n");
     syncFoldersFirst(ff, this);
+    syncSingleClickFolders(singleClickFoldersDefault());
     if (s_working == this)
         moveWorkingDirectory();
     emit pathChanged();
@@ -385,8 +413,9 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
 void Backend::keepWorkingDirectory() {
     s_working = this;
     moveWorkingDirectory();
-    // Pick up any foldersFirst change written by another Folio process (e.g. a file chooser).
+    // Pick up any settings changes written by another Folio process or folio.conf edit.
     syncFoldersFirst(foldersFirstDefault());
+    syncSingleClickFolders(singleClickFoldersDefault());
 }
 
 void Backend::moveWorkingDirectory() {

@@ -16,6 +16,7 @@ MouseArea {
     readonly property bool ownsSelection: folder === backend.folder
     signal clickedEmpty(int modifiers, point scenePos)
     signal finished(var paths)
+    property var shouldIgnoreClick: null
     // Uniform row height for a single-column ListView; when set, `rectOf` and
     // `rangeFor` are computed automatically.
     property int rowHeight: 0
@@ -114,6 +115,8 @@ MouseArea {
         // Holding Ctrl or Alt preserves the current selection.
         if (ownsSelection) {
             if (!wasDragging && !adding) {
+                if (shouldIgnoreClick && shouldIgnoreClick(mapToItem(null, mouse.x, mouse.y), mouse.modifiers))
+                    return
                 folder.clearSelection()
                 view.letGo()
             }

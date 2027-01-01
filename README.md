@@ -57,6 +57,16 @@ o.window("folio-chooser", { tag = "+floating-window" })
 
 Two things it leaves out. Some apps add their own choices to a dialog (an encoding, say); those aren't shown, and the app keeps its defaults. And the dialog isn't attached to the app's window: it opens as a window of its own, not over the app.
 
+## Configuration
+
+Settings live in `~/.config/folio/folio.conf`. To open folders with a single plain left-click in the columns, list and grid views (off by default), add:
+
+```ini
+[General]
+singleClickFolders=true
+```
+
+Files still open on double-click, modifier clicks (`Ctrl`, `Shift`, `Alt`) and dragging still select or drag folders, the list view's disclosure arrow still expands folders in place, and directory choosers still select folders on single-click.
 
 Files is C++ and Qt Quick. `bin/build` compiles it into `build/folio`, and `bin/test` runs the tests. Omarchy installs it from [omarchy-pkgs](https://github.com/omacom/omarchy-pkgs).
 

@@ -311,10 +311,17 @@ FocusScope {
         backend.open(target)
         return true
     }
-    function pickItem(path, modifiers, scenePos) {
+    function pickItem(path, isDir, modifiers, scenePos) {
+        if (selecting.ignoreRecentSingleOpen(scenePos, modifiers))
+            return
         if (resumeDoubleClick(modifiers, scenePos))
             return
         pendingBand = null
+        if (selecting.shouldSingleOpen(isDir, modifiers)) {
+            lastPickedPath = ""
+            selecting.singleOpenFolder(path, scenePos)
+            return
+        }
         here.forceActiveFocus()
         backend.showItem(path)
         if (!scenePos) {
@@ -341,6 +348,8 @@ FocusScope {
             pendingBand = null
     }
     function focusFolder(folder, modifiers, scenePos) {
+        if (selecting.ignoreRecentSingleOpen(scenePos, modifiers))
+            return
         if (resumeDoubleClick(modifiers, scenePos))
             return
         if (!folder)
@@ -542,8 +551,8 @@ FocusScope {
                             zoom: view.zoom
                             chevron: true
                             trail: name === ancestor.next
-                            onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
-                            onActivated: backend.open(path)
+                            onClicked: (modifiers) => view.pickItem(path, isDir, modifiers, tapScenePosition)
+                            onActivated: selecting.activate(path, tapScenePosition)
                         }
                     }
                     Separator { }
@@ -571,7 +580,7 @@ FocusScope {
                     acceptedButtons: Qt.RightButton
                     onTapped: (point) => view.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
                 }
-                Band { view: here; rowHeight: view.rowHeight }
+                Band { view: here; rowHeight: view.rowHeight; shouldIgnoreClick: (pos, modifiers) => selecting.ignoreRecentSingleOpen(pos, modifiers) }
                 ColumnDrop { items: here; folder: backend.path }
 
                 Keys.onPressed: (event) => selecting.handleKey(event)
@@ -593,14 +602,15 @@ FocusScope {
                     current: selected
                     cursor: ListView.isCurrentItem && !selected
                     onClicked: (modifiers) => {
+                        if (selecting.ignoreRecentSingleOpen(tapScenePosition, modifiers))
+                            return
                         if (view.resumeDoubleClick(modifiers, tapScenePosition))
                             return
                         view.lastPickedPath = ""
                         view.pendingBand = null
-                        selecting.click(index, modifiers)
-                        here.forceActiveFocus()
+                        selecting.clickItem(index, path, isDir, modifiers, tapScenePosition)
                     }
-                    onActivated: backend.open(path)
+                    onActivated: selecting.activate(path, tapScenePosition)
                 }
 
                 ColumnEmpty {
@@ -652,8 +662,8 @@ FocusScope {
                     zoom: view.zoom
                     chevron: true
                     current: selected
-                    onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
-                    onActivated: backend.open(path)
+                    onClicked: (modifiers) => view.pickItem(path, isDir, modifiers, tapScenePosition)
+                    onActivated: selecting.activate(path, tapScenePosition)
                 }
 
                 ColumnEmpty {

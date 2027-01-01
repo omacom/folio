@@ -29,7 +29,7 @@ FileListView {
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
     Keys.onPressed: (event) => selecting.handleKey(event)
 
-    Band { view: list; rowHeight: list.rowHeight }
+    Band { view: list; rowHeight: list.rowHeight; shouldIgnoreClick: (pos, modifiers) => selecting.ignoreRecentSingleOpen(pos, modifiers) }
 
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item
@@ -98,7 +98,7 @@ FileListView {
         current: selected
         cursor: ListView.isCurrentItem && !selected
         onToggled: { list.forceActiveFocus(); backend.folder.setExpanded(index, !expanded) }
-        onClicked: (modifiers) => { selecting.click(index, modifiers); list.forceActiveFocus() }
-        onActivated: backend.open(path)
+        onClicked: (modifiers) => selecting.clickItem(index, path, isDir, modifiers, tapScenePosition)
+        onActivated: selecting.activate(path, tapScenePosition)
     }
 }

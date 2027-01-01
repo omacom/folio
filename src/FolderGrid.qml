@@ -23,6 +23,7 @@ GridView {
 
     Band {
         view: grid
+        shouldIgnoreClick: (pos, modifiers) => selecting.ignoreRecentSingleOpen(pos, modifiers)
         // Mirrored, the first column is on the right, flush with the edge
         // (the columns may not fill the width exactly).
         rectOf: (i) => {
@@ -88,7 +89,7 @@ GridView {
         zoom: grid.tileZoom
         current: selected
         cursor: GridView.isCurrentItem && !selected
-        onClicked: (modifiers) => { selecting.click(index, modifiers); grid.forceActiveFocus() }
-        onActivated: backend.open(path)
+        onClicked: (modifiers) => selecting.clickItem(index, path, isDir, modifiers, tapScenePosition)
+        onActivated: selecting.activate(path, tapScenePosition)
     }
 }
