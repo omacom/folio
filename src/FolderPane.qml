@@ -211,7 +211,22 @@ FocusScope {
             backend.showMessage(problem)
     }
 
-    Shortcut { sequence: "Space"; enabled: pane.fileKeys; onActivated: backend.togglePreview(pane.current.path || "") }
+    // With Vim's keys on, Space marks items and Shift+Space previews.
+    Shortcut {
+        sequence: "Space"
+        enabled: pane.fileKeys
+        // Held down, it would mark and unmark in turn.
+        autoRepeat: !backend.vimKeys
+        onActivated: {
+            if (!backend.vimKeys)
+                backend.togglePreview(pane.current.path || "")
+            else if (!chooser || chooser.multiple) // A dialog for one file has nothing to mark.
+                view.item.mark()
+        }
+    }
+    Shortcut { sequence: "Shift+Space"; enabled: pane.fileKeys && !!backend.vimKeys; onActivated: backend.togglePreview(pane.current.path || "") }
+    // The view's own (see Selecting), kept here for the next view to go on.
+    property bool marking: false
     Shortcut { sequences: [StandardKey.Copy]; enabled: pane.fileKeys; onActivated: fileOps.copy(pane.selectedPaths()) }
     // Ctrl+X alone: StandardKey.Cut is Shift+Delete too on Linux, which
     // deletes for good here.
@@ -237,13 +252,15 @@ FocusScope {
     Shortcut {
         sequence: "Escape"
         enabled: pane.keys && fileOps.busy.length === 0
-                 && (backend.message.length > 0 || backend.folder.selectedCount > 1
+                 && (backend.message.length > 0 || backend.folder.selectedCount > 1 || pane.marking
                      || backend.folder.query.length > 0 || backend.folder.narrow.length > 0)
         onActivated: {
             if (backend.message.length > 0)
                 backend.dismissMessage()
+            else if ((backend.folder.selectedCount > 1 || pane.marking) && pane.currentIndex >= 0)
+                view.item.select(pane.currentIndex, false)
             else if (backend.folder.selectedCount > 1)
-                backend.folder.selectOnly(view.item ? view.item.currentIndex : -1)
+                backend.folder.selectOnly(-1)
             else
                 pathBar.endSearch()
         }
@@ -252,7 +269,11 @@ FocusScope {
     // The right-click menu from the keyboard, beside the selected item.
     function showKeyFileMenu(openedWithShift) {
         const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
-        pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null, openedWithShift)
+        // With items marked it's about them, as Delete is, though the cursor
+        // has moved on to another.
+        const target = pane.marking && !backend.folder.isSelected(pane.currentIndex)
+                     ? backend.folder.get(backend.folder.indexOfPath(backend.folder.selectedPaths()[0])) : pane.current
+        pane.showFileMenu(target.path ? target : null, backend.path, anchor, null, openedWithShift)
     }
     Shortcut { sequences: ["Alt+Return", "Alt+Enter", "Menu"]; enabled: pane.keys; onActivated: pane.showKeyFileMenu(false) }
     Shortcut { sequence: "Shift+F10"; enabled: pane.keys; onActivated: pane.showKeyFileMenu(true) }
@@ -317,7 +338,12 @@ FocusScope {
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
             const row = backend.folder.indexOfPath(path)
-            if (view.item && row >= 0)
+            if (!view.item || row < 0)
+                return
+            // The preview went on to it, which leaves what's marked alone.
+            if (pane.marking)
+                view.item.currentIndex = row
+            else
                 view.item.select(row, false)
         }
         // Followed now, not later as a re-read is: the preview waits for the
@@ -330,6 +356,7 @@ FocusScope {
         target: view.item
         function onContextMenu(item, folder, at) { pane.focusView(); pane.showFileMenu(item, folder, null, at) }
         function onCursorLetGo() { pane.cursorLetGo = true }
+        function onMarkingChanged() { pane.marking = view.item.marking }
         // The cursor's item is remembered as the cursor moves, and once the
         // folder's loaded has placed it. Not when a re-read leaves the cursor
         // on its row while a new file pushes its item down: loaded then puts
@@ -411,7 +438,7 @@ FocusScope {
             if (!view.item || backend.folder.path !== pane.loadedPath || backend.folder.query.length > 0)
                 return
             pane.cursorLetGo = false
-            view.item.select(backend.folder.narrow.length > 0 ? -1 : backend.folder.indexOfPath(pane.lastPath), false)
+            view.item.select(backend.folder.narrow.length > 0 ? -1 : backend.folder.indexOfPath(pane.lastPath), pane.marking)
             const path = backend.folder.get(view.item.currentIndex).path
             if (path)
                 pane.lastPath = path
@@ -776,6 +803,7 @@ FocusScope {
                 if (pane.viewMode === "columns")
                     item.detailsPane = pane
                 item.zoom = Qt.binding(() => pane.zoom)
+                item.marking = pane.marking
                 if (pane.cursorLetGo)
                     item.letGo()
                 else

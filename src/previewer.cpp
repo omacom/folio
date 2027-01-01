@@ -1,6 +1,7 @@
 #include "previewer.h"
 
 #include "fileops.h"
+#include "vimkeys.h"
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -311,6 +312,10 @@ bool Previewer::canPreview(const QString &path) {
         return false;
     const QFileInfo info(path);
     return info.exists() || info.isSymLink();
+}
+
+bool Previewer::vimKeys() const {
+    return VimKeys::installed();
 }
 
 QString Previewer::home() const {

@@ -27,6 +27,8 @@ FileListView {
     onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
 
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
+    property alias marking: selecting.marking
+    function mark() { selecting.mark() }
     Keys.onPressed: (event) => selecting.handleKey(event)
 
     Band { view: list; rowHeight: list.rowHeight }

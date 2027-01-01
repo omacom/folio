@@ -20,12 +20,20 @@ QtObject {
     // above it (a folder opening in the list's tree): it can be on the
     // other side of them from the cursor.
     property string anchorPath: ""
+    // What was marked when the range from the anchor began, which stays so as
+    // the range grows and shrinks (see marking).
+    property var before: null
     function setAnchor(row) {
+        before = null
         anchor = row
         anchorPath = row >= 0 ? (backend.folder.get(row).path || "") : ""
     }
+    function findAnchor() {
+        if (anchorPath.length > 0)
+            anchor = backend.folder.indexOfPath(anchorPath)
+    }
     // Set while the cursor is moved on purpose, so moving it doesn't also
-    // reset the selection.
+    // reset the selection, and while a range is, so that it can shrink again.
     property bool quiet: false
 
     function moveTo(index) {
@@ -43,6 +51,34 @@ QtObject {
         cursorPath = view.currentIndex >= 0 ? (backend.folder.get(view.currentIndex).path || "") : ""
     }
 
+    // Marking items one by one with Vim's keys: Space turns it on, and while
+    // it's on the cursor moves without touching the selection. Selecting one
+    // item anew (a click, another folder, Escape) ends it, and so does
+    // nothing being selected any more.
+    property bool marking: false
+    readonly property Connections selectionChanges: Connections {
+        target: backend.folder
+        ignoreUnknownSignals: true
+        function onSelectionChanged() {
+            // Changed by something else (Ctrl+A, say): a range goes on from that.
+            if (!selecting.quiet)
+                selecting.before = null
+            if (backend.folder.selectedCount === 0)
+                selecting.marking = false
+        }
+    }
+    // Space with Vim's keys: the first marks the cursor's item, and the next
+    // ones add or remove the one the cursor is on.
+    function mark() {
+        if (view.currentIndex < 0)
+            return
+        const marked = !marking && backend.folder.isSelected(view.currentIndex)
+        marking = true
+        if (!marked)
+            backend.folder.toggleSelected(view.currentIndex)
+        setAnchor(view.currentIndex)
+    }
+
     // The cursor moved by the keyboard (or the view itself).
     function cursorMoved() {
         if (quiet)
@@ -50,11 +86,11 @@ QtObject {
         const path = view.currentIndex >= 0 ? (backend.folder.get(view.currentIndex).path || "") : ""
         if (path.length > 0 && path === cursorPath) {
             // Still on its item: the anchor stays on its own item too.
-            if (anchorPath.length > 0)
-                anchor = backend.folder.indexOfPath(anchorPath)
+            findAnchor()
             return
         }
-        backend.folder.selectOnly(view.currentIndex)
+        if (!marking)
+            backend.folder.selectOnly(view.currentIndex)
         setAnchor(view.currentIndex)
         view.positionViewAtIndex(view.currentIndex, ListView.Contain)
         placed()
@@ -65,6 +101,7 @@ QtObject {
             return
         const adding = (modifiers & (Qt.AltModifier | Qt.ControlModifier)) !== 0
         if (modifiers & Qt.ShiftModifier) {
+            findAnchor()
             // With no anchor (let go of by a click on empty space), the
             // range starts here, for the next Shift+click to extend.
             if (anchor < 0)
@@ -74,6 +111,7 @@ QtObject {
             backend.folder.toggleSelected(index)
             setAnchor(index)
         } else {
+            marking = false
             backend.folder.selectOnly(index)
             setAnchor(index)
         }
@@ -115,6 +153,8 @@ QtObject {
                  : Math.max(0, Math.min(view.count - 1, from + (event.key === Qt.Key_PageUp ? -pageStep : pageStep)))
         if (event.modifiers & Qt.ShiftModifier)
             extendTo(to)
+        else if (marking)
+            view.currentIndex = to
         else
             select(to, false)
         return true
@@ -229,12 +269,24 @@ QtObject {
     function extendTo(index) {
         if (index < 0 || index >= view.count)
             return
+        findAnchor()
         // With no cursor (let go of by a click on empty space), the range
         // starts at the first item, where a step from no cursor starts.
         if (anchor < 0)
             setAnchor(Math.max(0, view.currentIndex))
         moveTo(index)
-        backend.folder.selectRange(anchor, index, false)
+        if (marking) {
+            if (!before)
+                before = backend.folder.selectedPaths()
+            const rows = before.map(path => backend.folder.indexOfPath(path)).filter(row => row >= 0)
+            for (let row = Math.min(anchor, index); row <= Math.max(anchor, index); ++row)
+                rows.push(row)
+            quiet = true
+            backend.folder.selectRows(rows)
+            quiet = false
+        } else {
+            backend.folder.selectRange(anchor, index, false)
+        }
         view.positionViewAtIndex(index, ListView.Contain)
     }
 
@@ -251,6 +303,7 @@ QtObject {
         const index = row >= 0 ? row : (view.count > 0 ? 0 : -1)
         moveTo(index)
         if (!(keep && backend.folder.selectedCount > 0)) {
+            marking = false
             backend.folder.selectOnly(index)
             setAnchor(index)
         }

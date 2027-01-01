@@ -32,6 +32,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool previewing READ previewing NOTIFY previewingChanged)
+    // Vim's keys are on (VimKeys): Space marks items, Shift+Space previews.
+    Q_PROPERTY(bool vimKeys READ vimKeys CONSTANT)
     // What the details column shows beyond the listing, for the item last
     // given to describe(), once they've been read in the background: a
     // picture's dimensions, a text's opening lines, an archive's names, or
@@ -141,6 +143,7 @@ public:
     Q_INVOKABLE QString typedPath() const;
     Q_INVOKABLE bool goTyped(const QString &text);
     Q_INVOKABLE QString completePath(const QString &text) const;
+    bool vimKeys() const;
     // Space: opens the large preview of a file in its own process, or closes
     // it when it's already open.
     Q_INVOKABLE void togglePreview(const QString &path);

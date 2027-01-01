@@ -90,6 +90,8 @@ FocusScope {
 
     Selecting { id: selecting; view: here; pageStep: Math.max(1, Math.floor(here.height / view.rowHeight) - 1) }
     function focusView() { here.forceActiveFocus() }
+    property alias marking: selecting.marking
+    function mark() { selecting.mark() }
     // The preview's ↑ and ↓: the row above or below in the current column.
     function stepRow(direction) { direction < 0 ? here.decrementCurrentIndex() : here.incrementCurrentIndex() }
     function menuAnchor() { return here.currentItem }

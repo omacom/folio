@@ -11,6 +11,9 @@ Rectangle {
 
     signal dismissed()
 
+    // The preview window, with no backend, gives its own groups.
+    readonly property bool vimKeys: typeof backend !== "undefined" && !!backend.vimKeys
+
     color: Qt.rgba(0, 0, 0, 0.55)
 
     // ↑ ↓, Page Up, Page Down, Home and End, for a window too short for it
@@ -38,10 +41,10 @@ Rectangle {
     readonly property bool mirrored: LayoutMirroring.enabled
     property var groups: [
         { title: qsTr("Moving around"), shortcuts: [
-            [qsTr("Move the selection"), [["←", "↑", "→", "↓"]]],
+            [qsTr("Move the selection"), [["←", "↑", "→", "↓"]].concat(vimKeys ? [["h", "j", "k", "l"]] : [])],
             [qsTr("Into a folder / back out"), mirrored ? [["←"], ["→"]] : [["→"], ["←"]]],
             [qsTr("A screenful up or down"), [["Page Up"], ["Page Down"]]],
-            [qsTr("First or last item"), [["Home"], ["End"]]],
+            [qsTr("First or last item"), [["Home"], ["End"]].concat(vimKeys ? [["gg"], ["G"]] : [])],
             [qsTr("Open"), [["⏎"]]],
             [qsTr("Go to the parent folder"), [["Backspace"]]],
             [qsTr("Back / forward"), [["Alt", "←"], ["Alt", "→"]]],
@@ -54,7 +57,7 @@ Rectangle {
         ]},
         { title: qsTr("Selecting"), shortcuts: [
             [qsTr("Select a range"), [["Shift", "~" + qsTr("click")], ["Shift", "↑↓"]]],
-            [qsTr("Add or remove one"), [["Ctrl", "~" + qsTr("click")], ["Ctrl", "Space"]]],
+            [qsTr("Add or remove one"), [["Ctrl", "~" + qsTr("click")], ["Ctrl", "Space"]].concat(vimKeys ? [["Space"]] : [])],
             [qsTr("Move without changing the selection"), [["Ctrl", "↑↓"]]],
             [qsTr("Select with a rectangle"), [["~" + qsTr("drag on empty space")]]],
             [qsTr("Select everything"), [["Ctrl", "A"]]]
@@ -65,7 +68,7 @@ Rectangle {
             [qsTr("Rename"), [["F2"]]],
             [qsTr("Duplicate"), [["Ctrl", "Shift", "D"]]],
             [qsTr("New folder"), [["Ctrl", "Shift", "N"]]],
-            [qsTr("Preview the selected file"), [["Space"]]],
+            [qsTr("Preview the selected file"), [vimKeys ? ["Shift", "Space"] : ["Space"]]],
             [qsTr("Move to the trash"), [["Delete"]]],
             [qsTr("Delete permanently (asks first)"), [["Shift", "Delete"]]],
             [qsTr("Undo / redo"), [["Ctrl", "Z"], ["Ctrl", "Shift", "Z"]]],

@@ -20,6 +20,8 @@ GridView {
     // A page is the rows in sight, less one, a whole row at a time.
     Selecting { id: selecting; view: grid; grid: true; pageStep: Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1) * Math.max(1, grid.columns) }
     Keys.onPressed: (event) => selecting.handleKey(event)
+    property alias marking: selecting.marking
+    function mark() { selecting.mark() }
 
     Band {
         view: grid

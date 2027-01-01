@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "fileops.h"
 #include "previewer.h"
+#include "vimkeys.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -999,6 +1000,10 @@ void Backend::newWindow() {
     if (m_choosing)
         return;
     emit newWindowRequested(FolderModel::isView(path()) ? m_home : path());
+}
+
+bool Backend::vimKeys() const {
+    return VimKeys::installed();
 }
 
 void Backend::togglePreview(const QString &path) {

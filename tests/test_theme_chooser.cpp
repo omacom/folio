@@ -1126,6 +1126,33 @@ private slots:
         QTRY_VERIFY(!closing);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{{1, {}}}));
+
+        // With Vim's keys on, Space marks files for an app that takes several;
+        // for one that takes one, the answer stays the file under the cursor.
+        QSettings().setValue("vimKeys", true);
+        VimKeys::install(qApp);
+        auto removeKeys = qScopeGuard([] { delete qApp->findChild<VimKeys *>(QString(), Qt::FindDirectChildrenOnly); });
+        QDir(home.path()).mkdir("pictures");
+        write(home.filePath("pictures/b.png"), "x");
+        write(home.filePath("pictures/c.png"), "x");
+        for (const bool multiple : {false, true}) {
+            replies.clear();
+            ChooserRequest pictures;
+            pictures.title = multiple ? "Open pictures" : "Open one picture";
+            pictures.folder = home.filePath("pictures");
+            pictures.multiple = multiple;
+            window = open(pictures);
+            QVERIFY(window);
+            QTRY_COMPARE(listed(window), QStringList({"b.png", "c.png"}));
+            QTest::keyClick(window, Qt::Key_Space);
+            QTest::keyClick(window, Qt::Key_J);
+            QTest::keyClick(window, Qt::Key_Space);
+            closing = window;
+            QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+            QCOMPARE(replies, (QList<std::pair<uint, QStringList>>{
+                                  {0, multiple ? QStringList({uri("pictures/b.png"), uri("pictures/c.png")}) : QStringList({uri("pictures/c.png")})}}));
+            QTRY_VERIFY(!closing);
+        }
     }
 
     void foreignParentParsesWaylandAndX11Handles()

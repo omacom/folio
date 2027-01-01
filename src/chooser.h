@@ -75,6 +75,7 @@ class ChooserDialog : public QObject {
     Q_CLASSINFO("D-Bus Interface", "org.freedesktop.impl.portal.Request")
     // "open", "directory", "save" or "saveFiles".
     Q_PROPERTY(QString mode READ mode CONSTANT)
+    Q_PROPERTY(bool multiple READ multiple CONSTANT)
     Q_PROPERTY(QString title READ title CONSTANT)
     Q_PROPERTY(QString acceptLabel READ acceptLabel CONSTANT)
     Q_PROPERTY(QString name READ name CONSTANT)
@@ -91,6 +92,7 @@ public:
     ~ChooserDialog() override;
 
     QString mode() const;
+    bool multiple() const { return m_request.multiple; }
     QString title() const { return m_request.title; }
     QString acceptLabel() const { return m_request.acceptLabel; }
     QString name() const { return m_request.name; }

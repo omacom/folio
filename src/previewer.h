@@ -38,6 +38,8 @@ class Previewer : public QObject {
     Q_PROPERTY(bool readingText READ readingText NOTIFY changed)
     Q_PROPERTY(QString type READ type NOTIFY changed)
     Q_PROPERTY(QString home READ home CONSTANT)
+    // Vim's keys are on (VimKeys), and Shift+Space opened the preview.
+    Q_PROPERTY(bool vimKeys READ vimKeys CONSTANT)
 
 public:
     explicit Previewer(QObject *parent = nullptr);
@@ -70,6 +72,7 @@ public:
     bool readingText() const { return m_readingText; }
     QString type() const;
     QString home() const;
+    bool vimKeys() const;
 
     // Whether `path` names an entry the preview window can open (including
     // dangling symlinks and symlink loops, which show their link status).

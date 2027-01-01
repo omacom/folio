@@ -159,7 +159,7 @@ FolioMenu {
     FolioMenuItem {
         shown: fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Preview")
-        keys: "Space"
+        keys: backend.vimKeys ? "Shift+Space" : "Space"
         onTriggered: backend.togglePreview(fileMenu.target.path)
     }
     FolioMenuItem {

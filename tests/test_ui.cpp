@@ -1,5 +1,9 @@
 #include "test_helpers.h"
 
+#ifdef FOLIO_QPA_KEYS
+#include <qpa/qwindowsysteminterface.h>
+#endif
+
 #include <QAccessible>
 #include <QClipboard>
 #include <QImage>
@@ -72,6 +76,173 @@ private slots:
         QVERIFY(!picture->capture(nullptr));
         QCOMPARE(ready.count(), 1);
         QTRY_COMPARE(shown(preview), QColor(Qt::green));
+    }
+
+    // vimKeys=true: h/j/k/l are the arrows, gg is Home and G is End, but
+    // never in a text field, and not at all with the setting off.
+    void vimKeysMoveOutsideTextFields()
+    {
+        const auto installed = [] { return qApp->findChild<VimKeys *>(QString(), Qt::FindDirectChildrenOnly); };
+        VimKeys::install(qApp);
+        QVERIFY(!installed());
+        QSettings().setValue("vimKeys", true);
+        VimKeys::install(qApp);
+        QVERIFY(installed());
+        auto removeKeys = qScopeGuard([&] { delete installed(); });
+
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 200; height: 200; visible: true
+                ListView {
+                    objectName: "list"
+                    width: 200; height: 150
+                    model: 5
+                    focus: true
+                    delegate: Item { width: 200; height: 20 }
+                    Keys.onPressed: (event) => {
+                        if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            currentIndex = event.key === Qt.Key_Home ? 0 : count - 1
+                            event.accepted = true
+                        }
+                    }
+                }
+                TextInput { objectName: "field"; y: 160; width: 200; height: 20 }
+                Shortcut { sequence: "Escape"; onActivated: {} }
+                property int plays: 0
+                property alias playing: play.enabled
+                Shortcut { id: play; sequence: "K"; enabled: false; onActivated: ++plays }
+            }
+        )", QUrl("file:///VimKeysTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *list = root->findChild<QQuickItem *>("list");
+        auto *field = root->findChild<QQuickItem *>("field");
+        QVERIFY(list && field);
+        window->requestActivate();
+        QTRY_VERIFY(list->hasActiveFocus());
+        const auto at = [&] { return list->property("currentIndex").toInt(); };
+        // QTest types Shift+G as "g"; a keyboard types "G".
+        const auto sendG = [&](QEvent::Type type, bool autoRepeat, const QString &text = "g",
+                               Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QKeyEvent event(type, Qt::Key_G, modifiers, text, autoRepeat);
+            QCoreApplication::sendEvent(window, &event);
+        };
+
+        QCOMPARE(at(), 0);
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_J);
+        QCOMPARE(at(), 2);
+        QTest::keyClick(window, Qt::Key_K);
+        QCOMPARE(at(), 1);
+        sendG(QEvent::KeyPress, false, "G", Qt::ShiftModifier);
+        sendG(QEvent::KeyRelease, false, "G", Qt::ShiftModifier);
+        QCOMPARE(at(), 4);
+        // One g waits for the second.
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 4);
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 0);
+        // A g followed by another key is dropped.
+        QTest::keyClick(window, Qt::Key_G);
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 1);
+        // So is a g followed by a click.
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_G);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(100, 190));
+        list->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 2);
+
+        // So is a g followed by a shortcut.
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_G);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(at(), 3);
+        // A g held down is one g.
+        QTest::keyClick(window, Qt::Key_K);
+        sendG(QEvent::KeyPress, false);
+        for (int i = 0; i < 3; ++i) {
+            sendG(QEvent::KeyRelease, true);
+            sendG(QEvent::KeyPress, true);
+        }
+        sendG(QEvent::KeyRelease, false);
+        QCOMPARE(at(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        // G typed with Caps Lock is End too.
+        QTest::keyClick(window, Qt::Key_K);
+        sendG(QEvent::KeyPress, false, "G");
+        sendG(QEvent::KeyRelease, false, "G");
+        QCOMPARE(at(), 4);
+        QTest::keyClick(window, Qt::Key_K);
+        QTest::keyClick(window, Qt::Key_K);
+
+        field->forceActiveFocus();
+        for (const Qt::Key key : {Qt::Key_J, Qt::Key_K, Qt::Key_G})
+            QTest::keyClick(window, key);
+        QCOMPARE(field->property("text").toString(), QString("jkg"));
+        QCOMPARE(at(), 2);
+
+        // Let go of in another window, a j is a letter when next held down
+        // in a text field.
+        list->forceActiveFocus();
+        QTest::keyPress(window, Qt::Key_J);
+        QCOMPARE(at(), 3);
+        field->forceActiveFocus();
+        QTest::keyPress(window, Qt::Key_J);
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_J, Qt::NoModifier, "j", true);
+        QCoreApplication::sendEvent(window, &repeat);
+        QTest::keyRelease(window, Qt::Key_J);
+        QCOMPARE(field->property("text").toString(), QString("jkgjj"));
+        QCOMPARE(at(), 3);
+
+        // A letter held down stays one when focus leaves the text field.
+        QTest::keyPress(window, Qt::Key_K);
+        list->forceActiveFocus();
+        QKeyEvent letter(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k", true);
+        QCoreApplication::sendEvent(window, &letter);
+        QTest::keyRelease(window, Qt::Key_K);
+        QCOMPARE(at(), 3);
+
+#ifdef FOLIO_QPA_KEYS
+        const auto type = [&](QEvent::Type type, int key, Qt::KeyboardModifiers modifiers, const QString &text, bool autoRepeat = false) {
+            QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+                window, type, key, modifiers, text, autoRepeat);
+        };
+        // Held down as Up, k stays Up where K becomes a shortcut (a video
+        // stepped to); pressed anew, it's the shortcut.
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k");
+        QCOMPARE(at(), 2);
+        root->setProperty("playing", true);
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k", true);
+        QCOMPARE(at(), 1);
+        QCOMPARE(root->property("plays").toInt(), 0);
+        type(QEvent::KeyRelease, Qt::Key_K, Qt::NoModifier, "k");
+        type(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, "k");
+        type(QEvent::KeyRelease, Qt::Key_K, Qt::NoModifier, "k");
+        QCOMPARE(at(), 1);
+        QCOMPARE(root->property("plays").toInt(), 1);
+
+        // Shift is held as long as it is, whatever the keys are sent as:
+        // a menu offers Delete rather than Trash by it.
+        type(QEvent::KeyPress, Qt::Key_J, Qt::ShiftModifier, "J");
+        type(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier, QString());
+        type(QEvent::KeyRelease, Qt::Key_J, Qt::NoModifier, "j");
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::NoModifier);
+        type(QEvent::KeyPress, Qt::Key_G, Qt::ShiftModifier, "G");
+        QCOMPARE(at(), 4);
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::ShiftModifier);
+        type(QEvent::KeyRelease, Qt::Key_G, Qt::ShiftModifier, "G");
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::ShiftModifier);
+        type(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier, QString());
+#endif
     }
 
     void dragPicturesAllowPendingItemsAndWindowsToDisappear()
@@ -2400,7 +2571,8 @@ private slots:
         QCOMPARE(folder->selectedCount(), 2);
         folder->setExpanded(0, true);
         QTRY_COMPARE(folder->rowCount(), 3);
-        QCOMPARE(root->property("cursor").toInt(), 2);
+        // The view moves its cursor when it next lays out.
+        QTRY_COMPARE(root->property("cursor").toInt(), 2);
         QCOMPARE(folder->get(2).value("name").toString(), QString("beside.txt"));
         QCOMPARE(folder->selectedCount(), 2);
 
@@ -4565,11 +4737,13 @@ private slots:
         Theme theme(dir.filePath("theme"));
         QmlTestHost host(nullptr, false);
         host.setContextProperty("theme", &theme);
+        host.setContextProperty("backend", QVariantMap{{"vimKeys", true}});
         QVERIFY2(host.loadUrl(QUrl("qrc:/FolioUI/HelpOverlay.qml")), qPrintable(host.lastError));
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join('\n')));
 
         const QVariantList groups = host.root->property("groups").toList();
         bool foundHomeEnd = false;
+        bool foundMoveSelection = false;
         bool foundAltD = false;
         bool foundSortOrder = false;
         bool foundFoldersFirst = false;
@@ -4580,8 +4754,14 @@ private slots:
                 const QVariantList row = rowVar.toList();
                 const QString label = row.value(0).toString();
                 const QVariantList ways = row.value(1).toList();
-                if (title == QStringLiteral("Moving around") && label == QStringLiteral("First or last item")) {
-                    const QVariantList expected{QVariantList{"Home"}, QVariantList{"End"}};
+                if (title == QStringLiteral("Moving around") && label == QStringLiteral("Move the selection")) {
+                    const QVariantList expected{QVariantList{"←", "↑", "→", "↓"},
+                                                QVariantList{"h", "j", "k", "l"}};
+                    QCOMPARE(ways, expected);
+                    foundMoveSelection = true;
+                } else if (title == QStringLiteral("Moving around") && label == QStringLiteral("First or last item")) {
+                    const QVariantList expected{QVariantList{"Home"}, QVariantList{"End"},
+                                                QVariantList{"gg"}, QVariantList{"G"}};
                     QCOMPARE(ways, expected);
                     foundHomeEnd = true;
                 } else if (title == QStringLiteral("Moving around") && label == QStringLiteral("Type a path or a server's address")) {
@@ -4599,6 +4779,7 @@ private slots:
                 }
             }
         }
+        QVERIFY(foundMoveSelection);
         QVERIFY(foundHomeEnd);
         QVERIFY(foundAltD);
         QVERIFY(foundSortOrder);
@@ -6878,6 +7059,282 @@ private slots:
         QCOMPARE(root->property("cursor").toInt(), 3);
         QCOMPARE(names(), QStringList({"file-2.txt", "file-3.txt"}));
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
+    void vimKeysKeepMultiSelect_data()
+    {
+        ctrlSpaceAddsTheCursorsItem_data();
+    }
+
+    // vimKeys=true: the letters move and extend as the arrows do, and
+    // Ctrl+Space and Ctrl+click still pick items one by one.
+    void vimKeysKeepMultiSelect()
+    {
+        QFETCH(QString, viewType);
+        QTemporaryDir home;
+        for (int i = 0; i < 6; ++i)
+            write(home.filePath(QString("file-%1.txt").arg(i)), "x");
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->rowCount(), 6);
+
+        QSettings().setValue("vimKeys", true);
+        VimKeys::install(qApp);
+        auto removeKeys = qScopeGuard([] {
+            delete qApp->findChild<VimKeys *>(QString(), Qt::FindDirectChildrenOnly);
+        });
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+
+        // One item a row in the grid too, so j is the next item in every view.
+        QVERIFY2(host.loadData(QString(R"(
+            import QtQuick
+            Window {
+                width: "%1" === "FolderGrid" ? 200 : 720; height: 1200; visible: true
+                property alias cursor: folderView.currentIndex
+                %1 {
+                    id: folderView
+                    anchors.fill: parent
+                    Component.onCompleted: focusView()
+                }
+                function selectRow(row) { folderView.select(row, false) }
+            }
+        )").arg(viewType).toUtf8(), QUrl::fromLocalFile(sourceFolder() + "/VimKeysMultiSelectTest.qml"), true),
+                 qPrintable(host.lastError));
+        QObject *root = host.root.get();
+        QQuickWindow *window = host.window;
+        FolderModel *folder = backend.folder();
+        auto names = [folder] {
+            QStringList list;
+            for (const QString &path : folder->selectedPaths())
+                list << QFileInfo(path).fileName();
+            list.sort();
+            return list;
+        };
+
+        // j selects what it lands on; Ctrl+↓ and Ctrl+Space add another.
+        QVERIFY(QMetaObject::invokeMethod(root, "selectRow", Q_ARG(QVariant, 0)));
+        QTest::keyClick(window, Qt::Key_J);
+        QCOMPARE(root->property("cursor").toInt(), 1);
+        QCOMPARE(names(), QStringList({"file-1.txt"}));
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Space, Qt::ControlModifier);
+        QCOMPARE(root->property("cursor").toInt(), 3);
+        QCOMPARE(names(), QStringList({"file-1.txt", "file-3.txt"}));
+
+        // Ctrl+click adds one more, and again takes it out.
+        const QString clicked = home.filePath("file-5.txt");
+        QQuickItem *item = nullptr;
+        QTRY_VERIFY((item = findVisibleItem(window->contentItem(), [&](QQuickItem *candidate) {
+            return candidate->property("path").toString() == clicked;
+        })));
+        const QPoint center = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, center);
+        QTRY_COMPARE(names(), QStringList({"file-1.txt", "file-3.txt", "file-5.txt"}));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, center);
+        QTRY_COMPARE(names(), QStringList({"file-1.txt", "file-3.txt"}));
+
+        // k goes back to selecting one; Shift+K extends from there.
+        QTest::keyClick(window, Qt::Key_K);
+        QCOMPARE(names(), QStringList({"file-4.txt"}));
+        QTest::keyClick(window, Qt::Key_K, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_K, Qt::ShiftModifier);
+        QCOMPARE(names(), QStringList({"file-2.txt", "file-3.txt", "file-4.txt"}));
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
+    // vimKeys=true: Space marks items one by one, j and k move between them
+    // without losing the marks, and Shift+Space previews.
+    void vimKeysSpaceMarksItems_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("columns") << QStringLiteral("columns");
+        QTest::newRow("list") << QStringLiteral("list");
+        QTest::newRow("grid") << QStringLiteral("grid");
+    }
+
+    void vimKeysSpaceMarksItems()
+    {
+        QFETCH(QString, mode);
+        QSettings().setValue("vimKeys", true);
+        VimKeys::install(qApp);
+        auto removeKeys = qScopeGuard([] { delete qApp->findChild<VimKeys *>(QString(), Qt::FindDirectChildrenOnly); });
+
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("a-folder"));
+        write(dir.filePath("a-folder/inside.txt"), "x");
+        for (int i = 1; i < 6; ++i)
+            write(dir.filePath(QString("file-%1.txt").arg(i)), "x");
+        FolioWindowFixture f(dir.path(), dir.path(), mode, QSize(1000, 640), 6);
+        QVERIFY(f.ready);
+        FolderModel *folder = f.backend->folder();
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        QTRY_COMPARE(f.pane->property("currentIndex").toInt(), 0);
+        const auto at = [&] { return f.pane->property("currentIndex").toInt(); };
+        const auto marked = [&] {
+            QStringList list;
+            for (const QString &path : folder->selectedPaths())
+                list << QFileInfo(path).fileName();
+            list.sort();
+            return list;
+        };
+        // The next and the previous item: in the grid they're beside each other.
+        const Qt::Key next = mode == "grid" ? Qt::Key_L : Qt::Key_J;
+        const Qt::Key previous = mode == "grid" ? Qt::Key_H : Qt::Key_K;
+
+        // Before the first Space, moving selects what it lands on.
+        QTest::keyClick(f.window, next);
+        QCOMPARE(marked(), QStringList({"file-1.txt"}));
+
+        // Space marks it, and moving keeps the mark.
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QTest::keyClick(f.window, next);
+        QTest::keyClick(f.window, next);
+        QCOMPARE(at(), 3);
+        QCOMPARE(marked(), QStringList({"file-1.txt"}));
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QCOMPARE(marked(), QStringList({"file-1.txt", "file-3.txt"}));
+
+        // gg and G keep the marks too.
+        QTest::keyClick(f.window, Qt::Key_G);
+        QTest::keyClick(f.window, Qt::Key_G);
+        QCOMPARE(at(), 0);
+        QKeyEvent end(QEvent::KeyPress, Qt::Key_G, Qt::ShiftModifier, "G");
+        QCoreApplication::sendEvent(f.window, &end);
+        QCOMPARE(at(), 5);
+        QCOMPARE(marked(), QStringList({"file-1.txt", "file-3.txt"}));
+
+        // Space on a marked item takes it out; Shift adds a range.
+        QTest::keyClick(f.window, previous);
+        QTest::keyClick(f.window, previous);
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QCOMPARE(marked(), QStringList({"file-1.txt"}));
+        QTest::keyClick(f.window, next, Qt::ShiftModifier);
+        QCOMPARE(marked(), QStringList({"file-1.txt", "file-3.txt", "file-4.txt"}));
+        // The range starts at the cursor, not at the item marked last.
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTest::keyClick(f.window, Qt::Key_G);
+        QTest::keyClick(f.window, Qt::Key_G);
+        QTest::keyClick(f.window, Qt::Key_Space);
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(f.window, next);
+        QTest::keyClick(f.window, next, Qt::ShiftModifier);
+        QTest::keyClick(f.window, next, Qt::ShiftModifier);
+        QCOMPARE(marked(), QStringList({"a-folder", "file-3.txt", "file-4.txt", "file-5.txt"}));
+        // Going back, it shrinks, and what was marked before it stays.
+        QTest::keyClick(f.window, previous, Qt::ShiftModifier);
+        QCOMPARE(marked(), QStringList({"a-folder", "file-3.txt", "file-4.txt"}));
+        // Selecting everything in between isn't undone by it.
+        QTest::keyClick(f.window, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(folder->selectedCount(), 6);
+        QTest::keyClick(f.window, previous, Qt::ShiftModifier);
+        QCOMPARE(folder->selectedCount(), 6);
+        QTest::keyClick(f.window, next, Qt::ShiftModifier);
+
+        // Escape lets go of them, and a range or a move starts there.
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QCOMPARE(marked(), QStringList({"file-4.txt"}));
+        QTest::keyClick(f.window, previous, Qt::ShiftModifier);
+        QCOMPARE(marked(), QStringList({"file-3.txt", "file-4.txt"}));
+        QTest::keyClick(f.window, previous);
+        QCOMPARE(marked(), QStringList({"file-2.txt"}));
+        QTest::keyClick(f.window, next);
+
+        // So it does with a single one marked.
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QTest::keyClick(f.window, next);
+        QCOMPARE(marked(), QStringList({"file-3.txt"}));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QCOMPARE(marked(), QStringList({"file-4.txt"}));
+
+        // With the last one taken out, moving selects again, so Delete has
+        // nothing to act on that doesn't show.
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QCOMPARE(marked(), QStringList());
+        QTest::keyClick(f.window, previous);
+        QCOMPARE(marked(), QStringList({"file-3.txt"}));
+
+        // The preview going on to another file, the folder read again and
+        // another view all keep the marks and go on marking.
+        QTest::keyClick(f.window, Qt::Key_Space);
+        f.backend->previewSaid(dir.filePath("file-1.txt"));
+        QCOMPARE(at(), 1);
+        QTest::keyClick(f.window, Qt::Key_Space);
+        const QStringList both({"file-1.txt", "file-3.txt"});
+        QCOMPARE(marked(), both);
+        write(dir.filePath("b-new.txt"), "x");
+        QTRY_COMPARE(folder->rowCount(), 7);
+        QTRY_COMPARE(at(), 2);
+        f.window->setProperty("viewMode", mode == "list" ? "grid" : "list");
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+        QTest::keyClick(f.window, mode == "list" ? Qt::Key_L : Qt::Key_J);
+        QCOMPARE(at(), 3);
+        QCOMPARE(marked(), both);
+
+        // The menu from the keyboard is about the marked ones, as Delete is.
+        QTest::keyClick(f.window, Qt::Key_Return, Qt::AltModifier);
+        QObject *menu = nullptr;
+        const auto findMenu = [&] {
+            for (QObject *object : f.window->findChildren<QObject *>())
+                if (object->property("forSelection").isValid() && object->property("visible").toBool())
+                    return object;
+            return static_cast<QObject *>(nullptr);
+        };
+        QTRY_VERIFY((menu = findMenu()));
+        QStringList acted = menu->property("paths").toStringList();
+        acted.sort();
+        QCOMPARE(acted, QStringList({dir.filePath("file-1.txt"), dir.filePath("file-3.txt")}));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(f.pane->property("keys").toBool());
+
+        // Narrowing keeps those still shown.
+        typeText(f.window, QStringLiteral("3"));
+        QTRY_COMPARE(folder->rowCount(), 1);
+        QCOMPARE(marked(), QStringList({"file-3.txt"}));
+        QTest::keyClick(f.window, Qt::Key_Escape);
+        QTRY_COMPARE(folder->rowCount(), 7);
+        QCOMPARE(marked(), QStringList({"file-3.txt"}));
+        QVERIFY(f.pane->property("marking").toBool());
+        QMetaObject::invokeMethod(f.pane, "focusView");
+
+        // Another folder starts with nothing marked.
+        QTest::keyClick(f.window, Qt::Key_Space);
+        f.backend->navigate(dir.filePath("a-folder"));
+        QTRY_COMPARE(marked(), QStringList({"inside.txt"}));
+        QTRY_VERIFY(!f.pane->property("marking").toBool());
+
+        // Space left the preview alone; Shift+Space is its key.
+        QVERIFY(!f.backend->previewing());
+        QTest::keyClick(f.window, Qt::Key_Space, Qt::ShiftModifier);
+        QVERIFY(f.backend->previewing());
+    }
+
+    // Without vimKeys, Space is the preview's, and marks nothing.
+    void spacePreviewsWithoutVimKeys()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a.txt"), "x");
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(1000, 640), 1);
+        QVERIFY(f.ready);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_VERIFY(f.pane->property("fileKeys").toBool());
+        QTRY_COMPARE(f.pane->property("currentIndex").toInt(), 0);
+        QTest::keyClick(f.window, Qt::Key_Space);
+        QVERIFY(f.backend->previewing());
+        QVERIFY(!f.pane->property("marking").toBool());
     }
 
     void ctrlArrowsMoveHorizontallyInMultiColumnGrid()
