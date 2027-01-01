@@ -11,6 +11,10 @@
 #include <QQuickStyle>
 #include <QTimer>
 #include <QUrl>
+#ifdef FOLIO_HAVE_GUI_PRIVATE
+#include <QtGui/private/qguiapplication_p.h>
+#include <QtGui/qpa/qplatformintegration.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -312,25 +316,33 @@ int main(int argc, char *argv[]) {
     const QByteArray sessionTheme = qgetenv("QT_QPA_PLATFORMTHEME");
     qputenv("QT_QPA_PLATFORMTHEME", "generic");
 
+    // Folio uses GIO and D-Bus directly and never uses Qt's portal client
+    // (QDesktopUnixServices), which otherwise probes org.freedesktop.portal.Desktop
+    // on startup and can race two org.freedesktop.host.portal.Registry.Register
+    // calls on the same session bus connection while xdg-desktop-portal starts.
+    const bool sessionPortalSet = qEnvironmentVariableIsSet("QT_NO_XDG_DESKTOP_PORTAL");
+    const QByteArray sessionPortal = qgetenv("QT_NO_XDG_DESKTOP_PORTAL");
+    qputenv("QT_NO_XDG_DESKTOP_PORTAL", "1");
+
     int appArgc = argc;
     char **appArgv = argv;
-    QByteArray sessionPortalSetting;
     if (preQt.chooser) {
-        // The chooser serves the portal and doesn't need Qt to register as its client.
-        sessionPortalSetting = qgetenv("QT_NO_XDG_DESKTOP_PORTAL");
-        qputenv("QT_NO_XDG_DESKTOP_PORTAL", "1");
         appArgc = int(preQt.chooserArgv.size());
         preQt.chooserArgv.push_back(nullptr);
         appArgv = preQt.chooserArgv.data();
     }
     QGuiApplication app(appArgc, appArgv);
+#ifdef FOLIO_HAVE_GUI_PRIVATE
+    // Prime platform services while QT_NO_XDG_DESKTOP_PORTAL=1 is still set so
+    // QPA plugins that construct QDesktopUnixServices lazily stay inert too.
+    if (auto *integration = QGuiApplicationPrivate::platformIntegration())
+        (void)integration->services();
+#endif
     // Apps opened from Folio keep the session's Qt settings.
-    if (preQt.chooser) {
-        if (sessionPortalSetting.isNull())
-            qunsetenv("QT_NO_XDG_DESKTOP_PORTAL");
-        else
-            qputenv("QT_NO_XDG_DESKTOP_PORTAL", sessionPortalSetting);
-    }
+    if (sessionPortalSet)
+        qputenv("QT_NO_XDG_DESKTOP_PORTAL", sessionPortal);
+    else
+        qunsetenv("QT_NO_XDG_DESKTOP_PORTAL");
     if (sessionThemeSet)
         qputenv("QT_QPA_PLATFORMTHEME", sessionTheme);
     else

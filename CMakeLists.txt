@@ -86,6 +86,10 @@ qt_add_resources(folio_core "folio_assets"
 
 add_executable(folio src/main.cpp)
 target_link_libraries(folio PRIVATE folio_core)
+if(TARGET Qt6::GuiPrivate)
+  target_link_libraries(folio PRIVATE Qt6::GuiPrivate)
+  target_compile_definitions(folio PRIVATE FOLIO_HAVE_GUI_PRIVATE=1)
+endif()
 
 # Where an installed Folio finds its bundled plugins: /usr/share/folio/plugins
 # for the usual -DCMAKE_INSTALL_PREFIX=/usr.
