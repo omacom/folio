@@ -646,6 +646,14 @@ private slots:
         QVERIFY(img.save(small, "PNG"));
         QVERIFY(!Thumbnails::oversized(small));
         QVERIFY(!Thumbnails::oversized(script));
+        // Past the limit too, but Qt scales it as it decodes.
+        QImage wide(9000, 9000, QImage::Format_Grayscale8);
+        wide.fill(Qt::gray);
+        QVERIFY(wide.save(dir.filePath("photo.jpg"), "JPG"));
+        QVERIFY(!Thumbnails::oversized(dir.filePath("photo.jpg")));
+        const QString pipe = dir.filePath("pipe.png");
+        QVERIFY(mkfifo(QFile::encodeName(pipe).constData(), 0600) == 0);
+        QVERIFY(!Thumbnails::oversized(pipe));
 
         Thumbnails thumbnails(dir.filePath("cache"), {dir.path()}, {}, 10000);
         ThumbnailProvider provider(&thumbnails);

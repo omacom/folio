@@ -484,15 +484,17 @@ QImage Thumbnails::load(const QString &path, const QString &mime, int size,
 
 bool Thumbnails::oversized(const QString &path) {
     const qint64 limit = qint64(QImageReader::allocationLimit()) * 1024 * 1024;
-    if (limit <= 0)
+    // Opening a named pipe would block until something writes to it.
+    if (limit <= 0 || !QFileInfo(path).isFile())
         return false;
     const QImageReader reader(path);
     const QSize size = reader.size();
-    if (!size.isValid())
+    // Qt scales a JPEG as it decodes it, so it never allocates the whole picture.
+    if (!size.isValid() || reader.format() == "jpeg")
         return false;
     // Qt counts at least 32 bits a pixel, even for grayscale and indexed pictures.
     const int bits = qMax<int>(32, QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel());
-    return qint64(size.width()) * size.height() * bits / 8 > limit;
+    return qint64(size.width()) * size.height() > limit * 8 / bits;
 }
 
 QImage Thumbnails::generate(const QString &path, const QString &mime, int pixels, bool &attempted,
