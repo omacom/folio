@@ -619,6 +619,71 @@ private slots:
         hit->deleteLater();
     }
 
+    void thumbnailsMakeOversizedPicturesOneAtATime()
+    {
+        QTemporaryDir dir;
+        QImage img(64, 64, QImage::Format_RGB32);
+        img.fill(Qt::cyan);
+        QVERIFY(img.save(dir.filePath("made.png"), "PNG"));
+        // Notes when it starts and ends, and takes long enough to overlap.
+        const QString script = dir.filePath("slow.sh"), log = dir.filePath("slow.sh.log");
+        write(script, "echo start >> \"$0.log\"\nsleep 0.3\ncp \"${0%/*}/made.png\" \"$1\"\necho end >> \"$0.log\"\n");
+        write(dir.filePath("slow.thumbnailer"),
+              "[Thumbnailer Entry]\nExec=/bin/sh \"" + script.toUtf8() + "\" %o\nMimeType=image/x-portable-pixmap;\n");
+
+        // Only headers: 1.6 GB decoded, past what Qt's reader allocates.
+        QStringList large;
+        for (int i = 0; i < 4; ++i) {
+            large << dir.filePath(QString("large_%1.ppm").arg(i));
+            write(large.last(), "P6\n20000 20000\n255\n");
+            QVERIFY(Thumbnails::oversized(large.last()));
+        }
+        // Grayscale is under the limit at its own depth, but Qt counts 32 bits.
+        const QString gray = dir.filePath("gray.pgm");
+        write(gray, "P5\n10368 17280\n255\n");
+        QVERIFY(Thumbnails::oversized(gray));
+        const QString small = dir.filePath("small.png");
+        QVERIFY(img.save(small, "PNG"));
+        QVERIFY(!Thumbnails::oversized(small));
+        QVERIFY(!Thumbnails::oversized(script));
+        // Past the limit too, but Qt scales it as it decodes.
+        QImage wide(9000, 9000, QImage::Format_Grayscale8);
+        wide.fill(Qt::gray);
+        QVERIFY(wide.save(dir.filePath("photo.jpg"), "JPG"));
+        QVERIFY(!Thumbnails::oversized(dir.filePath("photo.jpg")));
+        const QString pipe = dir.filePath("pipe.png");
+        QVERIFY(mkfifo(QFile::encodeName(pipe).constData(), 0600) == 0);
+        QVERIFY(!Thumbnails::oversized(pipe));
+
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.path()}, {}, 10000);
+        ThumbnailProvider provider(&thumbnails);
+        const auto request = [&provider](const QString &size, const QString &mime, const QString &path) {
+            return std::unique_ptr<QQuickImageResponse>(provider.requestImageResponse(
+                size + "/1/" + mime + "/" + QString::fromUtf8(QUrl::toPercentEncoding(path)), {}));
+        };
+        // Tiles and the details column share the one turn.
+        std::vector<std::unique_ptr<QQuickImageResponse>> responses;
+        std::vector<std::unique_ptr<QSignalSpy>> done;
+        for (int i = 0; i < large.size(); ++i) {
+            responses.push_back(request(i % 2 ? "sharp/512" : "128", "image%2Fx-portable-pixmap", large.at(i)));
+            done.push_back(std::make_unique<QSignalSpy>(responses.back().get(), &QQuickImageResponse::finished));
+        }
+        QTRY_VERIFY(contents(log).contains("start"));
+
+        // An ordinary picture doesn't wait for them.
+        const auto ordinary = request("128", "image%2Fpng", small);
+        QSignalSpy ordinaryDone(ordinary.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(ordinaryDone.count(), 1);
+        QVERIFY(ordinary->errorString().isEmpty());
+        QVERIFY(contents(log).count("end") < large.size());
+
+        for (size_t i = 0; i < done.size(); ++i) {
+            QTRY_COMPARE(done[i]->count(), 1);
+            QVERIFY2(responses[i]->errorString().isEmpty(), qPrintable(responses[i]->errorString()));
+        }
+        QCOMPARE(contents(log), QByteArray("start\nend\n").repeated(large.size()));
+    }
+
     void thumbnailResponsesFinishOnTheirOwnThread()
     {
         // Qt's pixmap reader deletes a response as soon as finished() reaches it,

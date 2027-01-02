@@ -482,6 +482,21 @@ QImage Thumbnails::load(const QString &path, const QString &mime, int size,
     return image;
 }
 
+bool Thumbnails::oversized(const QString &path) {
+    const qint64 limit = qint64(QImageReader::allocationLimit()) * 1024 * 1024;
+    // Opening a named pipe would block until something writes to it.
+    if (limit <= 0 || !QFileInfo(path).isFile())
+        return false;
+    const QImageReader reader(path);
+    const QSize size = reader.size();
+    // Qt scales a JPEG as it decodes it, so it never allocates the whole picture.
+    if (!size.isValid() || reader.format() == "jpeg")
+        return false;
+    // Qt counts at least 32 bits a pixel, even for grayscale and indexed pictures.
+    const int bits = qMax<int>(32, QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel());
+    return qint64(size.width()) * size.height() > limit * 8 / bits;
+}
+
 QImage Thumbnails::generate(const QString &path, const QString &mime, int pixels, bool &attempted,
                             const std::function<bool()> &stop) const {
     if (stop && stop())
@@ -743,40 +758,48 @@ struct WorkResult {
     std::function<void()> afterFinish;
 };
 
+// Does the work on the calling pool thread and answers the response with it.
+template <typename Fn>
+void answer(ThumbnailResponse *response, const std::function<bool()> &stopped,
+            const QString &emptyError, Fn &fn) {
+    WorkResult result;
+    if (!stopped()) {
+        // A decoder that throws (LibRaw on a camera RAW it can't read, #164)
+        // must not take Folio down: an exception out of a pool thread ends
+        // the process. Once finished() has been told, the response may be
+        // gone, so post-finish cache writes run separately without touching it.
+        try {
+            if constexpr (std::is_same_v<std::invoke_result_t<Fn &>, QImage>)
+                result.image = fn();
+            else
+                result = fn();
+        } catch (...) {
+            result = {};
+        }
+    }
+    response->finish(std::move(result.image), emptyError);
+    if (result.afterFinish) {
+        try {
+            result.afterFinish();
+        } catch (...) {
+        }
+    }
+}
+
 template <typename Fn>
 void dispatch(QThreadPool &pool, int priority, ThumbnailResponse *response,
               const std::function<bool()> &stopped, const QString &emptyError, Fn &&fn) {
     pool.start([response, stopped, emptyError, fn = std::forward<Fn>(fn)]() mutable {
-        WorkResult result;
-        if (!stopped()) {
-            // A decoder that throws (LibRaw on a camera RAW it can't read, #164)
-            // must not take Folio down: an exception out of a pool thread ends
-            // the process. Once finished() has been told, the response may be
-            // gone, so post-finish cache writes run separately without touching it.
-            try {
-                if constexpr (std::is_same_v<std::invoke_result_t<Fn>, QImage>)
-                    result.image = fn();
-                else
-                    result = fn();
-            } catch (...) {
-                result = {};
-            }
-        }
-        response->finish(std::move(result.image), emptyError);
-        if (result.afterFinish) {
-            try {
-                result.afterFinish();
-            } catch (...) {
-            }
-        }
+        answer(response, stopped, emptyError, fn);
     }, priority);
 }
 
 template <typename ProbeFn, typename GenerateFn>
-void probeThenGenerate(QThreadPool &cachePool, QThreadPool &genPool, int priority,
+void probeThenGenerate(QThreadPool &cachePool, QThreadPool &genPool, QThreadPool &oversizedPool,
+                       const QString &path, int priority,
                        ThumbnailResponse *response, const std::function<bool()> &stopped,
                        const QString &emptyError, ProbeFn &&probe, GenerateFn &&generate) {
-    cachePool.start([&genPool, priority, response, stopped, emptyError,
+    cachePool.start([&genPool, &oversizedPool, path, priority, response, stopped, emptyError,
                      probe = std::forward<ProbeFn>(probe),
                      generate = std::forward<GenerateFn>(generate)]() mutable {
         QImage cached;
@@ -789,7 +812,22 @@ void probeThenGenerate(QThreadPool &cachePool, QThreadPool &genPool, int priorit
         }
         if (lookup == Thumbnails::CacheLookup::Miss && !stopped()) {
             try {
-                dispatch(genPool, priority, response, stopped, emptyError, std::move(generate));
+                // The header is read on the generation pool, since the file
+                // may be on a slow mount.
+                genPool.start([&oversizedPool, path, priority, response, stopped, emptyError,
+                               generate = std::move(generate)]() mutable {
+                    bool oversized = false;
+                    if (!stopped()) {
+                        try {
+                            oversized = Thumbnails::oversized(path);
+                        } catch (...) {
+                        }
+                    }
+                    if (oversized)
+                        dispatch(oversizedPool, priority, response, stopped, emptyError, std::move(generate));
+                    else
+                        answer(response, stopped, emptyError, generate);
+                }, priority);
                 return;
             } catch (...) {
             }
@@ -807,13 +845,16 @@ ThumbnailProvider::ThumbnailProvider(const Thumbnails *thumbnails) : m_thumbnail
     // Thumbnailers are separate processes; a few at once keeps a big folder
     // filling in quickly without starving the machine.
     m_pool.setMaxThreadCount(qBound(2, QThread::idealThreadCount() / 2, 6));
+    m_oversizedPool.setMaxThreadCount(1);
 }
 
 ThumbnailProvider::~ThumbnailProvider() {
     m_stopping->store(true, std::memory_order_relaxed);
-    // Drain cache probes first because a cache miss can enqueue onto m_pool.
+    // Drain cache probes first because a cache miss can enqueue onto m_pool,
+    // and m_pool next because it hands oversized pictures on.
     m_cachePool.waitForDone();
     m_pool.waitForDone();
+    m_oversizedPool.waitForDone();
 }
 
 // The size comes in the id; no view sets a sourceSize to request one.
@@ -872,7 +913,7 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
         const QString mime = QUrl::fromPercentEncoding(parts.at(3).toUtf8());
         const QString path = QUrl::fromPercentEncoding(parts.mid(4).join('/').toUtf8());
         probeThenGenerate(
-            m_cachePool, m_pool, 1, response, stopped, QStringLiteral("No picture"),
+            m_cachePool, m_pool, m_oversizedPool, path, 1, response, stopped, QStringLiteral("No picture"),
             [thumbnails, path, pixels](QImage &cached) {
                 cached = thumbnails->sharpCached(path, pixels);
                 return cached.isNull() ? Thumbnails::CacheLookup::Miss : Thumbnails::CacheLookup::Hit;
@@ -897,7 +938,7 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
         const QString mime = QUrl::fromPercentEncoding(parts.at(2).toUtf8());
         const QString path = QUrl::fromPercentEncoding(parts.mid(3).join('/').toUtf8());
         probeThenGenerate(
-            m_cachePool, m_pool, 0, response, stopped, {},
+            m_cachePool, m_pool, m_oversizedPool, path, 0, response, stopped, {},
             [thumbnails, path, size](QImage &cached) {
                 return thumbnails->loadCached(path, size, &cached);
             },
