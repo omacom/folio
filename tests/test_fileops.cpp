@@ -3136,44 +3136,107 @@ private slots:
     void backendRemembersFoldersFirst()
     {
         QTemporaryDir home, config;
-        QDir(home.path()).mkpath("zdir");
+        QDir(home.path()).mkpath("Work/Client/Sub");
+        QDir(home.path()).mkpath("Downloads/zdir");
+        QDir(home.path()).mkpath("Work/zdir");
+        QDir(home.path()).mkpath("Work/Client/zdir");
         write(home.filePath("a.txt"), "x");
+        write(home.filePath("Downloads/a.txt"), "x");
+        write(home.filePath("Work/a.txt"), "x");
+        write(home.filePath("Work/Client/a.txt"), "x");
+
+        const QString work = home.filePath("Work");
+        const QString client = home.filePath("Work/Client");
+        const QString sub = home.filePath("Work/Client/Sub");
+        const QString downloads = home.filePath("Downloads");
+
         const QString settings = config.filePath("folio.conf");
         Backend::setSettingsFile(settings);
         const auto reset = qScopeGuard([] { Backend::setSettingsFile({}); });
 
-        Backend a(home.path()), b(home.path());
+        Backend a(home.path()), b(home.path()), d(home.path());
         QVERIFY(!a.foldersFirst());
         QVERIFY(!b.foldersFirst());
-        a.navigate(home.path());
-        b.navigate(home.path());
-        QTRY_COMPARE(a.folder()->count(), 2);
-        QTRY_COMPARE(b.folder()->count(), 2);
+        a.navigate(work);
+        b.navigate(client);
+        d.navigate(downloads);
+        QTRY_COMPARE(a.folder()->count(), 3);
+        QTRY_COMPARE(b.folder()->count(), 3);
+        QTRY_COMPARE(d.folder()->count(), 2);
         QCOMPARE(a.folder()->get(0).value("name").toString(), QString("a.txt"));
+        QCOMPARE(b.folder()->get(0).value("name").toString(), QString("a.txt"));
+        QCOMPARE(d.folder()->get(0).value("name").toString(), QString("a.txt"));
 
-        // Toggling foldersFirst updates live backends and persists to settings.
+        // Toggling foldersFirst in Work applies to Work and descendants (Client, Sub),
+        // persists to folio.conf, leaves sibling Downloads mixed, and keeps the global default false.
         a.setFoldersFirst(true);
         QVERIFY(a.foldersFirst());
         QVERIFY(b.foldersFirst());
-        QVERIFY(Backend::foldersFirstDefault());
-        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("zdir"));
-        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("zdir"));
-
-        // A fresh backend picks up the persisted preference.
-        Backend c(home.path());
-        QVERIFY(c.foldersFirst());
-        c.navigate(home.path());
-        QTRY_COMPARE(c.folder()->count(), 2);
-        QCOMPARE(c.folder()->get(0).value("name").toString(), QString("zdir"));
-
-        // Toggling back off restores mixed order.
-        c.setFoldersFirst(false);
-        QVERIFY(!a.foldersFirst());
+        QVERIFY(!d.foldersFirst());
         QVERIFY(!Backend::foldersFirstDefault());
-        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("a.txt"));
+        QVERIFY(Backend::foldersFirstFor(work));
+        QVERIFY(Backend::foldersFirstFor(client));
+        QVERIFY(Backend::foldersFirstFor(sub));
+        QVERIFY(!Backend::foldersFirstFor(downloads));
+        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("Client"));
+        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("Sub"));
+        QCOMPARE(d.folder()->get(0).value("name").toString(), QString("a.txt"));
 
-        // An external Folio process (e.g. a portal file chooser) changing the
-        // preference on disk syncs across all live panes when activated.
+        // A child folder can override its parent back to mixed; its own descendants inherit that.
+        b.setFoldersFirst(false);
+        QVERIFY(a.foldersFirst());
+        QVERIFY(!b.foldersFirst());
+        QVERIFY(!Backend::foldersFirstFor(client));
+        QVERIFY(!Backend::foldersFirstFor(sub));
+        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("a.txt"));
+
+        // A fresh backend picks up the persisted per-folder choices after flushing cache.
+        Backend c(home.path());
+        c.navigate(work);
+        QVERIFY(c.foldersFirst());
+        QTRY_COMPARE(c.folder()->get(0).value("name").toString(), QString("Client"));
+        c.navigate(client);
+        QVERIFY(!c.foldersFirst());
+        QTRY_COMPARE(c.folder()->get(0).value("name").toString(), QString("a.txt"));
+
+        // Setting Client back to match Work frees Client to follow Work again.
+        c.setFoldersFirst(true);
+        QVERIFY(b.foldersFirst());
+        a.setFoldersFirst(false);
+        QVERIFY(!a.foldersFirst());
+        QVERIFY(!b.foldersFirst());
+        QVERIFY(!Backend::foldersFirstFor(client));
+        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("a.txt"));
+        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("a.txt"));
+
+        // Toggling in a view (e.g. Recents) updates the global default for folders without overrides,
+        // while keeping an explicit per-folder override untouched.
+        d.setFoldersFirst(false);
+        a.setFoldersFirst(true);
+        d.navigate(downloads);
+        c.navigate(FolderModel::recentPath());
+        QCOMPARE(c.path(), FolderModel::recentPath());
+        c.setFoldersFirst(true);
+        QVERIFY(Backend::foldersFirstDefault());
+        QVERIFY(d.foldersFirst());
+        QVERIFY(a.foldersFirst());
+        // Now override Downloads to false while global stays true.
+        d.setFoldersFirst(false);
+        QVERIFY(!d.foldersFirst());
+        QVERIFY(Backend::foldersFirstDefault());
+        QVERIFY(!Backend::foldersFirstFor(downloads));
+        QVERIFY(Backend::foldersFirstFor(work));
+
+        // Reset global default to false; Downloads still keeps its explicit false
+        // override until toggled or left to match the inherited default.
+        c.setFoldersFirst(false);
+        QVERIFY(!Backend::foldersFirstDefault());
+        QVERIFY(!d.foldersFirst());
+
+        // An external Folio process (e.g. a portal file chooser) changing the global
+        // default on disk syncs across live panes without overrides (Work, Client)
+        // while preserving Downloads's explicit per-folder override (false).
+        a.setFoldersFirst(false);
         {
             QSettings ext(settings, QSettings::IniFormat);
             ext.setValue("foldersFirst", true);
@@ -3182,8 +3245,15 @@ private slots:
         a.keepWorkingDirectory();
         QVERIFY(a.foldersFirst());
         QVERIFY(b.foldersFirst());
-        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("zdir"));
-        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("zdir"));
+        QVERIFY(!d.foldersFirst());
+        QTRY_COMPARE(a.folder()->get(0).value("name").toString(), QString("Client"));
+        QTRY_COMPARE(b.folder()->get(0).value("name").toString(), QString("Sub"));
+        QCOMPARE(d.folder()->get(0).value("name").toString(), QString("a.txt"));
+
+        // Setting Downloads back to match the global default prunes its override.
+        d.setFoldersFirst(true);
+        QVERIFY(d.foldersFirst());
+        QTRY_COMPARE(d.folder()->get(0).value("name").toString(), QString("zdir"));
     }
 
     void folderSortsAsTheCollatorCompares()

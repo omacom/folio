@@ -68,6 +68,8 @@ public:
     // Tests keep theirs in a file of their own.
     static QString sortFor(const QString &path);
     static void rememberSort(const QString &path, const QString &sort);
+    static bool foldersFirstFor(const QString &path);
+    static void rememberFoldersFirst(const QString &path, bool foldersFirst);
     static bool foldersFirstDefault();
     static void setSettingsFile(const QString &file) { s_settingsFile = file; }
     // The order chosen for the folder shown, from the sort menu or S:
@@ -78,6 +80,7 @@ public:
     Q_INVOKABLE void setFoldersFirst(bool foldersFirst);
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
+    Q_INVOKABLE bool foldersFirstOf(const QString &path) const { return foldersFirstFor(path); }
     Mounter *mounter() { return &m_mounter; }
     QString path() const { return m_folder.path(); }
     QString title() const;
@@ -273,5 +276,5 @@ private:
     // The pane the working directory follows: the one used last.
     static inline Backend *s_working = nullptr;
     void moveWorkingDirectory();
-    static void syncFoldersFirst(bool foldersFirst, Backend *skip = nullptr);
+    static void syncFoldersFirst(Backend *skip = nullptr, bool notifySorts = false);
 };

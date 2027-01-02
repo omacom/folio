@@ -6179,6 +6179,83 @@ private slots:
         QTRY_VERIFY(!sortMenu->property("visible").toBool());
     }
 
+    void columnsViewRespectsPerFolderFoldersFirst()
+    {
+        QTemporaryDir home, config;
+        Backend::setSettingsFile(config.filePath("folio.conf"));
+        const auto resetSettings = qScopeGuard([] { Backend::setSettingsFile({}); });
+        QVERIFY(QDir(home.path()).mkpath("zWork/zSub/zInner"));
+        write(home.filePath("aRoot.txt"), "x");
+        write(home.filePath("zWork/aWork.txt"), "x");
+        write(home.filePath("zWork/zSub/aSub.txt"), "x");
+
+        const QString work = home.filePath("zWork");
+        const QString sub = home.filePath("zWork/zSub");
+
+        // Pre-configure: root stays mixed (false), zWork enables foldersFirst (true),
+        // and zSub overrides back to mixed (false).
+        Backend::rememberFoldersFirst(work, true);
+        Backend::rememberFoldersFirst(sub, false);
+
+        FolioWindowFixture f(home.path(), work, QStringLiteral("columns"), QSize(1100, 640), 2);
+        QVERIFY(f.ready);
+
+        auto findModelForPath = [&](const QString &targetPath) -> FolderModel * {
+            FolderModel *found = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (found || !item)
+                    return;
+                if (item->inherits("QQuickListView")) {
+                    if (auto *m = qobject_cast<FolderModel *>(item->property("model").value<QObject *>())) {
+                        if (m->path() == targetPath) {
+                            found = m;
+                            return;
+                        }
+                    }
+                }
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(f.pane);
+            return found;
+        };
+
+        // Active column (zWork) has foldersFirst=true -> zSub comes first (row 0) and is selected,
+        // opening the preview column (zSub).
+        QVERIFY(f.backend->foldersFirst());
+        QTRY_COMPARE(f.backend->folder()->get(0).value("name").toString(), QStringLiteral("zSub"));
+
+        FolderModel *rootModel = nullptr;
+        FolderModel *subModel = nullptr;
+        QTRY_VERIFY((rootModel = findModelForPath(home.path())) != nullptr);
+        QTRY_VERIFY((subModel = findModelForPath(sub)) != nullptr);
+
+        // Ancestor column (home) stays mixed (false); preview column (zSub) uses its own false override.
+        QTRY_COMPARE(rootModel->rowCount(), 2);
+        QTRY_COMPARE(subModel->rowCount(), 2);
+        QVERIFY(!rootModel->foldersFirst());
+        QCOMPARE(rootModel->get(0).value("name").toString(), QStringLiteral("aRoot.txt"));
+        QVERIFY(!subModel->foldersFirst());
+        QCOMPARE(subModel->get(0).value("name").toString(), QStringLiteral("aSub.txt"));
+
+        // Removing zSub's override lets the preview column immediately inherit zWork's true state.
+        Backend::rememberFoldersFirst(sub, true);
+        // Trigger revision update via active column toggle cycle: off -> on.
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(!f.backend->foldersFirst());
+        QTRY_VERIFY(!subModel->foldersFirst());
+        QTRY_COMPARE(subModel->get(0).value("name").toString(), QStringLiteral("aSub.txt"));
+
+        QTest::keyClick(f.window, Qt::Key_S, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(f.backend->foldersFirst());
+        QTRY_VERIFY(subModel->foldersFirst());
+        QTRY_COMPARE(subModel->get(0).value("name").toString(), QStringLiteral("zInner"));
+        // Ancestor column (home) remains mixed throughout.
+        QVERIFY(!rootModel->foldersFirst());
+        QCOMPARE(rootModel->get(0).value("name").toString(), QStringLiteral("aRoot.txt"));
+    }
+
     void viewButtonsSplitPaneAndSearchInteraction()
     {
         QTemporaryDir home, dir;
