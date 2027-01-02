@@ -20,6 +20,141 @@ Menu {
     onAboutToShow: {
         ignoreHover = false
         hoverAnchor = Qt.point(-1, -1)
+        assignAccessKeys()
+    }
+    onShiftedChanged: if (visible) Qt.callLater(assignAccessKeys)
+
+    function isAccessLetter(ch) {
+        if (!ch || ch.length !== 1)
+            return false
+        if (/[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/.test(ch))
+            return false
+        return ch.toLocaleLowerCase() !== ch.toLocaleUpperCase()
+            || /[\u05d0-\u05ea\u0621-\u064a\u0671-\u06d3]/.test(ch)
+    }
+
+    function isWordStart(text, idx) {
+        if (idx === 0)
+            return true
+        return /[\s\-/(\[]/.test(text.charAt(idx - 1))
+    }
+
+    // Assign a unique underlined access key to each shown, enabled entry:
+    // Pass 1 takes unused word-initial letters so every entry with a free
+    // initial (e.g. "Open With" -> W, "Make Executable" -> M) keeps it;
+    // Pass 2 falls back to the first unused inner letter.
+    function assignAccessKeys() {
+        const used = ({})
+        const eligible = []
+        for (let i = 0; i < count; ++i) {
+            const entry = itemAt(i)
+            if (!entry || entry.accessKey === undefined)
+                continue
+            entry.accessKey = ""
+            entry.accessKeyIndex = -1
+            if (entry.shown !== false && entry.enabled && entry.activeFocusOnTab && entry.text)
+                eligible.push(entry)
+        }
+        const remaining = []
+        for (let i = 0; i < eligible.length; ++i) {
+            const entry = eligible[i]
+            const t = entry.text
+            let matched = false
+            for (let j = 0; j < t.length; ++j) {
+                if (!isWordStart(t, j))
+                    continue
+                const ch = t.charAt(j)
+                if (!isAccessLetter(ch))
+                    continue
+                const key = ch.toLocaleLowerCase()
+                if (!used[key]) {
+                    used[key] = true
+                    entry.accessKey = key
+                    entry.accessKeyIndex = j
+                    matched = true
+                    break
+                }
+            }
+            if (!matched)
+                remaining.push(entry)
+        }
+        for (let i = 0; i < remaining.length; ++i) {
+            const entry = remaining[i]
+            const t = entry.text
+            for (let j = 0; j < t.length; ++j) {
+                const ch = t.charAt(j)
+                if (!isAccessLetter(ch))
+                    continue
+                const key = ch.toLocaleLowerCase()
+                if (!used[key]) {
+                    used[key] = true
+                    entry.accessKey = key
+                    entry.accessKeyIndex = j
+                    break
+                }
+            }
+        }
+    }
+
+    function focusFirst() {
+        for (let i = 0; i < count; ++i) {
+            const entry = itemAt(i)
+            if (entry && entry.shown !== false && entry.enabled && entry.activeFocusOnTab) {
+                contentItem.positionViewAtIndex(i, ListView.Contain)
+                currentIndex = i
+                entry.forceActiveFocus(Qt.TabFocusReason)
+                return
+            }
+        }
+        contentItem.forceActiveFocus()
+    }
+
+    function handleAccessKey(event) {
+        if (event.isAutoRepeat)
+            return
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+            return
+        const raw = event.text || ""
+        if (raw.length !== 1 || !isAccessLetter(raw))
+            return
+        const key = raw.toLocaleLowerCase()
+        for (let i = 0; i < count; ++i) {
+            const entry = itemAt(i)
+            if (!entry || !entry.visible || !entry.enabled || !entry.activeFocusOnTab)
+                continue
+            if (entry.accessKey !== key)
+                continue
+            const prev = currentIndex >= 0 ? itemAt(currentIndex) : null
+            if (prev && prev !== entry && prev.subMenu && prev.subMenu.visible)
+                prev.subMenu.close()
+            currentIndex = i
+            if (entry.subMenu) {
+                if (menuHover.hovered) {
+                    ignoreHover = true
+                    hoverAnchor = menuHover.point.scenePosition
+                }
+                const sub = entry.subMenu
+                const targetParent = sub.parent || sub.Overlay.overlay || menu.parent
+                if (targetParent) {
+                    const subW = sub.width > 0 ? sub.width : sub.implicitWidth
+                    const subH = sub.height > 0 ? sub.height : sub.implicitHeight
+                    const preferred = entry.mapToItem(targetParent, entry.mirrored ? -subW : entry.width, -sub.topPadding)
+                    let sx = preferred.x
+                    if (sx + subW > targetParent.width || sx < 0)
+                        sx = entry.mapToItem(targetParent, entry.mirrored ? entry.width : -subW, -sub.topPadding).x
+                    sub.x = Math.max(0, Math.min(sx, Math.max(0, targetParent.width - subW)))
+                    sub.y = Math.max(0, Math.min(preferred.y, Math.max(0, targetParent.height - subH)))
+                }
+                sub.open()
+                sub.focusFirst()
+            } else {
+                entry.triggered()
+                if (menu.visible)
+                    menu.dismiss()
+            }
+            event.accepted = true
+            return
+        }
     }
 
     // Move highlight up or down, wrapping around at the top and bottom and
@@ -74,6 +209,7 @@ Menu {
         }
         Keys.onUpPressed: (event) => menu.step(event, -1)
         Keys.onDownPressed: (event) => menu.step(event, 1)
+        Keys.onPressed: (event) => menu.handleAccessKey(event)
     }
     // As wide as its widest entry shown, so a long label (in any language)
     // never runs into its keys.

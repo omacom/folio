@@ -7346,6 +7346,126 @@ private slots:
         QVERIFY2(scrollHost.warnings.isEmpty(), qPrintable(scrollHost.warnings.join("\n")));
     }
 
+    void folioMenuAccessKeysUnderlineAndActivateEntriesAndSubmenus()
+    {
+        // #696: visible enabled entries in FolioMenu and its submenus get unique
+        // underlined access keys (word-initials before inner letters), safely
+        // escape HTML metacharacters, and activate entries or open submenus.
+        Theme theme;
+        Translator translator;
+        FileOps fileOps;
+
+        QmlTestHost host;
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("fileOps", &fileOps);
+
+        QVERIFY2(host.loadData(R"qml(
+            import QtQuick
+            import QtQuick.Controls
+
+            Window {
+                width: 600; height: 400; visible: true
+                property string picked: ""
+                property alias menu: m
+                property alias openWithSub: openWith
+                FolioMenu {
+                    id: m
+                    FolioMenuItem { text: "Hidden Entry"; shown: false; onTriggered: picked = "hidden" }
+                    FolioMenuItem { text: "Open With Plain"; onTriggered: picked = "open" }
+                    FolioMenu {
+                        id: openWith
+                        title: "Open With"
+                        FolioMenuItem { text: "Plain (default)"; onTriggered: picked = "app-plain" }
+                        FolioMenuItem { text: "A & <B> Editor"; onTriggered: picked = "app-ab" }
+                        MenuLine { }
+                        FolioMenuItem { text: "Other Application…"; onTriggered: picked = "app-other" }
+                    }
+                    FolioMenuItem { text: "Copy"; onTriggered: picked = "copy" }
+                    FolioMenuItem { text: "Compress"; onTriggered: picked = "compress" }
+                    FolioMenuItem { text: "Make Executable"; onTriggered: picked = "exec" }
+                    MenuLine { }
+                    FolioMenuItem { text: "Disabled Zebra"; enabled: false; onTriggered: picked = "disabled" }
+                    FolioMenuItem { text: m.shifted ? "Delete…" : "Trash"; onTriggered: picked = m.shifted ? "delete" : "trash" }
+                }
+            }
+        )qml", QUrl("qrc:/FolioUI/FolioMenuAccessKeyTest.qml")), qPrintable(host.lastError));
+        QQuickWindow *window = host.window;
+        QVERIFY(window);
+        QObject *menu = window->property("menu").value<QObject *>();
+        QObject *openWithSub = window->property("openWithSub").value<QObject *>();
+        QVERIFY(menu && openWithSub);
+
+        QMetaObject::invokeMethod(menu, "open");
+        QTRY_VERIFY(menu->property("visible").toBool());
+
+        // Pass 1 assigns word-initials (O, W, C, M, T); Pass 2 assigns Compress
+        // its first free inner letter ('p'); hidden, disabled, and separators get none.
+        auto entryAt = [](QObject *m, int i) -> QQuickItem * {
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(m, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i));
+            return item;
+        };
+        for (int i : {0, 1, 2, 3, 4, 5, 7, 8})
+            QVERIFY(entryAt(menu, i));
+        QCOMPARE(entryAt(menu, 0)->property("accessKey").toString(), QString());
+        QCOMPARE(entryAt(menu, 1)->property("accessKey").toString(), QStringLiteral("o"));
+        QCOMPARE(entryAt(menu, 2)->property("accessKey").toString(), QStringLiteral("w"));
+        QCOMPARE(entryAt(menu, 2)->property("formattedText").toString(), QStringLiteral("Open <u>W</u>ith"));
+        QCOMPARE(entryAt(menu, 3)->property("accessKey").toString(), QStringLiteral("c"));
+        QCOMPARE(entryAt(menu, 4)->property("accessKey").toString(), QStringLiteral("p"));
+        QCOMPARE(entryAt(menu, 4)->property("formattedText").toString(), QStringLiteral("Com<u>p</u>ress"));
+        QCOMPARE(entryAt(menu, 5)->property("accessKey").toString(), QStringLiteral("m"));
+        QCOMPARE(entryAt(menu, 7)->property("accessKey").toString(), QString());
+        QCOMPARE(entryAt(menu, 8)->property("accessKey").toString(), QStringLiteral("t"));
+
+        // Hidden, disabled, and Ctrl-modified letters must not trigger anything.
+        QTest::keyClick(window, Qt::Key_H);
+        QTest::keyClick(window, Qt::Key_Z);
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(menu->property("visible").toBool());
+        QCOMPARE(window->property("picked").toString(), QString());
+
+        // Pressing 'm' activates "Make Executable" and closes the menu.
+        QTest::keyClick(window, Qt::Key_M);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(window->property("picked").toString(), QStringLiteral("exec"));
+
+        // Re-open, press 'w' to open the "Open With" submenu, verify HTML escaping
+        // on "A & <B> Editor", then press 'a' inside the submenu to activate it and
+        // close both submenu and parent menu.
+        window->setProperty("picked", QString());
+        QMetaObject::invokeMethod(menu, "open");
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_W);
+        QTRY_VERIFY(openWithSub->property("visible").toBool());
+
+        QObject *abItem = entryAt(openWithSub, 1);
+        QVERIFY(abItem);
+        QCOMPARE(abItem->property("text").toString(), QStringLiteral("A & <B> Editor"));
+        QCOMPARE(abItem->property("accessKey").toString(), QStringLiteral("a"));
+        QCOMPARE(abItem->property("formattedText").toString(), QStringLiteral("<u>A</u> &amp; &lt;B&gt; Editor"));
+
+        QTest::keyClick(window, Qt::Key_A);
+        QTRY_VERIFY(!openWithSub->property("visible").toBool());
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(window->property("picked").toString(), QStringLiteral("app-ab"));
+
+        // Toggling shifted while open reassigns access keys for dynamic labels
+        // ("Trash" -> "Delete…") and Shift+D activates it.
+        window->setProperty("picked", QString());
+        QMetaObject::invokeMethod(menu, "open");
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QCOMPARE(entryAt(menu, 8)->property("accessKey").toString(), QStringLiteral("t"));
+        menu->setProperty("shifted", true);
+        QTRY_COMPARE(entryAt(menu, 8)->property("accessKey").toString(), QStringLiteral("d"));
+        QTest::keyClick(window, Qt::Key_D, Qt::ShiftModifier);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(window->property("picked").toString(), QStringLiteral("delete"));
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
     void columnsStayStationaryOnClicksAndEmptySpaceDeselect_data()
     {
         QTest::addColumn<bool>("mirrored");

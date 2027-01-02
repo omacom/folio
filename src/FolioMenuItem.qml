@@ -9,6 +9,11 @@ MenuItem {
     id: entry
 
     property string keys
+    // Assigned by FolioMenu when it opens: lowercase access key letter and its
+    // character index in `text` so the letter renders underlined without altering
+    // plain `text` or Accessible.name.
+    property string accessKey: ""
+    property int accessKeyIndex: -1
     // Said while it's highlighted, by the pointer or the arrow keys, for an
     // entry that needs a word more than its label.
     property string tip
@@ -41,6 +46,22 @@ MenuItem {
         color: entry.highlighted && entry.enabled ? Qt.alpha(theme.accent, 0.18) : "transparent"
     }
 
+    function escapeHtml(s) {
+        return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }
+
+    readonly property bool hasAccessKey: accessKeyIndex >= 0
+        && accessKeyIndex < text.length
+        && text.charAt(accessKeyIndex).toLocaleLowerCase() === accessKey
+
+    readonly property string formattedText: {
+        if (!hasAccessKey)
+            return text
+        return escapeHtml(text.slice(0, accessKeyIndex))
+             + "<u>" + escapeHtml(text.charAt(accessKeyIndex)) + "</u>"
+             + escapeHtml(text.slice(accessKeyIndex + 1))
+    }
+
     contentItem: Item {
         implicitWidth: label.implicitWidth + hint.implicitWidth + 40
         implicitHeight: label.implicitHeight
@@ -48,7 +69,8 @@ MenuItem {
             id: label
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            text: entry.text
+            textFormat: entry.hasAccessKey ? Text.StyledText : Text.PlainText
+            text: entry.formattedText
             color: !entry.enabled ? theme.secondaryForeground : entry.highlighted ? theme.brightForeground : theme.foreground
         }
         FolioText {
