@@ -64,11 +64,285 @@ FolioBookmark parseBookmarkLine(const QString &line) {
     return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
 }
 
+struct CustomFolderIcons {
+    QHash<QString, QString> byPath;
+    QHash<QString, QString> byName;
+    QHash<QString, QString> byNameLower;
+};
+
+constexpr qint64 kMaxIconSvgBytes = 512 * 1024;
+constexpr qint64 kMaxDirectoryFileBytes = 64 * 1024;
+
+bool isInsideDir(const QString &canonicalPath, const QString &dirCanonical) {
+    if (canonicalPath.isEmpty() || dirCanonical.isEmpty())
+        return false;
+    const QString prefix = dirCanonical.endsWith(QLatin1Char('/')) ? dirCanonical : dirCanonical + QLatin1Char('/');
+    return canonicalPath.startsWith(prefix);
+}
+
+bool isValidSvgFile(const QString &filePath) {
+    if (!filePath.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive))
+        return false;
+    const QFileInfo info(filePath);
+    if (!info.exists() || !info.isFile() || !info.isReadable())
+        return false;
+    const qint64 sz = info.size();
+    if (sz <= 0 || sz > kMaxIconSvgBytes)
+        return false;
+    const QString canonical = info.canonicalFilePath();
+    return !canonical.isEmpty() && canonical.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive);
+}
+
+QString mapBuiltinGlyph(const QString &raw) {
+    static const QSet<QString> glyphs{
+        QStringLiteral("folder"),     QStringLiteral("documents"),    QStringLiteral("downloads"),
+        QStringLiteral("pictures"),   QStringLiteral("music"),        QStringLiteral("videos"),
+        QStringLiteral("archive"),    QStringLiteral("disc"),         QStringLiteral("code"),
+        QStringLiteral("spreadsheet"),QStringLiteral("presentation"), QStringLiteral("font"),
+        QStringLiteral("database"),   QStringLiteral("package"),      QStringLiteral("executable"),
+        QStringLiteral("recent"),     QStringLiteral("trash"),        QStringLiteral("drive"),
+        QStringLiteral("peer"),       QStringLiteral("tailnet"),      QStringLiteral("audio"),
+        QStringLiteral("briefcase"),  QStringLiteral("gamepad"),      QStringLiteral("cloud"),
+    };
+    const QString key = raw.toLower();
+    if (glyphs.contains(key))
+        return key;
+
+    // Map standard freedesktop / desktop-entry folder icon names onto Folio's
+    // matching line glyphs so existing .directory files render cleanly.
+    static const QHash<QString, QString> aliases{
+        {QStringLiteral("inode-directory"), QStringLiteral("folder")},
+        {QStringLiteral("folder-documents"), QStringLiteral("documents")},
+        {QStringLiteral("folder-templates"), QStringLiteral("documents")},
+        {QStringLiteral("folder-text"), QStringLiteral("documents")},
+        {QStringLiteral("folder-download"), QStringLiteral("downloads")},
+        {QStringLiteral("folder-downloads"), QStringLiteral("downloads")},
+        {QStringLiteral("folder-pictures"), QStringLiteral("pictures")},
+        {QStringLiteral("folder-images"), QStringLiteral("pictures")},
+        {QStringLiteral("folder-photo"), QStringLiteral("pictures")},
+        {QStringLiteral("folder-photos"), QStringLiteral("pictures")},
+        {QStringLiteral("folder-wallpapers"), QStringLiteral("pictures")},
+        {QStringLiteral("folder-music"), QStringLiteral("music")},
+        {QStringLiteral("folder-sound"), QStringLiteral("music")},
+        {QStringLiteral("folder-videos"), QStringLiteral("videos")},
+        {QStringLiteral("folder-video"), QStringLiteral("videos")},
+        {QStringLiteral("folder-code"), QStringLiteral("code")},
+        {QStringLiteral("folder-development"), QStringLiteral("code")},
+        {QStringLiteral("folder-git"), QStringLiteral("code")},
+        {QStringLiteral("folder-projects"), QStringLiteral("code")},
+        {QStringLiteral("folder-script"), QStringLiteral("code")},
+        {QStringLiteral("folder-build"), QStringLiteral("code")},
+        {QStringLiteral("folder-work"), QStringLiteral("briefcase")},
+        {QStringLiteral("folder-office"), QStringLiteral("briefcase")},
+        {QStringLiteral("folder-games"), QStringLiteral("gamepad")},
+        {QStringLiteral("applications-games"), QStringLiteral("gamepad")},
+        {QStringLiteral("folder-cloud"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-gdrive"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-google-drive"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-nextcloud"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-onedrive"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-owncloud"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-sync"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-dropbox"), QStringLiteral("cloud")},
+        {QStringLiteral("folder-tar"), QStringLiteral("archive")},
+        {QStringLiteral("folder-archives"), QStringLiteral("archive")},
+        {QStringLiteral("folder-compressed"), QStringLiteral("archive")},
+        {QStringLiteral("folder-apps"), QStringLiteral("executable")},
+        {QStringLiteral("folder-applications"), QStringLiteral("executable")},
+        {QStringLiteral("folder-appimage"), QStringLiteral("executable")},
+        {QStringLiteral("application-x-executable"), QStringLiteral("executable")},
+        {QStringLiteral("folder-database"), QStringLiteral("database")},
+        {QStringLiteral("folder-windows"), QStringLiteral("peer")},
+        {QStringLiteral("folder-remote"), QStringLiteral("peer")},
+        {QStringLiteral("folder-network"), QStringLiteral("peer")},
+        {QStringLiteral("folder-disk"), QStringLiteral("disc")},
+        {QStringLiteral("folder-cd"), QStringLiteral("disc")},
+    };
+    return aliases.value(key);
+}
+
+QString expandHomePrefix(const QString &raw, const QString &home) {
+    if (raw == QLatin1String("~"))
+        return QDir::cleanPath(home);
+    if (raw.startsWith(QLatin1String("~/")))
+        return QDir::cleanPath(home + raw.mid(1));
+    return QDir::cleanPath(raw);
+}
+
+CustomFolderIcons readCustomIconsFile(const QString &configFile, const QString &home) {
+    CustomFolderIcons result;
+    const QFileInfo info(configFile);
+    if (!info.exists() || !info.isFile() || info.size() <= 0 || info.size() > kMaxDirectoryFileBytes)
+        return result;
+    QFile file(configFile);
+    if (!file.open(QIODevice::ReadOnly))
+        return result;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject())
+        return result;
+    const QJsonObject obj = doc.object();
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        if (!it.value().isString())
+            continue;
+        const QString key = it.key().trimmed();
+        const QString val = it.value().toString().trimmed();
+        if (key.isEmpty())
+            continue;
+        if (key.startsWith(QLatin1Char('/')) || key.startsWith(QLatin1String("~/"))) {
+            result.byPath.insert(expandHomePrefix(key, home), val);
+        } else if (!key.contains(QLatin1Char('/'))) {
+            result.byName.insert(key, val);
+            const QString lower = key.toLower();
+            if (!result.byNameLower.contains(lower))
+                result.byNameLower.insert(lower, val);
+        }
+    }
+    return result;
+}
+
+QString readDirectoryIconValue(const QString &folderPath) {
+    const QString path = folderPath + QLatin1String("/.directory");
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile() || !info.isReadable() || info.size() <= 0
+        || info.size() > kMaxDirectoryFileBytes)
+        return {};
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const QString text = QString::fromUtf8(file.readAll());
+    bool inDesktopEntry = false;
+    bool firstLine = true;
+    for (QStringView lineView : QStringTokenizer(text, QLatin1Char('\n'))) {
+        QString line = lineView.toString();
+        if (firstLine) {
+            firstLine = false;
+            if (line.startsWith(QChar(0xFEFF)))
+                line.remove(0, 1);
+        }
+        line = line.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            if (inDesktopEntry)
+                break;
+            inDesktopEntry = (line == QLatin1String("[Desktop Entry]"));
+            continue;
+        }
+        if (!inDesktopEntry)
+            continue;
+        const qsizetype eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0)
+            continue;
+        if (line.left(eq).trimmed() == QLatin1String("Icon"))
+            return line.mid(eq + 1).trimmed();
+    }
+    return {};
+}
+
+QString resolveIconValue(const QString &raw, const QString &folderPath, const QString &iconsDir,
+                         const QString &home, bool allowArbitraryPath) {
+    if (raw.isEmpty())
+        return {};
+    if (raw == QLatin1String(":/omarchy.svg"))
+        return raw;
+    const QString glyph = mapBuiltinGlyph(raw);
+    if (!glyph.isEmpty())
+        return glyph;
+    if (!raw.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive))
+        return {};
+
+    const QString folderCanonical = folderPath.isEmpty() ? QString() : QFileInfo(folderPath).canonicalFilePath();
+    const QString iconsCanonical = iconsDir.isEmpty() ? QString() : QFileInfo(iconsDir).canonicalFilePath();
+
+    if (raw.startsWith(QLatin1Char('/')) || raw.startsWith(QLatin1String("~/"))) {
+        const QString candidate = expandHomePrefix(raw, home);
+        if (!isValidSvgFile(candidate))
+            return {};
+        const QString canonical = QFileInfo(candidate).canonicalFilePath();
+        if (!allowArbitraryPath && !isInsideDir(canonical, folderCanonical) && !isInsideDir(canonical, iconsCanonical))
+            return {};
+        return canonical;
+    }
+
+    if (!allowArbitraryPath && !folderPath.isEmpty()) {
+        const QString inFolder = QDir(folderPath).filePath(raw);
+        if (isValidSvgFile(inFolder)) {
+            const QString canonical = QFileInfo(inFolder).canonicalFilePath();
+            if (isInsideDir(canonical, folderCanonical))
+                return canonical;
+        }
+    }
+
+    if (!raw.contains(QLatin1Char('/')) && !iconsDir.isEmpty()) {
+        const QString inIcons = QDir(iconsDir).filePath(raw);
+        if (isValidSvgFile(inIcons)) {
+            const QString canonical = QFileInfo(inIcons).canonicalFilePath();
+            if (allowArbitraryPath || isInsideDir(canonical, iconsCanonical))
+                return canonical;
+        }
+    }
+    return {};
+}
+
+QString resolveFolderIcon(const QString &path, const QString &name, bool isHomeChild, bool caseCollision,
+                          const QHash<QString, QString> &xdgIcons, const CustomFolderIcons &customIcons,
+                          const QString &iconsDir, const QString &home) {
+    const QString cleanPath = QDir::cleanPath(path);
+
+    auto applyConfigured = [&](const QString &configured) -> QString {
+        if (configured.isEmpty() || configured.compare(QLatin1String("folder"), Qt::CaseInsensitive) == 0)
+            return QStringLiteral("folder");
+        return resolveIconValue(configured, cleanPath, iconsDir, home, true);
+    };
+
+    if (customIcons.byPath.contains(cleanPath)) {
+        const QString icon = applyConfigured(customIcons.byPath.value(cleanPath));
+        if (!icon.isEmpty())
+            return icon;
+    }
+    if (isHomeChild) {
+        if (customIcons.byName.contains(name)) {
+            const QString icon = applyConfigured(customIcons.byName.value(name));
+            if (!icon.isEmpty())
+                return icon;
+        } else if (!caseCollision && customIcons.byNameLower.contains(name.toLower())) {
+            const QString icon = applyConfigured(customIcons.byNameLower.value(name.toLower()));
+            if (!icon.isEmpty())
+                return icon;
+        }
+        if (!iconsDir.isEmpty()) {
+            const QString exactSvg = QDir(iconsDir).filePath(name + QLatin1String(".svg"));
+            if (isValidSvgFile(exactSvg))
+                return QFileInfo(exactSvg).canonicalFilePath();
+            if (!caseCollision) {
+                const QString lowerSvg = QDir(iconsDir).filePath(name.toLower() + QLatin1String(".svg"));
+                if (isValidSvgFile(lowerSvg))
+                    return QFileInfo(lowerSvg).canonicalFilePath();
+            }
+        }
+    }
+
+    const QString dirIcon = readDirectoryIconValue(cleanPath);
+    if (!dirIcon.isEmpty()) {
+        const QString resolved = resolveIconValue(dirIcon, cleanPath, iconsDir, home, false);
+        if (!resolved.isEmpty())
+            return resolved;
+    }
+
+    if (xdgIcons.contains(cleanPath))
+        return xdgIcons.value(cleanPath);
+    if (isHomeChild && name == QLatin1String("omarchy"))
+        return QStringLiteral(":/omarchy.svg");
+    return QStringLiteral("folder");
+}
+
 // Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
 // retained for plugins, but only local folders can be shown as pins today.
-QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
+QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden,
+                            const CustomFolderIcons &customIcons, const QString &iconsDir) {
     QVariantList pinned;
     QStringList seen;
+    const QHash<QString, QString> noXdg;
     for (const FolioBookmark &entry : bookmarks) {
         if (entry.localPath.isEmpty())
             continue;
@@ -79,8 +353,11 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
             continue;
         seen << entry.localPath;
         const QString label = entry.label.trimmed();
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
-                              {"path", entry.localPath}, {"icon", "folder"}};
+        const QString folderName = QFileInfo(entry.localPath).fileName();
+        const QString icon = resolveFolderIcon(entry.localPath, folderName, false, false, noXdg, customIcons,
+                                               iconsDir, home);
+        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(folderName) : label},
+                              {"path", entry.localPath}, {"icon", icon}};
     }
     return pinned;
 }
@@ -201,14 +478,19 @@ void Places::refreshPlaces() {
     // Capitalize home folders unless two visible ones would share a label
     // (e.g. Work and work), in which case keep their exact names.
     QHash<QString, int> labelCounts;
-    for (const QString &name : names)
+    QHash<QString, int> lowerNameCounts;
+    for (const QString &name : names) {
         ++labelCounts[homeName(name)];
+        ++lowerNameCounts[name.toLower()];
+    }
+    const CustomFolderIcons customIcons = readCustomIconsFile(iconsConfigPath(), m_home);
+    const QString iconsDir = iconsDirPath();
     for (const QString &name : names) {
         const QString path = m_home + "/" + name;
         const QString label = homeName(name);
-        // Omarchy's own folder shows Omarchy's mark.
+        const bool caseCollision = lowerNameCounts.value(name.toLower()) > 1;
         add(labelCounts.value(label) > 1 ? name : label, path,
-            icons.value(path, name == "omarchy" ? QStringLiteral(":/omarchy.svg") : QStringLiteral("folder")));
+            resolveFolderIcon(path, name, true, caseCollision, icons, customIcons, iconsDir, m_home));
     }
 
     m_places = places;
@@ -235,6 +517,14 @@ QString Places::legacyBookmarksPath() const {
 
 QString Places::hiddenPath() const {
     return configPath() + "/folio/hidden-in-home";
+}
+
+QString Places::iconsConfigPath() const {
+    return configPath() + "/folio/icons.json";
+}
+
+QString Places::iconsDirPath() const {
+    return configPath() + "/folio/icons";
 }
 
 // A JSON array of names, so a name with any character in it (a newline
@@ -443,7 +733,8 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    const CustomFolderIcons customIcons = readCustomIconsFile(iconsConfigPath(), m_home);
+    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden, customIcons, iconsDirPath());
 }
 
 bool Places::isPinned(const QString &path) const {

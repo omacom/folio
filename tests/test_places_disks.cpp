@@ -239,6 +239,95 @@ private slots:
         QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work", "work"}));
     }
 
+    void customFolderIconsFromConfigDropInSvgAndDirectoryFile()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        for (const char *dir : {"Documents", "Projects", "Work", "Games", "GoogleDrive", "CustomSvg",
+                                "DirGlyph", "DirSvg", "BadDir", "EscapeDir", "omarchy", "PinnedArea/Sub"})
+            QDir(home.path()).mkpath(dir);
+
+        const QByteArray tinySvg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect width=\"24\" height=\"24\"/></svg>";
+
+        // Drop-in monochrome SVG in ~/.config/folio/icons/<Folder>.svg (exact and lowercase)
+        QDir(home.path()).mkpath(".config/folio/icons");
+        write(home.filePath(".config/folio/icons/CustomSvg.svg"), tinySvg);
+        write(home.filePath(".config/folio/icons/explicit.svg"), tinySvg);
+        write(home.filePath(".config/folio/icons/outside.svg"), tinySvg);
+
+        // ~/.config/folio/icons.json overrides by name, path, built-in glyph, SVG, and plain reset
+        write(home.filePath(".config/folio/icons.json"),
+              QByteArray("{\n"
+                         "  \"Projects\": \"code\",\n"
+                         "  \"Work\": \"briefcase\",\n"
+                         "  \"Games\": \"gamepad\",\n"
+                         "  \"GoogleDrive\": \"cloud\",\n"
+                         "  \"Documents\": \"folder\",\n"
+                         "  \"~/PinnedArea/Sub\": \"explicit.svg\"\n"
+                         "}\n"));
+
+        // .directory file with freedesktop folder-* icon name
+        write(home.filePath("DirGlyph/.directory"), "[Desktop Entry]\nIcon=folder-development\n");
+
+        // .directory file with local relative SVG inside the folder
+        write(home.filePath("DirSvg/mark.svg"), tinySvg);
+        write(home.filePath("DirSvg/.directory"), "[Desktop Entry]\nIcon=./mark.svg\n");
+
+        // .directory with unrecognized icon name must fall back to "folder" (never a file page glyph)
+        write(home.filePath("BadDir/.directory"), "[Desktop Entry]\nIcon=folder-nonexistent-blue\n");
+
+        // .directory attempting path traversal outside the folder must be ignored
+        write(home.filePath("secret.svg"), tinySvg);
+        write(home.filePath("EscapeDir/.directory"), "[Desktop Entry]\nIcon=../secret.svg\n");
+
+        Places places(home.path());
+        places.pin(home.filePath("PinnedArea/Sub"));
+
+        auto iconFor = [&](const QVariantList &list, const QString &relPath) {
+            const QString want = QDir::cleanPath(home.filePath(relPath));
+            for (const QVariant &v : list) {
+                const QVariantMap m = v.toMap();
+                if (m.value("path").toString() == want)
+                    return m.value("icon").toString();
+            }
+            return QString();
+        };
+
+        QCOMPARE(iconFor(places.places(), "Projects"), QString("code"));
+        QCOMPARE(iconFor(places.places(), "Work"), QString("briefcase"));
+        QCOMPARE(iconFor(places.places(), "Games"), QString("gamepad"));
+        QCOMPARE(iconFor(places.places(), "GoogleDrive"), QString("cloud"));
+        QCOMPARE(iconFor(places.places(), "Documents"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "CustomSvg"),
+                 QFileInfo(home.filePath(".config/folio/icons/CustomSvg.svg")).canonicalFilePath());
+        QCOMPARE(iconFor(places.places(), "DirGlyph"), QString("code"));
+        QCOMPARE(iconFor(places.places(), "DirSvg"),
+                 QFileInfo(home.filePath("DirSvg/mark.svg")).canonicalFilePath());
+        QCOMPARE(iconFor(places.places(), "BadDir"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "EscapeDir"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "omarchy"), QString(":/omarchy.svg"));
+        QCOMPARE(iconFor(places.pinned(), "PinnedArea/Sub"),
+                 QFileInfo(home.filePath(".config/folio/icons/explicit.svg")).canonicalFilePath());
+
+        // Case-colliding sibling folders only match exact names, never crossing over
+        // (including distinct display labels like "Work" and "WORK", and lowercase drop-in SVGs).
+        QDir(home.path()).mkpath("WORK");
+        QDir(home.path()).mkpath("LowerSvg");
+        QDir(home.path()).mkpath("LOWERSVG");
+        write(home.filePath(".config/folio/icons/lowersvg.svg"), tinySvg);
+        places.refresh();
+        QCOMPARE(iconFor(places.places(), "Work"), QString("briefcase"));
+        QCOMPARE(iconFor(places.places(), "WORK"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "LowerSvg"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "LOWERSVG"), QString("folder"));
+
+        QDir(home.path()).mkpath("work");
+        places.refresh();
+        QCOMPARE(iconFor(places.places(), "Work"), QString("briefcase"));
+        QCOMPARE(iconFor(places.places(), "work"), QString("folder"));
+        QCOMPARE(iconFor(places.places(), "WORK"), QString("folder"));
+    }
+
     void importingPinsReportsWhenFolioCannotSaveThem()
     {
         QTemporaryDir home;

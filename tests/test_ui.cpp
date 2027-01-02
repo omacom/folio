@@ -8306,6 +8306,81 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void customHomeFolderGlyphsAndSvgIconsRenderInSidebar()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        for (const char *dir : {"Work", "Games", "Cloud", "Brand", "Plain"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        QVERIFY(QDir(home.path()).mkpath(".config/folio/icons"));
+
+        const QString svgPath = home.filePath(".config/folio/icons/Brand.SVG");
+        QFile svg(svgPath);
+        QVERIFY(svg.open(QIODevice::WriteOnly));
+        svg.write("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\"/></svg>");
+        svg.close();
+
+        QFile cfg(home.filePath(".config/folio/icons.json"));
+        QVERIFY(cfg.open(QIODevice::WriteOnly));
+        cfg.write("{\"Work\": \"briefcase\", \"Games\": \"gamepad\", \"Cloud\": \"cloud\", \"Brand\": \"Brand.SVG\"}");
+        cfg.close();
+
+        FolioWindowFixture f(home.path(), home.path(), QStringLiteral("list"), QSize(900, 640), 5);
+        QVERIFY(f.ready);
+
+        auto sidebarRowNamed = [&](const QString &text) -> QQuickItem * {
+            return findVisibleItem(f.sidebar, [&](QQuickItem *it) {
+                return it->property("text").toString() == text
+                       && it->metaObject()->indexOfProperty("glyph") >= 0;
+            });
+        };
+        auto findGlyphInRow = [&](QQuickItem *row) -> QQuickItem * {
+            return findVisibleItem(row, [](QQuickItem *it) {
+                return it->metaObject()->indexOfProperty("picture") >= 0
+                       && it->metaObject()->indexOfProperty("path") >= 0;
+            });
+        };
+
+        QQuickItem *plainRow = nullptr;
+        QQuickItem *workRow = nullptr;
+        QQuickItem *gamesRow = nullptr;
+        QQuickItem *cloudRow = nullptr;
+        QQuickItem *brandRow = nullptr;
+        QTRY_VERIFY((plainRow = sidebarRowNamed("Plain")) != nullptr
+                    && (workRow = sidebarRowNamed("Work")) != nullptr
+                    && (gamesRow = sidebarRowNamed("Games")) != nullptr
+                    && (cloudRow = sidebarRowNamed("Cloud")) != nullptr
+                    && (brandRow = sidebarRowNamed("Brand")) != nullptr);
+
+        QCOMPARE(plainRow->property("glyph").toString(), QStringLiteral("folder"));
+        QCOMPARE(workRow->property("glyph").toString(), QStringLiteral("briefcase"));
+        QCOMPARE(gamesRow->property("glyph").toString(), QStringLiteral("gamepad"));
+        QCOMPARE(cloudRow->property("glyph").toString(), QStringLiteral("cloud"));
+        QCOMPARE(brandRow->property("glyph").toString(), QFileInfo(svgPath).canonicalFilePath());
+
+        QQuickItem *plainGlyph = findGlyphInRow(plainRow);
+        QQuickItem *workGlyph = findGlyphInRow(workRow);
+        QQuickItem *gamesGlyph = findGlyphInRow(gamesRow);
+        QQuickItem *cloudGlyph = findGlyphInRow(cloudRow);
+        QQuickItem *brandGlyph = findGlyphInRow(brandRow);
+        QVERIFY(plainGlyph && workGlyph && gamesGlyph && cloudGlyph && brandGlyph);
+
+        const QString folderPath = plainGlyph->property("path").toString();
+        QVERIFY(!folderPath.isEmpty());
+        for (QQuickItem *item : {workGlyph, gamesGlyph, cloudGlyph}) {
+            QVERIFY(!item->property("picture").toBool());
+            QVERIFY(!item->property("path").toString().isEmpty());
+            QVERIFY(item->property("path").toString() != folderPath);
+        }
+        // New custom glyphs must also differ from each other (not falling back to a single default).
+        QVERIFY(workGlyph->property("path").toString() != gamesGlyph->property("path").toString());
+        QVERIFY(gamesGlyph->property("path").toString() != cloudGlyph->property("path").toString());
+        QVERIFY(workGlyph->property("path").toString() != cloudGlyph->property("path").toString());
+
+        // Uppercase .SVG icon activates the monochrome SVG loader cleanly.
+        QVERIFY(brandGlyph->property("picture").toBool());
+    }
 };
 
 QTEST_MAIN(UiTests)

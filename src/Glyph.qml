@@ -18,7 +18,7 @@ Item {
     // scaling twice.
     property bool scaled: true
     readonly property real effectiveSize: scaled ? Math.round(size * theme.textScale) : size
-    readonly property bool picture: name.endsWith(".svg")
+    readonly property bool picture: name.toLowerCase().endsWith(".svg")
 
     implicitWidth: effectiveSize
     implicitHeight: effectiveSize
@@ -80,6 +80,9 @@ Item {
         // Machines joined to one another: a network of them.
         case "tailnet": return circle(12, 5, 2.5) + circle(5, 18, 2.5) + circle(19, 18, 2.5) + "M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"
         case "folder": return folderBox()
+        case "briefcase": return box(3, 7, 18, 13, r) + "M9 7V5h6v2M3 12h18"
+        case "gamepad": return box(3, 7, 18, 10, r > 0 ? 4 : 0) + "M7 12h4M9 10v4" + circle(15.5, 11, 0.8) + circle(17.5, 13, 0.8)
+        case "cloud": return "M6.5 18H17.5A3.5 3.5 0 0 0 17.5 11A5.5 5.5 0 0 0 7.2 10.2A4 4 0 0 0 6.5 18Z"
         case "back": return "M15 6l-6 6 6 6"
         case "forward": return "M9 6l6 6-6 6"
         case "filter": return "M4 5h16l-6 7v6l-4 2v-8z"
