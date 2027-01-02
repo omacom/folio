@@ -52,6 +52,8 @@ Rectangle {
     readonly property bool isDir: hasItem && (kind === "folder" || (!kind && !!item.isDir))
     // Text files show their opening lines in a frame, archives the names inside.
     readonly property bool listed: hasItem && !invalidLink && (backend.readsAsText(kind, type) || backend.listsArchive(type))
+    // A font shows a specimen of its own letters where a picture would be.
+    readonly property bool fontItem: hasItem && !isDir && !invalidLink && !pluginItem && kind === "font"
     // Described once the folder's loaded has put the cursor back on its
     // item: a re-read leaves another item on the cursor's row for a moment,
     // and describing that would drop what's been read of this one.
@@ -108,7 +110,13 @@ Rectangle {
             Timer {
                 id: rest
                 interval: 120
-                onTriggered: big.rest()
+                onTriggered: {
+                    big.rest()
+                    // A font is read once the cursor rests on it, as a sharp
+                    // picture is.
+                    if (pane.fontItem)
+                        fontLoader.load(pane.item.path)
+                }
             }
             // Keeps the previously displayed sharp picture visible briefly
             // while the next ready picture decodes into the back buffer, so
@@ -122,6 +130,13 @@ Rectangle {
                 target: pane
                 // The same file again (its folder re-read) stays as it is.
                 function onItemChanged() { if (!pane.hasItem || pane.item.path !== big.rested) rest.restart() }
+                // A font its name didn't name (an .otf, told from a formula
+                // template by what it holds) is known once it's described:
+                // read it if the cursor has already come to rest on it.
+                function onFontItemChanged() {
+                    if (pane.fontItem && big.rested === pane.item.path)
+                        fontLoader.load(pane.item.path)
+                }
             }
             // The files beside the one rested on, read ahead out of sight.
             Repeater {
@@ -139,7 +154,7 @@ Rectangle {
                 // As many pixels as it's drawn with, in steps, so resizing
                 // the window doesn't read it again at every width.
                 readonly property int pixels: Math.min(8192, Math.ceil(Math.max(width, height) * Screen.devicePixelRatio / 512) * 512)
-                readonly property bool shown: pane.hasItem && !pane.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
+                readonly property bool shown: pane.hasItem && !pane.isDir && !pane.listed && !pane.fontItem && !pane.pluginItem && !pane.invalidLink
                 // The file the cursor last rested on, and those read ahead.
                 property string rested: ""
                 property var ahead: []
@@ -264,14 +279,117 @@ Rectangle {
                 }
             }
 
+            // A font shows its own letters: a specimen drawn in the file's
+            // own face. FontLoader keeps the last font it was given, so the
+            // specimen shows only once the font in it is the one selected,
+            // and a font it can't read falls back to the glyph below.
+            Rectangle {
+                id: specimen
+                objectName: "fontSpecimen"
+                anchors.fill: parent
+                visible: pane.fontItem && fontLoader.asked === pane.item.path && fontLoader.status === FontLoader.Ready
+                color: theme.background
+                border.width: 1
+                border.color: Qt.alpha(theme.foreground, 0.12)
+                clip: true
+                // The specimen fills a wide pane as a picture does, up to twice its size.
+                readonly property real zoom: Math.max(1, Math.min(2, width / 480))
+
+                FontLoader {
+                    id: fontLoader
+                    objectName: "fontLoader"
+                    // The font file the loader was last given.
+                    property string asked: ""
+                    function load(path) {
+                        asked = path
+                        source = Format.fileUrl(path)
+                    }
+                }
+
+                // A line of the specimen, drawn in the font as FontLoader read
+                // it from the file, style and all: the family name alone would
+                // pick an installed face of the same family over the file's.
+                component SpecimenLine: Text {
+                    property real size: 13
+                    textFormat: Text.PlainText
+                    font.family: fontLoader.font.family
+                    font.styleName: fontLoader.font.styleName
+                    font.weight: fontLoader.font.weight
+                    font.pixelSize: Math.round(size * theme.textScale)
+                    color: theme.foreground
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 8
+
+                    // The lines sit in the middle of the frame, the big
+                    // letters taking the room the lines below leave them, as
+                    // large as fits without outgrowing the frame: Text.Fit
+                    // only ever shrinks from the size it is given.
+                    Item { Layout.fillHeight: true }
+                    SpecimenLine {
+                        objectName: "fontSample"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: Math.round(44 * specimen.zoom * theme.textScale)
+                        Layout.maximumHeight: Math.round(160 * specimen.zoom * theme.textScale)
+                        text: "Aa"
+                        fontSizeMode: Text.Fit
+                        size: 160 * specimen.zoom
+                        minimumPixelSize: Math.round(24 * specimen.zoom * theme.textScale)
+                        color: theme.brightForeground
+                    }
+                    SpecimenLine {
+                        Layout.fillWidth: true
+                        text: "The quick brown fox jumps over the lazy dog"
+                        size: 15 * specimen.zoom
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    SpecimenLine {
+                        Layout.fillWidth: true
+                        text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                        size: 12 * specimen.zoom
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    SpecimenLine {
+                        Layout.fillWidth: true
+                        text: "abcdefghijklmnopqrstuvwxyz"
+                        size: 12 * specimen.zoom
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    // The least telling line goes first in a short pane,
+                    // where the rest would otherwise be cut off.
+                    SpecimenLine {
+                        Layout.fillWidth: true
+                        visible: specimen.height >= Math.round(178 * specimen.zoom * theme.textScale)
+                        text: "0123456789 !?&@#%()[]{}"
+                        size: 12 * specimen.zoom
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
             // Only for what has no picture: while one's on its way (moving
             // quickly through files) the space stays empty rather than
-            // flashing the icon.
+            // flashing the icon. A font's glyph waits for the specimen, and
+            // comes back for a font that can't be read.
             Glyph {
                 objectName: "heroGlyph"
                 anchors.centerIn: parent
                 visible: pane.hasItem && !pane.listed
-                         && (!big.shown || (big.failed && quick.status !== Image.Ready))
+                         && (pane.fontItem ? fontLoader.asked === pane.item.path && fontLoader.status === FontLoader.Error
+                                           : !big.shown || (big.failed && quick.status !== Image.Ready))
                 name: Format.itemGlyph(pane.item, pane.kind)
                 size: 72
                 scaled: false
@@ -444,6 +562,29 @@ Rectangle {
                     translator.language
                     return pane.info.width ? qsTr("%1 × %2").arg(Format.integer(pane.info.width))
                                                             .arg(Format.integer(pane.info.height)) : ""
+                }
+            }
+            // A font's own names and size, read from the file itself.
+            readonly property string fontFamily: pane.info.path === pane.item.path && pane.info.fontFamily ? pane.info.fontFamily : ""
+            readonly property string fontStyle: pane.info.path === pane.item.path && pane.info.fontStyle ? pane.info.fontStyle : ""
+            readonly property int fontGlyphs: pane.info.path === pane.item.path ? pane.info.fontGlyphs || 0 : 0
+            FactLabel { visible: facts.fontFamily.length > 0; text: qsTr("Family") }
+            FactValue {
+                visible: facts.fontFamily.length > 0
+                text: facts.fontFamily
+                elide: Text.ElideMiddle
+            }
+            FactLabel { visible: facts.fontStyle.length > 0; text: qsTr("Style") }
+            FactValue {
+                visible: facts.fontStyle.length > 0
+                text: facts.fontStyle
+            }
+            FactLabel { visible: facts.fontGlyphs > 0; text: qsTr("Glyphs") }
+            FactValue {
+                visible: facts.fontGlyphs > 0
+                text: {
+                    translator.language // Re-read when the language (and so its digits) changes.
+                    return Format.integer(facts.fontGlyphs)
                 }
             }
             // Plugins' rows, label and value in turn, after Folio's own: a

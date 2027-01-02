@@ -92,6 +92,12 @@ function summary(item, type, kind) {
     return qsTr("%1 · %2").arg(type || item.mime).arg(size(item.size))
 }
 
+// A local path as a file:// URL, each name percent-encoded, so that a file
+// named with a space, a # or a ? is found.
+function fileUrl(path) {
+    return "file://" + path.split("/").map(encodeURIComponent).join("/")
+}
+
 // The file's modified time is part of the URL: Qt keeps the images it has
 // shown by their URL, so a picture saved over would otherwise come back
 // with its old pixels.
