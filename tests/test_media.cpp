@@ -12,12 +12,56 @@
 #include <QPageSize>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QFontInfo>
+#include <QRawFont>
 #include <QSignalSpy>
 #include <QThread>
 
+#include <fontconfig/fontconfig.h>
 #include <sys/stat.h>
 
 #include "previewer.h"
+
+// A font file installed on this machine that isn't the one the application
+// draws with, and whose family has another style installed beside it, so that
+// the file's own face has to be told from its family's: empty when there is none.
+static QString otherFontFile() {
+    struct Face {
+        QString file, family, style;
+    };
+    const QString own = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    FcPattern *pattern = FcPatternCreate();
+    FcObjectSet *objects = FcObjectSetBuild(FC_FILE, FC_FAMILY, FC_STYLE, nullptr);
+    FcFontSet *fonts = FcFontList(nullptr, pattern, objects);
+    QList<Face> faces;
+    QHash<QString, QSet<QString>> styles;
+    for (int i = 0; fonts && i < fonts->nfont; ++i) {
+        FcChar8 *file = nullptr;
+        FcChar8 *family = nullptr;
+        FcChar8 *style = nullptr;
+        if (FcPatternGetString(fonts->fonts[i], FC_FILE, 0, &file) == FcResultMatch
+            && FcPatternGetString(fonts->fonts[i], FC_FAMILY, 0, &family) == FcResultMatch) {
+            const Face face{QString::fromUtf8(reinterpret_cast<char *>(file)),
+                            QString::fromUtf8(reinterpret_cast<char *>(family)),
+                            FcPatternGetString(fonts->fonts[i], FC_STYLE, 0, &style) == FcResultMatch
+                                ? QString::fromUtf8(reinterpret_cast<char *>(style)) : QString()};
+            faces << face;
+            styles[face.family] << face.style;
+        }
+    }
+    if (fonts)
+        FcFontSetDestroy(fonts);
+    FcObjectSetDestroy(objects);
+    FcPatternDestroy(pattern);
+    for (const Face &face : std::as_const(faces))
+        if (face.family != own && styles.value(face.family).size() > 1 && !face.style.isEmpty()
+            && face.style != QLatin1String("Regular"))
+            return face.file;
+    for (const Face &face : std::as_const(faces))
+        if (face.family != own)
+            return face.file;
+    return {};
+}
 
 class MediaTests : public FolioTestBase {
     Q_OBJECT
@@ -2653,6 +2697,130 @@ private slots:
             QCOMPARE(pane->property("listed").toBool(), c.listed);
             QCOMPARE(hero->property("name").toString(), c.glyph);
         }
+    }
+
+    void fontsShowTheirOwnLettersAndNames()
+    {
+        const QString installed = otherFontFile();
+        QVERIFY2(!installed.isEmpty(), "no font but the application's own is installed to read");
+
+        QTemporaryDir dir;
+        // Named with what a URL has to encode: a space, a # and a &.
+        const QString font = dir.filePath("My Font #1 & 2.ttf");
+        QVERIFY(QFile::copy(installed, font));
+        const QRawFont raw(font, 16);
+        QVERIFY(raw.isValid());
+
+        // 1. The facts about a font come from the file itself, read off the UI thread.
+        Backend backend(dir.path());
+        backend.describe({{"path", font}, {"kind", "font"}, {"mime", "font/ttf"},
+                          {"modified", QFileInfo(font).lastModified()}, {"size", QFileInfo(font).size()}});
+        QTRY_COMPARE(backend.details().value("fontFamily").toString(), raw.familyName());
+        QCOMPARE(backend.details().value("fontStyle").toString(), raw.styleName());
+        QCOMPARE(backend.details().value("fontGlyphs").toInt(), int(raw.glyphCount()));
+
+        // 2. An .otf font, which Qt's mime database hands to OpenDocument's
+        //    formula templates, is a font by what it holds; a real template,
+        //    a zip, is left as its name says. A file that is no font at all
+        //    says nothing.
+        const QString otf = dir.filePath("Avenir.otf");
+        QVERIFY(QFile::copy(installed, otf));
+        backend.describe({{"path", otf}, {"kind", "other"},
+                          {"mime", "application/vnd.oasis.opendocument.formula-template"},
+                          {"modified", QFileInfo(otf).lastModified()}, {"size", QFileInfo(otf).size()}});
+        QTRY_COMPARE(backend.details().value("kind").toString(), QString("font"));
+        QCOMPARE(backend.details().value("mime").toString(), QString("font/otf"));
+        QCOMPARE(backend.details().value("fontFamily").toString(), raw.familyName());
+
+        const QString formula = dir.filePath("budget.otf");
+        write(formula, QByteArray("PK\x03\x04") + QByteArray(64, 'x'));
+        backend.describe({{"path", formula}, {"kind", "other"},
+                          {"mime", "application/vnd.oasis.opendocument.formula-template"},
+                          {"modified", QFileInfo(formula).lastModified()}, {"size", QFileInfo(formula).size()}});
+        QTRY_VERIFY(!backend.describing());
+        // Nothing read changed what its name said, so the pane keeps the listing's own kind.
+        QVERIFY(!backend.details().contains("kind"));
+        QVERIFY(!backend.details().contains("fontFamily"));
+
+        const QString broken = dir.filePath("broken.ttf");
+        write(broken, "not a font");
+        backend.describe({{"path", broken}, {"kind", "font"}, {"mime", "font/ttf"},
+                          {"modified", QFileInfo(broken).lastModified()}, {"size", QFileInfo(broken).size()}});
+        QTRY_VERIFY(!backend.describing());
+        QVERIFY(!backend.details().contains("fontFamily"));
+
+        // 3. The details column shows the font's own letters once the cursor
+        //    rests on it, and the glyph again for a font it can't read.
+        Theme theme(dir.filePath("theme"));
+        Places places(dir.path());
+        FileOps fileOps;
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.filePath("none")});
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("chooser", false);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", "en_US"}});
+        engine.addImageProvider("thumb", new ThumbnailProvider(&thumbnails));
+        QQmlComponent paneComp(&engine);
+        paneComp.setData(R"(
+            import QtQuick
+            Item {
+                width: 420; height: 500
+                property var currentItem: ({})
+                property var fakePane: ({ current: currentItem, inTrash: false, paneBackend: backend, paneFileOps: fileOps })
+                PreviewPane {
+                    id: pane
+                    objectName: "pane"
+                    anchors.fill: parent
+                    folderPane: parent.fakePane
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PreviewPaneFontTest.qml"));
+        QVERIFY2(paneComp.isReady(), qPrintable(paneComp.errorString()));
+        std::unique_ptr<QObject> host(paneComp.create());
+        QVERIFY(host);
+        QObject *pane = host->findChild<QObject *>("pane");
+        QObject *specimen = pane->findChild<QObject *>("fontSpecimen");
+        QObject *sample = pane->findChild<QObject *>("fontSample");
+        QObject *hero = pane->findChild<QObject *>("heroGlyph");
+        QVERIFY(pane && specimen && sample && hero);
+        QVERIFY(!specimen->property("visible").toBool());
+
+        const auto item = [&](const QString &path, const QString &kind, const QString &mime) {
+            return QVariantMap{{"name", QFileInfo(path).fileName()}, {"path", path}, {"isDir", false},
+                              {"kind", kind}, {"mime", mime}, {"extension", QFileInfo(path).suffix().toUpper()},
+                              {"size", QFileInfo(path).size()}, {"modified", QFileInfo(path).lastModified()}};
+        };
+
+        // A text file is no font, and the font before it isn't shown for it.
+        const QString notes = dir.filePath("notes.txt");
+        write(notes, "hello\n");
+        host->setProperty("currentItem", item(notes, "text", "text/plain"));
+        QVERIFY(!pane->property("fontItem").toBool());
+        QVERIFY(!specimen->property("visible").toBool());
+
+        host->setProperty("currentItem", item(font, "font", "font/ttf"));
+        QVERIFY(pane->property("fontItem").toBool());
+        QTRY_VERIFY(specimen->property("visible").toBool());
+        // The face is the file's own, not another style of its family that is installed.
+        const QFontInfo shown(sample->property("font").value<QFont>());
+        QCOMPARE(shown.family(), raw.familyName());
+        QCOMPARE(shown.styleName(), raw.styleName());
+        QCOMPARE(shown.weight(), raw.weight());
+        QVERIFY(!hero->property("visible").toBool());
+
+        // Stepping straight on from one font to another keeps the pane quiet
+        // and ends on the letters of the one selected.
+        host->setProperty("currentItem", item(otf, "font", "font/otf"));
+        QTRY_VERIFY(specimen->property("visible").toBool());
+        QCOMPARE(sample->property("font").value<QFont>().family(), raw.familyName());
+        QVERIFY(!hero->property("visible").toBool());
+
+        host->setProperty("currentItem", item(broken, "font", "font/ttf"));
+        QTRY_VERIFY(hero->property("visible").toBool());
+        QVERIFY(!specimen->property("visible").toBool());
     }
 
     void previewWindowHelpOverlayGatesShortcuts()

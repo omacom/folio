@@ -5,6 +5,7 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QThreadPool>
@@ -13,6 +14,7 @@
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QPointer>
+#include <QRawFont>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QStorageInfo>
@@ -642,6 +644,12 @@ QString Backend::takeSelection() {
     return name;
 }
 
+// Whether a file is a zip, as every OpenDocument file is. Reads two bytes.
+static bool holdsZip(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) && file.read(2) == QByteArrayView("PK");
+}
+
 // As ls writes them: read, write and run for the owner, the group and
 // everyone, with the setuid, setgid and sticky bits in the run places.
 static QString permissionsText(mode_t mode) {
@@ -835,6 +843,20 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                 read.insert("kind", resolvedKind);
             }
         }
+        // OpenDocument's formula and chart templates share the .otf and .otc
+        // extensions with OpenType fonts, and Qt's mime database hands both
+        // to the template, so a font named so is told apart by what it
+        // holds: a template is a zip, a font is not.
+        if (!isDir && !invalidLink
+            && (resolvedMime == "application/vnd.oasis.opendocument.formula-template"
+                || resolvedMime == "application/vnd.oasis.opendocument.chart-template")
+            && !holdsZip(path)) {
+            resolvedMime = resolvedMime.endsWith(QLatin1String("chart-template")) ? QStringLiteral("font/collection")
+                                                                                  : QStringLiteral("font/otf");
+            resolvedKind = QStringLiteral("font");
+            read.insert("mime", resolvedMime);
+            read.insert("kind", resolvedKind);
+        }
         if (resolvedKind == "image") {
             QImageReader reader(path);
             reader.setAutoTransform(true);
@@ -856,6 +878,17 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             // Enough of the top of the file to recognize it, never the whole
             // thing: a log can be gigabytes.
             read.insert("text", Previewer::readText(path, 6000).section('\n', 0, 40));
+        } else if (resolvedKind == "font") {
+            // A font's own family and style, and how many glyphs it holds,
+            // read from the file alone: showing one is not installing it, so
+            // the desktop's fonts are left as they are.
+            const QRawFont font(path, 16);
+            if (font.isValid()) {
+                read.insert("fontFamily", font.familyName());
+                if (!font.styleName().isEmpty())
+                    read.insert("fontStyle", font.styleName());
+                read.insert("fontGlyphs", font.glyphCount());
+            }
         }
         return read;
     }));
