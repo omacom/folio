@@ -31,6 +31,14 @@
   "%1 · %2": "%1 · %2",
   "%1 × %2": "%1 × %2",
   "%1: %2": "%1: %2",
+  "%Ln files": {
+    "one": "%Ln file",
+    "other": "%Ln files"
+  },
+  "%Ln folders": {
+    "one": "%Ln folder",
+    "other": "%Ln folders"
+  },
   "%Ln items": {
     "one": "%Ln item",
     "other": "%Ln items"
@@ -86,6 +94,7 @@
   "Compressing into %1…": "Compressing into %1…",
   "Compressing needs bsdtar, from the libarchive package.": "Compressing needs bsdtar, from the libarchive package.",
   "Computer": "Computer",
+  "Contents": "Contents",
   "Connect": "Connect",
   "Connect as Guest": "Connect as Guest",
   "Connecting to %1…": "Connecting to %1…",
@@ -158,6 +167,7 @@
   "Couldn't save the pin to %1.": "Couldn't save the pin to %1.",
   "Couldn't start a terminal: xdg-terminal-exec isn't installed.": "Couldn't start a terminal: xdg-terminal-exec isn't installed.",
   "Couldn't unmount %1: %2": "Couldn't unmount %1: %2",
+  "Counting…": "Counting…",
   "Created": "Created",
   "Cut": "Cut",
   "Delete": "Delete",

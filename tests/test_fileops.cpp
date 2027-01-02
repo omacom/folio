@@ -5384,6 +5384,119 @@ private slots:
         QTRY_COMPARE(backend.details().value("permissions").toString(), QString("rwxr-xr-t"));
     }
 
+    void backendCountsWhatAFolderHolds()
+    {
+        // A folder's size and what it holds are counted over everything
+        // below it, in the background: hidden files count, and a symlinked
+        // folder isn't followed, so a link back up the tree can't count the
+        // folder again or never end.
+        QTemporaryDir dir;
+        const QString project = dir.filePath("project");
+        QVERIFY(QDir().mkpath(project + "/src/deep"));
+        QVERIFY(QDir().mkpath(project + "/empty"));
+        write(project + "/README.md", QByteArray(100, 'a'));
+        write(project + "/src/main.cpp", QByteArray(2000, 'b'));
+        write(project + "/src/deep/notes.txt", QByteArray(300, 'c'));
+        write(project + "/.hidden", QByteArray(50, 'd'));
+        QVERIFY(QFile::link("src", project + "/src-link"));
+        QVERIFY(QFile::link(project, project + "/loop"));
+        Backend backend(dir.path());
+        backend.describe({{"path", project}, {"kind", "folder"}, {"mime", "inode/directory"}});
+        // The two links count as files of their own size, the length of what they point at.
+        QTRY_COMPARE(backend.details().value("totalSize").toLongLong(), qint64(2450 + 3 + project.size()));
+        QCOMPARE(backend.details().value("files").toULongLong(), 6ULL);
+        QCOMPARE(backend.details().value("folders").toULongLong(), 3ULL);
+        QVERIFY(!backend.details().contains("partial"));
+
+        // The next item starts with nothing of the folder's, and a file has
+        // no totals of its own.
+        const QString notes = dir.filePath("notes.txt");
+        write(notes, "hello");
+        backend.describe({{"path", notes}, {"kind", "text"}, {"mime", "text/plain"}});
+        QVERIFY(!backend.details().contains("totalSize"));
+        QTRY_COMPARE(backend.details().value("text").toString(), QString("hello"));
+        QVERIFY(!backend.details().contains("totalSize"));
+
+        if (::geteuid() == 0)
+            return; // root can read 0000 directories
+        // A folder below it that can't be read is left out of the totals, and said to be.
+        const QString locked = project + "/locked";
+        QVERIFY(QDir().mkdir(locked));
+        write(locked + "/secret.txt", "x");
+        const QByteArray encodedLocked = QFile::encodeName(locked);
+        QCOMPARE(::chmod(encodedLocked.constData(), 0000), 0);
+        const auto restore = qScopeGuard([encodedLocked] { ::chmod(encodedLocked.constData(), 0700); });
+        backend.describe({{"path", project}, {"kind", "folder"}, {"mime", "inode/directory"}});
+        QTRY_VERIFY(backend.details().value("partial").toBool());
+        QCOMPARE(backend.details().value("files").toULongLong(), 6ULL);
+        QCOMPARE(backend.details().value("folders").toULongLong(), 4ULL);
+        // A folder that can't be read at all has no totals to show.
+        backend.describe({{"path", locked}, {"kind", "folder"}, {"mime", "inode/directory"}});
+        QTRY_COMPARE(backend.details().value("totalSize").toLongLong(), qint64(-1));
+    }
+
+    void previewPaneShowsWhatAFolderHolds()
+    {
+        // The pane's Size and Contents rows say what a folder holds once
+        // it's counted, and are shown for no file.
+        QTemporaryDir dir;
+        const QString project = dir.filePath("project");
+        QVERIFY(QDir().mkpath(project + "/src"));
+        write(project + "/README.md", QByteArray(1500, 'a'));
+        write(project + "/src/main.cpp", QByteArray(500, 'b'));
+        const QString notes = dir.filePath("notes.txt");
+        write(notes, "hello");
+
+        Theme theme(dir.filePath("theme"));
+        // The real translator, so the counts read as English does ("1 folder").
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        Backend backend(dir.path());
+        engine.rootContext()->setContextProperty("backend", &backend);
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\n"
+                          "PreviewPane {\n"
+                          "    width: 320; height: 640\n"
+                          "    folderPane: QtObject {\n"
+                          "        property var current: ({})\n"
+                          "        property bool inTrash: false\n"
+                          "        property var paneBackend: ({path: ''})\n"
+                          "        property var paneFileOps: ({appsFor: path => [], defaultAppName: mime => ''})\n"
+                          "    }\n"
+                          "    function all(item) { return Array.from(item.children).reduce((found, child) => found.concat(all(child)), [item]) }\n"
+                          "    function said() { return all(this).filter(item => item.text !== undefined && item.visible).map(item => item.text).join('\\n') }\n"
+                          "}\n",
+                          QUrl::fromLocalFile(sourceFolder() + "/PreviewPaneFolderTest.qml"));
+        std::unique_ptr<QObject> pane(component.create());
+        QVERIFY2(pane, qPrintable(component.errorString()));
+        const auto said = [&] {
+            QVariant result;
+            QMetaObject::invokeMethod(pane.get(), "said", Q_RETURN_ARG(QVariant, result));
+            return result.toString();
+        };
+        const auto select = [&](const QString &path, const QString &kind, const QString &mime, bool isDir) {
+            pane->property("folderPane").value<QObject *>()->setProperty(
+                "current", QVariantMap{{"path", path}, {"name", QFileInfo(path).fileName()}, {"isDir", isDir}, {"kind", kind},
+                                       {"mime", mime}, {"size", isDir ? 0 : QFileInfo(path).size()},
+                                       {"modified", QFileInfo(path).lastModified()}, {"itemCount", isDir ? 2 : -1}});
+        };
+        // The rows are there from the first moment, counting.
+        select(project, "folder", "inode/directory", true);
+        QVERIFY2(said().contains("Size\nCounting…\nContents\nCounting…"), qPrintable(said()));
+        QTRY_VERIFY2(said().contains("2.0 KB"), qPrintable(said()));
+        QVERIFY2(said().contains("2 files · 1 folder"), qPrintable(said()));
+        QVERIFY2(said().contains("Permissions"), qPrintable(said()));
+        // A file has no such rows.
+        select(notes, "text", "text/plain", false);
+        QVERIFY2(!said().contains("Size") && !said().contains("Contents"), qPrintable(said()));
+        QTRY_VERIFY2(said().contains("hello"), qPrintable(said()));
+        QVERIFY2(!said().contains("Size") && !said().contains("Contents"), qPrintable(said()));
+    }
+
     void backendReadsTrashNotesOffTheUiThread()
     {
         // Finding a trashed item's note looks over every mounted drive, so

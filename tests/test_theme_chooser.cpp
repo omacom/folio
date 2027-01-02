@@ -1962,9 +1962,10 @@ private slots:
         write(dir.filePath("parent/sibling.txt"), "s");
         write(dir.filePath("parent/child/leaf.txt"), "l");
 
-        // Wide enough for both split panes to fit 3 columns + PreviewPane
-        // (3 * 261 + 300 = 1083 px per pane) once revealEnd lays out the row.
-        FolioWindowFixture f(dir.path(), parentDir, QStringLiteral("columns"), QSize(2400, 640), 2, 900);
+        // Wide enough for both split panes to fit the 3 ancestors, `here`, a
+        // look inside a selected folder and its PreviewPane (4 * 261 + 300 =
+        // 1344 px per pane) once revealEnd lays out the row.
+        FolioWindowFixture f(dir.path(), parentDir, QStringLiteral("columns"), QSize(3000, 640), 2, 900);
         QVERIFY(f.ready);
 
         const auto findRowInColumn = [&](const QString &folderPath, const QString &itemPath) -> QQuickItem * {

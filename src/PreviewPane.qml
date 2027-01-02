@@ -349,6 +349,41 @@ Rectangle {
             // place while reading a local file so rows below don't jump.
             readonly property bool localFile: pane.hasItem && !(pane.folderPane && pane.folderPane.inTrash) && !pane.pluginItem
                                               && pane.item.path.startsWith("/")
+            // A folder's size and what it holds, counted over everything below
+            // it. The rows keep their place while it's counted, so moving
+            // through folders doesn't shift the rows below them.
+            readonly property bool folderFacts: pane.hasItem && pane.isDir && !pane.pluginItem && pane.item.path.startsWith("/")
+            readonly property bool counted: pane.info.path === pane.item.path && pane.info.totalSize !== undefined
+            // Something below it couldn't be read, so what's counted is a lower bound.
+            readonly property bool partial: counted && pane.info.partial === true
+            FactLabel { visible: facts.folderFacts; text: qsTr("Size") }
+            FactValue {
+                visible: facts.folderFacts
+                text: {
+                    translator.language // Re-read when the language (and so its digits) changes.
+                    if (!facts.counted)
+                        return qsTr("Counting…")
+                    // The folder itself can't be read.
+                    if (pane.info.totalSize < 0)
+                        return "—"
+                    return (facts.partial ? "≥ " : "") + Format.size(pane.info.totalSize)
+                }
+            }
+            FactLabel { visible: facts.folderFacts; text: qsTr("Contents") }
+            FactValue {
+                visible: facts.folderFacts
+                text: {
+                    translator.language // Re-read when the language (and so its digits) changes.
+                    if (!facts.counted)
+                        return qsTr("Counting…")
+                    if (pane.info.totalSize < 0)
+                        return "—"
+                    if (!facts.partial && pane.info.files + pane.info.folders === 0)
+                        return qsTr("Empty")
+                    return (facts.partial ? "≥ " : "") + qsTr("%1 · %2").arg(qsTr("%Ln files", "", pane.info.files))
+                                                                         .arg(qsTr("%Ln folders", "", pane.info.folders))
+                }
+            }
             readonly property bool createdShown: !!pane.info.created || (backend.describing && localFile)
             FactLabel { visible: facts.createdShown; text: qsTr("Created") }
             FactValue {

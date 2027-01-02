@@ -40,22 +40,33 @@ FocusScope {
     // PreviewPane's minimum readable width, scaled with the font so scaled
     // labels and controls stay legible.
     readonly property int minDetailsWidth: Math.round(300 * theme.textScale)
-    // Only show the details column when the active column and a readable
-    // preview both fit in the viewport.
-    readonly property bool detailsFit: flick.width >= columnStep + minDetailsWidth
+    // The columns between the start of `here` and the preview column: `here`
+    // alone for a file, `here` and a look inside the selected folder for a
+    // folder.
+    readonly property int detailsAfter: selected.isDir === true ? 2 : 1
+    // Only show the details column when the columns before it and a readable
+    // preview all fit in the viewport.
+    readonly property bool detailsFit: flick.width >= detailsAfter * columnStep + minDetailsWidth
     readonly property bool hasDetails: detailsFit && !!detailsPane
+    // Whether the view is laid out for a preview column beside `here`, which
+    // it is whenever a file's could show. A folder's comes a column later,
+    // and when there's no room for one the view still sits where a file's
+    // would, so `here` stays where it is between a folder and a file.
+    readonly property bool detailsLayout: flick.width >= columnStep + minDetailsWidth && !!detailsPane
     // How many whole columns (ancestors + here) fit beside the preview column
-    // when details can show. Depends only on viewport width, never on whether
-    // the selection is a folder, a file, or empty — so clicking items or empty
-    // space in `here` never bounces `here` sideways.
-    readonly property int fitCols: Math.max(1, Math.floor((flick.width - minDetailsWidth) / columnStep))
-    // When showing a file's details, let the flexible details column absorb
-    // the room right of the visible whole columns (ancestors + here) that fit
-    // beside minDetailsWidth, aligning the viewport to whole column boundaries
-    // without clipping an ancestor or leaving blank space.
+    // when details can show, leaving a column for a look inside a selected
+    // folder, which comes before its preview. Depends only on viewport width,
+    // never on whether the selection is a folder, a file, or empty — so
+    // clicking items or empty space in `here` never bounces `here` sideways.
+    readonly property int fitCols: Math.max(1, Math.floor((flick.width - minDetailsWidth) / columnStep) - 1)
+    // When showing an item's details, let the flexible details column absorb
+    // the room right of the visible whole columns (ancestors + here, and a
+    // look inside the selected folder) that fit beside minDetailsWidth,
+    // aligning the viewport to whole column boundaries without clipping an
+    // ancestor or leaving blank space.
     readonly property int detailsWidth: {
         const offscreen = Math.max(hidden, Math.floor(scrollFloor / columnStep))
-        const cols = Math.max(1, Math.min(trail.count - offscreen + 1, fitCols))
+        const cols = Math.max(detailsAfter, Math.min(trail.count - offscreen + detailsAfter, fitCols + detailsAfter - 1))
         return Math.max(minDetailsWidth, flick.width - cols * columnStep)
     }
     // The pane whose selected file the details column describes.
@@ -231,7 +242,7 @@ FocusScope {
         revealing = false
     }
     function rightSlot() {
-        return view.selected.isDir === true ? columnWidth
+        return view.selected.isDir === true ? columnStep + (view.hasDetails ? view.detailsWidth : 0)
              : (view.hasDetails && view.selected.path !== undefined) ? view.detailsWidth : 0
     }
     // Logical offset from the leading edge that shows `here` and its
@@ -239,7 +250,7 @@ FocusScope {
     // to whole column boundaries with room for `minDetailsWidth` so alternating
     // between a folder, a file, and empty space keeps `here` stationary.
     function targetFrom() {
-        if (view.hasDetails)
+        if (view.detailsLayout)
             return Math.max(view.hiddenWidth, (trail.count + 1 - fitCols) * columnStep)
         return Math.min(view.hereStart, Math.max(view.hiddenWidth, view.hereStart + columnStep + rightSlot() - flick.width))
     }
@@ -614,62 +625,67 @@ FocusScope {
             Separator { }
 
             // A look inside the selected folder; clicking in it goes there.
-            FileListView {
-                id: inside
-                width: view.columnWidth
-                height: row.height
+            Row {
                 visible: view.selected.isDir === true
+                height: row.height
                 onVisibleChanged: Qt.callLater(row.forceLayout)
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: (point) => {
-                        const index = inside.indexAt(point.position.x, point.position.y)
-                        view.contextMenu(index >= 0 ? inside.model.get(index) : null, view.selected.path, point.scenePosition)
+
+                FileListView {
+                    id: inside
+                    width: view.columnWidth
+                    height: parent.height
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => {
+                            const index = inside.indexAt(point.position.x, point.position.y)
+                            view.contextMenu(index >= 0 ? inside.model.get(index) : null, view.selected.path, point.scenePosition)
+                        }
+                    }
+                    model: FolderModel {
+                        id: insideFolder
+                        path: view.selected.isDir === true ? view.selected.path : ""
+                        showHidden: backend.folder.showHidden
+                        sortMode: { backend.sortsRevision; return backend.sortOf(insideFolder.path) }
+                        foldersFirst: backend.folder.foldersFirst
+                        filter: backend.folder.filter
+                    }
+                    Connections {
+                        target: translator
+                        function onChanged() { insideFolder.reload() }
+                    }
+                    Band {
+                        view: inside
+                        folder: insideFolder
+                        rowHeight: view.rowHeight
+                        onClickedEmpty: (modifiers, scenePos) => view.focusFolder(insideFolder.path, modifiers, scenePos)
+                        onFinished: (paths) => view.pickItems(insideFolder.path, paths)
+                    }
+                    ColumnDrop { items: inside; folder: view.selected.path ?? "" }
+                    delegate: FileRow {
+                        width: inside.width
+                        zoom: view.zoom
+                        chevron: true
+                        current: selected
+                        onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
+                        onActivated: backend.open(path)
+                    }
+
+                    ColumnEmpty {
+                        visible: inside.count === 0 && !inside.model.loading
+                        text: inside.model.error.length > 0 ? inside.model.error : qsTr("Empty")
                     }
                 }
-                model: FolderModel {
-                    id: insideFolder
-                    path: view.selected.isDir === true ? view.selected.path : ""
-                    showHidden: backend.folder.showHidden
-                    sortMode: { backend.sortsRevision; return backend.sortOf(insideFolder.path) }
-                    foldersFirst: backend.folder.foldersFirst
-                    filter: backend.folder.filter
-                }
-                Connections {
-                    target: translator
-                    function onChanged() { insideFolder.reload() }
-                }
-                Band {
-                    view: inside
-                    folder: insideFolder
-                    rowHeight: view.rowHeight
-                    onClickedEmpty: (modifiers, scenePos) => view.focusFolder(insideFolder.path, modifiers, scenePos)
-                    onFinished: (paths) => view.pickItems(insideFolder.path, paths)
-                }
-                ColumnDrop { items: inside; folder: view.selected.path ?? "" }
-                delegate: FileRow {
-                    width: inside.width
-                    zoom: view.zoom
-                    chevron: true
-                    current: selected
-                    onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
-                    onActivated: backend.open(path)
-                }
-
-                ColumnEmpty {
-                    visible: inside.count === 0 && !inside.model.loading
-                    text: inside.model.error.length > 0 ? inside.model.error : qsTr("Empty")
-                }
+                Separator { }
             }
 
-            // The selected file's details, where a folder would show what's
-            // inside, filling the rest of the width. Loaded by URL so
-            // PreviewPane isn't compiled until a file is selected, and
-            // omitted when the viewport can't fit both the active column and
-            // a readable preview.
+            // The selected item's details: after a file, or after a look
+            // inside the selected folder, filling the rest of the width.
+            // Loaded by URL so PreviewPane isn't compiled until an item is
+            // selected, and omitted when the viewport can't fit both the
+            // columns before it and a readable preview.
             Loader {
                 id: detailsColumn
-                active: view.hasDetails && view.selected.path !== undefined && view.selected.isDir !== true
+                active: view.hasDetails && view.selected.path !== undefined
                 visible: active
                 onVisibleChanged: Qt.callLater(row.forceLayout)
                 width: view.detailsWidth
