@@ -638,6 +638,10 @@ private slots:
             write(large.last(), "P6\n20000 20000\n255\n");
             QVERIFY(Thumbnails::oversized(large.last()));
         }
+        // Grayscale is under the limit at its own depth, but Qt counts 32 bits.
+        const QString gray = dir.filePath("gray.pgm");
+        write(gray, "P5\n10368 17280\n255\n");
+        QVERIFY(Thumbnails::oversized(gray));
         const QString small = dir.filePath("small.png");
         QVERIFY(img.save(small, "PNG"));
         QVERIFY(!Thumbnails::oversized(small));

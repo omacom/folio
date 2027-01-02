@@ -490,8 +490,8 @@ bool Thumbnails::oversized(const QString &path) {
     const QSize size = reader.size();
     if (!size.isValid())
         return false;
-    const QImage::Format format = reader.imageFormat();
-    const int bits = format == QImage::Format_Invalid ? 32 : QImage::toPixelFormat(format).bitsPerPixel();
+    // Qt counts at least 32 bits a pixel, even for grayscale and indexed pictures.
+    const int bits = qMax<int>(32, QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel());
     return qint64(size.width()) * size.height() * bits / 8 > limit;
 }
 
