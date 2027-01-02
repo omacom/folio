@@ -382,6 +382,61 @@ private slots:
         QCOMPARE(places.pinned().size(), 1);
     }
 
+    void placesCheckPinsIndependently()
+    {
+        QTemporaryDir home;
+        const QString slow = home.filePath("Work/slow");
+        const QString local = home.filePath("Work/local");
+        QVERIFY(QDir().mkpath(local));
+        Places places(home.path());
+        // A saved folder that hasn't answered yet. Even the next poll and
+        // a click should join this lookup, not start another or wait for it.
+        QPromise<bool> pending;
+        pending.start();
+        QFutureWatcher<bool> slowCheck;
+        slowCheck.setFuture(pending.future());
+        places.m_pinChecks.insert(slow, &slowCheck);
+        QVERIFY(places.writeBookmarks({{QUrl::fromLocalFile(slow).toString(), slow, "Share"},
+                                       {QUrl::fromLocalFile(local).toString(), local, "Local"}}));
+        places.refresh();
+        places.refresh();
+        QVERIFY(places.isPinned(slow));
+        QCOMPARE(places.m_pinChecks.value(slow), &slowCheck);
+        QVERIFY(places.movePin(slow, local));
+        QCOMPARE(places.pinned().first().toMap().value("path").toString(), local);
+
+        Backend pane(home.path());
+        pane.setPlaces(&places);
+        pane.navigatePin(slow);
+        QVERIFY(!pane.busy().isEmpty());
+        pane.navigatePin(local);
+        QTRY_COMPARE(pane.path(), local);
+        QVERIFY(pane.busy().isEmpty());
+        pending.addResult(true);
+        pending.finish();
+        QCoreApplication::processEvents();
+        QCOMPARE(pane.path(), local);
+        QVERIFY(pane.message().isEmpty());
+    }
+
+    void placesRecheckMissingPinsWithoutFlicker()
+    {
+        QTemporaryDir home;
+        const QString path = home.filePath("Work/offline");
+        Places places(home.path());
+        QVERIFY(places.writeBookmarks({{QUrl::fromLocalFile(path).toString(), path, "Archive"}}));
+        places.refresh();
+        QTRY_VERIFY(!places.isPinned(path));
+        QVERIFY(QDir().mkpath(path));
+        places.refresh();
+        QVERIFY(!places.isPinned(path));
+        QTRY_VERIFY(places.isPinned(path));
+        QCOMPARE(places.pinned().first().toMap().value("name").toString(), QString("Archive"));
+        places.unpin(path);
+        places.refresh();
+        QVERIFY(places.pinned().isEmpty());
+    }
+
     void placesReorderPinsInFolioBookmarks()
     {
         QTemporaryDir home;
@@ -434,6 +489,7 @@ private slots:
         file.close();
 
         const Places reloaded(home.path());
+        QTRY_COMPARE(reloaded.pinned().size(), 3);
         QStringList paths, names;
         for (const QVariant &pin : reloaded.pinned()) {
             paths << pin.toMap().value("path").toString();
@@ -512,7 +568,7 @@ private slots:
         write(bookmarks, legacyContents);
 
         Places places(home.path());
-        QCOMPARE(places.pinned().size(), 4);
+        QTRY_COMPARE(places.pinned().size(), 4);
 
         QVERIFY(QDir(home.path()).rename("Work", "Projects"));
         places.renamed(home.filePath("Work"), home.filePath("Projects"));

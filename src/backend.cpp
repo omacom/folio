@@ -329,7 +329,36 @@ void Backend::navigate(const QString &path, bool selectFirst) {
     go(path, true, selectFirst ? Arrival::First : Arrival::Unselected);
 }
 
-bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection) {
+void Backend::cancelPin() {
+    if (!m_openingPin)
+        return;
+    // Stop listening without cancelling the sidebar's shared check.
+    delete std::exchange(m_openingPin, nullptr);
+    setBusy({});
+}
+
+void Backend::navigatePin(const QString &path) {
+    if (!m_places) {
+        navigate(path);
+        return;
+    }
+    cancelPin();
+    m_openingPin = new QFutureWatcher<bool>(this);
+    connect(m_openingPin, &QFutureWatcherBase::finished, this, [this, path] {
+        auto *check = std::exchange(m_openingPin, nullptr);
+        check->deleteLater();
+        setBusy({});
+        if (check->result())
+            go(path, true, Arrival::First, {}, true);
+        else
+            setMessage(tr("%1 isn't a folder.").arg(path));
+    });
+    m_openingPin->setFuture(m_places->checkPin(path));
+    setBusy(tr("Opening %1…").arg(path));
+}
+
+bool Backend::go(const QString &path, bool record, Arrival arrival, const QString &selection, bool checked) {
+    cancelPin();
     const QString clean = FolderModel::isView(path) ? path : QDir::cleanPath(path);
     // The trash folder only exists once something has been trashed; the
     // spec lets anyone create it, so Trash always opens.
@@ -342,7 +371,7 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     }
     // A relative path (from a plugin) would be taken from wherever Folio
     // was started, which means nothing here.
-    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || !QFileInfo(clean).isDir())) {
+    if (!FolderModel::isView(clean) && (QDir::isRelativePath(clean) || (!checked && !QFileInfo(clean).isDir()))) {
         setMessage(tr("%1 isn't a folder.").arg(clean));
         return false;
     }
@@ -396,6 +425,7 @@ void Backend::moveWorkingDirectory() {
 }
 
 void Backend::open(const QString &path) {
+    cancelPin();
     if (path.startsWith("plugin:") && !FolderModel::isView(path)) {
         openItem(path);
         return;
@@ -509,6 +539,7 @@ void Backend::openItem(const QString &path) {
 }
 
 void Backend::mount(const QString &url, const QString &name, bool verified) {
+    cancelPin();
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
     // Mounted already (by Folio or another app): straight there.

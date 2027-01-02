@@ -19,6 +19,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <memory>
+#include <mntent.h>
 
 namespace {
 
@@ -31,8 +32,8 @@ bool inHome(const QString &path, const QString &home) {
 // Home (as refreshPlaces lists them), are already under Home.
 bool listedUnderHome(const QString &path, const QString &home, const QStringList &hidden) {
     const QString clean = QDir::cleanPath(home);
-    const QFileInfo info(path);
-    return path == clean || (inHome(path, home) && !info.isHidden() && !hidden.contains(info.fileName()));
+    const QString name = QFileInfo(path).fileName();
+    return path == clean || (inHome(path, home) && !name.startsWith('.') && !hidden.contains(name));
 }
 
 // Home's folders read capitalized there, as the XDG ones are: go as Go,
@@ -64,6 +65,27 @@ FolioBookmark parseBookmarkLine(const QString &line) {
     return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
 }
 
+// Showing a saved pin shouldn't wake an automount or leave a worker
+// waiting on an offline share. Read mount names without probing the mounts.
+// This is only an optimization: symlinks and unknown filesystems still get
+// checked off the window thread.
+QStringList deferredMounts() {
+    QStringList roots;
+    FILE *table = setmntent("/proc/self/mounts", "re");
+    if (!table)
+        return roots;
+    mntent entry;
+    char buffer[16384];
+    while (getmntent_r(table, &entry, buffer, sizeof(buffer))) {
+        const QByteArrayView type(entry.mnt_type);
+        if (type == "autofs" || type == "fuse" || type.startsWith("fuse.") || type == "nfs"
+            || type == "nfs4" || type == "cifs" || type == "smb3" || type == "9p")
+            roots << QFile::decodeName(entry.mnt_dir);
+    }
+    endmntent(table);
+    return roots;
+}
+
 // Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
 // retained for plugins, but only local folders can be shown as pins today.
 QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home, const QStringList &hidden) {
@@ -74,8 +96,7 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
             continue;
         // Home's visible folders are already under Home; Omarchy also seeds
         // a few of those as bookmarks for the file dialogs.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
-            || !QFileInfo(entry.localPath).isDir())
+        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath))
             continue;
         seen << entry.localPath;
         const QString label = entry.label.trimmed();
@@ -443,7 +464,54 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
+    // A saved pin can be on a filesystem that never answers. Show it while
+    // checking, and keep the last result between polls so missing folders
+    // don't flicker back into the list every fifteen seconds.
+    m_pinRows = parseBookmarks(bookmarks, m_home, m_hidden);
+    const QStringList roots = m_pinRows.isEmpty() ? QStringList{} : deferredMounts();
+    QHash<QString, bool> directories;
+    for (const QVariant &row : m_pinRows) {
+        const QString path = row.toMap().value("path").toString();
+        if (std::any_of(roots.cbegin(), roots.cend(), [&](const QString &root) {
+                return root == "/" || path == root || path.startsWith(root + '/');
+            }))
+            continue;
+        directories.insert(path, m_pinDirectories.value(path, true));
+        checkPin(path);
+    }
+    m_pinDirectories = std::move(directories);
+    updatePinned();
+}
+
+void Places::updatePinned() {
+    m_pinned = m_pinRows;
+    m_pinned.removeIf([this](const QVariant &row) {
+        return !m_pinDirectories.value(row.toMap().value("path").toString(), true);
+    });
+}
+
+QFuture<bool> Places::checkPin(const QString &path) {
+    if (auto *pending = m_pinChecks.value(path))
+        return pending->future();
+
+    // Independent of drive discovery and folder listings. As with readMounts,
+    // a stuck worker must not hold up shutdown or spawn another on each poll.
+    static QThreadPool *const pool = new QThreadPool;
+    auto *check = new QFutureWatcher<bool>(this);
+    m_pinChecks.insert(path, check);
+    connect(check, &QFutureWatcherBase::finished, this, [this, path, check] {
+        check->deleteLater();
+        m_pinChecks.remove(path);
+        // The pin may have been removed, renamed or mounted in the meantime.
+        auto it = m_pinDirectories.find(path);
+        if (it == m_pinDirectories.end() || it.value() == check->result())
+            return;
+        it.value() = check->result();
+        updatePinned();
+        emit changed();
+    });
+    check->setFuture(QtConcurrent::run(pool, [path] { return QFileInfo(path).isDir(); }));
+    return check->future();
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -502,7 +570,7 @@ bool Places::movePin(const QString &path, const QString &destination) {
     const QString toPath = QDir::cleanPath(destination);
     auto isPin = [&](const QString &candidate) {
         return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
-               && QFileInfo(candidate).isDir();
+               && m_pinDirectories.value(candidate, true);
     };
     if (fromPath == toPath || !isPin(fromPath) || !isPin(toPath))
         return false;
