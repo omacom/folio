@@ -92,6 +92,7 @@ public:
     bool previewing() const { return m_preview.state() != QProcess::NotRunning; }
 
     Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
+    Q_INVOKABLE void navigatePin(const QString &path);
     Q_INVOKABLE void open(const QString &path);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
@@ -205,7 +206,10 @@ private:
     QString trashPath() const;
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
-    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});
+    bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {},
+            bool checked = false);
+    void cancelPin();
+    QFutureWatcher<bool> *m_openingPin = nullptr;
     void setMessage(const QString &message);
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.

@@ -29,7 +29,10 @@ Rectangle {
         cancelPending(target)
         if (pane)
             pane.startAt(path)
-        target.navigate(path)
+        if (places.pinned.some(pin => pin.path === path))
+            target.navigatePin(path)
+        else
+            target.navigate(path)
     }
     function finish() {
         if (pane)

@@ -51,6 +51,8 @@ public:
     Q_INVOKABLE QString pin(const QString &path);
     Q_INVOKABLE void unpin(const QString &path);
     Q_INVOKABLE bool isPinned(const QString &path) const;
+    // Navigation can join a sidebar check already waiting on this folder.
+    QFuture<bool> checkPin(const QString &path);
     // Moves a pin to the row occupied by another pin.
     Q_INVOKABLE bool movePin(const QString &path, const QString &destination);
 
@@ -134,6 +136,12 @@ private:
     static QList<Mount> readMounts();
     void mountsRead();
     void refreshPinned();
+    void updatePinned();
+    QVariantList m_pinRows;
+    // Only pins checked by the poll have entries. Remote pins stay visible
+    // even if explicitly opening one fails.
+    QHash<QString, bool> m_pinDirectories;
+    QHash<QString, QFutureWatcher<bool> *> m_pinChecks;
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;
