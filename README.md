@@ -33,6 +33,8 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Tab, Shift+Tab | Sidebar, panes and details |
 | ? | Every other shortcut |
 
+In the list view, `swapListRightAndReturn=true` in `~/.config/folio/folio.conf` swaps `→` (enter the folder) and `⏎` (expand or collapse the folder in place).
+
 ## Open and save dialogs
 
 Files can also be the Open and Save dialog in other apps. `folio chooser` is a file chooser for xdg-desktop-portal, which apps like Firefox, Chromium and every Flatpak ask for their dialogs. To use it, put this in `~/.config/xdg-desktop-portal/hyprland-portals.conf`:

@@ -34,14 +34,25 @@ FileListView {
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item
     // is in, and from the top goes up a folder. Where nothing opens in
-    // place (a search, Recents, the trash), → goes into the folder. Mirrored,
-    // the other way round, with the reading direction. ⏎ or a double click
-    // goes into a folder anywhere.
+    // place (a search, Recents, the trash), or when swapListRightAndReturn is
+    // enabled in folio.conf, → goes into the folder. Mirrored, the other way
+    // round, with the reading direction. ⏎ or a double click goes into a folder
+    // anywhere (or toggles expansion in place when swapListRightAndReturn is
+    // enabled).
+    function toggleCurrentFolder() {
+        if (currentIndex < 0)
+            return false
+        const item = backend.folder.get(currentIndex)
+        if (!item.isDir || !backend.folder.expandable)
+            return false
+        backend.folder.setExpanded(currentIndex, !item.expanded)
+        return true
+    }
     function deeper() {
         const item = backend.folder.get(currentIndex)
         if (!item.isDir)
             return
-        if (!backend.folder.expandable)
+        if (backend.swapListRightAndReturn() || !backend.folder.expandable)
             backend.navigate(item.path)
         else if (!item.expanded)
             backend.folder.setExpanded(currentIndex, true)

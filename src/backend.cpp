@@ -214,6 +214,7 @@ struct SortsCache {
     FileStamp stamp;
     QHash<QString, QString> sorts;
     bool foldersFirst = false;
+    bool swapListRightAndReturn = false;
 };
 
 SortsCache &sortsCache() {
@@ -234,9 +235,11 @@ const SortsCache &cachedSettings(const QString &file) {
         QSettings settings = sortSettings(file);
         cache.sorts = readSorts(settings);
         cache.foldersFirst = settings.value("foldersFirst", false).toBool();
+        cache.swapListRightAndReturn = settings.value("swapListRightAndReturn", false).toBool();
     } else {
         cache.sorts.clear();
         cache.foldersFirst = false;
+        cache.swapListRightAndReturn = false;
     }
     return cache;
 }
@@ -256,6 +259,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     settings.sync();
     auto sorts = readSorts(settings);
     bool foldersFirst = settings.value("foldersFirst", false).toBool();
+    const bool swapListRightAndReturn = settings.value("swapListRightAndReturn", false).toBool();
     mutate(settings, sorts, foldersFirst);
     settings.sync();
     auto &cache = sortsCache();
@@ -263,6 +267,7 @@ void updateSettings(const QString &file, Mutate &&mutate) {
     cache.stamp = FileStamp::of(filePath);
     cache.sorts = std::move(sorts);
     cache.foldersFirst = foldersFirst;
+    cache.swapListRightAndReturn = swapListRightAndReturn;
 }
 }
 
@@ -273,6 +278,10 @@ QString Backend::sortFor(const QString &path) {
 
 bool Backend::foldersFirstDefault() {
     return cachedSettings(s_settingsFile).foldersFirst;
+}
+
+bool Backend::swapListRightAndReturn() const {
+    return cachedSettings(s_settingsFile).swapListRightAndReturn;
 }
 
 void Backend::rememberSort(const QString &path, const QString &sort) {

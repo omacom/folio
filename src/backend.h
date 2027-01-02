@@ -78,6 +78,9 @@ public:
     Q_INVOKABLE void setFoldersFirst(bool foldersFirst);
     // Each column of the columns view in its own folder's order.
     Q_INVOKABLE QString sortOf(const QString &path) const { return sortFor(path); }
+    // List view option (folio.conf: swapListRightAndReturn=true): Right arrow
+    // enters a folder and Return/Enter expands or collapses it in place.
+    Q_INVOKABLE bool swapListRightAndReturn() const;
     Mounter *mounter() { return &m_mounter; }
     QString path() const { return m_folder.path(); }
     QString title() const;

@@ -8306,6 +8306,111 @@ private slots:
         QTest::keyClick(f.window, Qt::Key_Down);
         QTRY_VERIFY(!backBtn->property("pointerHovered").toBool());
     }
+
+    void listViewCanSwapRightAndReturnViaConfig()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("alpha"));
+        write(dir.filePath("alpha/inside.txt"), "hello");
+        write(dir.filePath("beta.txt"), "world");
+
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(900, 500), 2);
+        QVERIFY(f.ready);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+
+        // 1. Default behavior: Right expands folder in place, Left collapses, Return enters.
+        QVERIFY(!f.backend->swapListRightAndReturn());
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{dir.filePath("alpha")});
+        QTest::keyClick(f.window, Qt::Key_Right);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QCOMPARE(f.backend->path(), dir.path());
+        QTest::keyClick(f.window, Qt::Key_Left);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), dir.filePath("alpha"));
+        QTRY_COMPARE(f.backend->folder()->count(), 1);
+
+        // Return to parent and enable swapListRightAndReturn=true in folio.conf.
+        f.backend->navigate(dir.path());
+        QTRY_COMPARE(f.backend->path(), dir.path());
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+
+        write(slotConfig->filePath("folio.conf"), "[General]\nswapListRightAndReturn=true\n");
+        QVERIFY(f.backend->swapListRightAndReturn());
+
+        // Saving another setting (sort order) must keep swapListRightAndReturn cached.
+        f.backend->chooseSort(QStringLiteral("name"));
+        QVERIFY(f.backend->swapListRightAndReturn());
+
+        // 2. Swapped behavior: Return toggles expansion in place, Right enters the folder.
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{dir.filePath("alpha")});
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QCOMPARE(f.backend->path(), dir.path());
+
+        // Return again collapses the expanded folder in place.
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+        QCOMPARE(f.backend->path(), dir.path());
+
+        // Expand with Return, step into child with Down, Left jumps back to parent then collapses.
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->folder()->count(), 3);
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{dir.filePath("alpha/inside.txt")});
+        QTest::keyClick(f.window, Qt::Key_Left);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{dir.filePath("alpha")});
+        QTest::keyClick(f.window, Qt::Key_Left);
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+
+        // Right enters the folder directly.
+        QTest::keyClick(f.window, Qt::Key_Right);
+        QTRY_COMPARE(f.backend->path(), dir.filePath("alpha"));
+        QTRY_COMPARE(f.backend->folder()->count(), 1);
+
+        // Left at top level inside alpha goes back up to parent.
+        QTest::keyClick(f.window, Qt::Key_Left);
+        QTRY_COMPARE(f.backend->path(), dir.path());
+        QTRY_COMPARE(f.backend->folder()->count(), 2);
+
+        // 3. Regular files: Right does nothing, Return still opens/chooses the file.
+        f.backend->setChoosing(true);
+        QSignalSpy chosen(f.backend, &Backend::chosen);
+        QTest::keyClick(f.window, Qt::Key_Down);
+        QTRY_COMPARE(f.backend->folder()->selectedPaths(), QStringList{dir.filePath("beta.txt")});
+        QTest::keyClick(f.window, Qt::Key_Right);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.backend->path(), dir.path());
+        QCOMPARE(chosen.count(), 0);
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(chosen.count(), 1);
+        QCOMPARE(chosen.first().first().toString(), dir.filePath("beta.txt"));
+        f.backend->setChoosing(false);
+
+        // 4. Non-expandable list (search): Return on a folder still opens/enters it.
+        f.backend->folder()->setQuery(QStringLiteral("alpha"));
+        QTRY_VERIFY(!f.backend->folder()->expandable());
+        QTRY_COMPARE(f.backend->folder()->count(), 1);
+        QMetaObject::invokeMethod(f.pane, "focusView");
+        QTest::keyClick(f.window, Qt::Key_Return);
+        QTRY_COMPARE(f.backend->path(), dir.filePath("alpha"));
+
+        // 5. RTL mirroring: Left enters the folder and Right goes back out.
+        const auto restoreDir = qScopeGuard([] { QGuiApplication::setLayoutDirection(Qt::LeftToRight); });
+        FolioWindowFixture rtl(dir.path(), dir.path(), QStringLiteral("list"), QSize(900, 500), 2);
+        QVERIFY(rtl.ready);
+        // Set RTL after Translator construction (which defaults empty language file to LTR).
+        QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        QCoreApplication::processEvents();
+        QMetaObject::invokeMethod(rtl.pane, "focusView");
+        QTRY_COMPARE(rtl.backend->folder()->selectedPaths(), QStringList{dir.filePath("alpha")});
+        QTest::keyClick(rtl.window, Qt::Key_Left);
+        QTRY_COMPARE(rtl.backend->path(), dir.filePath("alpha"));
+        QTest::keyClick(rtl.window, Qt::Key_Right);
+        QTRY_COMPARE(rtl.backend->path(), dir.path());
+    }
 };
 
 QTEST_MAIN(UiTests)
