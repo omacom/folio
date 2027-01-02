@@ -1,5 +1,4 @@
 #include "places.h"
-#include "networkpaths.h"
 #include "disks.h"
 #include "fileops.h"
 #include "foldermodel.h"
@@ -12,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QPromise>
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QUrl>
@@ -38,11 +38,11 @@ bool listedUnderHome(const QString &path, const QString &home, const QStringList
     return path == clean || (inHome(path, home) && !name.startsWith('.') && !hidden.contains(name));
 }
 
-bool isSidebarDirectory(const QString &path, const QStringList &networkRoots) {
+bool isSidebarDirectory(const QString &path, const NetworkPaths::Roots &networkRoots) {
     return NetworkPaths::contains(path, networkRoots) || QFileInfo(path).isDir();
 }
 
-QStringList homeDirectoryNames(const QString &home, const QStringList &hidden, const QStringList &networkRoots) {
+QStringList homeDirectoryNames(const QString &home, const QStringList &hidden, const NetworkPaths::Roots &networkRoots) {
     DIR *dir = ::opendir(QFile::encodeName(home).constData());
     if (!dir)
         return {};
@@ -147,26 +147,37 @@ QString volumeKeyFor(const Disk::Volume &volume) {
 
 // Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
 // retained for plugins, but only local folders can be shown as pins today.
-QVariantList Places::pinnedBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home,
-                                     const QStringList &hidden, const QStringList &networkRoots) {
-    QVariantList pinned;
-    QStringList seen;
+void Places::setPinnedBookmarks(const QList<FolioBookmark> &bookmarks, const NetworkPaths::Roots &roots) {
+    m_pinRows.clear();
+    QHash<QString, bool> directories;
+    QSet<QString> seen;
     for (const FolioBookmark &entry : bookmarks) {
-        if (entry.localPath.isEmpty())
-            continue;
         // Home's visible folders are already under Home; Omarchy also seeds
         // a few of those as bookmarks for the file dialogs.
-        // A saved network pin need not be online to be shown. stat() here
-        // would wake automounts, blocking startup and each sidebar refresh.
-        if (listedUnderHome(entry.localPath, home, hidden) || seen.contains(entry.localPath)
-            || !isSidebarDirectory(entry.localPath, networkRoots))
+        const QString &path = entry.localPath;
+        if (path.isEmpty() || listedUnderHome(path, m_home, m_hidden) || seen.contains(path))
             continue;
-        seen << entry.localPath;
+        seen << path;
+        const auto kind = NetworkPaths::classify(path, roots);
+        if (kind == NetworkPaths::Kind::Unknown) {
+            directories.insert(path, m_pinDirectories.value(path, true));
+            checkPin(path);
+        } else if (kind == NetworkPaths::Kind::Local && !QFileInfo(path).isDir()) {
+            continue;
+        }
         const QString label = entry.label.trimmed();
-        pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
-                              {"path", entry.localPath}, {"icon", "folder"}};
+        m_pinRows << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(path).fileName()) : label},
+                                 {"path", path}, {"icon", "folder"}};
     }
-    return pinned;
+    m_pinDirectories = std::move(directories);
+    updatePinned();
+}
+
+void Places::updatePinned() {
+    m_pinned = m_pinRows;
+    m_pinned.removeIf([this](const QVariant &row) {
+        return !m_pinDirectories.value(row.toMap().value("path").toString(), true);
+    });
 }
 
 Places::Places(const QString &home, QObject *parent)
@@ -209,20 +220,24 @@ void Places::refreshPlaces() {
     m_hidden = readHidden();
     m_views = {QVariantMap{{"path", FolderModel::recentPath()}, {"icon", "recent"}},
                QVariantMap{{"path", QDir::cleanPath(FileOps::homeTrash() + "/files")}, {"icon", "trash"}}};
-    const QStringList networkRoots = NetworkPaths::roots();
+    const auto networkRoots = NetworkPaths::roots();
     if (!NetworkPaths::contains(m_home, networkRoots)) {
         delete std::exchange(m_homeRead, nullptr);
         m_rereadHome = false;
         setHomePlaces(homeDirectoryNames(m_home, m_hidden, networkRoots));
         return;
     }
+    static QThreadPool *const pool = new QThreadPool;
+    readRemoteHome(pool);
+}
+
+void Places::readRemoteHome(QThreadPool *pool) {
     if (m_homeRead) {
         m_rereadHome = true;
         return;
     }
 
     // Remote Home may need a lookup to tell files from folders.
-    static QThreadPool *const pool = new QThreadPool;
     m_homeRead = new QFutureWatcher<QStringList>(this);
     connect(m_homeRead, &QFutureWatcherBase::finished, this, [this] {
         auto *read = std::exchange(m_homeRead, nullptr);
@@ -501,7 +516,39 @@ void Places::refreshPinned() {
         }
         m_bookmarkImportFailureReported = false;
     }
-    m_pinned = pinnedBookmarks(bookmarks, m_home, m_hidden, NetworkPaths::roots());
+    setPinnedBookmarks(bookmarks, NetworkPaths::roots());
+}
+
+QFuture<bool> Places::pendingPin(const QString &path) const {
+    const auto *check = m_pinChecks.value(path);
+    return check && check->isStarted() ? check->future() : QFuture<bool>();
+}
+
+void Places::checkPin(const QString &path) {
+    if (m_pinChecks.contains(path))
+        return;
+    auto *check = new QFutureWatcher<bool>(this);
+    m_pinChecks.insert(path, check);
+    connect(check, &QFutureWatcherBase::finished, this, [this, path, check] {
+        check->deleteLater();
+        m_pinChecks.remove(path);
+        auto it = m_pinDirectories.find(path);
+        if (it == m_pinDirectories.end() || it.value() == check->result())
+            return;
+        it.value() = check->result();
+        updatePinned();
+        emit changed();
+    });
+
+    // Only join a running lookup. A click must never wait behind a stalled poll.
+    static QThreadPool *const pool = new QThreadPool;
+    QPromise<bool> promise;
+    check->setFuture(promise.future());
+    pool->start([path, promise = std::move(promise)]() mutable {
+        promise.start();
+        promise.addResult(QFileInfo(path).isDir());
+        promise.finish();
+    });
 }
 
 bool Places::isPinned(const QString &path) const {
@@ -558,7 +605,7 @@ void Places::unpin(const QString &path) {
 bool Places::movePin(const QString &path, const QString &destination) {
     const QString fromPath = QDir::cleanPath(path);
     const QString toPath = QDir::cleanPath(destination);
-    const QStringList networkRoots = NetworkPaths::roots();
+    const auto networkRoots = NetworkPaths::roots();
     auto isPin = [&](const QString &candidate) {
         return !candidate.isEmpty() && !listedUnderHome(candidate, m_home, m_hidden)
                && isSidebarDirectory(candidate, networkRoots);

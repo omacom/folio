@@ -1,5 +1,7 @@
 #pragma once
 
+#include "networkpaths.h"
+
 #include <QFutureWatcher>
 #include <QHash>
 #include <QList>
@@ -10,6 +12,7 @@
 #include <QTimer>
 #include <QVariantList>
 
+class QThreadPool;
 struct Disk;
 
 struct FolioBookmark {
@@ -51,6 +54,7 @@ public:
     Q_INVOKABLE QString pin(const QString &path);
     Q_INVOKABLE void unpin(const QString &path);
     Q_INVOKABLE bool isPinned(const QString &path) const;
+    QFuture<bool> pendingPin(const QString &path) const;
     // Moves a pin to the row occupied by another pin.
     Q_INVOKABLE bool movePin(const QString &path, const QString &destination);
 
@@ -127,6 +131,7 @@ signals:
 private:
     friend class PlacesDisksTests;
     void refreshPlaces();
+    void readRemoteHome(QThreadPool *pool);
     void setHomePlaces(QStringList names);
     void refreshDevices();
     // Every mount and its free space, read off the UI thread: reading them
@@ -135,8 +140,12 @@ private:
     static QList<Mount> readMounts();
     void mountsRead();
     void refreshPinned();
-    static QVariantList pinnedBookmarks(const QList<FolioBookmark> &bookmarks, const QString &home,
-                                       const QStringList &hidden, const QStringList &networkRoots);
+    void setPinnedBookmarks(const QList<FolioBookmark> &bookmarks, const NetworkPaths::Roots &roots);
+    void checkPin(const QString &path);
+    QHash<QString, QFutureWatcher<bool> *> m_pinChecks;
+    void updatePinned();
+    QVariantList m_pinRows;
+    QHash<QString, bool> m_pinDirectories;
     QString bookmarksPath() const;
     QString legacyBookmarksPath() const;
     QString configPath() const;

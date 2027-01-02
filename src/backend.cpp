@@ -1,5 +1,4 @@
 #include "backend.h"
-#include "networkpaths.h"
 #include "fileops.h"
 #include "previewer.h"
 
@@ -334,7 +333,7 @@ void Backend::navigate(const QString &path, bool selectFirst) {
 // accessibility check off the window's thread, and let another navigation
 // supersede it rather than taking the user back when the mount finishes.
 void Backend::navigatePlace(const QString &path) {
-    if (path == trashPath() || !NetworkPaths::contains(path)) {
+    if (path == trashPath() || !NetworkPaths::contains(path, NetworkPaths::roots())) {
         navigate(path);
         return;
     }
@@ -372,6 +371,14 @@ void Backend::probePlace(const QString &path, std::function<bool()> accessible, 
         else
             setMessage(tr("%1 isn't a folder.").arg(path));
     });
+    // A click can join the poll, but cancelling it must leave the poll running.
+    if (m_places) {
+        const auto pending = m_places->pendingPin(path);
+        if (pending.isValid()) {
+            watcher->setFuture(pending);
+            return;
+        }
+    }
     // As with drive discovery, an unresponsive filesystem must not keep
     // Qt's global pool from shutting down when the last window closes.
     static QThreadPool *const probes = new QThreadPool;

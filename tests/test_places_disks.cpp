@@ -197,7 +197,12 @@ private slots:
             "//server/docs /shares/my\\040docs cifs rw 0 0\n"
             "server:/data /shares/nfs nfs4 rw 0 0\n"
             "remote /shares/ssh fuse.sshfs rw 0 0\n"
-            "/dev/sda /local ext4 rw 0 0\n");
+            "systemd-1 /local autofs rw 0 0\n"
+            "/dev/sda /local ext4 rw 0 0\n"
+            "other /unlisted unfamiliar rw 0 0\n");
+        QCOMPARE(NetworkPaths::classify("/unlisted/folder", roots), NetworkPaths::Kind::Unknown);
+        const auto nested = NetworkPaths::roots("root / unfamiliar rw 0 0\nsystemd-1 /share autofs rw 0 0\n");
+        QCOMPARE(NetworkPaths::classify("/share/docs", nested), NetworkPaths::Kind::Network);
         for (const auto &path : {"/shares/office", "/shares/office/subfolder", "/shares/my docs",
                                  "/shares/nfs", "/shares/ssh"})
             QVERIFY2(NetworkPaths::contains(path, roots), path);
@@ -223,11 +228,92 @@ private slots:
         add(root, "Duplicate");
         add(root + "-missing", "Missing local folder");
         add(local, "Local");
-        const auto pins = Places::pinnedBookmarks(bookmarks, home.path(), {}, {root});
+        Places places(home.path());
+        places.setPinnedBookmarks(bookmarks, {{root, NetworkPaths::Kind::Network}});
+        const auto pins = places.pinned();
         QCOMPARE(pins.size(), 3);
         QCOMPARE(pins[0].toMap().value("name").toString(), QString("Office"));
         QCOMPARE(pins[1].toMap().value("path").toString(), root + "/child");
         QCOMPARE(pins[2].toMap().value("path").toString(), local);
+    }
+
+    void pinClicksJoinRunningChecksButNeverWaitForQueuedOnes()
+    {
+        QTemporaryDir home;
+        const QString path = home.filePath("Work/share");
+        const QString local = home.filePath("Work/local");
+        QVERIFY(QDir().mkpath(local));
+        Places places(home.path());
+        Backend pane(home.path());
+        pane.setPlaces(&places);
+
+        QPromise<bool> pending;
+        QFutureWatcher<bool> check;
+        check.setFuture(pending.future());
+        places.m_pinChecks.insert(path, &check);
+        QVERIFY(!places.pendingPin(path).isValid());
+        pending.start();
+        const QList<FolioBookmark> pins{{QUrl::fromLocalFile(path).toString(), path, "Share"}};
+        const NetworkPaths::Roots roots{{path, NetworkPaths::Kind::Unknown}};
+        places.setPinnedBookmarks(pins, roots);
+        places.setPinnedBookmarks(pins, roots);
+        QVERIFY(places.isPinned(path));
+        QCOMPARE(places.m_pinChecks.value(path), &check);
+        pane.probePlace(path, [] { return false; });
+        QVERIFY(!pane.m_placeProbe.isValid());
+        QVERIFY(!pane.busy().isEmpty());
+        pane.navigatePlace(local);
+        QVERIFY(!pending.future().isCanceled());
+        pending.addResult(false);
+        pending.finish();
+        QCoreApplication::processEvents();
+        QCOMPARE(pane.path(), local);
+        QVERIFY(pane.message().isEmpty());
+    }
+
+    void missingPinsOnUnknownMountsStayHiddenUntilRechecked()
+    {
+        QTemporaryDir home;
+        const QString path = home.filePath("Work/share");
+        Places places(home.path());
+        const QList<FolioBookmark> pins{{QUrl::fromLocalFile(path).toString(), path, "Share"}};
+        const NetworkPaths::Roots roots{{path, NetworkPaths::Kind::Unknown}};
+        places.setPinnedBookmarks(pins, roots);
+        QTRY_VERIFY(!places.isPinned(path));
+        QVERIFY(QDir().mkpath(path));
+        places.setPinnedBookmarks(pins, roots);
+        QVERIFY(!places.isPinned(path));
+        QTRY_VERIFY(places.isPinned(path));
+        QCOMPARE(places.pinned().first().toMap().value("name").toString(), QString("Share"));
+    }
+
+    void remoteHomeListsOnlyDirectoriesAndHonoursPendingRefresh()
+    {
+        QTemporaryDir home;
+        Places places(home.path());
+        write(home.filePath("File"), "text");
+        QVERIFY(QDir(home.path()).mkdir("Folder"));
+        QThreadPool pool;
+        pool.setMaxThreadCount(1);
+        QSemaphore release;
+        const auto unblock = qScopeGuard([&] { release.release(); pool.waitForDone(); });
+        pool.start([&] { release.tryAcquire(1, 5000); });
+        places.readRemoteHome(&pool);
+        QVERIFY(places.m_homeRead);
+        bool ticked = false;
+        QTimer::singleShot(0, &places, [&] { ticked = true; });
+        QTRY_VERIFY(ticked);
+        QVERIFY(places.m_homeRead && !places.m_homeRead->isFinished());
+        release.release();
+        places.m_homeRead->waitForFinished();
+        QCOMPARE(places.m_homeRead->result(), QStringList{"Folder"});
+        QVERIFY(QDir(home.path()).mkdir("Later"));
+        places.readRemoteHome(&pool);
+        places.readRemoteHome(&pool);
+        QVERIFY(places.m_rereadHome);
+        QTRY_VERIFY(!places.m_homeRead);
+        QCOMPARE(places.places().size(), 2);
+        QCOMPARE(places.places().last().toMap().value("path").toString(), home.filePath("Later"));
     }
 
     void linkedNetworkFoldersStayInHomeAndPinsWithoutAnActiveMount()
