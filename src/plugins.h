@@ -150,6 +150,18 @@ public:
 
     // The item a plugin:<id>/<item> path names, if its plugin lists it.
     std::optional<Item> item(const QString &itemPath) const;
+    // The mount address for a plugin item, with any remembered SFTP username
+    // applied; empty when the item does not open a mount.
+    QString mountUrl(const QString &itemPath) const;
+    // Whether the item opens an SFTP mount whose username can be chosen.
+    Q_INVOKABLE bool canChooseMountUser(const QString &itemPath) const;
+    // The username remembered for this item, or empty for the default/SSH config.
+    Q_INVOKABLE QString mountUser(const QString &itemPath) const;
+    // Saves `user` for this item (or clears it when empty); returns a problem
+    // message if rejected, empty on success.
+    Q_INVOKABLE QString setMountUser(const QString &itemPath, const QString &user);
+    // Applies `user` to an SFTP mount URL, percent-encoding it cleanly.
+    static QString applyMountUser(const QString &url, const QString &user);
     // The name of the item whose mount is `folder`, for the path bar; empty
     // when no item mounts there.
     QString nameForMount(const QString &folder) const;
@@ -223,11 +235,15 @@ private:
     void finish(const Done &done, const Result &result);
     static Result interpret(const Manifest &plugin, const QString &label, const Run &run);
     void writeOpened(const QString &plugin, const QStringList &ids);
+    void loadMountUsers();
+    void writeMountUsers(const QString &plugin) const;
+    QString mountUserFor(const QString &plugin, const QString &id) const;
     void migrate();
 
     QString m_language;
     QStringList m_folders;
     QString m_settingsFile;
+    QHash<QString, QHash<QString, QString>> m_mountUsers;
     QList<Manifest> m_manifests;
     // The latest output of each plugin whose poll works.
     QHash<QString, Output> m_outputs;

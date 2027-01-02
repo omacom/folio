@@ -175,6 +175,11 @@ QVariantList rowsOf(const Plugins::Manifest &plugin, const QJsonArray &rows) {
     return shown;
 }
 
+bool isSftpMountUrl(const QString &raw) {
+    const QUrl url(raw);
+    return url.isValid() && url.scheme() == QLatin1String("sftp") && !url.host().isEmpty();
+}
+
 } // namespace
 
 Plugins::Plugins(const QString &language, const QStringList &folders, const QString &settingsFile, QObject *parent)
@@ -188,6 +193,7 @@ Plugins::Plugins(const QString &language, const QStringList &folders, const QStr
     m_actions.setMaxThreadCount(32);
     m_pool.setMaxThreadCount(32);
     migrate();
+    loadMountUsers();
     reload(true);
 }
 
@@ -556,6 +562,8 @@ void Plugins::setLanguage(const QString &language) {
 }
 
 void Plugins::reload(bool pollAll) {
+    if (pollAll)
+        loadMountUsers();
     m_pollAll = m_pollAll || pollAll;
     const quint64 reading = ++m_reading;
     auto *watcher = new QFutureWatcher<QList<Manifest>>(this);
@@ -693,10 +701,18 @@ QVariantMap Plugins::itemMap(const Manifest &plugin, const Item &item) const {
     QString folder = QDir::cleanPath(expand(item.open.value("path").toString()));
     if (QDir::isRelativePath(folder))
         folder.clear();
-    const QString root = item.open.contains("mount") ? Mounter::folderFor(item.open.value("mount").toString()) : folder;
+    const QString rawMount = item.open.value("mount").toString();
+    const bool canChooseUser = isSftpMountUrl(rawMount);
+    const QString user = canChooseUser ? mountUserFor(plugin.id, item.id) : QString();
+    const QString effectiveMount = canChooseUser ? applyMountUser(rawMount, user) : rawMount;
+    const QString root = item.open.contains("mount") ? Mounter::folderFor(effectiveMount) : folder;
+    QVariantList details = rowsOf(plugin, item.details);
+    if (!user.isEmpty())
+        details << QVariant(QVariantList{tr("User"), user});
     return {{"plugin", plugin.id}, {"id", item.id}, {"path", pathOf(plugin.id, item.id)}, {"name", item.name},
             {"icon", icon(plugin, item.icon)}, {"subtitle", item.subtitle.isUndefined() ? QString() : text(plugin, item.subtitle)},
-            {"details", rowsOf(plugin, item.details)}, {"root", root}, {"folder", folder}, {"forgettable", plugin.opened}};
+            {"details", details}, {"root", root}, {"folder", folder}, {"forgettable", plugin.opened},
+            {"canChooseUser", canChooseUser}, {"mountUser", user}};
 }
 
 void Plugins::rebuild() {
@@ -757,11 +773,69 @@ std::optional<Plugins::Item> Plugins::item(const QString &itemPath) const {
     return {};
 }
 
+QString Plugins::applyMountUser(const QString &raw, const QString &user) {
+    if (user.isEmpty() || !isSftpMountUrl(raw))
+        return raw;
+    QUrl url(raw);
+    url.setUserName(user);
+    return url.toString(QUrl::FullyEncoded);
+}
+
+QString Plugins::mountUrl(const QString &itemPath) const {
+    const auto found = item(itemPath);
+    if (!found || !found->open.contains("mount"))
+        return {};
+    const QString raw = found->open.value("mount").toString();
+    const auto [plugin, id] = split(itemPath);
+    return applyMountUser(raw, mountUserFor(plugin, id));
+}
+
+bool Plugins::canChooseMountUser(const QString &itemPath) const {
+    const auto found = item(itemPath);
+    return found && isSftpMountUrl(found->open.value("mount").toString());
+}
+
+QString Plugins::mountUser(const QString &itemPath) const {
+    const auto [plugin, id] = split(itemPath);
+    return mountUserFor(plugin, id);
+}
+
+QString Plugins::setMountUser(const QString &itemPath, const QString &user) {
+    const auto [plugin, id] = split(itemPath);
+    if (plugin.isEmpty() || id.isEmpty())
+        return {};
+    for (const QChar ch : user) {
+        if (ch.category() == QChar::Other_Control)
+            return tr("A username can't contain control characters.");
+    }
+    const QString trimmed = user.trimmed();
+    auto &byItem = m_mountUsers[plugin];
+    if (trimmed.isEmpty()) {
+        if (byItem.remove(id) == 0)
+            return {};
+    } else if (byItem.value(id) == trimmed) {
+        return {};
+    } else {
+        byItem.insert(id, trimmed);
+    }
+    writeMountUsers(plugin);
+    rebuild();
+    return {};
+}
+
 QString Plugins::nameForMount(const QString &folder) const {
-    for (const Output &output : m_outputs)
-        for (const Item &item : output.items)
-            if (item.open.contains("mount") && Mounter::folderFor(item.open.value("mount").toString()) == folder)
+    for (auto it = m_outputs.cbegin(); it != m_outputs.cend(); ++it) {
+        for (const Item &item : it.value().items) {
+            if (!item.open.contains("mount"))
+                continue;
+            const QString raw = item.open.value("mount").toString();
+            const QString rawRoot = Mounter::folderFor(raw);
+            const QString effective = applyMountUser(raw, mountUserFor(it.key(), item.id));
+            if (Mounter::folderFor(effective) == folder || rawRoot == folder
+                || (isSftpMountUrl(raw) && !rawRoot.isEmpty() && folder.startsWith(rawRoot + ",user=")))
                 return item.name;
+        }
+    }
     return {};
 }
 
@@ -1079,6 +1153,50 @@ void Plugins::writeOpened(const QString &plugin, const QStringList &ids) {
         settings.setValue("id", ids[i]);
     }
     settings.endArray();
+}
+
+void Plugins::loadMountUsers() {
+    m_mountUsers.clear();
+    QSettings settings(m_settingsFile, QSettings::IniFormat);
+    settings.beginGroup("mount-users");
+    const QStringList groups = settings.childGroups();
+    for (const QString &plugin : groups) {
+        const int count = settings.beginReadArray(plugin);
+        QHash<QString, QString> byItem;
+        for (int i = 0; i < count; ++i) {
+            settings.setArrayIndex(i);
+            const QString id = settings.value("id").toString();
+            const QString user = settings.value("user").toString().trimmed();
+            if (!id.isEmpty() && !user.isEmpty())
+                byItem.insert(id, user);
+        }
+        settings.endArray();
+        if (!byItem.isEmpty())
+            m_mountUsers.insert(plugin, std::move(byItem));
+    }
+    settings.endGroup();
+}
+
+void Plugins::writeMountUsers(const QString &plugin) const {
+    QSettings settings(m_settingsFile, QSettings::IniFormat);
+    const QString key = "mount-users/" + plugin;
+    settings.remove(key);
+    const auto byItem = m_mountUsers.value(plugin);
+    if (byItem.isEmpty())
+        return;
+    QStringList ids = byItem.keys();
+    ids.sort();
+    settings.beginWriteArray(key, ids.size());
+    for (int i = 0; i < ids.size(); ++i) {
+        settings.setArrayIndex(i);
+        settings.setValue("id", ids[i]);
+        settings.setValue("user", byItem.value(ids[i]));
+    }
+    settings.endArray();
+}
+
+QString Plugins::mountUserFor(const QString &plugin, const QString &id) const {
+    return m_mountUsers.value(plugin).value(id);
 }
 
 void Plugins::remember(const QString &itemPath) {

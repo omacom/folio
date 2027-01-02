@@ -29,6 +29,8 @@ FolioMenu {
     signal openWithRequested(string path, string mime)
     // A disk image, and the drive (from fileOps.burnTargets) to burn it to.
     signal burnRequested(string path, var drive)
+    // An SFTP plugin item ({path, name}) whose username the user wants to pick.
+    signal connectAsRequested(var target)
     // In the trash the menu is about getting things back, or letting go.
     readonly property bool trashView: fileOps.inTrash(folder)
     // Plugins' views list items, which only open.
@@ -133,6 +135,11 @@ FolioMenu {
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
         keys: "⏎"
         onTriggered: backend.open(fileMenu.target.path)
+    }
+    FolioMenuItem {
+        shown: fileMenu.forItem && !fileMenu.forFiles && plugins.canChooseMountUser(fileMenu.target.path)
+        text: qsTr("Connect as…")
+        onTriggered: fileMenu.connectAsRequested(fileMenu.target)
     }
     // Every app that says it can open this type, the default first.
     FolioMenu {

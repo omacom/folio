@@ -50,8 +50,12 @@ Backend::Backend(const QString &home, QObject *parent)
     connect(&m_mounter, &Mounter::failed, this, [this](const QString &error) {
         setBusy({});
         // An empty error is the user cancelling the sign-in: nothing to report.
-        if (!error.isEmpty())
-            setMessage(tr("Couldn't connect to %1: %2").arg(m_mountName, error));
+        if (!error.isEmpty()) {
+            const bool canChoose = !m_mountItemPath.isEmpty() && m_plugins && m_plugins->canChooseMountUser(m_mountItemPath);
+            const QVariantMap failedItem = canChoose ? QVariantMap{{"path", m_mountItemPath}, {"name", m_mountName}}
+                                                     : QVariantMap{};
+            setMessage(formatMountFailure(m_mountUrl, m_mountName, error, canChoose), failedItem);
+        }
     });
     // The preview reports each file it steps to, and the grid follows.
     connect(&m_preview, &QProcess::readyReadStandardOutput, this, [this] {
@@ -494,7 +498,7 @@ void Backend::openItem(const QString &path) {
     if (open.contains("path")) {
         navigate(Plugins::expand(open.value("path").toString()));
     } else if (open.contains("mount")) {
-        mount(open.value("mount").toString(), item->name, open.value("verified").toBool());
+        mount(m_plugins->mountUrl(path), item->name, open.value("verified").toBool(), path);
     } else if (open.contains("run")) {
         const int run = ++m_lastRun;
         QPointer<Backend> self(this);
@@ -508,9 +512,48 @@ void Backend::openItem(const QString &path) {
     }
 }
 
-void Backend::mount(const QString &url, const QString &name, bool verified) {
+QString Backend::connectAs(const QString &itemPath, const QString &user) {
+    if (!m_plugins)
+        return {};
+    const QString problem = m_plugins->setMountUser(itemPath, user);
+    if (!problem.isEmpty())
+        return problem;
+    dismissMessage();
+    openItem(itemPath);
+    return {};
+}
+
+QString Backend::formatMountFailure(const QString &url, const QString &name, const QString &error, bool fromPlugin) {
+    const QUrl parsed(url);
+    if (parsed.scheme() == QLatin1String("sftp")) {
+        const QString user = parsed.userName();
+        if (fromPlugin) {
+            return user.isEmpty()
+                       ? tr("Couldn't connect to %1: %2. Try Connect as… if this machine expects a different username.")
+                             .arg(name, error)
+                       : tr("Couldn't connect to %1 as %2: %3. Try Connect as… to use a different username.")
+                             .arg(name, user, error);
+        }
+        if (user.isEmpty() && !parsed.host().isEmpty()) {
+            QUrl hintUrl = parsed;
+            hintUrl.setUserName(QStringLiteral("user"));
+            hintUrl.setPassword({});
+            if (hintUrl.path().isEmpty())
+                hintUrl.setPath(QStringLiteral("/"));
+            return tr("Couldn't connect to %1: %2. Try %3 if it expects a different username.")
+                .arg(name, error, hintUrl.toString(QUrl::RemovePassword));
+        }
+        if (!user.isEmpty())
+            return tr("Couldn't connect to %1 as %2: %3").arg(name, user, error);
+    }
+    return tr("Couldn't connect to %1: %2").arg(name, error);
+}
+
+void Backend::mount(const QString &url, const QString &name, bool verified, const QString &itemPath) {
     m_mountBare = QUrl(url).path().isEmpty() || QUrl(url).path() == "/";
     m_mountName = name;
+    m_mountUrl = url;
+    m_mountItemPath = itemPath;
     // Mounted already (by Folio or another app): straight there.
     const QString folder = Mounter::destinationFor(url);
     if (!folder.isEmpty() && QFileInfo::exists(folder)) {
@@ -1058,10 +1101,12 @@ void Backend::showItem(const QString &path) {
     emit activateRequested();
 }
 
-void Backend::setMessage(const QString &message) {
-    if (message == m_message)
+void Backend::setMessage(const QString &message, const QVariantMap &failedConnectItem) {
+    const QVariantMap nextFailed = message.isEmpty() ? QVariantMap{} : failedConnectItem;
+    if (message == m_message && nextFailed == m_failedConnectItem)
         return;
     m_message = message;
+    m_failedConnectItem = nextFailed;
     emit messageChanged();
 }
 

@@ -1815,6 +1815,228 @@ private slots:
         QTRY_VERIFY(backend.path() == emptyDir && !backend.folder()->loading());
         QTRY_COMPARE(placeholder->property("text").toString(), QStringLiteral("Empty"));
     }
+
+    // SFTP plugin items (like Tailnet machines) can save a per-item username,
+    // persist it across reloads, update their GVfs root/name/details, and
+    // revert to the default address when cleared. Non-SFTP items are unaffected.
+    void sftpMountUserRememberedPerItem()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        const QString settings = home.filePath("folio.conf");
+
+        writePlugin(pluginDir.path(), "tailscale",
+                    R"({"folio": 1, "poll": {"command": ["./machines"]},
+                        "section": {"title": "Tailnet", "rows": "opened"},
+                        "view": {"title": "Tailnet", "label": "Machines", "icon": "tailnet"}})",
+                    {{"machines",
+                      "#!/bin/sh\n"
+                      "cat <<'JSON'\n"
+                      "{\"items\":["
+                      "{\"id\":\"box.tail.ts.net\",\"name\":\"box\",\"icon\":\"peer\","
+                      "\"details\":[[\"Host\",\"box.tail.ts.net\"]],"
+                      "\"open\":{\"mount\":\"sftp://box.tail.ts.net/\",\"verified\":true}},"
+                      "{\"id\":\"nas\",\"name\":\"nas\",\"icon\":\"peer\","
+                      "\"open\":{\"mount\":\"smb://nas/share/\"}},"
+                      "{\"id\":\"local\",\"name\":\"local\",\"icon\":\"folder\","
+                      "\"open\":{\"path\":\"/tmp\"}}"
+                      "]}\n"
+                      "JSON\n"}});
+
+        const QString sftpItem = QStringLiteral("plugin:tailscale/box.tail.ts.net");
+        const QString smbItem = QStringLiteral("plugin:tailscale/nas");
+        const QString localItem = QStringLiteral("plugin:tailscale/local");
+
+        {
+            Plugins plugins("en", {pluginDir.path()}, settings);
+            QTRY_VERIFY(plugins.item(sftpItem).has_value());
+
+            QVERIFY(plugins.canChooseMountUser(sftpItem));
+            QVERIFY(!plugins.canChooseMountUser(smbItem));
+            QVERIFY(!plugins.canChooseMountUser(localItem));
+            QVERIFY(plugins.mountUser(sftpItem).isEmpty());
+            QCOMPARE(plugins.mountUrl(sftpItem), QStringLiteral("sftp://box.tail.ts.net/"));
+
+            // Control characters (leading/trailing, C0, DEL, C1) are rejected without mutating saved state.
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("root\nbad")).isEmpty());
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("alice\t")).isEmpty());
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("alice") + QChar(0x0085)).isEmpty());
+            QVERIFY(plugins.mountUser(sftpItem).isEmpty());
+
+            // Saving a trimmed username rewrites mountUrl, sidebar root, nameForMount, and details.
+            QCOMPARE(plugins.setMountUser(sftpItem, QStringLiteral("  root  ")), QString());
+            QCOMPARE(plugins.mountUser(sftpItem), QStringLiteral("root"));
+            QCOMPARE(plugins.mountUrl(sftpItem), QStringLiteral("sftp://root@box.tail.ts.net/"));
+
+            // Newline-only or tab-containing input does not clear a saved override.
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("\n")).isEmpty());
+            QVERIFY(!plugins.setMountUser(sftpItem, QStringLiteral("\t")).isEmpty());
+            QCOMPARE(plugins.mountUser(sftpItem), QStringLiteral("root"));
+
+            const QString rootFolder = Mounter::folderFor(QStringLiteral("sftp://root@box.tail.ts.net/"));
+            const QString defaultFolder = Mounter::folderFor(QStringLiteral("sftp://box.tail.ts.net/"));
+            QCOMPARE(plugins.nameForMount(rootFolder), QStringLiteral("box"));
+            QCOMPARE(plugins.nameForMount(defaultFolder), QStringLiteral("box"));
+
+            const QVariantList items = plugins.views().value("plugin:tailscale").toMap().value("items").toList();
+            QVariantMap box;
+            for (const QVariant &entry : items)
+                if (entry.toMap().value("path") == sftpItem)
+                    box = entry.toMap();
+            QCOMPARE(box.value("root").toString(), rootFolder);
+            QCOMPARE(box.value("mountUser").toString(), QStringLiteral("root"));
+            QCOMPARE(box.value("canChooseUser").toBool(), true);
+            QCOMPARE(box.value("details").toList(),
+                     QVariantList({QVariantList{"Host", "box.tail.ts.net"}, QVariantList{"User", "root"}}));
+
+            // Special characters in usernames are safely percent-encoded in URLs.
+            QCOMPARE(plugins.setMountUser(sftpItem, QStringLiteral("alice@corp.example")), QString());
+            QCOMPARE(plugins.mountUrl(sftpItem), QStringLiteral("sftp://alice%40corp.example@box.tail.ts.net/"));
+            QCOMPARE(plugins.setMountUser(sftpItem, QStringLiteral("root")), QString());
+        }
+
+        // Remembered username persists across restarts and clears when set empty.
+        {
+            Plugins reloaded("en", {pluginDir.path()}, settings);
+            QTRY_VERIFY(reloaded.item(sftpItem).has_value());
+            QCOMPARE(reloaded.mountUser(sftpItem), QStringLiteral("root"));
+            QCOMPARE(reloaded.mountUrl(sftpItem), QStringLiteral("sftp://root@box.tail.ts.net/"));
+
+            QCOMPARE(reloaded.setMountUser(sftpItem, QStringLiteral("   ")), QString());
+            QVERIFY(reloaded.mountUser(sftpItem).isEmpty());
+            QCOMPARE(reloaded.mountUrl(sftpItem), QStringLiteral("sftp://box.tail.ts.net/"));
+        }
+
+        // Cleared username stays absent after reload.
+        {
+            Plugins cleared("en", {pluginDir.path()}, settings);
+            QTRY_VERIFY(cleared.item(sftpItem).has_value());
+            QVERIFY(cleared.mountUser(sftpItem).isEmpty());
+        }
+    }
+
+    // SFTP mount failures include a username hint (Connect as… for plugin items,
+    // sftp://user@host/ for typed addresses), while non-SFTP failures stay plain.
+    void sftpMountFailureIncludesUsernameHint()
+    {
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://box.ts.net/"),
+                                             QStringLiteral("box"),
+                                             QStringLiteral("Connection failed"),
+                                             true),
+                 QStringLiteral("Couldn't connect to box: Connection failed. "
+                                "Try Connect as… if this machine expects a different username."));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://root@box.ts.net/"),
+                                             QStringLiteral("box"),
+                                             QStringLiteral("Connection failed"),
+                                             true),
+                 QStringLiteral("Couldn't connect to box as root: Connection failed. "
+                                "Try Connect as… to use a different username."));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://box.ts.net/"),
+                                             QStringLiteral("box.ts.net"),
+                                             QStringLiteral("Connection failed"),
+                                             false),
+                 QStringLiteral("Couldn't connect to box.ts.net: Connection failed. "
+                                "Try sftp://user@box.ts.net/ if it expects a different username."));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://box.ts.net:2222/srv/share"),
+                                             QStringLiteral("box.ts.net"),
+                                             QStringLiteral("Connection failed"),
+                                             false),
+                 QStringLiteral("Couldn't connect to box.ts.net: Connection failed. "
+                                "Try sftp://user@box.ts.net:2222/srv/share if it expects a different username."));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://[::1]:2222/srv"),
+                                             QStringLiteral("::1"),
+                                             QStringLiteral("Connection failed"),
+                                             false),
+                 QStringLiteral("Couldn't connect to ::1: Connection failed. "
+                                "Try sftp://user@[::1]:2222/srv if it expects a different username."));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("sftp://root@box.ts.net/"),
+                                             QStringLiteral("box.ts.net"),
+                                             QStringLiteral("Connection failed"),
+                                             false),
+                 QStringLiteral("Couldn't connect to box.ts.net as root: Connection failed"));
+        QCOMPARE(Backend::formatMountFailure(QStringLiteral("smb://nas/share/"),
+                                             QStringLiteral("nas"),
+                                             QStringLiteral("Connection failed"),
+                                             true),
+                 QStringLiteral("Couldn't connect to nas: Connection failed"));
+    }
+
+    // ConnectAsDialog prefills the saved user, surfaces validation errors, and
+    // persists the chosen user on submit.
+    void connectAsDialogPrefillsAndValidates()
+    {
+        QTemporaryDir home, pluginDir;
+        QVERIFY(home.isValid() && pluginDir.isValid());
+        writePlugin(pluginDir.path(), "tailscale",
+                    R"({"folio": 1, "poll": {"command": ["./machines"]},
+                        "view": {"title": "Tailnet", "label": "Machines", "icon": "tailnet"}})",
+                    {{"machines",
+                      "#!/bin/sh\n"
+                      "echo '{\"items\":[{\"id\":\"box.ts.net\",\"name\":\"box\",\"icon\":\"peer\","
+                      "\"open\":{\"mount\":\"sftp://box.ts.net/\",\"verified\":true}}]}'\n"}});
+        const QString itemPath = QStringLiteral("plugin:tailscale/box.ts.net");
+        Plugins plugins("en", {pluginDir.path()}, home.filePath("folio.conf"));
+        QTRY_VERIFY(plugins.item(itemPath).has_value());
+        QCOMPARE(plugins.setMountUser(itemPath, QStringLiteral("admin")), QString());
+
+        Backend backend(home.path());
+        backend.setPlugins(&plugins);
+        Theme theme(home.filePath("theme"));
+        Translator translator(home.filePath("language"), home.path());
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 600; visible: true
+                ConnectAsDialog { id: dlg; objectName: "dlg"; anchors.fill: parent }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ConnectAsDialogTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *dlg = window->findChild<QQuickItem *>("dlg");
+        QVERIFY(dlg);
+        const QVariantMap target{{"path", itemPath}, {"name", QStringLiteral("box")}};
+        QVERIFY(QMetaObject::invokeMethod(dlg, "open", Q_ARG(QVariant, target)));
+        QVERIFY(dlg->isVisible());
+        QCOMPARE(dlg->property("title").toString(), QStringLiteral("Connect to box"));
+
+        QQuickItem *field = nullptr;
+        std::function<void(QQuickItem *)> findField = [&](QQuickItem *item) {
+            if (field)
+                return;
+            if (item->inherits("QQuickTextInput") || item->metaObject()->indexOfProperty("placeholderText") >= 0) {
+                field = item;
+                return;
+            }
+            for (QQuickItem *child : item->childItems())
+                findField(child);
+        };
+        findField(dlg);
+        QVERIFY(field);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("admin"));
+
+        // Invalid control character keeps dialog open and sets problem text.
+        field->setProperty("text", QStringLiteral("bad\nuser"));
+        QVERIFY(QMetaObject::invokeMethod(dlg, "submit"));
+        QVERIFY(dlg->isVisible());
+        QVERIFY(!dlg->property("problem").toString().isEmpty());
+        QCOMPARE(plugins.mountUser(itemPath), QStringLiteral("admin"));
+
+        // Escape / close clears state cleanly.
+        QVERIFY(QMetaObject::invokeMethod(dlg, "close"));
+        QVERIFY(!dlg->isVisible());
+        QVERIFY(dlg->property("problem").toString().isEmpty());
+    }
 };
 
 QTEST_MAIN(PluginsTests)

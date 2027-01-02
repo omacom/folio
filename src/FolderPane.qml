@@ -96,6 +96,7 @@ FocusScope {
         init(dialogLoader.item)
     }
     function openRename(target) { openDialog("RenameDialog.qml", d => d.open(target)) }
+    function openConnectAs(target) { openDialog("ConnectAsDialog.qml", d => d.open(target)) }
     function openNewFolder(folder) {
         if (!folder.startsWith("/")) {
             backend.showMessage(qsTr("Folders can't be made here."))
@@ -483,6 +484,7 @@ FocusScope {
         function onPinRequested(path) { pane.togglePin(path) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
+        function onConnectAsRequested(target) { pane.openConnectAs(target) }
     }
 
     ColumnLayout {
@@ -588,6 +590,13 @@ FocusScope {
                     implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                     text: qsTr("Cancel")
                     onClicked: fileOps.cancel()
+                }
+                PlainButton {
+                    visible: !statusBanner.showingFileWork && !!backend.failedConnectItem.path
+                    focusPolicy: Qt.NoFocus
+                    implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
+                    text: qsTr("Connect as…")
+                    onClicked: pane.openConnectAs(backend.failedConnectItem)
                 }
                 IconButton {
                     visible: backend.message.length > 0

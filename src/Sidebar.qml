@@ -159,13 +159,29 @@ Rectangle {
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
                                     : null
+    readonly property var keyedPluginItem: {
+        if (!activeFocus || cursor < pluginsAt)
+            return null
+        let at = pluginsAt
+        for (let i = 0; i < plugins.sections.length; ++i) {
+            const sec = plugins.sections[i]
+            const col = pluginSections.itemAt(i)
+            if (!col)
+                return null
+            if (cursor < at + sec.rows.length)
+                return col.itemRowAt(cursor - at)
+            at += sectionRows(sec).length
+        }
+        return null
+    }
     function menuKey(event) {
         return ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier))
             || event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))
     }
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) &&
         (keyedDrive !== null || keyedPlace !== null ||
-         (keyedView !== null && keyedView.modelData.icon === "recent"))
+         (keyedView !== null && keyedView.modelData.icon === "recent") ||
+         keyedPluginItem !== null)
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
     function showPlaceMenu(row, isPinned, near, at, openedWithShift) {
@@ -175,6 +191,10 @@ Rectangle {
     function showDriveMenu(row, near, at) {
         driveMenuLoader.active = true
         driveMenuLoader.item.show(row, near, at)
+    }
+    function showPluginItemMenu(row, near, at) {
+        pluginItemMenuLoader.active = true
+        pluginItemMenuLoader.item.show(row, near, at)
     }
     function openDriveMenu(event) {
         if (!menuKey(event))
@@ -186,6 +206,8 @@ Rectangle {
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
             showRecentMenu(keyedView)
+        else if (keyedPluginItem)
+            showPluginItemMenu(keyedPluginItem.modelData, keyedPluginItem)
         else
             return false
         return true
@@ -207,6 +229,17 @@ Rectangle {
         function onDeleteRequested(path) { if (sidebar.pane) sidebar.pane.confirmDelete([path]) }
         function onTrashRequested(path) { sidebar.targetFileOps.trash([path]) }
         function onMovePinRequested(path, destination) { sidebar.movePin(path, destination) }
+    }
+    Loader {
+        id: pluginItemMenuLoader
+        active: false
+        visible: false
+        source: "PluginItemMenu.qml"
+    }
+    Connections {
+        target: pluginItemMenuLoader.item
+        function onOpenRequested(item) { sidebar.target.open(item.path); sidebar.finish() }
+        function onConnectAsRequested(item) { if (sidebar.pane) sidebar.pane.openConnectAs(item) }
     }
 
     property Item draggedPin: null
@@ -691,16 +724,19 @@ Rectangle {
             // Plugins' sections: their items, or the ones opened lately,
             // then the row for the view of them all.
             Repeater {
+                id: pluginSections
                 model: plugins.sections
                 ColumnLayout {
                     id: section
                     required property var modelData
                     required property int index
                     readonly property int at: sidebar.sectionAt(index)
+                    function itemRowAt(i) { return pluginItemRows.itemAt(i) }
                     Layout.fillWidth: true
                     spacing: 1
                     SectionLabel { text: section.modelData.title }
                     Repeater {
+                        id: pluginItemRows
                         model: section.modelData.rows
                         PlaceRow {
                             id: itemRow
@@ -714,6 +750,10 @@ Rectangle {
                             onClicked: sidebar.target.open(modelData.path)
                             dismissText: modelData.forgettable ? qsTr("Remove from the sidebar") : ""
                             onDismissed: plugins.forget(itemRow.modelData.plugin, itemRow.modelData.id)
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: (point) => sidebar.showPluginItemMenu(itemRow.modelData, null, point.scenePosition)
+                            }
                         }
                     }
                     PlaceRow {

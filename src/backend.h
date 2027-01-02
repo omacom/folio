@@ -29,6 +29,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString title READ title NOTIFY placeChanged)
     Q_PROPERTY(QVariantList crumbs READ crumbs NOTIFY placeChanged)
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
+    // The SFTP plugin item ({path, name}) whose mount just failed, while the
+    // failure banner is shown, so the banner can offer "Connect as…".
+    Q_PROPERTY(QVariantMap failedConnectItem READ failedConnectItem NOTIFY messageChanged)
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool previewing READ previewing NOTIFY previewingChanged)
@@ -86,6 +89,7 @@ public:
     bool canBack() const { return m_index > 0; }
     bool canForward() const { return m_index + 1 < m_history.size(); }
     QString message() const { return m_message; }
+    QVariantMap failedConnectItem() const { return m_failedConnectItem; }
     QString notice() const { return m_notice; }
     // Mounting, or else the latest plugin action still running.
     QString busy() const { return m_busy.isEmpty() && !m_runs.isEmpty() ? m_runs.last().second : m_busy; }
@@ -93,6 +97,9 @@ public:
 
     Q_INVOKABLE void navigate(const QString &path, bool selectFirst = true);
     Q_INVOKABLE void open(const QString &path);
+    // Remembers `user` for an SFTP plugin item (or clears it when empty) and
+    // connects right away. Returns a validation error if rejected, else empty.
+    Q_INVOKABLE QString connectAs(const QString &itemPath, const QString &user);
     Q_INVOKABLE void goUp();
     Q_INVOKABLE void back();
     Q_INVOKABLE void forward();
@@ -174,6 +181,9 @@ public:
     // isn't one. `problem` says why when it's an address that can't be
     // mounted as written.
     static QString serverAddress(const QString &text, QString *problem = nullptr);
+    // Formats a mount failure, adding a username hint for SFTP connections
+    // where GVfs collapses refused logins to a generic "Connection failed".
+    static QString formatMountFailure(const QString &url, const QString &name, const QString &error, bool fromPlugin);
 
 signals:
     void sortsChanged();
@@ -206,13 +216,13 @@ private:
     // False when `path` isn't a folder (any more), which is said in the
     // window and leaves everything as it was.
     bool go(const QString &path, bool record, Arrival arrival = Arrival::First, const QString &selection = {});
-    void setMessage(const QString &message);
+    void setMessage(const QString &message, const QVariantMap &failedConnectItem = {});
     void setBusy(const QString &busy);
     // Opening a plugin's item: a folder, a mount or a command.
     void openItem(const QString &path);
     // Mounts `url` through GVfs (a plugin's machine, or a server typed in
     // the path bar) and goes where it points once it's mounted.
-    void mount(const QString &url, const QString &name, bool verified);
+    void mount(const QString &url, const QString &name, bool verified, const QString &itemPath = {});
     // Goes to `folder` on a mount: a bare server's to the folder at home's
     // path on it when there is one, a file's to its folder, selected.
     void arrive(const QString &folder);
@@ -234,6 +244,7 @@ private:
     QStringList m_history;
     int m_index = -1;
     QString m_message;
+    QVariantMap m_failedConnectItem;
     QString m_notice;
     QTimer m_noticeTimer;
     QString m_busy;
@@ -246,9 +257,12 @@ private:
     Places *m_places = nullptr;
     FileOps *m_fileOps = nullptr;
     Mounter m_mounter;
-    // What's being connected to, as the window names it, and whether it's
-    // a bare server, which lands in the matching home folder.
+    // What's being connected to, as the window names it, its mount URL, the
+    // plugin item path when opened from a plugin, and whether it's a bare
+    // server, which lands in the matching home folder.
     QString m_mountName;
+    QString m_mountUrl;
+    QString m_mountItemPath;
     bool m_mountBare = false;
     // The plugin actions running, each with its busy text, oldest first.
     QList<std::pair<int, QString>> m_runs;
