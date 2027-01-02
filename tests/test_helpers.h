@@ -615,7 +615,8 @@ struct FolioWindowFixture {
     {
         const QPointF origin = targetPane->mapToScene(QPointF(0, 0));
         const QPointF center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2));
-        QVERIFY2(center.x() >= origin.x() && center.x() <= origin.x() + targetPane->width(),
+        // Waited for: the columns may still be settling into place when the row is found.
+        QTRY_VERIFY2(center.x() >= origin.x() && center.x() <= origin.x() + targetPane->width(),
                  qPrintable(QString("target center x=%1 outside pane [%2, %3]")
                                 .arg(center.x()).arg(origin.x()).arg(origin.x() + targetPane->width())));
         QTest::mouseClick(window, button, Qt::NoModifier, center.toPoint());

@@ -6880,6 +6880,94 @@ private slots:
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
+    void columnsMarkedFoldersShowCombinedTotals()
+    {
+        // Marking more than one folder shows their combined size and contents
+        // in the preview pane, after the column looking inside the cursor's folder.
+        QTemporaryDir home;
+        const QString a = home.filePath("a");
+        const QString b = home.filePath("b");
+        QVERIFY(QDir().mkpath(a + "/sub"));
+        QVERIFY(QDir().mkpath(b));
+        write(a + "/one.txt", QByteArray(1500, 'a'));
+        write(b + "/two.txt", QByteArray(500, 'b'));
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.folder()->rowCount(), 2);
+
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Translator translator(home.filePath("language"), home.path());
+        Thumbnails thumbnails(home.filePath("cache"), {home.filePath("none")});
+        QmlTestHost host(&thumbnails);
+        host.setContextProperty("backend", &backend);
+        host.setContextProperty("theme", &theme);
+        host.setContextProperty("fileOps", &fileOps);
+        host.setContextProperty("translator", &translator);
+        host.setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", home.path()}});
+        host.setContextProperty("plugins", QVariantMap{{"views", QVariantMap{}}});
+        host.setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QVERIFY2(host.loadData(R"(
+            import QtQuick
+            Window {
+                width: 1350; height: 500; visible: true
+                QtObject {
+                    id: mockPane
+                    readonly property var current: columns.selected
+                    readonly property bool inTrash: false
+                    readonly property int currentIndex: columns.currentIndex
+                    readonly property var paneBackend: backend
+                    readonly property var paneFileOps: QtObject {
+                        signal modesChanged(var paths)
+                        function appsFor() { return [] }
+                        function defaultAppName() { return "" }
+                    }
+                }
+                FolderColumns {
+                    id: columns
+                    objectName: "columns"
+                    anchors.fill: parent
+                    detailsPane: mockPane
+                }
+                function said() {
+                    function all(item) { return Array.from(item.children).reduce((found, child) => found.concat(all(child)), [item]) }
+                    return columns.details ? all(columns.details).filter(item => item.text !== undefined && item.visible).map(item => item.text).join('\n') : ''
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/ColumnsSelectionTotalsTest.qml"), true),
+                 qPrintable(host.lastError));
+        QObject *root = host.root.get();
+        auto *columns = host.window->findChild<QQuickItem *>("columns");
+        QVERIFY(columns);
+        const auto said = [&] {
+            QVariant result;
+            QMetaObject::invokeMethod(root, "said", Q_RETURN_ARG(QVariant, result));
+            return result.toString();
+        };
+
+        // A single folder shows its own details.
+        QVERIFY(QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, backend.folder()->indexOf("a")),
+                                          Q_ARG(QVariant, false)));
+        QCoreApplication::processEvents();
+        QTRY_VERIFY2(said().contains("Size") && said().contains("Contents"), qPrintable(said()));
+        QTRY_VERIFY2(said().contains("1.5 KB"), qPrintable(said()));
+
+        // Marking both folders shows their combined totals and no single-item facts.
+        backend.folder()->selectRows({backend.folder()->indexOf("a"), backend.folder()->indexOf("b")});
+        QTRY_VERIFY2(said().contains("2 folders\nSelected\nSize"), qPrintable(said()));
+        QTRY_VERIFY2(said().contains("2.0 KB"), qPrintable(said()));
+        QVERIFY2(said().contains("2 files · 1 folder"), qPrintable(said()));
+        QVERIFY2(!said().contains("Modified") && !said().contains("Permissions"), qPrintable(said()));
+        QVERIFY2(!said().contains("Open folder"), qPrintable(said()));
+
+        // Reducing to one folder goes back to that folder's own details.
+        QVERIFY(QMetaObject::invokeMethod(columns, "select", Q_ARG(QVariant, backend.folder()->indexOf("b")),
+                                          Q_ARG(QVariant, false)));
+        backend.folder()->selectOnly(backend.folder()->indexOf("b"));
+        QTRY_VERIFY2(!said().contains("Selected") && said().contains("500 B"), qPrintable(said()));
+        QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
+    }
+
     void ctrlArrowsMoveHorizontallyInMultiColumnGrid()
     {
         QTemporaryDir home;
@@ -7510,11 +7598,14 @@ private slots:
         QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
         QCOMPARE(xInColumns(here), anchoredX);
 
-        // 2. Wide viewport (1089 px) 3 levels deep (home/a/b/c): `home` is
-        // scrolled past so `a`, `b`, `c` + right slot fit cleanly. Alternating
-        // folder/file/empty space in `c` keeps `c` still, and clicking a file
-        // in visible ancestor `a` keeps `a` where it was clicked.
-        window->resize(1089, 500);
+        // 2. Wide viewport (1350 px: the 1089 of a 1280 window minus its
+        // sidebar, and a column more for a folder's details) 3 levels deep
+        // (home/a/b/c): `home` is scrolled past so `a`, `b`, `c` + right slot
+        // fit cleanly. Alternating folder/file/empty space in `c` keeps `c`
+        // still, and clicking a file in visible ancestor `a` keeps `a` where
+        // it was clicked.
+        window->resize(1350, 500);
+        QTRY_COMPARE(columns->width(), 1350.0);
         backend.navigate(dirC);
         QTRY_COMPARE(backend.folder()->rowCount(), 2);
         QTRY_VERIFY((here = findList(dirC)) != nullptr);
@@ -7525,7 +7616,15 @@ private slots:
 
         clickItem(window, cSubRow);
         QTRY_COMPARE(backend.folder()->selectedPaths(), QStringList({home.filePath("a/b/c/sub")}));
+        // A folder's details come beside what's inside it, whole and on screen.
+        QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
         const qreal deepX = xInColumns(here);
+        QQuickItem *insideSub = nullptr;
+        QTRY_VERIFY((insideSub = findList(home.filePath("a/b/c/sub"))) != nullptr);
+        const qreal paneX = xInColumns(detailsItem());
+        const qreal paneRight = paneX + detailsItem()->width();
+        QVERIFY(paneX >= 0 && paneRight <= columns->width());
+        QVERIFY(paneRight <= xInColumns(insideSub) || paneX >= xInColumns(insideSub) + insideSub->width());
 
         clickItem(window, cLeafRow);
         QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
@@ -7551,12 +7650,13 @@ private slots:
         QTRY_VERIFY((here = findList(dirA)) != nullptr);
         QCOMPARE(xInColumns(here), ancAX);
         QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
-        QCOMPARE(detailsItem()->width(), 1089.0 - 261.0);
+        QCOMPARE(detailsItem()->width(), 1350.0 - 261.0);
 
         // 3. Scroll-left, scroll-right, then empty-space deselect keeps `here` still,
         // and a horizontal wheel notch toward older ancestors after deselecting
         // animates cleanly without KineticScroll stopping early (LTR and RTL).
         window->resize(769, 500);
+        QTRY_COMPARE(columns->width(), 769.0);
         backend.navigate(dirB);
         QTRY_COMPARE(backend.folder()->rowCount(), 2);
         QTRY_VERIFY((here = findList(dirB)) != nullptr);
@@ -7566,6 +7666,9 @@ private slots:
         });
         QVERIFY(flick);
         QTRY_VERIFY((fileRow = findRow(here, home.filePath("a/b/note.txt"))) != nullptr);
+        // Its row sits where `in-a.txt` was clicked a moment ago: long enough
+        // ago now for this click not to be taken for that one's second tap.
+        QTest::qWait(500);
         clickItem(window, fileRow);
         QTRY_VERIFY(detailsItem() && detailsItem()->isVisible());
         const qreal beforeScrollX = xInColumns(here);
@@ -7652,7 +7755,7 @@ private slots:
             import QtQuick
             Window {
                 id: win
-                width: 1089
+                width: 1350
                 height: 500
                 visible: true
                 property bool mirrored: false
@@ -7763,7 +7866,8 @@ private slots:
         QCOMPARE(xInColumns(here), ancAX);
         QQuickItem *insideB = nullptr;
         QTRY_VERIFY((insideB = findList(dirB)) != nullptr);
-        QVERIFY(!detailsItem());
+        // Its details come after what's inside it.
+        QVERIFY(detailsItem() && detailsItem()->isVisible());
         QVERIFY(!findList(dirC));
 
         // 2. Clicking empty space below the rows in `inside` focuses `dirB`
@@ -7807,6 +7911,7 @@ private slots:
         // shrinks during navigation in RTL) focuses that ancestor with no
         // selection and keeps it stationary in both LTR and RTL.
         window->resize(769, 500);
+        QTRY_COMPARE(columns->width(), 769.0);
         backend.navigate(dirC);
         QTRY_COMPARE(backend.folder()->rowCount(), 3);
         QTRY_VERIFY((here = findList(dirC)) != nullptr);
@@ -7842,7 +7947,8 @@ private slots:
         QVERIFY(!detailsItem());
 
         // 5. Double-clicking a folder in an ancestor column selects then enters it.
-        window->resize(1089, 500);
+        window->resize(1350, 500);
+        QTRY_COMPARE(columns->width(), 1350.0);
         backend.navigate(dirC);
         QTRY_COMPARE(backend.folder()->rowCount(), 3);
         QTRY_VERIFY((ancA = findList(dirA)) != nullptr);
@@ -7949,8 +8055,8 @@ private slots:
 
         // 11. Clicking empty space in a column whose folder was removed on disk
         // preserves the current folder and selection.
-        window->resize(1089, 500);
-        QTRY_COMPARE(flick->width(), 1089.0);
+        window->resize(1350, 500);
+        QTRY_COMPARE(flick->width(), 1350.0);
         backend.navigate(dirC);
         QTRY_COMPARE(backend.folder()->rowCount(), 3);
         QTRY_VERIFY((here = findList(dirC)) != nullptr);
@@ -8028,8 +8134,8 @@ private slots:
         QVERIFY(QDir().mkpath(dirTallTarget));
         for (int i = 0; i < 25; ++i)
             write(home.filePath(QString("tall/file-%1.txt").arg(i, 2, 10, QLatin1Char('0'))), "x");
-        window->resize(1089, 320);
-        QTRY_COMPARE(flick->width(), 1089.0);
+        window->resize(1350, 320);
+        QTRY_COMPARE(flick->width(), 1350.0);
         backend.navigate(dirTallTarget);
         QTRY_VERIFY((here = findList(dirTallTarget)) != nullptr);
         QQuickItem *ancTall = nullptr;

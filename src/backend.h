@@ -33,10 +33,12 @@ class Backend : public QObject {
     Q_PROPERTY(QString busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool previewing READ previewing NOTIFY previewingChanged)
     // What the details column shows beyond the listing, for the item last
-    // given to describe(), once they've been read in the background: a
-    // picture's dimensions, a text's opening lines, an archive's names, or
-    // a trashed item's origin and deletion time; and under `plugins`,
-    // plugins' rows about a file or folder, [[label, value]...].
+    // given to describe() or the paths last given to describeSelection(),
+    // once they've been read in the background: a picture's dimensions, a
+    // text's opening lines, an archive's names, a folder's total size and
+    // what it holds, several marked items' combined size and contents, or a
+    // trashed item's origin and deletion time; and under `plugins`, plugins'
+    // rows about a file or folder, [[label, value]...].
     // Changes whenever an order is chosen, for what shows other folders
     // than the one shown (the columns) to look their orders up again.
     Q_PROPERTY(int sortsRevision READ sortsRevision NOTIFY sortsChanged)
@@ -116,6 +118,10 @@ public:
     bool describing() const { return m_describingNow; }
     bool navigating() const { return m_navigating; }
     Q_INVOKABLE void describe(const QVariantMap &item, bool inTrash = false);
+    // Several marked items' combined size and contents, read off the UI
+    // thread and cancelled by the next describe() or describeSelection().
+    // `selection` in details() names the paths it was read for.
+    Q_INVOKABLE void describeSelection(const QStringList &paths);
     // The system's own name for a type ("JPEG image"), in the language of
     // the moment.
     Q_INVOKABLE static QString typeName(const QString &mime) { return FolderModel::typeName(mime); }
