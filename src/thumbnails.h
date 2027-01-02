@@ -68,6 +68,9 @@ public:
     // fresh each time rather than cached, since the colors follow the theme.
     static QImage textPage(const QString &path, int pixels, const QColor &paper, const QColor &ink);
     QString thumbnailerFor(const QString &mime) const;
+    // Whether a picture is past what Qt's reader will allocate, going by its
+    // header. A thumbnailer draws it then, and usually decodes it whole.
+    static bool oversized(const QString &path);
 
 private:
     void ensureThumbnailers() const;
@@ -121,5 +124,7 @@ private:
     // and previews never stall behind running video/PDF/RAW generators.
     QThreadPool m_cachePool;
     QThreadPool m_pool;
+    // Oversized pictures, one at a time: each can take gigabytes to decode.
+    QThreadPool m_oversizedPool;
     std::shared_ptr<std::atomic_bool> m_stopping = std::make_shared<std::atomic_bool>(false);
 };
