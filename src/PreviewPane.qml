@@ -16,7 +16,44 @@ Rectangle {
     // Hidden, it shows nothing, so moving through files doesn't read them,
     // look for their trash notes or make large thumbnails for nobody.
     readonly property var item: visible && folderPane ? folderPane.current : ({})
-    readonly property bool hasItem: item !== undefined && item.path !== undefined
+    readonly property bool hasItem: !multiSelect && item !== undefined && item.path !== undefined
+    // More than one item marked: their combined size and contents take the
+    // place of one item's details. The key names the paths counted, so a
+    // reading for an earlier selection is never shown for the current one.
+    readonly property int markedCount: visible && folderPane && folderPane.paneBackend && folderPane.paneBackend.folder
+                                       ? folderPane.paneBackend.folder.selectedCount : 0
+    readonly property bool multiSelect: markedCount > 1
+    readonly property string markedKey: {
+        const folder = visible && folderPane && folderPane.paneBackend ? folderPane.paneBackend.folder : null
+        return folder && folder.selectedCount > 1 ? folder.selectedPaths().join('\n') : ""
+    }
+    property bool markedFolders: false
+    property string describedKey: ""
+    onMarkedKeyChanged: Qt.callLater(describeMarked)
+    Component.onCompleted: Qt.callLater(describeMarked)
+    function describeMarked() {
+        if (markedKey.length === 0) {
+            markedFolders = false
+            describedKey = ""
+            describe()
+            return
+        }
+        if (markedKey === describedKey)
+            return
+        describedKey = markedKey
+        const folder = folderPane && folderPane.paneBackend ? folderPane.paneBackend.folder : null
+        if (!folder)
+            return
+        const paths = markedKey.split('\n')
+        let dirs = 0
+        for (const path of paths) {
+            const row = folder.indexOfPath(path)
+            if (row >= 0 && folder.get(row).isDir)
+                ++dirs
+        }
+        markedFolders = dirs === paths.length
+        backend.describeSelection(paths)
+    }
     // An item in the trash shows where it came from and when it was
     // deleted, and offers Restore rather than Open. Its note is read in the
     // background; until it's in, the item looks trashed, as nearly all there
@@ -55,8 +92,13 @@ Rectangle {
     // Described once the folder's loaded has put the cursor back on its
     // item: a re-read leaves another item on the cursor's row for a moment,
     // and describing that would drop what's been read of this one.
-    onItemChanged: Qt.callLater(describe)
-    function describe() { backend.describe(item, !!folderPane && folderPane.inTrash) }
+    onItemChanged: Qt.callLater(describeMarked)
+    function describe() {
+        if (markedKey.length === 0) {
+            describedKey = ""
+            backend.describe(item, !!folderPane && folderPane.inTrash)
+        }
+    }
     // Gone (a folder selected, or another view), it describes nothing, so
     // plugins stop being asked about the file it showed last.
     Component.onDestruction: backend.describe({}, false)
@@ -79,7 +121,7 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 28
         spacing: 22
-        visible: pane.hasItem
+        visible: pane.hasItem || pane.multiSelect
 
         // The picture grows with the room, short of crowding out the facts
         // or pushing the Open button past the bottom of the pane.
@@ -270,9 +312,9 @@ Rectangle {
             Glyph {
                 objectName: "heroGlyph"
                 anchors.centerIn: parent
-                visible: pane.hasItem && !pane.listed
+                visible: (pane.hasItem || pane.multiSelect) && !pane.listed
                          && (!big.shown || (big.failed && quick.status !== Image.Ready))
-                name: Format.itemGlyph(pane.item, pane.kind)
+                name: pane.multiSelect ? (pane.markedFolders ? "folder" : "file") : Format.itemGlyph(pane.item, pane.kind)
                 size: 72
                 scaled: false
                 stroke: 1.2
@@ -290,7 +332,10 @@ Rectangle {
             FolioText {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
-                text: pane.item.name || ""
+                text: pane.multiSelect
+                      ? (pane.markedFolders ? qsTr("%Ln folders", "", pane.markedCount)
+                                            : qsTr("%Ln items", "", pane.markedCount))
+                      : (pane.item.name || "")
                 color: theme.brightForeground
                 size: 15
                 font.weight: Font.DemiBold
@@ -302,6 +347,8 @@ Rectangle {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
                 text: {
+                    if (pane.multiSelect)
+                        return qsTr("Selected")
                     translator.language // The type's name comes from the system, in the language of the moment.
                     return Format.summary(pane.item, backend.typeName(pane.type), pane.kind)
                 }
@@ -350,15 +397,19 @@ Rectangle {
             readonly property bool localFile: pane.hasItem && !(pane.folderPane && pane.folderPane.inTrash) && !pane.pluginItem
                                               && pane.item.path.startsWith("/")
             // A folder's size and what it holds, counted over everything below
-            // it. The rows keep their place while it's counted, so moving
-            // through folders doesn't shift the rows below them.
+            // it, or several marked items' combined size and contents. The rows
+            // keep their place while it's counted, so moving through folders
+            // doesn't shift the rows below them.
             readonly property bool folderFacts: pane.hasItem && pane.isDir && !pane.pluginItem && pane.item.path.startsWith("/")
-            readonly property bool counted: pane.info.path === pane.item.path && pane.info.totalSize !== undefined
+            readonly property bool totalsShown: folderFacts || pane.multiSelect
+            readonly property bool counted: pane.multiSelect
+                ? pane.info.selection === pane.markedKey && pane.info.totalSize !== undefined
+                : pane.info.path === pane.item.path && pane.info.totalSize !== undefined
             // Something below it couldn't be read, so what's counted is a lower bound.
             readonly property bool partial: counted && pane.info.partial === true
-            FactLabel { visible: facts.folderFacts; text: qsTr("Size") }
+            FactLabel { visible: facts.totalsShown; text: qsTr("Size") }
             FactValue {
-                visible: facts.folderFacts
+                visible: facts.totalsShown
                 text: {
                     translator.language // Re-read when the language (and so its digits) changes.
                     if (!facts.counted)
@@ -369,9 +420,9 @@ Rectangle {
                     return (facts.partial ? "≥ " : "") + Format.size(pane.info.totalSize)
                 }
             }
-            FactLabel { visible: facts.folderFacts; text: qsTr("Contents") }
+            FactLabel { visible: facts.totalsShown; text: qsTr("Contents") }
             FactValue {
-                visible: facts.folderFacts
+                visible: facts.totalsShown
                 text: {
                     translator.language // Re-read when the language (and so its digits) changes.
                     if (!facts.counted)
@@ -390,9 +441,9 @@ Rectangle {
                 visible: facts.createdShown
                 text: pane.info.created ? Format.stamp(pane.info.created, translator.dateLocale) : ""
             }
-            FactLabel { visible: !pane.pluginItem; text: pane.trashed || pane.noting ? qsTr("Deleted") : qsTr("Modified") }
+            FactLabel { visible: !pane.pluginItem && !pane.multiSelect; text: pane.trashed || pane.noting ? qsTr("Deleted") : qsTr("Modified") }
             FactValue {
-                visible: !pane.pluginItem
+                visible: !pane.pluginItem && !pane.multiSelect
                 text: {
                     const when = pane.trashed ? pane.info.deleted : pane.noting ? null : pane.item.modified
                     return pane.hasItem && when ? Format.stamp(when, translator.dateLocale) : ""
@@ -507,7 +558,7 @@ Rectangle {
             // A file chooser answers from its own bar, not by opening.
             // An invalid link has nothing to open (unless it's in the trash,
             // where the button offers Restore).
-            visible: !pane.inChooser && (pane.trashed || pane.noting || !pane.invalidLink)
+            visible: !pane.multiSelect && !pane.inChooser && (pane.trashed || pane.noting || !pane.invalidLink)
             Layout.fillWidth: true
             Layout.maximumWidth: pane.textWidth
             Layout.alignment: Qt.AlignHCenter

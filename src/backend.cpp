@@ -726,6 +726,57 @@ static FolderTotals folderTotals(const QByteArray &root, const std::function<boo
     return totals;
 }
 
+// Folder walks (one folder or a selection of them) share a small pool so a
+// deep tree never holds up the rest of the details or the next selection.
+static QThreadPool *countingPool() {
+    static QThreadPool *const pool = [] {
+        auto *p = new QThreadPool;
+        p->setMaxThreadCount(2);
+        return p;
+    }();
+    return pool;
+}
+
+// What several marked items hold together: a file counts for its own bytes
+// and one file, a folder for everything below it as folderTotals does. A
+// symlinked folder isn't followed, and a folder on another filesystem isn't
+// either, so counting a selection stays as bounded as counting one folder.
+static FolderTotals selectionTotals(const QStringList &paths, const std::function<bool()> &cancelled) {
+    FolderTotals totals{0, 0, 0, false};
+    bool anyStat = false;
+    for (const QString &path : paths) {
+        if (cancelled())
+            return {};
+        const QByteArray encoded = QFile::encodeName(path);
+        struct stat st{};
+        if (::lstat(encoded.constData(), &st) != 0) {
+            totals.partial = true;
+            continue;
+        }
+        anyStat = true;
+        if (S_ISDIR(st.st_mode)) {
+            const FolderTotals below = folderTotals(encoded, cancelled);
+            if (cancelled())
+                return {};
+            if (below.size < 0) {
+                totals.partial = true;
+                continue;
+            }
+            totals.size += below.size;
+            totals.files += below.files;
+            totals.folders += below.folders;
+            if (below.partial)
+                totals.partial = true;
+        } else {
+            ++totals.files;
+            totals.size += st.st_size;
+        }
+    }
+    if (!anyStat)
+        return {}; // Nothing could be read at all, so there's no size to show.
+    return totals;
+}
+
 void Backend::setDescribing(bool describing) {
     if (describing == m_describingNow)
         return;
@@ -803,11 +854,6 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
         // it takes a thread of its own, and the rest of what's read never
         // waits on it.
         if (details.value("kind", kind).toString() == QLatin1String("folder")) {
-            static QThreadPool *const counting = [] {
-                auto *pool = new QThreadPool;
-                pool->setMaxThreadCount(2);
-                return pool;
-            }();
             auto *totals = new QFutureWatcher<QVariantMap>(this);
             connect(totals, &QFutureWatcherBase::finished, this, [this, totals, generation, cacheKey] {
                 totals->deleteLater();
@@ -818,7 +864,7 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
                     m_detailsCache.insert(cacheKey, new QVariantMap(m_details));
                 emit detailsChanged();
             });
-            totals->setFuture(QtConcurrent::run(counting, [path, latest = m_describing, generation] {
+            totals->setFuture(QtConcurrent::run(countingPool(), [path, latest = m_describing, generation] {
                 const FolderTotals totals = folderTotals(QFile::encodeName(path), [&] { return *latest != generation; });
                 QVariantMap read;
                 read.insert("totalSize", totals.size);
@@ -962,6 +1008,45 @@ void Backend::describe(const QVariantMap &item, bool inTrash) {
             read.insert("text", Previewer::readText(path, 6000).section('\n', 0, 40));
         }
         return read;
+    }));
+}
+
+void Backend::describeSelection(const QStringList &paths) {
+    const QString key = paths.join('\n');
+    const quint64 generation = ++*m_describing;
+    // Different from any item's key so returning to that item re-reads it.
+    m_described = "selection\n" + key;
+    m_pluginItem.clear();
+    m_pluginRows.clear();
+    showPluginRows(false);
+    QVariantMap details;
+    details.insert("selection", key);
+    details.insert("selectionCount", paths.size());
+    m_details = details;
+    setDescribing(true);
+    emit detailsChanged();
+    if (paths.isEmpty()) {
+        setDescribing(false);
+        return;
+    }
+    // The same pool as a single folder's counting: a selection's walk can
+    // take far longer than a file's details, so it never holds those up.
+    auto *totals = new QFutureWatcher<FolderTotals>(this);
+    connect(totals, &QFutureWatcherBase::finished, this, [this, totals, generation] {
+        totals->deleteLater();
+        if (generation != *m_describing)
+            return; // The selection moved on while it was counted.
+        const FolderTotals counted = totals->result();
+        m_details.insert("totalSize", counted.size);
+        m_details.insert("files", counted.files);
+        m_details.insert("folders", counted.folders);
+        if (counted.partial)
+            m_details.insert("partial", true);
+        setDescribing(false);
+        emit detailsChanged();
+    });
+    totals->setFuture(QtConcurrent::run(countingPool(), [paths, latest = m_describing, generation] {
+        return selectionTotals(paths, [&] { return *latest != generation; });
     }));
 }
 

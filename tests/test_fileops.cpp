@@ -5497,6 +5497,114 @@ private slots:
         QVERIFY2(!said().contains("Size") && !said().contains("Contents"), qPrintable(said()));
     }
 
+    void backendCountsTheSelection()
+    {
+        // Several marked items are counted together: each folder's whole tree
+        // plus any marked files, with a symlinked folder counted as a link
+        // rather than followed.
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a");
+        const QString b = dir.filePath("b");
+        QVERIFY(QDir().mkpath(a + "/sub"));
+        QVERIFY(QDir().mkpath(b));
+        write(a + "/one.txt", QByteArray(1000, 'a'));
+        write(a + "/sub/two.txt", QByteArray(500, 'b'));
+        write(b + "/three.txt", QByteArray(250, 'c'));
+        const QString loose = dir.filePath("loose.txt");
+        write(loose, QByteArray(50, 'd'));
+        const QString link = dir.filePath("a-link");
+        QVERIFY(QFile::link("a", link));
+
+        Backend backend(dir.path());
+        const QStringList paths{a, b, loose};
+        backend.describeSelection(paths);
+        QCOMPARE(backend.details().value("selection").toString(), paths.join('\n'));
+        QVERIFY(!backend.details().contains("totalSize"));
+        QTRY_COMPARE(backend.details().value("totalSize").toLongLong(), qint64(1800));
+        QCOMPARE(backend.details().value("files").toULongLong(), 4ULL);
+        QCOMPARE(backend.details().value("folders").toULongLong(), 1ULL);
+        QVERIFY(!backend.details().contains("partial"));
+
+        // A symlinked folder isn't followed; the link counts as a file.
+        backend.describeSelection({a, link});
+        QTRY_COMPARE(backend.details().value("totalSize").toLongLong(), qint64(1501));
+        QCOMPARE(backend.details().value("files").toULongLong(), 3ULL);
+        QCOMPARE(backend.details().value("folders").toULongLong(), 1ULL);
+
+        // Moving the selection on cancels a count still under way.
+        backend.describeSelection(paths);
+        backend.describe({{"path", loose}, {"kind", "text"}, {"mime", "text/plain"}});
+        QTRY_COMPARE(backend.details().value("text").toString(), QString(50, 'd'));
+        QVERIFY(!backend.details().contains("totalSize"));
+    }
+
+    void previewPaneShowsTheCombinedSelection()
+    {
+        // Marking more than one item shows their combined Size and Contents
+        // instead of one item's name, dates and permissions.
+        QTemporaryDir dir;
+        const QString a = dir.filePath("a");
+        const QString b = dir.filePath("b");
+        QVERIFY(QDir().mkpath(a + "/sub"));
+        QVERIFY(QDir().mkpath(b));
+        write(a + "/one.txt", QByteArray(1500, 'a'));
+        write(b + "/two.txt", QByteArray(500, 'b'));
+
+        Theme theme(dir.filePath("theme"));
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("places", QVariantMap{{"devices", QVariantList()}, {"home", dir.path()}});
+        Backend backend(dir.path());
+        engine.rootContext()->setContextProperty("backend", &backend);
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\n"
+                          "PreviewPane {\n"
+                          "    width: 320; height: 640\n"
+                          "    property var marked: []\n"
+                          "    folderPane: QtObject {\n"
+                          "        property var current: ({})\n"
+                          "        property bool inTrash: false\n"
+                          "        property var paneBackend: QtObject {\n"
+                          "            property string path: ''\n"
+                          "            property QtObject folder: QtObject {\n"
+                          "                signal selectionChanged()\n"
+                          "                signal countChanged()\n"
+                          "                property var marked: []\n"
+                          "                property int selectedCount: marked.length\n"
+                          "                onMarkedChanged: { selectionChanged(); countChanged() }\n"
+                          "                function selectedPaths() { return marked }\n"
+                          "                function indexOfPath(path) { return marked.indexOf(path) }\n"
+                          "                function get(row) { return ({isDir: true}) }\n"
+                          "            }\n"
+                          "        }\n"
+                          "        property var paneFileOps: ({appsFor: path => [], defaultAppName: mime => ''})\n"
+                          "    }\n"
+                          "    Component.onCompleted: folderPane.paneBackend.folder.marked = Qt.binding(() => marked)\n"
+                          "    function all(item) { return Array.from(item.children).reduce((found, child) => found.concat(all(child)), [item]) }\n"
+                          "    function said() { return all(this).filter(item => item.text !== undefined && item.visible).map(item => item.text).join('\\n') }\n"
+                          "}\n",
+                          QUrl::fromLocalFile(sourceFolder() + "/PreviewPaneSelectionTest.qml"));
+        std::unique_ptr<QObject> pane(component.create());
+        QVERIFY2(pane, qPrintable(component.errorString()));
+        const auto said = [&] {
+            QVariant result;
+            QMetaObject::invokeMethod(pane.get(), "said", Q_RETURN_ARG(QVariant, result));
+            return result.toString();
+        };
+        pane->setProperty("marked", QVariant(QStringList{a, b}));
+        QTRY_VERIFY2(said().contains("2 folders\nSelected\nSize\nCounting…\nContents\nCounting…"), qPrintable(said()));
+        QTRY_VERIFY2(said().contains("2.0 KB"), qPrintable(said()));
+        QVERIFY2(said().contains("2 files · 1 folder"), qPrintable(said()));
+        QVERIFY2(!said().contains("Modified") && !said().contains("Permissions"), qPrintable(said()));
+        // Clearing the marks goes back to one item's details.
+        pane->setProperty("marked", QVariant(QStringList{a}));
+        QTRY_VERIFY2(!said().contains("Selected"), qPrintable(said()));
+        QVERIFY2(!said().contains("Size") && !said().contains("Contents"), qPrintable(said()));
+    }
+
     void backendReadsTrashNotesOffTheUiThread()
     {
         // Finding a trashed item's note looks over every mounted drive, so

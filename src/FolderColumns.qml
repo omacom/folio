@@ -44,6 +44,9 @@ FocusScope {
     // alone for a file, `here` and a look inside the selected folder for a
     // folder.
     readonly property int detailsAfter: selected.isDir === true ? 2 : 1
+    // Several marked items show their combined details even when the cursor
+    // has let go of the row (Ctrl+A, or a rubber band that picked none).
+    readonly property bool multiSelected: backend.folder.selectedCount > 1
     // Only show the details column when the columns before it and a readable
     // preview all fit in the viewport.
     readonly property bool detailsFit: flick.width >= detailsAfter * columnStep + minDetailsWidth
@@ -243,7 +246,7 @@ FocusScope {
     }
     function rightSlot() {
         return view.selected.isDir === true ? columnStep + (view.hasDetails ? view.detailsWidth : 0)
-             : (view.hasDetails && view.selected.path !== undefined) ? view.detailsWidth : 0
+             : (view.hasDetails && (view.selected.path !== undefined || view.multiSelected)) ? view.detailsWidth : 0
     }
     // Logical offset from the leading edge that shows `here` and its
     // right-hand slot. When a preview pane can appear beside `here`, align
@@ -685,7 +688,7 @@ FocusScope {
             // columns before it and a readable preview.
             Loader {
                 id: detailsColumn
-                active: view.hasDetails && view.selected.path !== undefined
+                active: view.hasDetails && (view.selected.path !== undefined || view.multiSelected)
                 visible: active
                 onVisibleChanged: Qt.callLater(row.forceLayout)
                 width: view.detailsWidth
