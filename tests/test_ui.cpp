@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
+#include <QStyleHints>
 
 #include <algorithm>
 #include <cmath>
@@ -3427,6 +3428,272 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(backend->folder()->selectedCount(), 0);
         closeAndFlush(window);
+    }
+
+    void rubberBandStartsFromRowBlankSpaceMarginsAndTilePadding()
+    {
+        // #697: rubber-band selection starts from blank space on a row in list
+        // and columns views, from outer view margins in list and grid views, and
+        // from blank padding beside a grid tile's picture, while icon/name drags,
+        // plain row clicks, and ancestor column full-row drags keep working.
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("a_sub"));
+        for (int i = 0; i < 20; ++i) {
+            const QString name = QStringLiteral("f%1.txt").arg(i, 2, 10, QLatin1Char('0'));
+            write(dir.filePath(name), "x");
+            write(dir.filePath("a_sub/" + name), "x");
+        }
+
+        // 1) List view filled past the window height: drag from blank space after
+        // a file name selects rows; plain click on blank space still selects the
+        // row; drag from left/right pane margins also starts a rubber band.
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("list"), QSize(900, 360), 21);
+            QVERIFY(f.ready);
+            QQuickWindow *window = f.window;
+            QQuickItem *pane = f.pane;
+            QQuickItem *list = nullptr;
+            for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+                if (item->inherits("QQuickListView")
+                    && item->property("model").value<QObject *>() == f.backend->folder()) {
+                    list = item;
+                    break;
+                }
+            }
+            QVERIFY(list);
+            QCoreApplication::processEvents();
+
+            // Drag starting in the blank trailing space of row 1 down to row 4.
+            const QPoint blankStart = list->mapToScene(QPointF(list->width() * 0.6, 48)).toPoint();
+            const QPoint blankEnd = list->mapToScene(QPointF(list->width() * 0.6, 144)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, blankStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, blankStart + (blankEnd - blankStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, blankEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 3);
+
+            // Plain click on blank trailing space of row 0 still selects row 0,
+            // and Ctrl+click on blank space of row 1 adds row 1 to the selection.
+            const QPoint row0Blank = list->mapToScene(QPointF(list->width() * 0.6, 16)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            QCOMPARE(f.backend->folder()->selectedPaths().first(), f.backend->folder()->get(0).value("path").toString());
+            const QPoint row1Blank = list->mapToScene(QPointF(list->width() * 0.6, 48)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, row1Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 2);
+
+            // Drag starting in the left margin (outside list x=0) into the rows selects them.
+            const QPoint leftMarginStart = list->mapToScene(QPointF(-10, 16)).toPoint();
+            const QPoint leftMarginEnd = list->mapToScene(QPointF(80, 112)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, leftMarginStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, leftMarginStart + (leftMarginEnd - leftMarginStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, leftMarginEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 3);
+
+            // Drag starting in the right margin (past list.width) into the rows selects them.
+            f.backend->folder()->clearSelection();
+            const QPoint rightMarginStart = list->mapToScene(QPointF(list->width() + 10, 16)).toPoint();
+            const QPoint rightMarginEnd = list->mapToScene(QPointF(list->width() - 40, 112)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, rightMarginStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, rightMarginStart + (rightMarginEnd - rightMarginStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, rightMarginEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 3);
+
+            // Rapid Ctrl+click twice on blank space of row 0 ("a_sub") toggles
+            // selection without activating/opening the folder.
+            QCOMPARE(f.backend->folder()->get(0).value("path").toString(), dir.filePath("a_sub"));
+            f.backend->folder()->clearSelection();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, row0Blank);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 0);
+            QCOMPARE(f.backend->path(), dir.path());
+
+            // Click on blank row space followed immediately by a drag (within the
+            // double-click interval) must draw a rubber band, not open the folder.
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            const QPoint quickDragEnd = list->mapToScene(QPointF(list->width() * 0.6, 128)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, row0Blank + (quickDragEnd - row0Blank) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, quickDragEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 3);
+            QCOMPARE(f.backend->path(), dir.path());
+
+            // Stationary double-click on blank trailing space of row 0 ("a_sub") still opens it.
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
+
+            // Two separate clicks whose press-to-press gap exceeds doubleClickInterval
+            // (even if release-to-press is shorter) must NOT open the folder.
+            f.backend->navigate(dir.path());
+            QTRY_COMPARE(f.backend->path(), dir.path());
+            QTRY_COMPARE(f.backend->folder()->count(), 21);
+            const int dcInterval = QGuiApplication::styleHints()->mouseDoubleClickInterval();
+            const int halfOver = (dcInterval * 3) / 5 + 10;
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTest::qWait(halfOver);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            QTest::qWait(halfOver);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QCoreApplication::processEvents();
+            QCOMPARE(f.backend->path(), dir.path());
+
+            // Second press starting within the double-click interval but held past
+            // it before releasing stationary still opens the row instead of expiring.
+            QTest::qWait(dcInterval + 50);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTest::qWait(dcInterval + 50);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, row0Blank);
+            QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
+            closeAndFlush(window);
+        }
+
+        // 2) Columns view: blank-row drag works in active column; ancestor column
+        // rows keep full-row drag area (bandOnBlank == false).
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(900, 360), 21);
+            QVERIFY(f.ready);
+            f.backend->navigate(dir.filePath("a_sub"));
+            QTRY_COMPARE(f.backend->path(), dir.filePath("a_sub"));
+            QTRY_COMPARE(f.backend->folder()->rowCount(), 20);
+            QQuickWindow *window = f.window;
+            QQuickItem *pane = f.pane;
+            QQuickItem *here = nullptr;
+            QQuickItem *ancestorCol = nullptr;
+            QTRY_VERIFY(([&] {
+                here = nullptr;
+                ancestorCol = nullptr;
+                std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                    if (item->inherits("QQuickListView")) {
+                        QObject *m = item->property("model").value<QObject *>();
+                        if (m == f.backend->folder())
+                            here = item;
+                        else if (m && m->property("path").toString() == dir.path())
+                            ancestorCol = item;
+                    }
+                    for (QQuickItem *child : item->childItems())
+                        walk(child);
+                };
+                walk(pane);
+                return here != nullptr && ancestorCol != nullptr;
+            }()));
+            QCoreApplication::processEvents();
+
+            // Active column: drag from blank space after short name ("f00.txt") selects multiple rows.
+            const QPoint colStart = here->mapToScene(QPointF(here->width() - 24, 16)).toPoint();
+            const QPoint colEnd = here->mapToScene(QPointF(here->width() - 24, 144)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, colStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, colStart + (colEnd - colStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, colEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 3);
+
+            // Ancestor column row must keep full-row drag hit area (past the name).
+            QQuickItem *ancRow = nullptr;
+            QTRY_VERIFY(([&] {
+                QMetaObject::invokeMethod(ancestorCol, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, ancRow), Q_ARG(int, 0));
+                return ancRow != nullptr;
+            }()));
+            QCOMPARE(ancRow->property("bandOnBlank").toBool(), false);
+            QVariant hitsTail;
+            QMetaObject::invokeMethod(ancRow, "hitsDragArea", Q_RETURN_ARG(QVariant, hitsTail),
+                                      Q_ARG(QVariant, ancRow->width() - 20.0), Q_ARG(QVariant, ancRow->height() / 2.0));
+            QCOMPARE(hitsTail.toBool(), true);
+            closeAndFlush(window);
+        }
+
+        // 3) Grid view inside FolderPane: drag from outer left margin AND from
+        // blank space beside a folder's 128 px picture starts a rubber band.
+        {
+            FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("grid"), QSize(900, 500), 21);
+            QVERIFY(f.ready);
+            QQuickWindow *window = f.window;
+            QQuickItem *pane = f.pane;
+            QQuickItem *grid = nullptr;
+            for (QQuickItem *item : pane->findChildren<QQuickItem *>()) {
+                if (item->inherits("QQuickGridView")
+                    && item->property("model").value<QObject *>() == f.backend->folder()) {
+                    grid = item;
+                    break;
+                }
+            }
+            QVERIFY(grid);
+            QCoreApplication::processEvents();
+
+            // Drag starting in the 24 px left margin into the first row of tiles.
+            f.backend->folder()->clearSelection();
+            const QPoint marginStart = grid->mapToScene(QPointF(-12, 40)).toPoint();
+            const QPoint marginEnd = grid->mapToScene(QPointF(260, 120)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, marginStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, marginStart + (marginEnd - marginStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, marginEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 2);
+
+            // Pressing in the blank padding beside tile 0's 128 px picture (inside
+            // the old x=14..cellWidth-14 box) starts a rubber band, not a file drag.
+            f.backend->folder()->clearSelection();
+            QQuickItem *tile0 = nullptr;
+            QTRY_VERIFY(([&] {
+                QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, tile0), Q_ARG(int, 0));
+                return tile0 != nullptr;
+            }()));
+            const qreal cellW = grid->property("cellWidth").toReal();
+            QQuickItem *artBox = tile0->findChild<QQuickItem *>("picture");
+            QVERIFY(artBox);
+            const qreal besideArtX = artBox->x() - 4.0;
+            QVERIFY(besideArtX >= 14.0);
+            const QPoint padStart = tile0->mapToScene(QPointF(besideArtX, 50)).toPoint();
+            const QPoint padEnd = grid->mapToScene(QPointF(cellW * 1.5, 120)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, padStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, padStart + (padEnd - padStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, padEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 2);
+
+            // Clicking tile 0's visible subtitle ("20 items") selects tile 0 instead
+            // of clearing selection.
+            QQuickItem *subtitleItem = nullptr;
+            for (QQuickItem *child : tile0->childItems()) {
+                if (child->property("text").toString().contains(QStringLiteral("20"))) {
+                    subtitleItem = child;
+                    break;
+                }
+            }
+            QVERIFY(subtitleItem);
+            const QPoint subtitlePt = subtitleItem->mapToScene(
+                QPointF(subtitleItem->width() / 2.0, subtitleItem->height() / 2.0)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, subtitlePt);
+            QTRY_COMPARE(f.backend->folder()->selectedCount(), 1);
+            QCOMPARE(f.backend->folder()->selectedPaths().first(), dir.filePath("a_sub"));
+
+            // Blank strip inside artBox beside narrow/portrait artwork (tile 1 is a
+            // text file with 66x92 page stand-in inside 128x92 artBox) starts a band.
+            f.backend->folder()->clearSelection();
+            QQuickItem *tile1 = nullptr;
+            QTRY_VERIFY(([&] {
+                QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, tile1), Q_ARG(int, 1));
+                return tile1 != nullptr;
+            }()));
+            QQuickItem *artBox1 = tile1->findChild<QQuickItem *>("picture");
+            QVERIFY(artBox1);
+            const qreal artHitX1 = tile1->property("artHitX").toReal();
+            QVERIFY(artHitX1 > artBox1->x() + 10.0);
+            const QPoint narrowStripStart = tile1->mapToScene(QPointF(artBox1->x() + 4.0, artBox1->y() + 30.0)).toPoint();
+            const QPoint narrowStripEnd = grid->mapToScene(QPointF(cellW * 2.5, 120)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, narrowStripStart);
+            for (int s = 1; s <= 6; ++s)
+                QTest::mouseMove(window, narrowStripStart + (narrowStripEnd - narrowStripStart) * s / 6);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, narrowStripEnd);
+            QTRY_VERIFY(f.backend->folder()->selectedCount() >= 2);
+            closeAndFlush(window);
+        }
     }
 
     void ctrlLReselectsOpenPathBarAndRespectsModals()

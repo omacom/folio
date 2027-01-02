@@ -760,32 +760,16 @@ FocusScope {
 
         // Columns, list or grid: each takes the folder's model and keeps the
         // pane's one selection. Loaded by URL so unused views aren't compiled
-        // at cold start.
-        Loader {
-            id: view
-            enabled: !pane.asking
+        // at cold start. Outer container clips at full pane width so Band can
+        // start drags from the list/grid margins without leaking past the pane.
+        Item {
+            id: viewArea
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.leftMargin: pane.viewMode === "grid" ? 24 : pane.viewMode === "list" ? 20 : 0
-            Layout.rightMargin: pane.viewMode === "columns" ? 0 : 24
-            source: pane.viewMode === "list" ? "FolderList.qml"
-                  : pane.viewMode === "columns" ? "FolderColumns.qml"
-                  : "FolderGrid.qml"
-            // A new view picks up the selection the old one had.
-            onLoaded: {
-                if (pane.viewMode === "columns")
-                    item.detailsPane = pane
-                item.zoom = Qt.binding(() => pane.zoom)
-                if (pane.cursorLetGo)
-                    item.letGo()
-                else
-                    item.select(backend.folder.indexOfPath(pane.lastPath), true)
-                if (!pane.modalOpen && !(pane.host && pane.host.chooserTyping))
-                    item.focusView()
-            }
+            clip: true
 
-            // Files dropped on empty space land in this folder. The columns
-            // take drops on each column themselves, for the folder it shows.
+            // Files dropped on empty space (or margins) land in this folder.
+            // The columns take drops on each column themselves, for the folder it shows.
             FolderDrop {
                 anchors.fill: parent
                 z: -1
@@ -793,6 +777,34 @@ FocusScope {
                 folder: backend.path
                 items: view.item
             }
+
+            Loader {
+                id: view
+                enabled: !pane.asking
+                anchors.fill: parent
+                anchors.leftMargin: pane.viewMode === "grid" ? 24 : pane.viewMode === "list" ? 20 : 0
+                anchors.rightMargin: pane.viewMode === "columns" ? 0 : 24
+                source: pane.viewMode === "list" ? "FolderList.qml"
+                      : pane.viewMode === "columns" ? "FolderColumns.qml"
+                      : "FolderGrid.qml"
+                // A new view picks up the selection the old one had.
+                onLoaded: {
+                    if (pane.viewMode === "columns") {
+                        item.detailsPane = pane
+                    } else {
+                        item.marginLeft = Qt.binding(() => view.LayoutMirroring.enabled
+                            ? view.anchors.rightMargin : view.anchors.leftMargin)
+                        item.marginRight = Qt.binding(() => view.LayoutMirroring.enabled
+                            ? view.anchors.leftMargin : view.anchors.rightMargin)
+                    }
+                    item.zoom = Qt.binding(() => pane.zoom)
+                    if (pane.cursorLetGo)
+                        item.letGo()
+                    else
+                        item.select(backend.folder.indexOfPath(pane.lastPath), true)
+                    if (!pane.modalOpen && !(pane.host && pane.host.chooserTyping))
+                        item.focusView()
+                }
 
             // Empty-folder / search-empty notice for list and grid (columns show
             // their own per-column placeholders).
@@ -914,6 +926,7 @@ FocusScope {
                     }
                 }
             }
+        }
         }
     }
 

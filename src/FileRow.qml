@@ -35,6 +35,10 @@ Item {
     property bool trail: false
     property bool detailed: false
     property bool chevron: false
+    // When true (list, active column, preview column), only the picture and
+    // painted name text start a file drag so blank space past the name starts
+    // a rubber-band selection. Ancestor columns keep full-row file dragging.
+    property bool bandOnBlank: false
     // In the list, a tree: each level indented, and a folder's arrow opens
     // it in place (or closes it).
     property bool tree: false
@@ -100,6 +104,7 @@ Item {
     }
 
     RowLayout {
+        id: contentRow
         anchors.fill: parent
         // Each level is indented by half a picture and 10, which keeps an
         // open folder's arrows under its picture at any size.
@@ -132,6 +137,7 @@ Item {
         }
 
         Item {
+            id: pic
             objectName: "picture"
             opacity: row.cut ? 0.4 : 1
             implicitWidth: row.picture
@@ -186,6 +192,7 @@ Item {
         // mirrored: left as they are, they'd follow their own script, and a
         // Latin name would sit at the far end of a right-to-left row.
         FolioText {
+            id: nameLabel
             Layout.fillWidth: true
             Layout.minimumWidth: 120
             horizontalAlignment: Text.AlignLeft
@@ -248,26 +255,63 @@ Item {
     // Where the click was, or null for a press from a screen reader, which
     // has no place and so is never half of a double-click.
     property var tapScenePosition: null
-    TapHandler {
-        id: tap
-        onTapped: {
-            row.tapScenePosition = tap.point.scenePosition
-            row.clicked(tap.point.modifiers)
-        }
-        onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) row.activated()
+
+    function clickBlank(modifiers, scenePos) {
+        row.tapScenePosition = scenePos
+        row.clicked(modifiers)
+    }
+
+    function activateBlank(scenePos) {
+        row.tapScenePosition = scenePos
+        row.clicked(Qt.NoModifier)
+        row.activated()
+    }
+
+    readonly property real paintedNameWidth: Math.max(0, Math.min(nameLabel.contentWidth, nameLabel.width))
+    readonly property real dragStartX: bandOnBlank
+        ? Math.max(0, LayoutMirroring.enabled
+            ? contentRow.x + nameLabel.x + nameLabel.width - paintedNameWidth
+            : contentRow.x + pic.x)
+        : 0
+    readonly property real dragEndX: bandOnBlank
+        ? Math.min(width, LayoutMirroring.enabled
+            ? contentRow.x + pic.x + pic.width
+            : contentRow.x + nameLabel.x + paintedNameWidth)
+        : width
+
+    function hitsDragArea(x, y) {
+        return y >= 0 && y <= height && x >= dragStartX && x <= dragEndX
     }
 
     // Like the tiles: dragged, a row is a file for the sidebar or another
-    // app. The window carries the drag (see FileDrag).
-    DragHandler {
-        target: null
-        enabled: row.kind !== "item"
-        // Dragging a selected item takes the whole selection along. The list
-        // is built as the drag starts, not again on every change of selection.
-        // The pointer holds the picture by its icon and name, which are at
-        // its right end when mirrored.
-        onActiveChanged: if (active && row.Window.window && row.Window.window.drags)
-            row.Window.window.drags.startItem(row.path, row.selected, row.dragImage,
-                Qt.point(LayoutMirroring.enabled ? row.width : 0, 0), backend.folder)
+    // app. The window carries the drag (see FileDrag). Sized to the picture
+    // and painted name when `bandOnBlank` is set so pressing past the name
+    // (mouse or touch, LTR or RTL) falls through to Band (rubber band on drag,
+    // clickBlank/activateBlank on tap).
+    Item {
+        x: row.dragStartX
+        width: Math.max(0, row.dragEndX - row.dragStartX)
+        height: row.height
+
+        TapHandler {
+            id: tap
+            onTapped: {
+                row.tapScenePosition = tap.point.scenePosition
+                row.clicked(tap.point.modifiers)
+            }
+            onDoubleTapped: if (tap.point.modifiers === Qt.NoModifier) row.activated()
+        }
+
+        DragHandler {
+            target: null
+            enabled: row.kind !== "item"
+            // Dragging a selected item takes the whole selection along. The list
+            // is built as the drag starts, not again on every change of selection.
+            // The pointer holds the picture by its icon and name, which are at
+            // its right end when mirrored.
+            onActiveChanged: if (active && row.Window.window && row.Window.window.drags)
+                row.Window.window.drags.startItem(row.path, row.selected, row.dragImage,
+                    Qt.point(LayoutMirroring.enabled ? row.width : 0, 0), backend.folder)
+        }
     }
 }

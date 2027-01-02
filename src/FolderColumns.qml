@@ -571,7 +571,15 @@ FocusScope {
                     acceptedButtons: Qt.RightButton
                     onTapped: (point) => view.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
                 }
-                Band { view: here; rowHeight: view.rowHeight }
+                Band {
+                    view: here
+                    rowHeight: view.rowHeight
+                    itemHandlesBlankClick: true
+                    dragHit: (i, pt) => {
+                        const item = here.itemAtIndex(i)
+                        return !item || !item.hitsDragArea || item.hitsDragArea(pt.x - item.x, pt.y - item.y)
+                    }
+                }
                 ColumnDrop { items: here; folder: backend.path }
 
                 Keys.onPressed: (event) => selecting.handleKey(event)
@@ -590,6 +598,7 @@ FocusScope {
                     width: here.width
                     zoom: view.zoom
                     chevron: true
+                    bandOnBlank: true
                     current: selected
                     cursor: ListView.isCurrentItem && !selected
                     onClicked: (modifiers) => {
@@ -643,6 +652,11 @@ FocusScope {
                     view: inside
                     folder: insideFolder
                     rowHeight: view.rowHeight
+                    itemHandlesBlankClick: true
+                    dragHit: (i, pt) => {
+                        const item = inside.itemAtIndex(i)
+                        return !item || !item.hitsDragArea || item.hitsDragArea(pt.x - item.x, pt.y - item.y)
+                    }
                     onClickedEmpty: (modifiers, scenePos) => view.focusFolder(insideFolder.path, modifiers, scenePos)
                     onFinished: (paths) => view.pickItems(insideFolder.path, paths)
                 }
@@ -651,6 +665,7 @@ FocusScope {
                     width: inside.width
                     zoom: view.zoom
                     chevron: true
+                    bandOnBlank: true
                     current: selected
                     onClicked: (modifiers) => view.pickItem(path, modifiers, tapScenePosition)
                     onActivated: backend.open(path)

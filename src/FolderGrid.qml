@@ -23,6 +23,12 @@ GridView {
 
     Band {
         view: grid
+        marginLeft: grid.marginLeft
+        marginRight: grid.marginRight
+        dragHit: (i, pt) => {
+            const item = grid.itemAtIndex(i)
+            return !item || !item.hitsItem || item.hitsItem(pt.x - item.x, pt.y - item.y)
+        }
         // Mirrored, the first column is on the right, flush with the edge
         // (the columns may not fill the width exactly).
         rectOf: (i) => {
@@ -45,7 +51,9 @@ GridView {
         onTapped: (point) => grid.contextMenu(selecting.menuAt(point), backend.path, point.scenePosition)
     }
 
-    clip: true
+    property int marginLeft: 0
+    property int marginRight: 0
+    clip: marginLeft === 0 && marginRight === 0
     focus: true
     // Arrow keys go through Selecting so Ctrl/Alt/Meta combos aren't taken by GridView.
     keyNavigationEnabled: false

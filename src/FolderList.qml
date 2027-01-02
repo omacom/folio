@@ -22,6 +22,9 @@ FileListView {
     // Rows grow with the pane's size step, as the grid's tiles do: their
     // height and picture, not the name and details.
     property real zoom: 1
+    property int marginLeft: 0
+    property int marginRight: 0
+    clip: marginLeft === 0 && marginRight === 0
     readonly property int rowHeight: Math.round(32 * zoom * theme.textScale)
     // The rows reflow, so bring the cursor's row back into view.
     onRowHeightChanged: Qt.callLater(() => { if (currentIndex >= 0) { forceLayout(); positionViewAtIndex(currentIndex, ListView.Contain) } })
@@ -29,7 +32,17 @@ FileListView {
     Selecting { id: selecting; view: list; pageStep: Math.max(1, Math.floor(list.height / list.rowHeight) - 1) }
     Keys.onPressed: (event) => selecting.handleKey(event)
 
-    Band { view: list; rowHeight: list.rowHeight }
+    Band {
+        view: list
+        rowHeight: list.rowHeight
+        marginLeft: list.marginLeft
+        marginRight: list.marginRight
+        itemHandlesBlankClick: true
+        dragHit: (i, pt) => {
+            const item = list.itemAtIndex(i)
+            return !item || !item.hitsDragArea || item.hitsDragArea(pt.x - item.x, pt.y - item.y)
+        }
+    }
 
     // → opens the selected folder in place, and on one open already steps
     // to its first item; ← closes it, or steps out to the folder the item
@@ -94,6 +107,7 @@ FileListView {
         width: list.width
         zoom: list.zoom
         detailed: true
+        bandOnBlank: true
         tree: backend.folder.expandable
         current: selected
         cursor: ListView.isCurrentItem && !selected
