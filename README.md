@@ -33,6 +33,8 @@ Files (`folio`) is Omarchy's file manager. It's one quiet window that follows yo
 | Tab, Shift+Tab | Sidebar, panes and details |
 | ? | Every other shortcut |
 
+To keep files from an encrypted or private folder out of the thumbnail caches and Recents, list it under `[General]` in `~/.config/folio/folio.conf` as `privateFolders=/home/you/Private` (or `~/Private`, comma-separated for multiple folders) and restart Folio.
+
 ## Open and save dialogs
 
 Files can also be the Open and Save dialog in other apps. `folio chooser` is a file chooser for xdg-desktop-portal, which apps like Firefox, Chromium and every Flatpak ask for their dialogs. To use it, put this in `~/.config/xdg-desktop-portal/hyprland-portals.conf`:

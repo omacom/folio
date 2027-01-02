@@ -19,6 +19,7 @@
 #include <QProcess>
 #include <QQuickTextureFactory>
 #include <QSaveFile>
+#include <QSettings>
 #include <QFile>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -159,7 +160,68 @@ Thumbnails::Thumbnails(const QString &cacheDirectory, const QStringList &thumbna
       m_sharpRoot(QFileInfo(m_cache).absolutePath() + "/folio/sharp/"),
       m_remoteRoot(remoteRoot.isEmpty() ? Mounter::root() : remoteRoot),
       m_patience(patience),
-      m_thumbnailerDirs(thumbnailerDirectories) {}
+      m_thumbnailerDirs(thumbnailerDirectories),
+      m_privateFolders(configuredPrivateFolders()) {}
+
+QStringList Thumbnails::configuredPrivateFolders() {
+    return QSettings().value(QStringLiteral("privateFolders")).toStringList();
+}
+
+static QString canonicalWithAncestors(const QString &absPath) {
+    if (const QString direct = QFileInfo(absPath).canonicalFilePath(); !direct.isEmpty())
+        return direct;
+    // Walk up past missing segments so a symlinked parent or mount point still
+    // resolves when the target is absent (e.g. an encrypted folder is locked).
+    QString cur = absPath;
+    QStringList tail;
+    while (cur.size() > 1) {
+        const qsizetype slash = cur.lastIndexOf('/');
+        if (slash < 0)
+            break;
+        tail.prepend(cur.mid(slash + 1));
+        cur = slash == 0 ? QStringLiteral("/") : cur.left(slash);
+        if (const QString resolved = QFileInfo(cur).canonicalFilePath(); !resolved.isEmpty())
+            return QDir::cleanPath(resolved + '/' + tail.join('/'));
+    }
+    return {};
+}
+
+bool Thumbnails::isPrivate(const QString &path, const QStringList &folders) {
+    if (path.isEmpty() || folders.isEmpty())
+        return false;
+
+    const QString absPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QString canonPath = canonicalWithAncestors(absPath);
+
+    const auto matchesBase = [&](const QString &base) {
+        if (base.isEmpty())
+            return false;
+        const QString prefix = base == QLatin1String("/") ? QStringLiteral("/") : base + '/';
+        const auto hits = [&](const QString &candidate) {
+            return !candidate.isEmpty() && (candidate == base || candidate.startsWith(prefix));
+        };
+        return hits(absPath) || hits(canonPath);
+    };
+
+    for (const QString &raw : folders) {
+        QString folder = raw.trimmed();
+        if (folder.isEmpty())
+            continue;
+        if (folder == QLatin1String("~"))
+            folder = QDir::homePath();
+        else if (folder.startsWith(QLatin1String("~/")))
+            folder = QDir::homePath() + folder.mid(1);
+        if (!folder.startsWith('/'))
+            continue;
+        const QString clean = QDir::cleanPath(folder);
+        if (matchesBase(clean))
+            return true;
+        const QString canonFolder = canonicalWithAncestors(clean);
+        if (!canonFolder.isEmpty() && canonFolder != clean && matchesBase(canonFolder))
+            return true;
+    }
+    return false;
+}
 
 void Thumbnails::ensureThumbnailers() const {
     std::call_once(m_thumbnailersOnce, [this] {
@@ -357,6 +419,8 @@ QImage Thumbnails::sharp(const QString &path, const QString &mime, int pixels, b
 }
 
 void Thumbnails::keep(const QImage &image, const QString &path, int pixels, const QDateTime &modified) const {
+    if (isPrivate(path, m_privateFolders))
+        return;
     QString stem = cacheKey(path);
     stem.chop(4);
     const QString target = sharpPath(stem, pixels, image.hasAlphaChannel());
@@ -681,6 +745,8 @@ bool Thumbnails::madeFor(const QImage &image, const QDateTime &modified) {
 }
 
 void Thumbnails::save(QImage image, const QString &target, const QString &path, const QDateTime &modified) const {
+    if (isPrivate(path, m_privateFolders))
+        return;
     const QString dir = QFileInfo(target).absolutePath();
     if (!QFileInfo::exists(dir)) {
         QDir().mkpath(dir);

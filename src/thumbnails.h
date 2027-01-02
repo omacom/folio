@@ -68,6 +68,10 @@ public:
     // fresh each time rather than cached, since the colors follow the theme.
     static QImage textPage(const QString &path, int pixels, const QColor &paper, const QColor &ink);
     QString thumbnailerFor(const QString &mime) const;
+    // Configured privateFolders from folio.conf whose files are never written
+    // to thumbnail caches or Recents.
+    static QStringList configuredPrivateFolders();
+    static bool isPrivate(const QString &path, const QStringList &folders);
 
 private:
     void ensureThumbnailers() const;
@@ -100,6 +104,7 @@ private:
     QString m_remoteRoot;
     int m_patience;
     QStringList m_thumbnailerDirs;
+    QStringList m_privateFolders;
     mutable std::once_flag m_thumbnailersOnce;
     mutable QHash<QString, QString> m_thumbnailers;
     mutable std::mutex m_sharpMemoryMutex;

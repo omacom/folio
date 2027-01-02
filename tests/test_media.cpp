@@ -79,6 +79,180 @@ private slots:
         QCOMPARE(Thumbnails::bucketFor(512), QString("x-large"));
     }
 
+    // Nothing from a private folder is written to thumbnail caches, failure
+    // markers, sharp previews, or Recents, including through symlinks, tilde
+    // paths, or symlinked private folders, without affecting sibling paths.
+    void privateFoldersLeaveNoCopies()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("box/deep"));
+        QVERIFY(QDir(dir.path()).mkpath("box2"));
+        QVERIFY(QDir(dir.path()).mkpath("real-vault"));
+        const QString inside = dir.filePath("box/deep/secret.png");
+        const QString sibling = dir.filePath("box2/public.png");
+        const QString outside = dir.filePath("boxed.png");
+        const QString asyncPublic = dir.filePath("async-public.png");
+        const QString vaultFile = dir.filePath("real-vault/doc.png");
+        QImage picture(800, 400, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        QVERIFY(picture.save(inside));
+        QVERIFY(picture.save(sibling));
+        QVERIFY(picture.save(outside));
+        QVERIFY(picture.save(asyncPublic));
+        QVERIFY(picture.save(vaultFile));
+        QVERIFY(QFile::link(dir.filePath("box"), dir.filePath("link-to-box")));
+        QVERIFY(QFile::link(dir.filePath("real-vault"), dir.filePath("vault-link")));
+        QVERIFY(QFile::link(outside, dir.filePath("box/link-out.png")));
+
+        const auto settingsGuard = qScopeGuard([] { QSettings().remove("privateFolders"); });
+        QSettings().setValue("privateFolders", QStringList{
+            QStringLiteral("  ") + dir.filePath("box") + QStringLiteral("/ "),
+            dir.filePath("vault-link"),
+            QStringLiteral(""),
+            QStringLiteral("relative-ignored"),
+        });
+        Thumbnails thumbnails(dir.filePath("cache/thumbnails"), {dir.filePath("none")});
+
+        const auto copies = [&](const QString &file) {
+            const QDateTime modified = QFileInfo(file).lastModified();
+            thumbnails.load(file, "image/png", 256);
+            thumbnails.rememberFailure(file, modified);
+            thumbnails.keep(picture, file, 1024, modified);
+            const QString key = Thumbnails::cacheKey(file);
+            return int(QFile::exists(dir.filePath("cache/thumbnails/large/" + key)))
+                + int(QFile::exists(dir.filePath("cache/thumbnails/fail/folio/" + key)))
+                + int(QFile::exists(dir.filePath("cache/folio/sharp/1024/") + key.chopped(4) + ".jpg"));
+        };
+        QCOMPARE(copies(inside), 0);
+        QCOMPARE(copies(dir.filePath("link-to-box/deep/secret.png")), 0);
+        QCOMPARE(copies(dir.filePath("box/link-out.png")), 0);
+        QCOMPARE(copies(vaultFile), 0);
+        QCOMPARE(copies(sibling), 3);
+        QCOMPARE(copies(outside), 3);
+        // Still decoded and displayed in memory, only never written to disk.
+        QVERIFY(!thumbnails.load(inside, "image/png", 256).isNull());
+
+        // Unit checks on path edge cases: tilde, root, locked/gone file via symlinked dir, relative ignored.
+        QVERIFY(Thumbnails::isPrivate(QDir::homePath() + "/Secret/a.png", {QStringLiteral("~/Secret")}));
+        QVERIFY(!Thumbnails::isPrivate(QDir::homePath() + "/Secret2/a.png", {QStringLiteral("~/Secret")}));
+        QVERIFY(Thumbnails::isPrivate(dir.filePath("box/deep/vanished.png"), {dir.filePath("box")}));
+        QVERIFY(Thumbnails::isPrivate(dir.filePath("link-to-box/deep/vanished.png"), {dir.filePath("box")}));
+        QVERIFY(Thumbnails::isPrivate(dir.filePath("link-to-box/unmounted/sub/vanished.png"), {dir.filePath("box")}));
+        QVERIFY(Thumbnails::isPrivate(QStringLiteral("/any/file.png"), {QStringLiteral("/")}));
+        QVERIFY(!Thumbnails::isPrivate(outside, {QStringLiteral("relative/path"), QStringLiteral("   ")}));
+
+        const auto writeDesktopXbel = [&](const QString &dataDir, const QStringList &paths) {
+            QVERIFY(QDir().mkpath(dataDir));
+            QFile desktop(dataDir + "/recently-used.xbel");
+            QVERIFY(desktop.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QByteArray xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\">\n";
+            for (const QString &p : paths) {
+                xml += "  <bookmark href=\""
+                    + QUrl::fromLocalFile(p).toString(QUrl::FullyEncoded).toUtf8()
+                    + "\" modified=\"2026-01-01T00:00:00Z\"/>\n";
+            }
+            xml += "</xbel>\n";
+            QCOMPARE(desktop.write(xml), xml.size());
+        };
+
+        // First-use import via recordRecent() strips private paths from desktop history.
+        {
+            const QString dataDir = dir.filePath("data");
+            writeDesktopXbel(dataDir, {inside, vaultFile, outside});
+            const auto dataHome = dataHomeAt(dataDir);
+            QVERIFY(!FolderModel::recordRecent(inside));
+            QVERIFY(!FolderModel::recordRecent(dir.filePath("link-to-box/deep/secret.png")));
+            QVERIFY(!FolderModel::recordRecent(vaultFile));
+            QVERIFY(FolderModel::recordRecent(sibling));
+            // Also cover the async open path used by FileOps::open().
+            FolderModel::recordRecentAsync(inside);
+            FolderModel::recordRecentAsync(asyncPublic);
+            QTRY_COMPARE_WITH_TIMEOUT(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 3, 3000);
+            QFile recent(FolderModel::recentFile());
+            QVERIFY(recent.open(QIODevice::ReadOnly));
+            const QByteArray listed = recent.readAll();
+            QVERIFY(listed.contains("boxed.png"));
+            QVERIFY(listed.contains("public.png"));
+            QVERIFY(listed.contains("async-public.png"));
+            QVERIFY(!listed.contains("secret.png"));
+            QVERIFY(!listed.contains("doc.png"));
+        }
+
+        // First-use import via listRecent() also strips private paths from desktop history.
+        {
+            const QString dataDir = dir.filePath("data-list-import");
+            writeDesktopXbel(dataDir, {inside, dir.filePath("link-to-box/deep/secret.png"), vaultFile, outside});
+            const auto dataHome = dataHomeAt(dataDir);
+            const auto entries = FolderModel::listRecent(FolderModel::recentFile(), false);
+            QCOMPARE(entries.size(), 1);
+            QCOMPARE(entries.first().path, outside);
+            QFile recent(FolderModel::recentFile());
+            QVERIFY(recent.open(QIODevice::ReadOnly));
+            const QByteArray imported = recent.readAll();
+            QVERIFY(imported.contains("boxed.png"));
+            QVERIFY(!imported.contains("secret.png"));
+            QVERIFY(!imported.contains("doc.png"));
+        }
+
+        // Pre-existing private paths already in Folio's XBEL are also stripped
+        // from disk the next time a public file is recorded.
+        {
+            const QString dataDir = dir.filePath("data-existing");
+            QVERIFY(QDir().mkpath(dataDir + "/folio"));
+            QFile preExisting(dataDir + "/folio/recently-used.xbel");
+            QVERIFY(preExisting.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const QByteArray preXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\">\n"
+                "  <bookmark href=\"" + QUrl::fromLocalFile(inside).toString(QUrl::FullyEncoded).toUtf8()
+                + "\" modified=\"2026-01-01T00:00:00Z\"/>\n"
+                "  <bookmark href=\"" + QUrl::fromLocalFile(outside).toString(QUrl::FullyEncoded).toUtf8()
+                + "\" modified=\"2026-01-01T00:00:00Z\"/>\n</xbel>\n";
+            QCOMPARE(preExisting.write(preXml), preXml.size());
+            preExisting.close();
+            const auto dataHome = dataHomeAt(dataDir);
+            QVERIFY(FolderModel::recordRecent(sibling));
+            QFile updated(FolderModel::recentFile());
+            QVERIFY(updated.open(QIODevice::ReadOnly));
+            const QByteArray onDisk = updated.readAll();
+            QVERIFY(onDisk.contains("public.png"));
+            QVERIFY(onDisk.contains("boxed.png"));
+            QVERIFY(!onDisk.contains("secret.png"));
+        }
+
+        // Fallback to desktop history when Folio's data directory cannot be
+        // created (blocked by a regular file, so it fails even under root /
+        // CAP_DAC_OVERRIDE) still hides private paths.
+        {
+            const QString dataDir = dir.filePath("data-readonly");
+            writeDesktopXbel(dataDir, {inside, vaultFile, sibling});
+            QFile blocker(dataDir + "/folio");
+            QVERIFY(blocker.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            blocker.close();
+            const auto dataHome = dataHomeAt(dataDir);
+            const auto entries = FolderModel::listRecent(FolderModel::recentFile(), false);
+            QVERIFY(!QFileInfo::exists(FolderModel::recentFile()));
+            QCOMPARE(entries.size(), 1);
+            QCOMPARE(entries.first().path, sibling);
+        }
+
+        // Real INI format parsing: hand-edited comma-separated privateFolders in folio.conf.
+        {
+            const QString handIni = dir.filePath("hand-folio.conf");
+            QFile ini(handIni);
+            QVERIFY(ini.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ini.write(QByteArray("[General]\nprivateFolders=")
+                      + dir.filePath("box").toUtf8() + ", "
+                      + dir.filePath("vault-link").toUtf8() + "\n");
+            ini.close();
+            const QStringList parsed = QSettings(handIni, QSettings::IniFormat)
+                                           .value(QStringLiteral("privateFolders"))
+                                           .toStringList();
+            QCOMPARE(parsed.size(), 2);
+            QVERIFY(Thumbnails::isPrivate(inside, parsed));
+            QVERIFY(Thumbnails::isPrivate(vaultFile, parsed));
+            QVERIFY(!Thumbnails::isPrivate(sibling, parsed));
+        }
+    }
+
     // The details' sharp pictures: a large one is made once at the size
     // asked for and kept, then read back from Folio's own cache until it
     // changes; a small one is read as it is.
